@@ -22,7 +22,12 @@ import {
 	type InspectionOptions,
 } from "@/lib/inspect";
 import { graphLabel } from "@/lib/flow-diagram";
-import { isScopeEntity, locate } from "@/lib/tree-ranges";
+import {
+	isExpandable,
+	isScopeEntity,
+	locate,
+	rangeOf,
+} from "@/lib/tree-ranges";
 import { typeAt } from "@/lib/type-hover";
 import { CodeEditor } from "@/components/CodeEditor";
 import { FlowDiagram } from "@/components/FlowDiagram";
@@ -86,13 +91,16 @@ const NO_EXPANSION: Expansion = new Map();
  * The node selected in one of the trees: which tree, which row, and the
  * source it covers. It belongs to the inspection it was made from, since
  * the next one's offsets describe different text. `fromEditor` marks a
- * selection that followed the cursor rather than a click in the tree.
+ * selection that followed the cursor rather than a click in the tree. One
+ * of those has no range when the row it landed on stands for the whole
+ * program: the row is still selected, but marking every line of the editor
+ * says nothing about where the cursor is.
  */
 interface Selection {
 	inspection: Inspection;
 	pane: PaneName;
 	path: string;
-	range: SourceRange;
+	range: SourceRange | null;
 	fromEditor: boolean;
 }
 
@@ -342,11 +350,19 @@ export default function Inspector(): ReactNode {
 			return;
 		}
 
+		const program = isExpandable(inspection.ast.data)
+			? rangeOf(inspection.ast.data)
+			: null;
+		const coversProgram =
+			program !== null &&
+			found.range.start <= program.start &&
+			found.range.end >= program.end;
+
 		setSelection({
 			inspection,
 			pane: followPane,
 			path: found.path,
-			range: found.range,
+			range: coversProgram ? null : found.range,
 			fromEditor: true,
 		});
 		setExpansions(current => ({
