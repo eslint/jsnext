@@ -69,7 +69,11 @@ positive claim the checker contradicts counts as a disagreement. Each file
 gets a program of its own, since one shared program would let the checker see
 cross-file declaration merging the single-file analysis never promises to
 know about, and claims the checker cannot judge — `any`, type parameters,
-multiply-declared symbols — are counted as `skipped` rather than graded.
+symbols with a declaration in another file — are counted as `skipped` rather
+than graded. The corpus is mostly declaration files, which hold almost no
+calls, so the programs in `tests/types/fixtures/conformance.json` are graded
+ahead of it on every run: they are where an overloaded call or an interface
+declared twice gets checked.
 
 ```
 files=… claims=… agree=… disagree=0 skipped=… unmatched=… threw=0

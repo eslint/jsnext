@@ -373,10 +373,19 @@ node the walk recorded a type for, and grades each positive answer against
 the checker's type at the same span. The comparison is one-directional —
 silence is always allowed, so a node the checker can type and this analysis
 cannot is correct behavior — and a claim the checker cannot judge (`any`, a
-type parameter, a multiply-declared symbol whose merged structure one file
-cannot see) is skipped rather than graded. Each file gets a checker program
-of its own, because the analysis is per-file by contract and one shared
-program would let cross-file declaration merging inform the reference.
+type parameter, a symbol with a declaration in another file, whose merged
+structure one file cannot see) is skipped rather than graded. Each file gets
+a checker program of its own, because the analysis is per-file by contract
+and one shared program would let cross-file declaration merging inform the
+reference.
+
+The corpus is mostly declaration files, which hold almost no calls, so the
+programs in
+[`tests/types/fixtures/conformance.json`](../../tests/types/fixtures/conformance.json)
+are graded ahead of it on every run. They reach what the corpus does not —
+a call through an overloaded function, a member read off an interface
+declared twice — and a claim about a construct the corpus never uses is not
+checked until a program there uses it.
 
 `npm run test:conformance:types` runs it; `disagree=0` and `threw=0` are the
 standard, the first because a disagreement is an unsound claim and the

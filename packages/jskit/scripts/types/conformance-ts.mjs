@@ -24,11 +24,18 @@
  * whole contract. Claims the checker cannot judge — a type involving
  * `any`, `unknown`, a type parameter, or a type-level operator — are
  * counted as `skipped` rather than graded.
+ *
+ * The corpus is working code other people wrote, and nearly all of it is
+ * declaration files, so it holds almost no calls. The programs in
+ * `tests/types/fixtures/conformance.json` are graded ahead of it on every
+ * run, to reach what it does not: a call through an overloaded function, a
+ * member read off an interface declared twice.
  */
 
 import ts from "typescript";
-import { readdirSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
 	analyze,
 	AstReader,
@@ -219,20 +226,23 @@ function partsOf(type) {
  * @param name The claimed `typeof` answer.
  * @param type The checker's type at the same node.
  * @param checker The checker it came from.
+ * @param sourceFile The file the claim was made about.
  * @returns `"agree"`, `"disagree"`, or `"skip"`.
  */
-function gradeTypeOf(name, type, checker) {
+function gradeTypeOf(name, type, checker, sourceFile) {
 	for (const part of partsOf(type)) {
 		/*
-		 * Declaration merging is outside the analysis' single-file
-		 * contract: `interface ArrayConstructor` in one lib file gains its
-		 * construct signatures from another, so what the checker knows
-		 * about a multiply-declared symbol's structure is not what one
+		 * Declaration merging across files is outside the analysis'
+		 * single-file contract: `interface ArrayConstructor` in one lib
+		 * file gains its construct signatures from another, so what the
+		 * checker knows about such a symbol's structure is not what one
 		 * file states. Structural claims on such a type are ungradeable.
+		 * A symbol whose declarations are all in this file is graded like
+		 * any other: overloads and merged interfaces are stated here.
 		 */
 		if (
 			(name === "object" || name === "function") &&
-			mergedElsewhere(part)
+			mergedElsewhere(part, sourceFile)
 		) {
 			return "skip";
 		}
@@ -252,18 +262,23 @@ function gradeTypeOf(name, type, checker) {
 }
 
 /**
- * Whether a type's symbol has more than one declaration — declaration
- * merging a single-file analysis never promises to see.
+ * Whether a type's symbol has more than one declaration and any of them is
+ * outside the file under test — declaration merging a single-file analysis
+ * never promises to see.
  * @param type The checker's type.
- * @returns `true` when the symbol is multiply declared.
+ * @param sourceFile The file the claim was made about.
+ * @returns `true` when the symbol is multiply declared across files.
  */
-function mergedElsewhere(type) {
+function mergedElsewhere(type, sourceFile) {
 	const symbol = type.aliasSymbol ?? type.symbol;
 
 	return Boolean(
 		symbol !== undefined &&
 		symbol.declarations !== undefined &&
-		symbol.declarations.length > 1,
+		symbol.declarations.length > 1 &&
+		symbol.declarations.some(
+			declaration => declaration.getSourceFile() !== sourceFile,
+		),
 	);
 }
 
@@ -448,11 +463,36 @@ const host = ts.createCompilerHost(options);
 const sourceCache = new Map();
 const uncachedGetSourceFile = host.getSourceFile.bind(host);
 
+/*
+ * The fixture programs, each under a file name of its own beside the list
+ * they come from. They exist only in this map, so the host answers for
+ * them before it looks at the disk.
+ */
+const fixturesFile = fileURLToPath(
+	new URL("../../tests/types/fixtures/conformance.json", import.meta.url),
+);
+const fixtures = new Map(
+	JSON.parse(readFileSync(fixturesFile, "utf8")).map((code, index) => [
+		// The checker asks its host for paths with forward slashes.
+		join(fixturesFile, `../conformance-${index}.ts`).replaceAll("\\", "/"),
+		code,
+	]),
+);
+const uncachedFileExists = host.fileExists.bind(host);
+const uncachedReadFile = host.readFile.bind(host);
+
+host.fileExists = name => fixtures.has(name) || uncachedFileExists(name);
+host.readFile = name => fixtures.get(name) ?? uncachedReadFile(name);
 host.getSourceFile = (name, languageVersion, ...rest) => {
 	let cached = sourceCache.get(name);
 
 	if (cached === undefined) {
-		cached = uncachedGetSourceFile(name, languageVersion, ...rest);
+		const code = fixtures.get(name);
+
+		cached =
+			code === undefined
+				? uncachedGetSourceFile(name, languageVersion, ...rest)
+				: ts.createSourceFile(name, code, languageVersion, true);
 		sourceCache.set(name, cached);
 	}
 
@@ -500,7 +540,7 @@ function record(grade, detail) {
 	}
 }
 
-for (const file of files) {
+for (const file of [...fixtures.keys(), ...files]) {
 	const program = ts.createProgram([file], options, host);
 	const checker = program.getTypeChecker();
 	const sourceFile = program.getSourceFile(file);
@@ -601,7 +641,7 @@ for (const file of files) {
 
 		for (const name of typeofClaims) {
 			record(
-				gradeTypeOf(name, tsType, checker),
+				gradeTypeOf(name, tsType, checker, sourceFile),
 				detail(`typeof-${name}`),
 			);
 		}
