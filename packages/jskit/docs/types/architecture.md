@@ -352,7 +352,11 @@ working as designed.
    nothing when it could. An implementation that follows its overload
    signatures is not one of them: callers never see it. This is the one
    place a later declaration changes a symbol's value type instead of losing
-   to the first.
+   to the first. An interface declared more than once counts the same way:
+   the methods of every declaration are one list, so a method the second
+   declaration repeats is an overload of the first's, and the first
+   declaration's record has its member run rewritten once the declaration
+   pass has seen them all.
 
 ## Conformance
 

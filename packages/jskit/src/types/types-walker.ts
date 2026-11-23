@@ -292,6 +292,18 @@ interface MemberEntry {
 	flags: number;
 }
 
+/** An interface's declarations so far, for merging the ones that follow. */
+interface InterfaceMerge {
+	/** The interface's type ID. */
+	type: number;
+
+	/** Every declaration's members, in source order, overloads unfolded. */
+	entries: MemberEntry[];
+
+	/** Whether a later declaration has added to `entries`. */
+	merged: boolean;
+}
+
 /**
  * Reads types out of the parse and scope buffers and records them into a
  * `TypesBuilder`.
@@ -323,6 +335,13 @@ export class TypesWalker {
 	 * in source order. Only a symbol with two or more has an entry.
 	 */
 	readonly #overloads = new Map<number, number[]>();
+
+	/**
+	 * Scope symbol ID to the interface it declares. A second declaration of
+	 * the name adds to the entry, and the member run is rewritten once the
+	 * declaration pass has seen them all.
+	 */
+	readonly #interfaces = new Map<number, InterfaceMerge>();
 
 	/** The definition type code of an import binding. */
 	readonly #importCode = codeOfDefinitionType(DEF_IMPORT_BINDING);
@@ -389,6 +408,23 @@ export class TypesWalker {
 			);
 		}
 
+		/*
+		 * An interface declared more than once is one type with every
+		 * declaration's members, so its member run is written again now
+		 * that all of them are known.
+		 */
+		for (const merge of this.#interfaces.values()) {
+			if (merge.merged) {
+				this.#mergeOverloads(merge.entries);
+
+				const [first, count] = this.#writeMembers(merge.entries);
+
+				this.#builder.patchType(merge.type, TY_MEMBER_FIRST, first);
+				this.#builder.patchType(merge.type, TY_MEMBER_COUNT, count);
+			}
+		}
+
+		this.#interfaces.clear();
 		this.#express(this.#reader.root);
 	}
 
@@ -1988,9 +2024,26 @@ export class TypesWalker {
 	 *      both.
 	 */
 	#signatureMembers(list: number): [number, number, number] {
+		const entries: MemberEntry[] = [];
+		const shape = this.#signatureEntries(list, entries);
+
+		this.#mergeOverloads(entries);
+
+		const [first, count] = this.#writeMembers(entries);
+
+		return [first, count, shape];
+	}
+
+	/**
+	 * Reads the members of an interface body or type literal, overloads
+	 * still unfolded.
+	 * @param list The member list handle.
+	 * @param entries The list to add the members to, in source order.
+	 * @returns The extra `TYS_*` shape bits the list earned.
+	 */
+	#signatureEntries(list: number, entries: MemberEntry[]): number {
 		const reader = this.#reader;
 		const size = reader.listSize(list);
-		const entries: MemberEntry[] = [];
 		let shape = 0;
 
 		for (let i = 0; i < size; i++) {
@@ -2063,11 +2116,7 @@ export class TypesWalker {
 			}
 		}
 
-		this.#mergeOverloads(entries);
-
-		const [first, count] = this.#writeMembers(entries);
-
-		return [first, count, shape];
+		return shape;
 	}
 
 	/**
@@ -2451,10 +2500,15 @@ export class TypesWalker {
 
 			if (signatures !== null) {
 				entries.length = kept;
-				entry.type = this.#overloadType(
-					signatures,
-					this.#builder.poolList(signatures),
-				);
+				// A new entry: the list an interface keeps shares this one.
+				entries[i] = {
+					name: entry.name,
+					type: this.#overloadType(
+						signatures,
+						this.#builder.poolList(signatures),
+					),
+					flags: entry.flags,
+				};
 			}
 		}
 	}
@@ -2717,7 +2771,8 @@ export class TypesWalker {
 
 	/**
 	 * Declares an interface: its symbol, heritage, and members. When an
-	 * interface is declared twice, the first declaration wins.
+	 * interface is declared twice, the first declaration's record is the
+	 * type and the later ones add their methods to it.
 	 * @param node The `TSInterfaceDeclaration` node's index.
 	 * @returns Nothing.
 	 */
@@ -2738,6 +2793,27 @@ export class TypesWalker {
 				: this.#symbolFor(scopeSymbol);
 
 		this.#declareTypeParameters(reader.field(node, NODE_C));
+
+		const merge =
+			scopeSymbol === -1 ? undefined : this.#interfaces.get(scopeSymbol);
+
+		if (merge !== undefined) {
+			const body = reader.field(node, NODE_B);
+			const added: MemberEntry[] = [];
+
+			this.#signatureEntries(reader.field(body, NODE_A), added);
+
+			for (let i = 0; i < added.length; i++) {
+				if ((added[i].flags & TMF_METHOD) !== 0) {
+					merge.entries.push(added[i]);
+					merge.merged = true;
+				}
+			}
+
+			this.#record(node, merge.type);
+			this.#record(id, merge.type);
+			return;
+		}
 
 		const extendsList = reader.field(node, NODE_D);
 		const extendsSize = reader.listSize(extendsList);
@@ -2769,9 +2845,16 @@ export class TypesWalker {
 
 		const heritagePool = builder.poolList(bases);
 		const body = reader.field(node, NODE_B);
-		const [first, count, extra] = this.#signatureMembers(
+		const entries: MemberEntry[] = [];
+		const extra = this.#signatureEntries(
 			reader.field(body, NODE_A),
+			entries,
 		);
+		const written = entries.slice();
+
+		this.#mergeOverloads(written);
+
+		const [first, count] = this.#writeMembers(written);
 		const type = builder.addType(
 			TYF_OBJECT,
 			TYS_INTERFACE | extra,
@@ -2785,6 +2868,15 @@ export class TypesWalker {
 
 		if (scopeSymbol !== -1) {
 			builder.setDeclaredType(scopeSymbol, type);
+
+			// A class of the same name declared first keeps the name.
+			if (builder.declaredType(scopeSymbol) === type) {
+				this.#interfaces.set(scopeSymbol, {
+					type,
+					entries,
+					merged: false,
+				});
+			}
 		}
 
 		this.#record(node, type);

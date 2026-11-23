@@ -33,10 +33,23 @@ const MKIND_MASK: u32 = 7 << MKIND_SHIFT;
 const DECL_MASK: u32 = 7 << DECL_SHIFT;
 
 /// A member entry collected before its run is written contiguously.
+#[derive(Clone, Copy)]
 struct MemberEntry {
     name: u32,
     type_id: u32,
     flags: u32,
+}
+
+/// An interface's declarations so far, for merging the ones that follow.
+struct InterfaceMerge {
+    /// The interface's type ID.
+    type_id: u32,
+
+    /// Every declaration's members, in source order, overloads unfolded.
+    entries: Vec<MemberEntry>,
+
+    /// Whether a later declaration has added to `entries`.
+    merged: bool,
 }
 
 /// Reads types out of the parse and scope buffers and records them into a
@@ -59,6 +72,14 @@ pub struct TypesWalker<'a, 'b> {
     /// order the symbols were first seen. Only a symbol with two or more
     /// signatures has an entry.
     overloads: Vec<(u32, Vec<u32>)>,
+
+    /// Every interface that owns its name, in declaration order. A second
+    /// declaration of the name adds to the entry, and the member run is
+    /// rewritten once the declaration pass has seen them all.
+    interfaces: Vec<InterfaceMerge>,
+
+    /// Scope symbol ID to its index in `interfaces`.
+    interface_of: HashMap<u32, usize>,
 }
 
 impl<'a, 'b> TypesWalker<'a, 'b> {
@@ -91,6 +112,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             type_symbol_of: vec![-1; symbol_count],
             node_type_memo: HashMap::new(),
             overloads: Vec::new(),
+            interfaces: Vec::new(),
+            interface_of: HashMap::new(),
         }
     }
 
@@ -106,6 +129,24 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             self.builder.patch_type(merged, TY_DATA0, pool);
         }
+
+        // An interface declared more than once is one type with every
+        // declaration's members, so its member run is written again now
+        // that all of them are known.
+        let interfaces = std::mem::take(&mut self.interfaces);
+
+        for mut merge in interfaces {
+            if merge.merged {
+                self.merge_overloads(&mut merge.entries);
+
+                let (first, count) = self.write_members(&merge.entries);
+
+                self.builder.patch_type(merge.type_id, TY_MEMBER_FIRST, first);
+                self.builder.patch_type(merge.type_id, TY_MEMBER_COUNT, count);
+            }
+        }
+
+        self.interface_of.clear();
 
         self.express(self.ast.root);
     }
@@ -1421,9 +1462,22 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// extra `TYS_*` shape bits the list earned — `TYS_INEXACT`,
     /// `TYS_CALLABLE`, or both.
     fn signature_members(&mut self, list: u32) -> (u32, u32, u32) {
+        let mut entries: Vec<MemberEntry> = Vec::new();
+        let shape = self.signature_entries(list, &mut entries);
+
+        self.merge_overloads(&mut entries);
+
+        let (first, count) = self.write_members(&entries);
+
+        (first, count, shape)
+    }
+
+    /// Reads the members of an interface body or type literal onto
+    /// `entries`, overloads still unfolded, returning the extra `TYS_*`
+    /// shape bits the list earned.
+    fn signature_entries(&mut self, list: u32, entries: &mut Vec<MemberEntry>) -> u32 {
         let ast = self.ast;
         let size = ast.raw_list_size(list);
-        let mut entries: Vec<MemberEntry> = Vec::new();
         let mut shape = 0;
 
         for i in 0..size {
@@ -1493,11 +1547,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
-        self.merge_overloads(&mut entries);
-
-        let (first, count) = self.write_members(&entries);
-
-        (first, count, shape)
+        shape
     }
 
     /// The index-signature flag for a parameter list's key type.
@@ -2082,7 +2132,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         false
     }
 
-    /// Declares an interface: its symbol, heritage, and members.
+    /// Declares an interface: its symbol, heritage, and members. When an
+    /// interface is declared twice, the first declaration's record is the
+    /// type and the later ones add their methods to it.
     fn interface_type(&mut self, node: u32) {
         let ast = self.ast;
         let id = ast.field(node, NODE_A);
@@ -2098,6 +2150,32 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         };
 
         self.declare_type_parameters(ast.field(node, NODE_C));
+
+        let merge = if scope_symbol == -1 {
+            None
+        } else {
+            self.interface_of.get(&(scope_symbol as u32)).copied()
+        };
+
+        if let Some(index) = merge {
+            let body = ast.field(node, NODE_B);
+            let mut added: Vec<MemberEntry> = Vec::new();
+
+            self.signature_entries(ast.field(body, NODE_A), &mut added);
+
+            for entry in added {
+                if (entry.flags & TMF_METHOD) != 0 {
+                    self.interfaces[index].entries.push(entry);
+                    self.interfaces[index].merged = true;
+                }
+            }
+
+            let type_id = self.interfaces[index].type_id;
+
+            self.record(node, type_id);
+            self.record(id, type_id);
+            return;
+        }
 
         let extends_list = ast.field(node, NODE_D);
         let extends_size = ast.raw_list_size(extends_list);
@@ -2129,7 +2207,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         let heritage_pool = self.builder.pool_list(&bases);
         let body = ast.field(node, NODE_B);
-        let (first, count, extra) = self.signature_members(ast.field(body, NODE_A));
+        let mut entries: Vec<MemberEntry> = Vec::new();
+        let extra = self.signature_entries(ast.field(body, NODE_A), &mut entries);
+        let mut written = entries.clone();
+
+        self.merge_overloads(&mut written);
+
+        let (first, count) = self.write_members(&written);
         let handle = self.handle(node);
         let type_id = self.builder.add_type(
             TYF_OBJECT,
@@ -2144,6 +2228,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         if scope_symbol != -1 {
             self.builder.set_declared_type(scope_symbol as u32, type_id);
+
+            // A class of the same name declared first keeps the name.
+            if self.builder.declared_type(scope_symbol as u32) == type_id {
+                self.interface_of
+                    .insert(scope_symbol as u32, self.interfaces.len());
+                self.interfaces.push(InterfaceMerge {
+                    type_id,
+                    entries,
+                    merged: false,
+                });
+            }
         }
 
         self.record(node, type_id);

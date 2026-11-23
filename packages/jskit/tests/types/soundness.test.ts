@@ -543,6 +543,46 @@ i.m(1);`;
 		).not.toBe(TYPE_NONE);
 	});
 
+	it("claims no result for a method overloaded across interface declarations", () => {
+		const code = `interface A { m(x: string): string }
+interface A { m(x: number): number }
+declare const a: A;
+a.m(1);`;
+		const fixture = typesOf(code);
+		const call = nodeOf(fixture, "CallExpression");
+
+		expect(fixture.queries.getTypeId(call)).toBe(TYPE_NONE);
+		expect(fixture.queries.isTypeOf(call, "string")).toBe(false);
+		expect(
+			fixture.queries.typeToStringById(
+				fixture.queries.getPropertyTypeId(identAt(code, "a.m(1)"), "m"),
+			),
+		).toBe("{ (string): string; (number): number; }");
+	});
+
+	it("keeps the result interface declarations share", () => {
+		const code = `interface A { m(x: string): boolean; n(): string }
+interface A { m(x: number): boolean }
+interface A { m(x: bigint): boolean }
+declare const a: A;
+a.m(1);
+a.n();`;
+		const fixture = typesOf(code);
+
+		expect(
+			fixture.queries.isTypeOf(
+				nodeOf(fixture, "CallExpression", 0),
+				"boolean",
+			),
+		).toBe(true);
+		expect(
+			fixture.queries.isTypeOf(
+				nodeOf(fixture, "CallExpression", 1),
+				"string",
+			),
+		).toBe(true);
+	});
+
 	it("claims no result for an overloaded class method", () => {
 		const code = `class C {
 	m(x: string): string;
