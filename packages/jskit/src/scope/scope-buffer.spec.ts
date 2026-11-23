@@ -152,6 +152,6 @@ describe("bindingOriginNames()", () => {
 	});
 
 	it("ignores bits that mean nothing", () => {
-		expect(bindingOriginNames(0b11110000)).toEqual([]);
+		expect(bindingOriginNames(0b11100000)).toEqual([]);
 	});
 });

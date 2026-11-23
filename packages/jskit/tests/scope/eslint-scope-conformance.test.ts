@@ -71,7 +71,8 @@ function compare(
 		return false;
 	}
 
-	const options = { sourceType, dialect: "js" as const, jsx };
+	// `eslint-scope` declares no standard library, so neither does this.
+	const options = { sourceType, dialect: "js" as const, jsx, lib: [] };
 	const expected = serializeReference(
 		/*
 		 * `childVisitorKeys` is what ESLint's own `Linter` passes, and it

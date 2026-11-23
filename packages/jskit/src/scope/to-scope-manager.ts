@@ -42,11 +42,13 @@ import {
 	SCOPE_H_DECLARED_BASE,
 	SCOPE_H_DECLARED_COUNT,
 	SCOPE_H_JSX_FRAGMENT,
+	SCOPE_H_LIB,
 	SCOPE_H_JSX_PRAGMA,
 	SCOPE_H_OPTIONS,
 	OPT_DIALECT_TS,
 	OPT_GLOBAL_RETURN,
 	OPT_IGNORE_EVAL,
+	OPT_LIB_TYPES_ONLY,
 	OPT_IMPLIED_STRICT,
 	OPT_JSX,
 	OPT_SOURCE_TYPE_COMMONJS,
@@ -86,6 +88,10 @@ import {
 	V_REFERENCES,
 	V_SCOPE,
 	VF_IMPLICIT_GLOBAL,
+	VF_GLOBAL_MASK,
+	VF_GLOBAL_SHIFT,
+	VF_LIB_GLOBAL,
+	GLOBAL_WRITABLE,
 	VF_STACK,
 	VF_TAINTED,
 } from "./scope-buffer.js";
@@ -93,6 +99,8 @@ import { Scope } from "./scope.js";
 import { ScopeManager } from "./scope-manager.js";
 import type { Scopes } from "./scopes.js";
 import { Variable } from "./variable.js";
+import { LibGlobalMap } from "./lib-global-map.js";
+import { resolveLib } from "./lib.js";
 import type { EsTreeNode } from "./estree-ast.js";
 import type { AstReader, ParseResult } from "../parse/index.js";
 
@@ -135,7 +143,8 @@ export interface ToScopeManagerOptions<TNode> {
 /**
  * Reconstructs the options word into the resolved options the analysis ran
  * with. `globals` comes back as `null` because supplied globals are already
- * materialized as variables in the buffer.
+ * materialized as variables in the buffer. `lib` comes back as the names
+ * the analysis ran with, which the global scope falls back to.
  * @param reader The reader over the scope buffer.
  * @returns The options.
  */
@@ -144,6 +153,7 @@ function readOptions(reader: ScopeBufferReader): ResolvedOptions {
 	const sourceTypeCode = stored & OPT_SOURCE_TYPE_MASK;
 	const pragma = reader.words[SCOPE_H_JSX_PRAGMA];
 	const fragment = reader.words[SCOPE_H_JSX_FRAGMENT];
+	const lib = reader.words[SCOPE_H_LIB];
 
 	return {
 		sourceType:
@@ -158,6 +168,8 @@ function readOptions(reader: ScopeBufferReader): ResolvedOptions {
 		globalReturn: (stored & OPT_GLOBAL_RETURN) !== 0,
 		ignoreEval: (stored & OPT_IGNORE_EVAL) !== 0,
 		globals: null,
+		lib: lib === 0 ? [] : reader.string(lib - 1).split(","),
+		libReferences: (stored & OPT_LIB_TYPES_ONLY) !== 0 ? "types" : "all",
 		jsxPragma: pragma === 0 ? null : reader.string(pragma - 1),
 		jsxFragmentName: fragment === 0 ? null : reader.string(fragment - 1),
 	};
@@ -220,6 +232,21 @@ function rehydrate<TNode>(
 
 	manager.globalScope = scopes[0] ?? null;
 
+	/*
+	 * The buffer holds only the `lib` globals a reference resolved to; the
+	 * global scope looks the rest up on demand. See `lib-global-map.ts`.
+	 */
+	const lib = buffer.words[SCOPE_H_LIB];
+
+	if (manager.globalScope !== null && lib !== 0) {
+		(manager.globalScope as { set: Map<string, Variable<TNode>> }).set =
+			new LibGlobalMap(
+				manager.globalScope,
+				resolveLib(buffer.string(lib - 1).split(",")),
+				(buffer.words[SCOPE_H_OPTIONS] & OPT_LIB_TYPES_ONLY) !== 0,
+			);
+	}
+
 	//-------------------------------------------------------------------------
 	// Symbols and definitions
 	//-------------------------------------------------------------------------
@@ -237,6 +264,16 @@ function rehydrate<TNode>(
 		variable.tainted = (flags & VF_TAINTED) !== 0;
 		variable.stack = (flags & VF_STACK) !== 0;
 		variable.symbolId = i;
+
+		if ((flags & VF_GLOBAL_MASK) !== 0) {
+			variable.globalCharacteristics =
+				(flags & VF_GLOBAL_MASK) >>> VF_GLOBAL_SHIFT;
+
+			if ((flags & VF_LIB_GLOBAL) !== 0) {
+				variable.writeable =
+					(variable.globalCharacteristics & GLOBAL_WRITABLE) !== 0;
+			}
+		}
 
 		if (sharedUse !== undefined) {
 			const symbolId = i;

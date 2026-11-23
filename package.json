@@ -61,7 +61,7 @@
     "@vitest/coverage-v8": "^2.1.9",
     "acorn": "^8.12.0",
     "esbuild": "^0.24.0",
-    "eslint": "^10.8.1",
+    "eslint": "^10.15.0",
     "eslint-scope": "^9.0.0",
     "eslint-visitor-keys": "^5.0.1",
     "espree": "^10.0.0",

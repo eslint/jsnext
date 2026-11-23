@@ -465,11 +465,11 @@ export class Scopes<TNode = number> {
 	/**
 	 * Where the binding an identifier refers to comes from, as a bitmask of
 	 * `BINDING_ORIGIN_*` constants. A binding declared more than once — `var
-	 * f; function f() {}` — sets one bit per kind of declaration; the four
+	 * f; function f() {}` — sets one bit per kind of declaration; the five
 	 * origins without a declaration (`CONFIGURED_GLOBAL`, `IMPLICIT_GLOBAL`,
-	 * `UNRESOLVED`, `ARGUMENTS`) are each the whole answer when set. A global
-	 * the file declares itself answers with its declaration, never
-	 * `CONFIGURED_GLOBAL`.
+	 * `UNRESOLVED`, `ARGUMENTS`, `LIB_GLOBAL`) are each the whole answer when
+	 * set. A global the file declares itself answers with its declaration,
+	 * never `CONFIGURED_GLOBAL` or `LIB_GLOBAL`.
 	 * @param node The `Identifier` node, or a positional reference to it.
 	 * @returns The origins, or `0` when the identifier is not a reference.
 	 */

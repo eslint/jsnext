@@ -38,6 +38,14 @@ pub struct ResolvedOptions {
     /// Names to declare in the global scope, or `None`.
     pub globals: Option<Vec<Vec<u16>>>,
 
+    /// The TypeScript standard libraries whose globals to declare. Empty
+    /// declares none.
+    pub lib: Vec<String>,
+
+    /// Whether a `lib` global resolves only type references
+    /// (`libReferences: "types"`), leaving value references to the host.
+    pub lib_types_only: bool,
+
     /// The name a JSX element compiles a call to, or `None`.
     pub jsx_pragma: Option<Vec<u16>>,
 
@@ -47,7 +55,7 @@ pub struct ResolvedOptions {
 
 impl ResolvedOptions {
     /// The TypeScript defaults: `sourceType: "module"`, `dialect: "ts"`,
-    /// `jsx: true`, everything else off.
+    /// `jsx: true`, `lib: ["esnext"]`, everything else off.
     pub fn defaults() -> Self {
         ResolvedOptions {
             source_type: ScopeSourceType::Module,
@@ -57,6 +65,8 @@ impl ResolvedOptions {
             global_return: false,
             ignore_eval: false,
             globals: None,
+            lib: super::lib_globals::default_lib(),
+            lib_types_only: false,
             jsx_pragma: None,
             jsx_fragment_name: None,
         }
@@ -73,5 +83,6 @@ impl ResolvedOptions {
             | (if self.implied_strict { OPT_IMPLIED_STRICT } else { 0 })
             | (if self.global_return { OPT_GLOBAL_RETURN } else { 0 })
             | (if self.ignore_eval { OPT_IGNORE_EVAL } else { 0 })
+            | (if self.lib_types_only { OPT_LIB_TYPES_ONLY } else { 0 })
     }
 }

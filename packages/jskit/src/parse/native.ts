@@ -22,7 +22,7 @@ import type { ParseOptions, ParseResult } from "./api.js";
 /**
  * The scope analysis options the binding understands: everything
  * `AnalyzeOptions` carries except `text`, which the JavaScript side resolves
- * before calling in, with `globals` narrowed to an array.
+ * before calling in, with `globals` and `lib` narrowed to arrays.
  */
 export interface NativeAnalyzeOptions {
 	sourceType?: "script" | "module" | "commonjs";
@@ -32,6 +32,8 @@ export interface NativeAnalyzeOptions {
 	globalReturn?: boolean;
 	ignoreEval?: boolean;
 	globals?: string[];
+	lib?: string[];
+	libReferences?: "all" | "types";
 	jsxPragma?: string;
 	jsxFragmentName?: string;
 }

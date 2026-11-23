@@ -67,6 +67,7 @@ import {
 	SCOPE_WITH,
 	type ScopeType,
 } from "./kinds.js";
+import type { LibGlobals } from "./lib.js";
 import type { ResolvedOptions } from "./options.js";
 import {
 	BUFFER_TREE_HANDLES,
@@ -91,6 +92,7 @@ import {
 	SCOPE_H_IDENT_REF_BASE,
 	SCOPE_H_IDENT_REF_COUNT,
 	SCOPE_H_JSX_FRAGMENT,
+	SCOPE_H_LIB,
 	SCOPE_H_JSX_PRAGMA,
 	SCOPE_H_MAGIC,
 	SCOPE_H_NODE_SCOPE_BASE,
@@ -111,6 +113,7 @@ import {
 	OPT_DIALECT_TS,
 	OPT_GLOBAL_RETURN,
 	OPT_IGNORE_EVAL,
+	OPT_LIB_TYPES_ONLY,
 	OPT_IMPLIED_STRICT,
 	OPT_JSX,
 	OPT_SOURCE_TYPE_COMMONJS,
@@ -160,10 +163,15 @@ import {
 	V_REFERENCES,
 	V_WRITE_COUNT,
 	V_SCOPE,
+	GLOBAL_TYPE,
+	GLOBAL_VALUE,
 	VF_DEFINITION_MASK,
 	VF_DEFINITION_SHIFT,
+	VF_GLOBAL_MASK,
+	VF_GLOBAL_SHIFT,
 	VF_IMPLICIT_GLOBAL,
 	VF_INITIALIZED,
+	VF_LIB_GLOBAL,
 	VF_STACK,
 	VF_TAINTED,
 } from "./scope-buffer.js";
@@ -276,7 +284,26 @@ const BVF_VALUE_BINDING = 16;
 
 /** The `VF_*` subset of symbol flags that is serialized. */
 const BVF_SERIALIZED =
-	VF_TAINTED | VF_STACK | VF_IMPLICIT_GLOBAL | VF_DEFINITION_MASK;
+	VF_TAINTED |
+	VF_STACK |
+	VF_IMPLICIT_GLOBAL |
+	VF_DEFINITION_MASK |
+	VF_GLOBAL_MASK |
+	VF_LIB_GLOBAL;
+
+/**
+ * Whether a global with the given characteristics can stand for a reference:
+ * a type for a type reference, a value for a value reference.
+ * @param characteristics The global's `GLOBAL_*` bits.
+ * @param refFlags The reference's `RF_*` flags.
+ * @returns `true` when the reference may resolve to the global.
+ */
+function globalStandsFor(characteristics: number, refFlags: number): boolean {
+	return (
+		((refFlags & RF_TYPE) !== 0 && (characteristics & GLOBAL_TYPE) !== 0) ||
+		((refFlags & RF_VALUE) !== 0 && (characteristics & GLOBAL_VALUE) !== 0)
+	);
+}
 
 /** Scope type codes whose scopes are their own variable scope, as a bitmask. */
 const VARIABLE_SCOPE_MASK = /* @__PURE__ */ SCOPE_TYPE_CODES.reduce(
@@ -1867,24 +1894,146 @@ export class ScopeBuilder<TNode> {
 	//-------------------------------------------------------------------------
 
 	/**
+	 * The `lib` the analysis ran with, as `LibGlobals#key`, for the header's
+	 * `SCOPE_H_LIB`; empty for none. Set before the buffer is written.
+	 */
+	libKey = "";
+
+	/**
+	 * Which references a `lib` global may resolve: `RF_TYPE | RF_VALUE`, or
+	 * `RF_TYPE` alone under `libReferences: "types"`.
+	 */
+	libReferenceMask = RF_TYPE | RF_VALUE;
+
+	/**
 	 * Declares names in the global scope and resolves whatever was waiting
 	 * for them, which is how a host's globals are supplied after the fact.
+	 * Each is a value and a type.
 	 * @param names The global names to declare.
 	 * @returns Nothing.
 	 */
 	addGlobals(names: Iterable<string>): void {
+		this.declareGlobals(names, null, 0);
+	}
+
+	/**
+	 * Declares the globals of a `lib` list that some waiting reference
+	 * resolves to, and resolves those references.
+	 *
+	 * A library is hundreds of names and a file uses a handful, so only the
+	 * ones a reference in the global scope's `through` list can resolve to
+	 * become symbols: a name the file declares in the global scope is left
+	 * alone, and a global that cannot stand for any reference to it — a type
+	 * only ever used as a value — is not declared. The chosen globals are
+	 * declared in library order, which is what keeps the buffer independent
+	 * of the order the references were written in.
+	 * @param lib The resolved globals.
+	 * @returns Nothing.
+	 */
+	addLibGlobals(lib: LibGlobals): void {
+		if (this.scopeCount === 0) {
+			return;
+		}
+
+		const declared = this.bindings[0];
+		const cells = this.cells.data;
+		const refWords = this.refs.data;
+		const chosen: number[] = [];
+
+		for (
+			let cell = this.scopes.data[BS_THROUGH_HEAD];
+			cell !== 0;
+			cell = cells[cell + 1]
+		) {
+			const refBase = cells[cell] * REFERENCE_WORDS;
+			const nameId = refWords[refBase + R_NAME];
+
+			if (declared?.has(nameId)) {
+				continue;
+			}
+
+			const position = lib.positions.get(this.strings[nameId]);
+
+			if (
+				position !== undefined &&
+				globalStandsFor(
+					lib.characteristics[position],
+					refWords[refBase + R_FLAGS] & this.libReferenceMask,
+				)
+			) {
+				chosen.push(position);
+			}
+		}
+
+		if (chosen.length === 0) {
+			return;
+		}
+
+		chosen.sort((a, b) => a - b);
+
+		const names: string[] = [];
+		const characteristics: number[] = [];
+
+		for (let i = 0; i < chosen.length; i++) {
+			if (i === 0 || chosen[i] !== chosen[i - 1]) {
+				names.push(lib.names[chosen[i]]);
+				characteristics.push(lib.characteristics[chosen[i]]);
+			}
+		}
+
+		this.declareGlobals(
+			names,
+			Uint8Array.from(characteristics),
+			VF_LIB_GLOBAL,
+		);
+	}
+
+	/**
+	 * Declares globals and resolves the references waiting for them.
+	 *
+	 * A name the file declares in the global scope itself keeps its own
+	 * symbol and gains no characteristics, and a reference resolves only
+	 * when the symbol can stand for it: a type for a type reference, a
+	 * value for a value reference.
+	 * @param names The global names to declare.
+	 * @param characteristics Each name's `GLOBAL_*` bits by position, or
+	 *      `null` for a value and a type.
+	 * @param origin `VF_LIB_GLOBAL`, or `0` for a configured global.
+	 * @returns Nothing.
+	 */
+	private declareGlobals(
+		names: Iterable<string>,
+		characteristics: Uint8Array | null,
+		origin: number,
+	): void {
 		if (this.scopeCount === 0) {
 			return;
 		}
 
 		const added = new Set<number>();
+		let index = 0;
 
 		for (const name of names) {
 			const nameId = this.intern(name);
+			const symbolBase = this.bindSymbol(0, null, nameId) * BV_WORDS;
 
-			this.bindSymbol(0, null, nameId);
+			if (this.symbols.data[symbolBase + BV_DEFS_HEAD] === 0) {
+				const bits =
+					characteristics === null
+						? GLOBAL_VALUE | GLOBAL_TYPE
+						: characteristics[index];
+
+				// A configured global replaces a `lib` global of its name.
+				this.symbols.data[symbolBase + BV_FLAGS] =
+					(this.symbols.data[symbolBase + BV_FLAGS] &
+						~(VF_GLOBAL_MASK | VF_LIB_GLOBAL)) |
+					(bits << VF_GLOBAL_SHIFT) |
+					origin;
+			}
+
 			this.implicitByName.delete(nameId);
 			added.add(nameId);
+			index++;
 		}
 
 		const words = this.scopes.data;
@@ -1900,12 +2049,18 @@ export class ScopeBuilder<TNode> {
 		for (let cell = oldHead; cell !== 0;) {
 			const next = cells.data[cell + 1];
 			const reference = cells.data[cell];
-			const nameId = refWords[reference * REFERENCE_WORDS + R_NAME];
+			const refBase = reference * REFERENCE_WORDS;
+			const nameId = refWords[refBase + R_NAME];
+			const symbol = added.has(nameId) ? map.get(nameId)! : -1;
 
-			if (added.has(nameId)) {
-				const symbol = map.get(nameId)!;
-
-				const refBase = reference * REFERENCE_WORDS;
+			if (
+				symbol !== -1 &&
+				this.canStandFor(
+					symbol,
+					refWords[refBase + R_FLAGS] &
+						(origin === VF_LIB_GLOBAL ? this.libReferenceMask : ~0),
+				)
+			) {
 				const fromScope = refWords[refBase + R_FROM];
 
 				refWords[refBase + R_RESOLVED] = symbol + 1;
@@ -1966,6 +2121,31 @@ export class ScopeBuilder<TNode> {
 
 		this.implicitHead = implicitHead;
 		this.implicitTail = implicitTail;
+	}
+
+	/**
+	 * Whether a global-scope symbol can stand for a reference: a type for a
+	 * type reference, a value for a value reference. A declared symbol
+	 * answers from its declarations, an undeclared one from its global
+	 * characteristics.
+	 * @param symbol The symbol.
+	 * @param refFlags The reference's `RF_*` flags.
+	 * @returns `true` when the reference may resolve to the symbol.
+	 */
+	private canStandFor(symbol: number, refFlags: number): boolean {
+		const base = symbol * BV_WORDS;
+		const flags = this.symbols.data[base + BV_FLAGS];
+		if (this.symbols.data[base + BV_DEFS_HEAD] === 0) {
+			return globalStandsFor(
+				(flags & VF_GLOBAL_MASK) >>> VF_GLOBAL_SHIFT,
+				refFlags,
+			);
+		}
+
+		return (
+			((refFlags & RF_TYPE) !== 0 && (flags & BVF_TYPE_BINDING) !== 0) ||
+			((refFlags & RF_VALUE) !== 0 && (flags & BVF_VALUE_BINDING) !== 0)
+		);
 	}
 
 	//-------------------------------------------------------------------------
@@ -2305,6 +2485,7 @@ export class ScopeBuilder<TNode> {
 			options.jsxFragmentName === null
 				? 0
 				: this.intern(options.jsxFragmentName) + 1;
+		const libId = this.libKey === "" ? 0 : this.intern(this.libKey) + 1;
 
 		const encoder = new TextEncoder();
 		const encoded = this.strings.map(value => encoder.encode(value));
@@ -2368,9 +2549,11 @@ export class ScopeBuilder<TNode> {
 			(options.jsx ? OPT_JSX : 0) |
 			(options.impliedStrict ? OPT_IMPLIED_STRICT : 0) |
 			(options.globalReturn ? OPT_GLOBAL_RETURN : 0) |
-			(options.ignoreEval ? OPT_IGNORE_EVAL : 0);
+			(options.ignoreEval ? OPT_IGNORE_EVAL : 0) |
+			(options.libReferences === "types" ? OPT_LIB_TYPES_ONLY : 0);
 		out[SCOPE_H_JSX_PRAGMA] = jsxPragmaId;
 		out[SCOPE_H_JSX_FRAGMENT] = jsxFragmentId;
+		out[SCOPE_H_LIB] = libId;
 
 		out.set(outScopes, scopesBase);
 		out.set(outSymbols, symbolsBase);

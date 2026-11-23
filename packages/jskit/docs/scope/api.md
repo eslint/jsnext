@@ -12,20 +12,21 @@ The buffer, `Scopes`, and `toScopeTree()` use their own names for some of
 the things `eslint-scope` names. Each row is one kind of record, or one idea,
 and the right-hand column is what `toScopeManager()` turns it into.
 
-| Term                  | Means                                                                                                                                                                                                                                                                                                                                                                                  | `eslint-scope`                               |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
-| **scope**             | A region of the program with its own bindings: the global scope, a module, a function, a block, a class, and so on.                                                                                                                                                                                                                                                                    | `Scope`                                      |
-| **symbol**            | One binding of one name in one scope. A name declared twice in the same scope — `var f; function f() {}` — is one symbol with two definitions. Declarations, configured globals, each non-arrow function's `arguments`, the inner name of a named function or class expression, and implicit globals each create one. References, property names, labels, and unresolved names do not. | `Variable`                                   |
-| **definition**        | One declaration of a symbol: the node that declares it and what kind of declaration it is. A symbol has zero or more.                                                                                                                                                                                                                                                                  | `Definition`                                 |
-| **reference**         | One use of a name at an identifier, with whether it reads, writes, or both. It points at the symbol it resolved to, or at nothing.                                                                                                                                                                                                                                                     | `Reference`                                  |
-| **resolved**          | A reference whose name some enclosing scope binds, or a configured global supplies.                                                                                                                                                                                                                                                                                                    | `reference.resolved`                         |
-| **unresolved**        | A reference nothing binds. It passes out through every scope's `through` list to the global scope's, which is what `no-undef` reports.                                                                                                                                                                                                                                                 | `reference.resolved === null`                |
-| **through**           | A scope's references that it, and every scope inside it, could not resolve: what it closes over, or, for the global scope, what is unresolved.                                                                                                                                                                                                                                         | `scope.through`                              |
-| **configured global** | A name supplied by the `globals` option. It is a symbol in the global scope with no definitions, and stops being one the moment the file declares the name itself.                                                                                                                                                                                                                     | an entry in `globalScope.set` with no `defs` |
-| **implicit global**   | A name a sloppy-mode assignment creates on the global object (`x = 1` with no `x` declared). The reference stays unresolved; a symbol for the name goes on the global scope's `implicit` list, never its own variables. Strict code and modules create none.                                                                                                                           | `globalScope.implicit`                       |
-| **binding origin**    | Where the symbol a reference resolved to was introduced, as a bitmask: one bit per kind of declaration, or one of the four that have none — configured global, implicit global, unresolved, `arguments`.                                                                                                                                                                               | none                                         |
-| **handle**            | A node as the buffer stores it: a byte offset into the parse buffer on the binary path, or a position in a tree walk on the tree path. `0` is no node.                                                                                                                                                                                                                                 | none: nodes are objects                      |
-| **`NodeRef`**         | A node named by position instead — `{ type, start, end? }` — so a consumer holding only ESTree nodes can ask about one.                                                                                                                                                                                                                                                                | none                                         |
+| Term                  | Means                                                                                                                                                                                                                                                                                                                                                                                            | `eslint-scope`                               |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- |
+| **scope**             | A region of the program with its own bindings: the global scope, a module, a function, a block, a class, and so on.                                                                                                                                                                                                                                                                              | `Scope`                                      |
+| **symbol**            | One binding of one name in one scope. A name declared twice in the same scope — `var f; function f() {}` — is one symbol with two definitions. Declarations, `lib` and configured globals, each non-arrow function's `arguments`, the inner name of a named function or class expression, and implicit globals each create one. References, property names, labels, and unresolved names do not. | `Variable`                                   |
+| **definition**        | One declaration of a symbol: the node that declares it and what kind of declaration it is. A symbol has zero or more.                                                                                                                                                                                                                                                                            | `Definition`                                 |
+| **reference**         | One use of a name at an identifier, with whether it reads, writes, or both. It points at the symbol it resolved to, or at nothing.                                                                                                                                                                                                                                                               | `Reference`                                  |
+| **resolved**          | A reference whose name some enclosing scope binds, or a `lib` or configured global supplies.                                                                                                                                                                                                                                                                                                     | `reference.resolved`                         |
+| **unresolved**        | A reference nothing binds. It passes out through every scope's `through` list to the global scope's, which is what `no-undef` reports.                                                                                                                                                                                                                                                           | `reference.resolved === null`                |
+| **through**           | A scope's references that it, and every scope inside it, could not resolve: what it closes over, or, for the global scope, what is unresolved.                                                                                                                                                                                                                                                   | `scope.through`                              |
+| **configured global** | A name supplied by the `globals` option. It is a symbol in the global scope with no definitions, and stops being one the moment the file declares the name itself.                                                                                                                                                                                                                               | an entry in `globalScope.set` with no `defs` |
+| **`lib` global**      | A name TypeScript's standard library declares, from whichever `lib` the option names — `esnext` by default. Like a configured global it has no definitions, but it is a value, a type, or both, resolves only the references it can stand for, and is declared only when one does.                                                                                                               | an entry in `globalScope.set` with no `defs` |
+| **implicit global**   | A name a sloppy-mode assignment creates on the global object (`x = 1` with no `x` declared). The reference stays unresolved; a symbol for the name goes on the global scope's `implicit` list, never its own variables. Strict code and modules create none.                                                                                                                                     | `globalScope.implicit`                       |
+| **binding origin**    | Where the symbol a reference resolved to was introduced, as a bitmask: one bit per kind of declaration, or one of the five that have none — configured global, `lib` global, implicit global, unresolved, `arguments`.                                                                                                                                                                           | none                                         |
+| **handle**            | A node as the buffer stores it: a byte offset into the parse buffer on the binary path, or a position in a tree walk on the tree path. `0` is no node.                                                                                                                                                                                                                                           | none: nodes are objects                      |
+| **`NodeRef`**         | A node named by position instead — `{ type, start, end? }` — so a consumer holding only ESTree nodes can ask about one.                                                                                                                                                                                                                                                                          | none                                         |
 
 Scopes, symbols, references, and definitions are each numbered from zero in
 their own sequence — the **scope ID**, **symbol ID**, **reference ID**, and
@@ -233,28 +234,29 @@ import {
 
 const origins = scopes.getBindingOrigins(node);
 
-origins === BINDING_ORIGIN_CONFIGURED_GLOBAL; // the same as isGlobalReference(node)
+origins === BINDING_ORIGIN_CONFIGURED_GLOBAL; // configured, and so a global reference
 (origins & BINDING_ORIGIN_IMPORT_BINDING) !== 0; // imported, perhaps among others
 ```
 
 | Origin                                                     | When                                                                                                                    |
 | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `CONFIGURED_GLOBAL`                                        | a configured global, nothing in the file declares                                                                       |
+| `LIB_GLOBAL`                                               | a `lib` global, nothing in the file declares or configures                                                              |
 | `IMPLICIT_GLOBAL`                                          | unresolved, but a sloppy-mode assignment in the file creates the name — every reference to it, not only that assignment |
-| `UNRESOLVED`                                               | nothing declares or configures the name                                                                                 |
+| `UNRESOLVED`                                               | nothing declares or configures the name, and no `lib` global can stand for the reference                                |
 | `ARGUMENTS`                                                | a function's implicit `arguments`                                                                                       |
 | `VARIABLE`                                                 | `var`, `let`, `const`, `using`, `await using`                                                                           |
 | `FUNCTION_NAME`, `CLASS_NAME`                              | a function or class declaration, or the inner name of the expression form                                               |
 | `PARAMETER`, `CATCH_CLAUSE`, `IMPORT_BINDING`              | as named                                                                                                                |
 | `TYPE`, `TS_ENUM_NAME`, `TS_ENUM_MEMBER`, `TS_MODULE_NAME` | the TypeScript declarations                                                                                             |
 
-The first four are each the whole answer when set. The rest come from
+The first five are each the whole answer when set. The rest come from
 declarations, and a name declared more than once sets one bit per kind:
 `var f; function f() {}` is `VARIABLE | FUNCTION_NAME`, because a scope holds
 one binding per name, and which declaration supplies the value at run time
 depends on execution order, not declaration order. A configured global the
 file declares itself — `var Array` in a script — answers with that
-declaration, never `CONFIGURED_GLOBAL`. An identifier that is not a reference
+declaration, never `CONFIGURED_GLOBAL` or `LIB_GLOBAL`. An identifier that is not a reference
 answers `0`.
 
 `symbolOrigins(symbol)` and `referenceOrigins(reference)` answer the same
@@ -339,18 +341,20 @@ needs reading.
 
 Both entry points take the same options. Every one has a default.
 
-| Option            | Default    | Meaning                                                                                       |
-| ----------------- | ---------- | --------------------------------------------------------------------------------------------- |
-| `sourceType`      | `"module"` | `"script"`, `"module"`, or `"commonjs"`.                                                      |
-| `dialect`         | `"ts"`     | `"js"` or `"ts"`. See [the disagreements](#where-the-two-reference-implementations-disagree). |
-| `jsx`             | `true`     | Whether a JSX identifier counts as a reference.                                               |
-| `impliedStrict`   | `false`    | Apply strict mode without a directive.                                                        |
-| `globalReturn`    | `false`    | Wrap the program in a function scope. Implied by `"commonjs"`.                                |
-| `ignoreEval`      | `false`    | Do not let a direct `eval` make scopes dynamic.                                               |
-| `globals`         | `null`     | Names to declare in the global scope.                                                         |
-| `jsxPragma`       | `null`     | Name a JSX element compiles a call to, referenced once per file.                              |
-| `jsxFragmentName` | `null`     | Name a JSX fragment compiles a call to.                                                       |
-| `text`            | none       | The program text, for a parse buffer that cannot otherwise reach it. `analyze()` only.        |
+| Option            | Default      | Meaning                                                                                                 |
+| ----------------- | ------------ | ------------------------------------------------------------------------------------------------------- |
+| `sourceType`      | `"module"`   | `"script"`, `"module"`, or `"commonjs"`.                                                                |
+| `dialect`         | `"ts"`       | `"js"` or `"ts"`. See [the disagreements](#where-the-two-reference-implementations-disagree).           |
+| `jsx`             | `true`       | Whether a JSX identifier counts as a reference.                                                         |
+| `impliedStrict`   | `false`      | Apply strict mode without a directive.                                                                  |
+| `globalReturn`    | `false`      | Wrap the program in a function scope. Implied by `"commonjs"`.                                          |
+| `ignoreEval`      | `false`      | Do not let a direct `eval` make scopes dynamic.                                                         |
+| `globals`         | `null`       | Names to declare in the global scope.                                                                   |
+| `lib`             | `["esnext"]` | TypeScript standard libraries whose globals to declare. See [below](#the-standard-library).             |
+| `libReferences`   | `"all"`      | `"types"` to let a `lib` global resolve type references only. See [below](#leaving-values-to-the-host). |
+| `jsxPragma`       | `null`       | Name a JSX element compiles a call to, referenced once per file.                                        |
+| `jsxFragmentName` | `null`       | Name a JSX fragment compiles a call to.                                                                 |
+| `text`            | none         | The program text, for a parse buffer that cannot otherwise reach it. `analyze()` only.                  |
 
 `text` is the fallback for a buffer parsed without `{ source: true }` and then
 read outside the process that parsed it; the buffer consumers — `Scopes`,
@@ -378,6 +382,105 @@ scopeManager.globalScope.through.map(reference => reference.name); // ["x"]
 
 `scopeManager.addGlobals(names)` does the same thing after the fact, on the
 object graph only — the buffer it was rehydrated from does not change.
+
+A configured global is a value and a type at once: it resolves every
+reference to its name. One the file declares itself is not a configured
+global; the declaration wins.
+
+### The standard library
+
+`lib` names TypeScript's standard libraries the way `tsconfig.json`'s
+`compilerOptions.lib` does — `"esnext"`, `"es2015.promise"`, `"dom"`, in any
+case — and the globals they declare become symbols in the global scope. It
+defaults to `["esnext"]`, which is also what `@typescript-eslint/parser` falls
+back to without a project. An empty list declares nothing, which is what
+`eslint-scope` does; a name TypeScript does not define throws a `TypeError`.
+
+Unlike a configured global, each `lib` global is a value, a type, or both,
+and resolves only the references it can stand for. A library is hundreds of
+names and a file uses a handful, so **the buffer holds only the globals some
+reference resolves to**, in library order, whatever order the file uses them
+in. The buffer records which `lib` it ran with, and `toScopeManager()` gives
+the global scope a `set` that looks every other `lib` global up on demand:
+`globalScope.set.get("Map")` returns a variable with no references even when
+nothing uses `Map`, which is what a rule asking whether a built-in exists —
+`no-shadow` with `builtinGlobals` — needs. A global looked up that way is
+appended to `globalScope.variables` the first time, so `variables` lists the
+globals the file used plus the ones asked for so far, never the whole library.
+`Scopes` answers from the buffer alone, so `globalSymbol("Map")` is `null`
+there unless a reference used it.
+
+```ts
+const result = parse(
+	"let k: PropertyKey = 1; new Promise(f => f()); PropertyKey;",
+);
+const { globalScope } = toScopeManager(analyze(result), toAST(result));
+
+globalScope.set.get("Promise").references.length; // 1: a value and a type
+globalScope.set.get("PropertyKey").references.length; // 1: the annotation
+globalScope.set.get("Map").references.length; // 0: looked up on demand
+globalScope.through.map(reference => reference.identifier.name); // ["PropertyKey"]
+```
+
+What a global is comes from TypeScript's own `lib.*.d.ts` files, through the
+tables `scripts/scope/generate-lib.mjs` writes (`npm run build:lib`):
+
+| Declared as                                              | Value | Type | Writable |
+| -------------------------------------------------------- | :---: | :--: | :------: |
+| `declare var`, `declare let`                             |  yes  |      |   yes    |
+| `declare const`, `declare function`                      |  yes  |      |          |
+| `interface`, `type`                                      |       | yes  |          |
+| `declare class`, `declare enum`, a namespace with values |  yes  | yes  |          |
+| a namespace with only types                              |       | yes  |          |
+
+Writable is the type checker's answer: TypeScript lets a program assign a
+`var` and rejects assigning a function, a class, or a `const`. A name
+declared more than once — `interface Promise<T>` in `es5`, `declare var
+Promise` in `es2015.promise` — has the union of what each declaration gives
+it. In the buffer the three bits sit in the symbol's flags at
+`VF_GLOBAL_SHIFT`, as `GLOBAL_VALUE`, `GLOBAL_TYPE`, and `GLOBAL_WRITABLE`,
+with `VF_LIB_GLOBAL` set beside them. On the object graph they are
+`Variable#globalCharacteristics`, and a `lib` global's `writeable` says
+whether a program may assign it, which is the field `no-global-assign` reads.
+
+A name the file declares in the global scope wins over the library's, as it
+does over a configured global's, and a name in both `lib` and `globals` is a
+configured global. `resolveLib(names)` returns every global a list declares,
+in library order, without analyzing anything.
+
+### Leaving values to the host
+
+A host with its own idea of which built-ins exist — ESLint, whose
+`languageOptions.globals` can switch `Promise` off — should have the last word
+on value names, and the library on type names, which no host configures.
+`libReferences: "types"` splits the work that way: a `lib` global resolves
+only type references, and every value reference to a library name stays in
+the global scope's `through` list for the host to resolve, as
+`scopeManager.addGlobals()` does for the globals ESLint turns on. The buffer
+records the mode (`OPT_LIB_TYPES_ONLY`), and the global scope's `set` then
+looks up only the globals that are types and nothing else: `set.get("Map")` is
+the host's to answer, `set.get("PropertyKey")` the library's.
+
+```ts
+const result = parse("let p: Promise<1> = new Promise(f => f(1));");
+const { globalScope } = toScopeManager(
+	analyze(result, { libReferences: "types" }),
+	toAST(result),
+);
+
+globalScope.set.get("Promise").references.length; // 1: the annotation
+globalScope.through.map(reference => reference.identifier.name); // ["Promise"]
+```
+
+A configured global still resolves both kinds, so `globals: ["Promise"]` with
+`libReferences: "types"` leaves nothing in `through`.
+
+The ESLint parser object declares `["esnext"]` for a TypeScript file and
+nothing for a JavaScript one, where ESLint supplies the built-ins itself;
+`parserOptions.lib` overrides both. It always analyzes with
+`libReferences: "types"`, so a TypeScript file's value names mean what
+ESLint's configuration says — `Promise: "off"` included — and its type names
+what the library says.
 
 ## The scope graph
 
@@ -426,7 +529,9 @@ declarator's `= value`, or the binding a `for-in`/`for-of` head declares —
 sets `initialized` instead, so `let a = 1;` has a `writeCount` of 0 and
 `let a; a = 1;` one of 1. `isTypeVariable` and
 `isValueVariable` report whether the name can be used where a type or a value
-is expected, which is how `interface A {}` fails to satisfy `A;`.
+is expected, which is how `interface A {}` fails to satisfy `A;`. A global the
+analysis declared without code carries `globalCharacteristics`, and a `lib`
+global `writeable`; see [the standard library](#the-standard-library).
 
 ### `Reference`
 
@@ -453,8 +558,13 @@ its declaration; `rest` marks a rest parameter.
   `jsxFragmentName` to get the other behavior.
 - **The standard library.** The TypeScript analyzer seeds the global scope with
   every name in whichever `lib` is configured, plus `const` so that `x as const`
-  resolves. Nothing is seeded here; pass `globals` for the same effect and
-  better control.
+  resolves; `eslint-scope` seeds nothing. The `lib` option here does what the
+  TypeScript analyzer's does and defaults to `["esnext"]`, which makes this the
+  one disagreement whose default is not `eslint-scope`'s; pass `lib: []` for
+  that. It also differs from the TypeScript analyzer's in what the globals are
+  and how references reach them;
+  [`docs/deviations.md`](../../../../docs/deviations.md#the-typescript-standard-library)
+  has the list.
 - **`export { a }`.** Under `dialect: "ts"` this names both a value and a type,
   which is what TypeScript needs. Under `"js"` it is an ordinary read, which is
   what `eslint-scope` reports.

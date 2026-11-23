@@ -17,6 +17,8 @@ import {
 	V_FLAGS,
 	VF_DEFINITION_MASK,
 	VF_DEFINITION_SHIFT,
+	VF_GLOBAL_MASK,
+	VF_LIB_GLOBAL,
 	VF_IMPLICIT_GLOBAL,
 	VF_INITIALIZED,
 	VF_STACK,
@@ -128,7 +130,9 @@ describe("ScopeBuilder symbol flags", () => {
 				VF_STACK |
 				VF_IMPLICIT_GLOBAL |
 				VF_INITIALIZED |
-				VF_DEFINITION_MASK;
+				VF_DEFINITION_MASK |
+				VF_GLOBAL_MASK |
+				VF_LIB_GLOBAL;
 
 			for (let symbol = 0; symbol < reader.symbolCount; symbol++) {
 				expect(reader.symbolField(symbol, V_FLAGS) & ~serialized).toBe(

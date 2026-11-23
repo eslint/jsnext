@@ -1,6 +1,6 @@
 # `@eslint/jskit` scripts
 
-One build script, two generators, and twelve checks, split into `parse/`,
+One build script, three generators, and twelve checks, split into `parse/`,
 `scope/`, and `types/` the same way the source is. The checks are the real
 test suite: `npm test` runs a few thousand hand-written cases, while these run
 every `.js`, `.jsx`, `.ts`, and `.tsx` file in `node_modules` through the
@@ -96,6 +96,33 @@ Unicode version.
 ```bash
 node scripts/parse/generate-unicode-properties.mjs ../../test262
 ```
+
+`scope/generate-lib.mjs` writes the tables the scope analyzer's `lib` option
+reads, in both implementations at once: `src/scope/lib-tables.ts` and
+`jskit-native`'s `crates/jskit-core/src/scope/lib_tables.rs`. It parses every
+`lib.*.d.ts` file in the installed `typescript` package with the compiler
+itself, records the libs each one pulls in and whether each global it declares
+is a value, a type, and writable, and the result is committed. Rerun it when
+the TypeScript dependency moves; `npm run build:lib` runs it and formats what
+it wrote.
+
+`parse/conformance-eslint.mjs` takes `--lib=esnext,dom` to declare a
+TypeScript standard library in every test. Its dialect is pinned to `"js"`,
+which otherwise means `lib: []`, so this is the only way the suite exercises
+the `lib` globals. The run should match the one without the flag exactly:
+the parser analyzes with `libReferences: "types"`, so every value name is
+left to the test's own configuration, which can switch a built-in off
+(`globals: { Object: "off" }`) or predate it (`ecmaVersion`).
+
+A failure that appears only with the flag is a library global answering a
+question that belongs to ESLint. It comes in two kinds, and resolving value
+references to the library produced both: a rule that asks whether a built-in
+**exists** (`getVariableByName()`, as `prefer-object-has-own` does), and one
+that asks whether a **reference** resolved to it (`isGlobalReference()`, as
+`use-isnan` does). Against ESLint 10.15.0 that was 56 failures, where
+`@typescript-eslint/parser` with its own default `lib` has 26 — every one of
+them existence checks, since its scope manager resolves no reference to a
+library variable but lists them all.
 
 ```
 files=… ok=… mismatch=0 threw=0                       # parse/conformance-js
@@ -201,7 +228,7 @@ Everything above compares an output: a tree against `espree`'s, a scope graph
 against `eslint-scope`'s. `parse/conformance-eslint.mjs` asks the question none
 of them can — whether a _rule_ behaves the same — by running ESLint's own rule
 tests with `eslintParser` in place of `espree`, and with `parseForESLint()`
-supplying the scope graph in place of `eslint-scope`. Around 33,000 assertions
+supplying the scope graph in place of `eslint-scope`. Around 34,000 assertions
 over 293 rules, and every failure is a program where a rule sees something
 other than what ESLint's authors saw.
 
@@ -210,14 +237,14 @@ its own dependencies installed, and it modifies nothing in it: a generated
 mocha hook swaps the parser on the language object before the tests load.
 
 ```bash
-git clone --depth 1 --branch v10.8.1 https://github.com/eslint/eslint
+git clone --depth 1 --branch v10.15.0 https://github.com/eslint/eslint
 cd eslint && npm install
 cd ../packages/jskit
 npm run test:conformance:eslint -- ../../eslint
 ```
 
 ```
-tests=33720 passed=33702 failed=18 rules=5
+tests=34244 passed=34226 failed=18 rules=5
 baseline unchanged
 ```
 

@@ -168,8 +168,9 @@ for (const file of files) {
 	}
 
 	/*
-	 * `const` is the one name the reference analyzer injects even with
-	 * `lib: []`, so that `x as const` resolves. Supplying it here is what the
+	 * The reference runs with `lib: []`, and so does this. `const` is the one
+	 * name the reference analyzer injects even then, so that `x as const`
+	 * resolves. Supplying it here is what the
 	 * `globals` option is for, and it keeps the comparison about the program.
 	 */
 	const options = {
@@ -177,6 +178,7 @@ for (const file of files) {
 		dialect: "ts",
 		jsx,
 		globals: ["const"],
+		lib: [],
 	};
 	/*
 	 * The reference analyzer references the name in `</Foo>` as well as the

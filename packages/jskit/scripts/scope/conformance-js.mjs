@@ -170,7 +170,8 @@ for (const file of files) {
 			continue;
 		}
 
-		const options = { sourceType, dialect: "js", jsx: true };
+		// `eslint-scope` declares no standard library, so neither does this.
+		const options = { sourceType, dialect: "js", jsx: true, lib: [] };
 		let expected;
 
 		try {

@@ -5,7 +5,7 @@
  * Usage: node tools/diff-types.mjs <dir-or-file> [limit]
  *        [--source-type=...] [--dialect=js] [--scope-jsx=false]
  *        [--implied-strict] [--global-return] [--ignore-eval]
- *        [--globals=a,b]
+ *        [--globals=a,b] [--lib=es5,dom] [--lib-references=types]
  */
 
 import { execFileSync } from "node:child_process";
@@ -45,6 +45,13 @@ for (const flag of flags) {
 	} else if (flag.startsWith("--globals=")) {
 		scopeOptions.globals = flag
 			.slice("--globals=".length)
+			.split(",")
+			.filter(Boolean);
+	} else if (flag === "--lib-references=types") {
+		scopeOptions.libReferences = "types";
+	} else if (flag.startsWith("--lib=")) {
+		scopeOptions.lib = flag
+			.slice("--lib=".length)
 			.split(",")
 			.filter(Boolean);
 	}
@@ -196,6 +203,14 @@ function dumpArguments(jsx) {
 
 	if (scopeOptions.globals) {
 		result.push(`--globals=${scopeOptions.globals.join(",")}`);
+	}
+
+	if (scopeOptions.libReferences === "types") {
+		result.push("--lib-references=types");
+	}
+
+	if (scopeOptions.lib) {
+		result.push(`--lib=${scopeOptions.lib.join(",")}`);
 	}
 
 	return result;

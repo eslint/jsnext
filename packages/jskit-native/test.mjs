@@ -104,6 +104,16 @@ if (binding === null) {
 			const parsed = jskit.parse(text);
 
 			assertParity(() => jskit.analyze(parsed, { globals: ["window"] }));
+			assertParity(() => jskit.analyze(parsed, { lib: [] }));
+			assertParity(() =>
+				jskit.analyze(parsed, { libReferences: "types" }),
+			);
+			assertParity(() =>
+				jskit.analyze(parsed, {
+					lib: ["ES5", "dom"],
+					globals: ["Promise"],
+				}),
+			);
 		});
 
 		test(`createGraph parity: ${file}`, () => {

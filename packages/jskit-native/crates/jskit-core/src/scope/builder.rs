@@ -14,6 +14,7 @@ use crate::parse::node_kinds::{
 };
 use super::binary_ast::BinaryAst;
 use super::buffer::*;
+use super::lib_globals::LibGlobals;
 use super::options::ResolvedOptions;
 
 // Build-time record layouts. Scopes and symbols carry their list heads and
@@ -47,8 +48,19 @@ pub const BVF_TYPE_BINDING: u32 = 8;
 pub const BVF_VALUE_BINDING: u32 = 16;
 
 /// The `VF_*` subset of symbol flags that is serialized.
-const BVF_SERIALIZED: u32 =
-    VF_TAINTED | VF_STACK | VF_IMPLICIT_GLOBAL | VF_DEFINITION_MASK;
+const BVF_SERIALIZED: u32 = VF_TAINTED
+    | VF_STACK
+    | VF_IMPLICIT_GLOBAL
+    | VF_DEFINITION_MASK
+    | VF_GLOBAL_MASK
+    | VF_LIB_GLOBAL;
+
+/// Whether a global with the given characteristics can stand for a reference:
+/// a type for a type reference, a value for a value reference.
+fn global_stands_for(characteristics: u32, ref_flags: u32) -> bool {
+    (ref_flags & RF_TYPE != 0 && characteristics & GLOBAL_TYPE != 0)
+        || (ref_flags & RF_VALUE != 0 && characteristics & GLOBAL_VALUE != 0)
+}
 
 /// Scope type codes whose scopes are their own variable scope, as a bitmask.
 const VARIABLE_SCOPE_MASK: u32 = (1 << CODE_GLOBAL)
@@ -145,6 +157,9 @@ pub struct ScopeBuilder<'a> {
     /// The options the analysis runs with.
     pub options: ResolvedOptions,
 
+    /// The `lib` the analysis ran with, as `LibGlobals::key`; empty for none.
+    pub lib_key: String,
+
     /// The scope records.
     scopes: WordBuffer,
 
@@ -223,6 +238,7 @@ impl<'a> ScopeBuilder<'a> {
         ScopeBuilder {
             ast,
             options,
+            lib_key: String::new(),
             scopes: WordBuffer::new(16 * BS_WORDS),
             symbols: WordBuffer::new(32 * BV_WORDS),
             refs: WordBuffer::new(64 * REFERENCE_WORDS),
@@ -1346,18 +1362,92 @@ impl<'a> ScopeBuilder<'a> {
     //-------------------------------------------------------------------------
 
     /// Declares names in the global scope and resolves whatever was waiting
-    /// for them.
+    /// for them. Each is a value and a type.
     pub fn add_globals(&mut self, names: &[Vec<u16>]) {
+        self.declare_globals(names, None, 0);
+    }
+
+    /// Declares the globals of a `lib` list that some waiting reference
+    /// resolves to, in library order, and resolves those references. See
+    /// `addLibGlobals()` in `scope-builder.ts`.
+    pub fn add_lib_globals(&mut self, lib: &LibGlobals) {
         if self.scope_count == 0 {
             return;
         }
 
+        let mut chosen: Vec<usize> = Vec::new();
+        let mut cell = self.scopes.words[BS_THROUGH_HEAD];
+
+        while cell != 0 {
+            let ref_base = self.cells.words[cell as usize] as usize * REFERENCE_WORDS;
+            let name_id = self.refs.words[ref_base + R_NAME];
+            let declared = self.bindings[0]
+                .as_ref()
+                .is_some_and(|map| map.contains_key(&name_id));
+
+            if !declared {
+                if let Some(&position) = lib.positions.get(&self.strings.strings[name_id as usize])
+                {
+                    if global_stands_for(
+                        lib.characteristics[position] as u32,
+                        self.refs.words[ref_base + R_FLAGS] & self.lib_reference_mask(),
+                    ) {
+                        chosen.push(position);
+                    }
+                }
+            }
+
+            cell = self.cells.words[cell as usize + 1];
+        }
+
+        if chosen.is_empty() {
+            return;
+        }
+
+        chosen.sort_unstable();
+        chosen.dedup();
+
+        let names: Vec<Vec<u16>> = chosen.iter().map(|&i| lib.names[i].clone()).collect();
+        let characteristics: Vec<u8> = chosen.iter().map(|&i| lib.characteristics[i]).collect();
+
+        self.declare_globals(&names, Some(&characteristics), VF_LIB_GLOBAL);
+    }
+
+    /// Declares globals and resolves the references waiting for them. A name
+    /// the file declares in the global scope itself keeps its own symbol and
+    /// gains no characteristics, and a reference resolves only when the
+    /// symbol can stand for it.
+    fn declare_globals(&mut self, names: &[Vec<u16>], characteristics: Option<&[u8]>, origin: u32) {
+        if self.scope_count == 0 {
+            return;
+        }
+
+        // A `lib` global may be limited to type references; a configured one is not.
+        let reference_mask = if origin == VF_LIB_GLOBAL {
+            self.lib_reference_mask()
+        } else {
+            u32::MAX
+        };
         let mut added: std::collections::HashSet<u32> = std::collections::HashSet::new();
 
-        for name in names {
+        for (index, name) in names.iter().enumerate() {
             let name_id = self.strings.intern(name);
+            let symbol_base = self.bind_symbol(0, 0, name_id) as usize * BV_WORDS;
 
-            self.bind_symbol(0, 0, name_id);
+            if self.symbols.words[symbol_base + BV_DEFS_HEAD] == 0 {
+                let bits = match characteristics {
+                    Some(characteristics) => characteristics[index] as u32,
+                    None => GLOBAL_VALUE | GLOBAL_TYPE,
+                };
+
+                // A configured global replaces a `lib` global of its name.
+                self.symbols.words[symbol_base + BV_FLAGS] = (self.symbols.words
+                    [symbol_base + BV_FLAGS]
+                    & !(VF_GLOBAL_MASK | VF_LIB_GLOBAL))
+                    | (bits << VF_GLOBAL_SHIFT)
+                    | origin;
+            }
+
             self.implicit_by_name.remove(&name_id);
             added.insert(name_id);
         }
@@ -1371,16 +1461,17 @@ impl<'a> ScopeBuilder<'a> {
         while cell != 0 {
             let next = self.cells.words[cell as usize + 1];
             let reference = self.cells.words[cell as usize];
-            let name_id = self.refs.words[reference as usize * REFERENCE_WORDS + R_NAME];
+            let ref_base = reference as usize * REFERENCE_WORDS;
+            let name_id = self.refs.words[ref_base + R_NAME];
+            let symbol = if added.contains(&name_id) {
+                Some(*self.bindings[0].as_ref().unwrap().get(&name_id).unwrap())
+            } else {
+                None
+            };
 
-            if added.contains(&name_id) {
-                let symbol = *self.bindings[0]
-                    .as_ref()
-                    .unwrap()
-                    .get(&name_id)
-                    .unwrap();
-
-                let ref_base = reference as usize * REFERENCE_WORDS;
+            if let Some(symbol) = symbol.filter(|&symbol| {
+                self.can_stand_for(symbol, self.refs.words[ref_base + R_FLAGS] & reference_mask)
+            }) {
                 let from_scope = self.refs.words[ref_base + R_FROM] as usize;
 
                 self.refs.words[ref_base + R_RESOLVED] = symbol + 1;
@@ -1437,6 +1528,31 @@ impl<'a> ScopeBuilder<'a> {
 
         self.implicit_head = implicit_head;
         self.implicit_tail = implicit_tail;
+    }
+
+    /// Which references a `lib` global may resolve: types and values, or types
+    /// alone under `libReferences: "types"`.
+    fn lib_reference_mask(&self) -> u32 {
+        if self.options.lib_types_only {
+            RF_TYPE
+        } else {
+            RF_TYPE | RF_VALUE
+        }
+    }
+
+    /// Whether a global-scope symbol can stand for a reference: a type for a
+    /// type reference, a value for a value reference. A declared symbol
+    /// answers from its declarations, an undeclared one from its global
+    /// characteristics.
+    fn can_stand_for(&self, symbol: u32, ref_flags: u32) -> bool {
+        let base = symbol as usize * BV_WORDS;
+        let flags = self.symbols.words[base + BV_FLAGS];
+        if self.symbols.words[base + BV_DEFS_HEAD] == 0 {
+            return global_stands_for((flags & VF_GLOBAL_MASK) >> VF_GLOBAL_SHIFT, ref_flags);
+        }
+
+        (ref_flags & RF_TYPE != 0 && flags & BVF_TYPE_BINDING != 0)
+            || (ref_flags & RF_VALUE != 0 && flags & BVF_VALUE_BINDING != 0)
     }
 
     //-------------------------------------------------------------------------
@@ -1707,6 +1823,13 @@ impl<'a> ScopeBuilder<'a> {
             None => 0,
             Some(name) => self.strings.intern(name) + 1,
         };
+        let lib_id = if self.lib_key.is_empty() {
+            0
+        } else {
+            let key: Vec<u16> = self.lib_key.encode_utf16().collect();
+
+            self.strings.intern(&key) + 1
+        };
 
         let encoded: Vec<Vec<u8>> = self
             .strings
@@ -1763,6 +1886,7 @@ impl<'a> ScopeBuilder<'a> {
         out[SCOPE_H_OPTIONS] = self.options.encoded();
         out[SCOPE_H_JSX_PRAGMA] = jsx_pragma_id;
         out[SCOPE_H_JSX_FRAGMENT] = jsx_fragment_id;
+        out[SCOPE_H_LIB] = lib_id;
 
         out[scopes_base..scopes_base + out_scopes.len()].copy_from_slice(&out_scopes);
         out[symbols_base..symbols_base + out_symbols.len()].copy_from_slice(&out_symbols);

@@ -19,7 +19,7 @@ use crate::scope::buffer::{
     RF_VALUE, R_FLAGS, R_RESOLVED, SCOPE_H_DEFINITIONS_BASE, SCOPE_H_IDENT_REF_BASE,
     SCOPE_H_IDENT_REF_COUNT, SCOPE_H_POOL_BASE, SCOPE_H_REFERENCES_BASE, SCOPE_H_STRINGS_BASE,
     SCOPE_H_STRING_COUNT, SCOPE_H_SYMBOLS_BASE, SCOPE_H_SYMBOL_COUNT, SYMBOL_WORDS,
-    V_DEFINITIONS, V_IDENTIFIERS, V_NAME,
+    V_DEFINITIONS, V_FLAGS, V_IDENTIFIERS, V_NAME, VF_LIB_GLOBAL,
 };
 
 use super::buffer::*;
@@ -188,7 +188,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         for &reference in &refs {
             let resolved = self.reference_field(reference, R_RESOLVED);
 
-            if resolved == 0 {
+            if resolved == 0 || self.is_lib_global(resolved - 1) {
                 continue;
             }
 
@@ -215,12 +215,21 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         for &reference in &refs {
-            if self.reference_field(reference, R_RESOLVED) != 0 {
+            let resolved = self.reference_field(reference, R_RESOLVED);
+
+            if resolved != 0 && !self.is_lib_global(resolved - 1) {
                 return false;
             }
         }
 
         true
+    }
+
+    /// Whether a scope symbol is a global the `lib` option declared. A
+    /// reference to one is the standard library's, exactly as an unresolved
+    /// reference to a well-known name is, so both read it as unresolved.
+    fn is_lib_global(&self, symbol: u32) -> bool {
+        scope_symbol_field(self.scope_words, symbol, V_FLAGS) & VF_LIB_GLOBAL != 0
     }
 
     /// Our symbol for a name the standard library declares.

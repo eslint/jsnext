@@ -65,7 +65,7 @@ import {
 export const SCOPE_BUFFER_MAGIC = 0x4353534a;
 
 /** The format version this module writes and reads. */
-export const SCOPE_BUFFER_VERSION = 1;
+export const SCOPE_BUFFER_VERSION = 2;
 
 export const SCOPE_H_MAGIC = 0;
 export const SCOPE_H_VERSION = 1;
@@ -92,8 +92,17 @@ export const SCOPE_H_OPTIONS = 21;
 export const SCOPE_H_JSX_PRAGMA = 22;
 export const SCOPE_H_JSX_FRAGMENT = 23;
 
+/**
+ * The `lib` the analysis ran with: the string ID plus one of its names,
+ * lowercased and comma-joined, or `0` for none. Only the `lib` globals a
+ * reference resolved to are symbols in the buffer; this is what lets a
+ * consumer find the rest — `toScopeManager()` looks a name up in it when
+ * the global scope's `set` has no symbol for it.
+ */
+export const SCOPE_H_LIB = 24;
+
 /** How many words the header occupies. */
-export const SCOPE_HEADER_WORDS = 24;
+export const SCOPE_HEADER_WORDS = 25;
 
 /** `SCOPE_H_FLAGS` bit: handles are tree enumeration indexes, not byte offsets. */
 export const BUFFER_TREE_HANDLES = 1;
@@ -113,6 +122,8 @@ export const OPT_JSX = 1 << 3;
 export const OPT_IMPLIED_STRICT = 1 << 4;
 export const OPT_GLOBAL_RETURN = 1 << 5;
 export const OPT_IGNORE_EVAL = 1 << 6;
+/** `libReferences: "types"`: `lib` globals stand for types only. */
+export const OPT_LIB_TYPES_ONLY = 1 << 7;
 
 //-----------------------------------------------------------------------------
 // Records
@@ -199,9 +210,36 @@ export const VF_DEFINITION_SHIFT = 8;
 export const VF_DEFINITION_MASK = 0x7ff << VF_DEFINITION_SHIFT;
 
 /*
+ * A global's characteristics: what a symbol the analysis declared without
+ * any code — from the `lib` or the `globals` option — can stand for. The
+ * same three bits the generated `lib` tables use, so a table entry is stored
+ * unchanged at `VF_GLOBAL_SHIFT`. A configured global is a value and a type
+ * and is not writable as far as the analysis knows, since only the host can
+ * say. A symbol the file declares itself never carries them.
+ */
+
+/** The global can stand where a value is expected. */
+export const GLOBAL_VALUE = 1;
+
+/** The global can stand where a type is expected. */
+export const GLOBAL_TYPE = 2;
+
+/** The type checker lets a program assign the global: a `var` or `let`. */
+export const GLOBAL_WRITABLE = 4;
+
+/** Where a symbol's `GLOBAL_*` characteristics sit in its flags. */
+export const VF_GLOBAL_SHIFT = 19;
+
+/** Every characteristic bit. */
+export const VF_GLOBAL_MASK = 0b111 << VF_GLOBAL_SHIFT;
+
+/** The global comes from the TypeScript standard library: the `lib` option. */
+export const VF_LIB_GLOBAL = 1 << 22;
+
+/*
  * Binding origins: what `Scopes#getBindingOrigins()` answers, as a bitmask.
  * The definition-type origins are the symbol's `VF_*` definition bits
- * unchanged, so a symbol's origins cost one masked word read; the four below
+ * unchanged, so a symbol's origins cost one masked word read; the five below
  * them describe references with no definition in code to point at, and each
  * of those is the whole answer when it is set.
  */
@@ -220,6 +258,9 @@ export const BINDING_ORIGIN_UNRESOLVED = 4;
 
 /** Resolves to a function's implicit `arguments` binding. */
 export const BINDING_ORIGIN_ARGUMENTS = 8;
+
+/** Resolves to a global the `lib` option declared and no code declares. */
+export const BINDING_ORIGIN_LIB_GLOBAL = 16;
 
 /* One per definition type, at `1 << (VF_DEFINITION_SHIFT + code)`. */
 export const BINDING_ORIGIN_CATCH_CLAUSE = 1 << 8;
@@ -375,7 +416,7 @@ export function codeOfDefinitionType(type: DefinitionType): number {
 }
 
 /**
- * The name of a binding origin: one of the four without a declaration, or
+ * The name of a binding origin: one of the five without a declaration, or
  * the definition type of a declaration.
  */
 export type BindingOriginName =
@@ -383,14 +424,16 @@ export type BindingOriginName =
 	| "ImplicitGlobal"
 	| "Unresolved"
 	| "Arguments"
+	| "LibGlobal"
 	| DefinitionType;
 
-/** The four origins without a declaration, by bit, lowest first. */
+/** The five origins without a declaration, by bit, lowest first. */
 const UNDECLARED_ORIGIN_NAMES: readonly BindingOriginName[] = [
 	"ConfiguredGlobal",
 	"ImplicitGlobal",
 	"Unresolved",
 	"Arguments",
+	"LibGlobal",
 ];
 
 /**

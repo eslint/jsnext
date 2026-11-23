@@ -65,6 +65,14 @@ fn main() -> ExitCode {
                         .collect(),
                 );
             }
+            "--lib-references=types" => scope_options.lib_types_only = true,
+            other if other.starts_with("--lib=") => {
+                scope_options.lib = other["--lib=".len()..]
+                    .split(',')
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            }
             other if other.starts_with("--jsx-pragma=") => {
                 scope_options.jsx_pragma = Some(utf16(&other["--jsx-pragma=".len()..]));
             }

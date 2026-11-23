@@ -140,7 +140,7 @@ describe("Scopes", () => {
 		expect(scopes.getGlobalReferences("console")).toHaveLength(2);
 		expect(scopes.getGlobalReferences("Symbol")).toHaveLength(0);
 
-		const unshimmed = analyzed("Symbol('a');");
+		const unshimmed = analyzed("Symbol('a');", { lib: [] });
 		const unresolved = new Scopes(unshimmed.buffer, unshimmed.parsed);
 		const [reference] = unresolved.getGlobalReferences("Symbol");
 
@@ -672,7 +672,7 @@ describe("toScopeTree", () => {
 	it("produces a self-contained, JSON-serializable tree", () => {
 		const { parsed, buffer } = analyzed(
 			"const a = 1; function f() { return a; } undeclared = 2;",
-			{ sourceType: "script" },
+			{ sourceType: "script", lib: [] },
 		);
 		const tree = toScopeTree(buffer, parsed);
 

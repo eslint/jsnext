@@ -384,8 +384,8 @@ resolving nonsense.
 ### Layout
 
 ```text
-header               24 words: magic "JSSC", version, flags, counts, section
-                     bases, the options the analysis ran with
+header               25 words: magic "JSSC", version, flags, counts, section
+                     bases, the options the analysis ran with, the lib
 scope records        9 words each: type, flags, block, upper+1, variableScope,
                      variables, references, through, implicit
 symbol records       8 words each: name, scope, flags, identifiers,
@@ -438,12 +438,35 @@ definitions has that type code, so `VF_DEFINITION_MASK` covers one bit per
 entry in the definition type table and grows with it. They answer where a
 binding comes from — `Scopes#getBindingOrigins()`, and the configured-global
 test inside `isGlobalReference()` — without reading the definition list:
-no bits set means nothing in code declares the symbol, which is a configured
-global in the global scope and `arguments` anywhere else. A name declared
+no bits set means nothing in code declares the symbol, which is a `lib` or
+configured global in the global scope and `arguments` anywhere else. A name declared
 more than once sets one bit per kind. The builder sets each bit as it records
 the definition, the same moment it decides the type and value binding bits,
 which occupy bits 3 and 4 of its working copy of the word and are never
 serialized. Like the type table, the bit positions are append-only.
+
+Above them sit a **global's characteristics**, for a symbol the analysis
+declared without code: `GLOBAL_VALUE`, `GLOBAL_TYPE`, and `GLOBAL_WRITABLE`
+at `VF_GLOBAL_SHIFT` (19), then `VF_LIB_GLOBAL` (22) when the `lib` option
+rather than `globals` supplied it. The three bits are the generated tables'
+own numbers, stored unchanged. A configured global is a value and a type; a
+`lib` global is whatever TypeScript's declarations make it. Globals are
+declared after the walk, `lib` first and then `globals`. A `lib` global is
+declared only when a reference waiting in the global scope's `through` list
+can resolve to it — one pass over that list, a map lookup per reference, then
+the chosen globals in library order — so a buffer carries the dozen globals a
+file uses rather than the hundreds its library defines. `SCOPE_H_LIB` records
+the `lib` itself — its names, lowercased and comma-joined, as a string — so
+that `toScopeManager()` can give the global scope a `set` that materializes
+any other `lib` global the first time a rule asks for it by name
+(`lib-global-map.ts`). Under `libReferences: "types"` a `lib` global resolves
+only references with `RF_TYPE` set — the builder masks the reference's flags
+before the same test — the options word records `OPT_LIB_TYPES_ONLY`, and the
+map looks up only globals without `GLOBAL_VALUE`. A reference waiting
+in `through` resolves to a global only when the symbol can stand for it — the same test `resolve()` applies to a declared
+symbol, read from the characteristics instead of the definitions. A name the
+file declares in the global scope keeps its declaration and gains no bits, and
+a configured global replaces a `lib` global of its name.
 
 The third is the **captured bit**, `RF_CAPTURED` in a reference's flags word:
 set when the reference resolved to a symbol whose scope has a different
@@ -518,8 +541,10 @@ followed for everything only it has an opinion about.
 
 Three disagreements survive as options rather than as decisions, because both
 answers are defensible and a caller may need either: `jsxPragma`,
-`jsxFragmentName`, and `globals`. All three default to the `eslint-scope`
-answer. The fourth, `export { a }` naming both a value and a type, follows the
+`jsxFragmentName`, and `lib`. The first two default to the `eslint-scope`
+answer; `lib` defaults to `["esnext"]`, the TypeScript analyzer's own
+fallback, because a TypeScript program without its standard library resolves
+almost none of its global types. The fourth, `export { a }` naming both a value and a type, follows the
 `dialect` option, since that is exactly the question the dialect asks.
 
 Two fields exist only because one implementation has them: `Reference#partial`

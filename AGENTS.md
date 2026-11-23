@@ -653,20 +653,20 @@ of them says whether a _rule_ behaves the same, which is the only thing a user
 of `eslintParser` actually sees.
 
 `npm run test:conformance:eslint --workspace=@eslint/jskit -- <path-to-eslint>` is
-that check: ESLint's own rule tests, some 33,000 assertions over 293 rules, run
+that check: ESLint's own rule tests, some 34,000 assertions over 293 rules, run
 with `eslintParser` in place of `espree` and `parseForESLint()`'s scope graph in
 place of `eslint-scope`'s. It needs a checkout of the ESLint version this
 repository depends on, with its dependencies installed, and it modifies nothing
 in it — a generated mocha hook swaps the parser before the tests load.
 
 ```bash
-git clone --depth 1 --branch v10.8.1 https://github.com/eslint/eslint
+git clone --depth 1 --branch v10.15.0 https://github.com/eslint/eslint
 cd eslint && npm install
 npm run test:conformance:eslint --workspace=@eslint/jskit -- ../eslint
 ```
 
 ```
-tests=33720 passed=33702 failed=18 rules=5
+tests=34244 passed=34226 failed=18 rules=5
 baseline unchanged
 ```
 
@@ -768,8 +768,10 @@ add to it or "fix" an output to match a reference.
 - The scope analyzer reproduces `eslint-scope` for JavaScript and JSX and
   `@typescript-eslint/scope-manager` for TypeScript. **Where the two disagree,
   `eslint-scope` wins.** The three disagreements that survive as options —
-  `jsxPragma`, `jsxFragmentName`, and the TypeScript standard library — all
-  default to the `eslint-scope` answer. Those and the three that are not
+  `jsxPragma`, `jsxFragmentName`, and the TypeScript standard library
+  (`lib`) — default to the `eslint-scope` answer, except that `lib`
+  defaults to `["esnext"]`, so a comparison against `eslint-scope` passes
+  `lib: []`. Those and the three that are not
   configurable are written up in
   [`docs/deviations.md`](./docs/deviations.md). One of them — the name a JSX
   closing tag repeats — shows up in the corpus, so the

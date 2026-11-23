@@ -92,6 +92,7 @@ async function contenders(dialect, code, withParse) {
 		sourceType: "module",
 		dialect: dialect === "ts" ? "ts" : "js",
 		jsx: dialect !== "js",
+		lib: [],
 	};
 
 	const parseOptions = { jsx: dialect === "jsx" };
@@ -122,10 +123,9 @@ async function contenders(dialect, code, withParse) {
 		};
 
 		/*
-		 * `lib: []` matches what the conformance script does, and for the same
-		 * reason: the default injects a thousand names from TypeScript's
-		 * standard library, which measures building a fixed table rather than
-		 * analyzing the program.
+		 * `lib: []` on both sides matches what the conformance script does, and
+		 * for the same reason: declaring TypeScript's standard library measures
+		 * building a fixed table rather than analyzing the program.
 		 */
 		const analyzeOptions = { sourceType: "module", lib: [] };
 

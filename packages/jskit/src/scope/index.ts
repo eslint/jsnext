@@ -34,6 +34,8 @@ import {
 } from "../parse/index.js";
 import { BinaryAst } from "./binary-ast.js";
 import { EstreeAst, type EsTreeNode } from "./estree-ast.js";
+import { resolveLib } from "./lib.js";
+import { RF_TYPE, RF_VALUE } from "./scope-buffer.js";
 import { resolveOptions, type AnalyzeOptions } from "./options.js";
 import { Referencer } from "./referencer.js";
 import { ScopeBuilder } from "./scope-builder.js";
@@ -66,6 +68,8 @@ export * from "./scope-buffer.js";
 export * from "./ast-access.js";
 export * from "./kinds.js";
 export type { AnalyzeOptions, ResolvedOptions } from "./options.js";
+export type { LibGlobals } from "./lib.js";
+export { resolveLib } from "./lib.js";
 export type { EsTreeNode } from "./estree-ast.js";
 export type { ImplicitGlobals } from "./scope.js";
 export type { MaybeImplicitGlobal } from "./reference.js";
@@ -93,6 +97,17 @@ function run<TNode>(
 	root: TNode,
 ): ScopeBuilder<TNode> {
 	new Referencer(builder).visit(root);
+
+	const lib = resolveLib(builder.options.lib);
+
+	if (lib.names.length > 0) {
+		builder.libKey = lib.key;
+		builder.libReferenceMask =
+			builder.options.libReferences === "types"
+				? RF_TYPE
+				: RF_TYPE | RF_VALUE;
+		builder.addLibGlobals(lib);
+	}
 
 	if (builder.options.globals !== null) {
 		builder.addGlobals(builder.options.globals);
@@ -137,6 +152,9 @@ export function analyze(
 	if (native !== null) {
 		const resolved = resolveOptions(options);
 
+		// Resolved here as well so that an unknown name throws the same error.
+		resolveLib(resolved.lib);
+
 		return native.analyze(result, reader.source, {
 			sourceType: resolved.sourceType,
 			dialect: resolved.dialect,
@@ -146,6 +164,8 @@ export function analyze(
 			ignoreEval: resolved.ignoreEval,
 			globals:
 				resolved.globals === null ? undefined : [...resolved.globals],
+			lib: [...resolved.lib],
+			libReferences: resolved.libReferences,
 			jsxPragma: resolved.jsxPragma ?? undefined,
 			jsxFragmentName: resolved.jsxFragmentName ?? undefined,
 		});

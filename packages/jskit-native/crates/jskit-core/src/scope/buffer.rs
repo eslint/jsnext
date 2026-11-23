@@ -8,7 +8,7 @@
 pub const SCOPE_BUFFER_MAGIC: u32 = 0x4353534a;
 
 /// The format version this module writes.
-pub const SCOPE_BUFFER_VERSION: u32 = 1;
+pub const SCOPE_BUFFER_VERSION: u32 = 2;
 
 pub const SCOPE_H_MAGIC: usize = 0;
 pub const SCOPE_H_VERSION: usize = 1;
@@ -34,9 +34,11 @@ pub const SCOPE_H_STRING_BYTES: usize = 20;
 pub const SCOPE_H_OPTIONS: usize = 21;
 pub const SCOPE_H_JSX_PRAGMA: usize = 22;
 pub const SCOPE_H_JSX_FRAGMENT: usize = 23;
+/// The `lib` the analysis ran with, as a string ID plus one, or `0`.
+pub const SCOPE_H_LIB: usize = 24;
 
 /// How many words the header occupies.
-pub const SCOPE_HEADER_WORDS: usize = 24;
+pub const SCOPE_HEADER_WORDS: usize = 25;
 
 pub const OPT_SOURCE_TYPE_SCRIPT: u32 = 0;
 pub const OPT_SOURCE_TYPE_MODULE: u32 = 1;
@@ -46,6 +48,8 @@ pub const OPT_JSX: u32 = 1 << 3;
 pub const OPT_IMPLIED_STRICT: u32 = 1 << 4;
 pub const OPT_GLOBAL_RETURN: u32 = 1 << 5;
 pub const OPT_IGNORE_EVAL: u32 = 1 << 6;
+/// `libReferences: "types"`: `lib` globals stand for types only.
+pub const OPT_LIB_TYPES_ONLY: u32 = 1 << 7;
 
 /// Words per scope record.
 pub const SCOPE_WORDS: usize = 9;
@@ -88,6 +92,19 @@ pub const VF_INITIALIZED: u32 = 32;
 pub const VF_DEFINITION_SHIFT: u32 = 8;
 /// Every definition-type bit, one per definition type code.
 pub const VF_DEFINITION_MASK: u32 = 0x7ff << VF_DEFINITION_SHIFT;
+
+/// A global's characteristics, as the generated `lib` tables spell them:
+/// whether a symbol declared without code can stand for a value, a type, and
+/// whether a program may assign it. See `scope-buffer.ts`.
+pub const GLOBAL_VALUE: u32 = 1;
+pub const GLOBAL_TYPE: u32 = 2;
+pub const GLOBAL_WRITABLE: u32 = 4;
+/// Where a symbol's `GLOBAL_*` characteristics sit in its flags.
+pub const VF_GLOBAL_SHIFT: u32 = 19;
+/// Every characteristic bit.
+pub const VF_GLOBAL_MASK: u32 = 0b111 << VF_GLOBAL_SHIFT;
+/// The global comes from the `lib` option.
+pub const VF_LIB_GLOBAL: u32 = 1 << 22;
 
 /// Words per reference record.
 pub const REFERENCE_WORDS: usize = 8;

@@ -393,8 +393,42 @@ other behavior.
 every name in whichever `lib` is configured, plus `const` so that `x as const`
 resolves. `eslint-scope` seeds nothing.
 
-**Here:** nothing is seeded. Pass `globals` for the same effect with control
-over what goes in.
+**Here:** the `lib` option seeds the global scope the way the TypeScript
+analyzer's does, and defaults to `["esnext"]` — the fallback
+`@typescript-eslint/parser` uses without a project — in both dialects. This is
+the one disagreement whose default is not `eslint-scope`'s: pass `lib: []` to
+seed nothing, which is what the `eslint-scope` comparisons do and what the
+ESLint parser object does for a JavaScript file. Five differences from the
+TypeScript analyzer remain whatever the option says:
+
+- **References resolve.** The TypeScript analyzer declares its library
+  variables but resolves nothing to them, in a script or a module: every
+  reference stays in the global scope's `through` until ESLint resolves it by
+  name afterward, a type and a value alike. Here the analysis resolves each
+  reference itself, and only to a global that can stand for it, so
+  `PropertyKey;` stays unresolved because `PropertyKey` is only a type. The
+  ESLint parser object analyzes with `libReferences: "types"`, which leaves
+  every value reference to ESLint the way the reference does and resolves
+  type references itself, so `no-undef` reports neither a type name nor a
+  built-in ESLint's configuration turns on, and does report one it turns off.
+- **Unused globals are looked up on demand.** The TypeScript analyzer puts
+  every library variable in `globalScope.variables` up front. Here the buffer
+  holds a `lib` global only when some reference resolves to it, and the
+  global scope's `set` materializes any other the first time it is asked for
+  by name, appending it to `variables` then. `set.get()` and `set.has()`
+  answer the same as the reference's; `variables`, and iterating `set`, list
+  only what the file used and what has been asked for so far.
+- **The tables are TypeScript's.** They are generated from the
+  `lib.*.d.ts` files by `scripts/scope/generate-lib.mjs` rather than copied
+  from `@typescript-eslint/scope-manager`, whose tables leave out a
+  `declare var` with no interface of the same name — `NaN`, `Infinity`, the
+  `Promise` value in `es2015.promise` — and so call `Promise` a type only.
+  Writability is derived too: a `var` is writable and anything else is not,
+  where the reference marks every library global read-only.
+- **A declaration wins.** A name the file declares in the global scope keeps
+  its own symbol rather than adding a definition to the library's, the same
+  way a configured global gives way.
+- **`const` is never declared.** Pass `globals: ["const"]` for it.
 
 ### `export { a }`
 

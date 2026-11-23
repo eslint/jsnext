@@ -72,6 +72,21 @@ export interface EslintParserOptions {
 	 */
 	declaration?: boolean;
 
+	/**
+	 * The TypeScript standard libraries whose globals the scope graph
+	 * declares, named the way `tsconfig.json` names them. When omitted, a
+	 * TypeScript file gets `["esnext"]`, the fallback `@typescript-eslint/parser`
+	 * uses without a project, and a JavaScript file gets none, which is what
+	 * `eslint-scope` gives it: ESLint supplies a JavaScript file's built-ins
+	 * itself, from `languageOptions.globals` and the ECMAScript version.
+	 *
+	 * Either way a `lib` global resolves only type references: value names
+	 * are ESLint's, through `languageOptions.globals`, so a built-in turned
+	 * `"off"` there stays undefined. See `libReferences` in
+	 * `docs/scope/api.md`.
+	 */
+	lib?: string[];
+
 	/** The path of the file being linted. */
 	filePath?: string;
 }
@@ -309,9 +324,12 @@ export const eslintParser = {
 		 * which resolves the buffer's byte offsets through the node table the
 		 * decode recorded against it. Nothing walks the tree to number it.
 		 */
+		const dialect = dialectFor(options);
 		const scopes = analyze(result, {
 			sourceType: options.sourceType ?? "module",
-			dialect: dialectFor(options),
+			dialect,
+			lib: options.lib ?? (dialect === "ts" ? undefined : []),
+			libReferences: "types",
 			jsx: jsxFor(options),
 			globalReturn: globalReturnFor(options),
 			impliedStrict: options.ecmaFeatures?.impliedStrict ?? false,

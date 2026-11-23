@@ -15,6 +15,8 @@ describe("resolveOptions()", () => {
 			globalReturn: false,
 			ignoreEval: false,
 			globals: null,
+			lib: ["esnext"],
+			libReferences: "all",
 			jsxPragma: null,
 			jsxFragmentName: null,
 		});
@@ -41,6 +43,7 @@ describe("resolveOptions()", () => {
 				globalReturn: true,
 				ignoreEval: true,
 				jsxPragma: "React",
+				lib: ["es5", "dom"],
 				jsxFragmentName: "Fragment",
 			}),
 		).toEqual({
@@ -51,6 +54,8 @@ describe("resolveOptions()", () => {
 			globalReturn: true,
 			ignoreEval: true,
 			globals: null,
+			lib: ["es5", "dom"],
+			libReferences: "all",
 			jsxPragma: "React",
 			jsxFragmentName: "Fragment",
 		});

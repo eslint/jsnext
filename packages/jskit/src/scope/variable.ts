@@ -5,6 +5,7 @@
 import type { Definition } from "./definition.js";
 import type { Reference } from "./reference.js";
 import type { Scope } from "./scope.js";
+import { GLOBAL_TYPE, GLOBAL_VALUE } from "./scope-buffer.js";
 
 /**
  * A locally scoped name, together with everywhere it is declared and used.
@@ -69,6 +70,23 @@ export class Variable<TNode> {
 	symbolId = -1;
 
 	/**
+	 * For a global the analysis declared without any code — from the `lib`
+	 * or the `globals` option — its `GLOBAL_*` characteristics: whether it is
+	 * a value, a type, and writable. `0` for every other variable, including
+	 * a global the file declares itself.
+	 */
+	globalCharacteristics = 0;
+
+	/**
+	 * Set on a `lib` global only, to whether a program may assign it — the
+	 * field `@typescript-eslint/scope-manager` sets on its library variables
+	 * and ESLint sets on a configured global, and the one `no-global-assign`
+	 * reads. Declared rather than initialized, so no other variable carries
+	 * it.
+	 */
+	declare writeable?: boolean;
+
+	/**
 	 * Creates a variable.
 	 * @param name The name as written in the source.
 	 * @param scope The scope the name is bound in.
@@ -104,12 +122,16 @@ export class Variable<TNode> {
 
 	/**
 	 * Whether the name can be used where a type is expected.
-	 * @returns `true` when at least one declaration binds a type, or when the
-	 *      variable has no declarations at all, as a global has none.
+	 * @returns `true` when at least one declaration binds a type, when the
+	 *      variable is a global that is a type, or when it has no
+	 *      declarations and is no such global, as `arguments` is not.
 	 */
 	get isTypeVariable(): boolean {
 		if (this.defs.length === 0) {
-			return true;
+			return (
+				this.globalCharacteristics === 0 ||
+				(this.globalCharacteristics & GLOBAL_TYPE) !== 0
+			);
 		}
 
 		return this.defs.some(def => def.isTypeDefinition);
@@ -117,12 +139,16 @@ export class Variable<TNode> {
 
 	/**
 	 * Whether the name can be used where a value is expected.
-	 * @returns `true` when at least one declaration binds a value, or when the
-	 *      variable has no declarations at all.
+	 * @returns `true` when at least one declaration binds a value, when the
+	 *      variable is a global that is a value, or when it has no
+	 *      declarations and is no such global.
 	 */
 	get isValueVariable(): boolean {
 		if (this.defs.length === 0) {
-			return true;
+			return (
+				this.globalCharacteristics === 0 ||
+				(this.globalCharacteristics & GLOBAL_VALUE) !== 0
+			);
 		}
 
 		return this.defs.some(def => def.isVariableDefinition);

@@ -13,7 +13,7 @@
  * The suite is not vendored, so point the script at a checkout of the same
  * version this repository depends on:
  *
- *     git clone --depth 1 --branch v10.8.1 https://github.com/eslint/eslint
+ *     git clone --depth 1 --branch v10.15.0 https://github.com/eslint/eslint
  *     cd eslint && npm install
  *     node scripts/parse/conformance-eslint.mjs <path-to-eslint>
  *
@@ -42,6 +42,7 @@
  *
  *     --update    rewrite the baseline from this run
  *     --verbose   print every failing test, not one per distinct message
+ *     --lib=a,b   declare these TypeScript libs in every test
  */
 
 import { build } from "esbuild";
@@ -65,6 +66,17 @@ const [target = "../eslint"] = process.argv
 	.slice(2)
 	.filter(arg => !arg.startsWith("-"));
 const checkout = resolve(process.cwd(), target);
+
+/*
+ * `--lib=esnext,dom` declares a TypeScript standard library for every test.
+ * The pinned dialect otherwise gives each one `lib: []`, the `eslint-scope`
+ * answer, so this is how the suite exercises the `lib` globals.
+ */
+const libFlag = [...flags].find(flag => flag.startsWith("--lib="));
+const lib = libFlag
+	? libFlag.slice("--lib=".length).split(",").filter(Boolean)
+	: undefined;
+const pinned = JSON.stringify({ dialect: "js", ...(lib ? { lib } : {}) });
 
 for (const required of [
 	"lib/languages/js/index.js",
@@ -112,10 +124,10 @@ const js = require(path.join(process.cwd(), "lib/languages/js/index.js"));
 // See the note about the dialect in conformance-eslint.mjs.
 js.defaultLanguageOptions.parser = {
 	parse(code, options) {
-		return eslintParser.parse(code, { ...options, dialect: "js" });
+		return eslintParser.parse(code, { ...options, ...${pinned} });
 	},
 	parseForESLint(code, options) {
-		return eslintParser.parseForESLint(code, { ...options, dialect: "js" });
+		return eslintParser.parseForESLint(code, { ...options, ...${pinned} });
 	},
 };
 `,

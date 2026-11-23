@@ -193,8 +193,10 @@ import {
 	D_PARENT,
 	D_TYPE,
 	V_DEFINITIONS,
+	V_FLAGS,
 	V_IDENTIFIERS,
 	V_NAME,
+	VF_LIB_GLOBAL,
 	codeOfDefinitionType,
 } from "../scope/index.js";
 import { typeNodeHandle } from "./handles.js";
@@ -477,7 +479,7 @@ export class TypesWalker {
 		for (let i = 0; i < refs.length; i++) {
 			const resolved = this.#scope.referenceField(refs[i], R_RESOLVED);
 
-			if (resolved === 0) {
+			if (resolved === 0 || this.#isLibGlobal(resolved - 1)) {
 				continue;
 			}
 
@@ -508,12 +510,25 @@ export class TypesWalker {
 		}
 
 		for (let i = 0; i < refs.length; i++) {
-			if (this.#scope.referenceField(refs[i], R_RESOLVED) !== 0) {
+			const resolved = this.#scope.referenceField(refs[i], R_RESOLVED);
+
+			if (resolved !== 0 && !this.#isLibGlobal(resolved - 1)) {
 				return false;
 			}
 		}
 
 		return true;
+	}
+
+	/**
+	 * Whether a scope symbol is a global the `lib` option declared. A
+	 * reference to one is the standard library's, exactly as an unresolved
+	 * reference to a well-known name is, so both read it as unresolved.
+	 * @param symbol The scope symbol ID.
+	 * @returns `true` for a `lib` global.
+	 */
+	#isLibGlobal(symbol: number): boolean {
+		return (this.#scope.symbolField(symbol, V_FLAGS) & VF_LIB_GLOBAL) !== 0;
 	}
 
 	/**

@@ -176,6 +176,8 @@ pub struct NativeAnalyzeOptions {
     pub global_return: Option<bool>,
     pub ignore_eval: Option<bool>,
     pub globals: Option<Vec<String>>,
+    pub lib: Option<Vec<String>>,
+    pub lib_references: Option<String>,
     pub jsx_pragma: Option<String>,
     pub jsx_fragment_name: Option<String>,
 }
@@ -198,6 +200,25 @@ fn resolve_analyze_options(options: Option<NativeAnalyzeOptions>) -> Result<Reso
         }
     };
 
+    let lib = options
+        .lib
+        .unwrap_or_else(jskit_core::scope::lib_globals::default_lib);
+
+    if let Err(message) = jskit_core::scope::lib_globals::resolve_lib(&lib) {
+        return Err(Error::new(Status::InvalidArg, message));
+    }
+
+    let lib_types_only = match options.lib_references.as_deref() {
+        None | Some("all") => false,
+        Some("types") => true,
+        Some(other) => {
+            return Err(Error::new(
+                Status::InvalidArg,
+                format!("Unknown libReferences: {other}"),
+            ))
+        }
+    };
+
     Ok(ResolvedOptions {
         source_type,
         dialect_ts: options.dialect.as_deref() != Some("js"),
@@ -208,6 +229,8 @@ fn resolve_analyze_options(options: Option<NativeAnalyzeOptions>) -> Result<Reso
         globals: options
             .globals
             .map(|names| names.iter().map(|name| utf16_units(name)).collect()),
+        lib,
+        lib_types_only,
         jsx_pragma: options.jsx_pragma.as_deref().map(utf16_units),
         jsx_fragment_name: options.jsx_fragment_name.as_deref().map(utf16_units),
     })

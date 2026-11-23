@@ -15,6 +15,7 @@ import {
 	BINDING_ORIGIN_ARGUMENTS,
 	BINDING_ORIGIN_CONFIGURED_GLOBAL,
 	BINDING_ORIGIN_IMPLICIT_GLOBAL,
+	BINDING_ORIGIN_LIB_GLOBAL,
 	BINDING_ORIGIN_UNRESOLVED,
 	BUFFER_TREE_HANDLES,
 	DEFINITION_WORDS,
@@ -25,6 +26,7 @@ import {
 	V_NAME,
 	V_SCOPE,
 	VF_DEFINITION_MASK,
+	VF_LIB_GLOBAL,
 	SCOPE_H_DECLARED_BASE,
 	SCOPE_H_DECLARED_COUNT,
 	SCOPE_H_DEFINITION_COUNT,
@@ -395,23 +397,27 @@ export class ScopeBufferReader {
 
 	/**
 	 * Where a symbol comes from: the kinds of declaration that bind it, or,
-	 * for a symbol nothing in code declares, a configured global (in the
-	 * global scope) or `arguments` (anywhere else). One masked word read,
-	 * plus the scope for the latter two.
+	 * for a symbol nothing in code declares, a `lib` global or a configured
+	 * global (in the global scope) or `arguments` (anywhere else). One masked
+	 * word read, plus the scope for the latter three.
 	 * @param symbol The symbol ID.
 	 * @returns The `BINDING_ORIGIN_*` bitmask.
 	 */
 	symbolOrigins(symbol: number): number {
-		const definitions =
-			this.symbolField(symbol, V_FLAGS) & VF_DEFINITION_MASK;
+		const flags = this.symbolField(symbol, V_FLAGS);
+		const definitions = flags & VF_DEFINITION_MASK;
 
 		if (definitions !== 0) {
 			return definitions;
 		}
 
-		return this.symbolField(symbol, V_SCOPE) === 0
-			? BINDING_ORIGIN_CONFIGURED_GLOBAL
-			: BINDING_ORIGIN_ARGUMENTS;
+		if (this.symbolField(symbol, V_SCOPE) !== 0) {
+			return BINDING_ORIGIN_ARGUMENTS;
+		}
+
+		return (flags & VF_LIB_GLOBAL) !== 0
+			? BINDING_ORIGIN_LIB_GLOBAL
+			: BINDING_ORIGIN_CONFIGURED_GLOBAL;
 	}
 
 	/**
