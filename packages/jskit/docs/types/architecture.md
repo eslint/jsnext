@@ -343,13 +343,25 @@ working as designed.
    [symbol rules](#symbols-carry-the-meaning) carve out: a namespace never
    claims the type meaning of a merged name, or the value meaning of one a
    function, class, enum, or variable also declares.
-8. **Overloads are not resolved.** Which signature a call selects depends on
-   its arguments, and choosing is a checker's job. A function declaration,
-   interface method, or class method with more than one signature becomes
-   one `TYS_FUNCTION | TYS_OVERLOADED` record that lists the signatures and
-   keeps a return type only when every signature has the same one — so a
-   call through it is typed when the choice could not matter and records
-   nothing when it could. An implementation that follows its overload
+8. **Overloads are resolved only when the call leaves no doubt.** Which
+   signature a call selects depends on its arguments, and weighing them is a
+   checker's job. A function declaration, interface method, or class method
+   with more than one signature becomes one `TYS_FUNCTION | TYS_OVERLOADED`
+   record that lists the signatures in source order and keeps a return type
+   only when every signature has the same one, so a call through it is typed
+   whenever the choice could not matter. When it could, the walk goes
+   through the signatures in the order the checker tries them — a later
+   declaration's before an earlier one's, and ahead of both, any signature
+   with a parameter written as a literal type — and sorts each into three:
+   it cannot take the call, it certainly does, or it might. The call is
+   typed by the first signature that certainly takes it when none before it
+   might, or by the only one left when every other cannot; anything else
+   records nothing. The number of arguments is what decides: too many for
+   the parameters, or too few when a parameter left without an argument
+   could never be `void`, rules a signature out, and a call with no
+   arguments is certain to fit a signature that requires none. A spread
+   argument, explicit type arguments, or a `this` parameter leaves the
+   call to the checker. An implementation that follows its overload
    signatures is not one of them: callers never see it. This is the one
    place a later declaration changes a symbol's value type instead of losing
    to the first. An interface declared more than once counts the same way:

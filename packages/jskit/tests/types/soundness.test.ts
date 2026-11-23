@@ -558,6 +558,154 @@ a.p;`;
 	});
 });
 
+describe("overloaded calls resolved by argument count", () => {
+	/**
+	 * The recorded type of each call in a program, as text.
+	 * @param code The program.
+	 * @returns One entry per `CallExpression`, `null` where none is recorded.
+	 */
+	function callTypes(code: string): (string | null)[] {
+		const fixture = typesOf(code);
+		const calls: (string | null)[] = [];
+
+		for (let i = 0; ; i++) {
+			let call;
+
+			try {
+				call = nodeOf(fixture, "CallExpression", i);
+			} catch {
+				return calls;
+			}
+
+			calls.push(
+				fixture.queries.getTypeId(call) === TYPE_NONE
+					? null
+					: fixture.queries.typeToString(call),
+			);
+		}
+	}
+
+	it("picks the one signature that takes the count", () => {
+		expect(
+			callTypes(`declare function o(): string;
+declare function o(x: number): number;
+declare function o(x: number, y: number, z: number): boolean;
+o();
+o(1);
+o(1, 2, 3);`),
+		).toEqual(["string", "number", "boolean"]);
+	});
+
+	it("counts optional and rest parameters", () => {
+		expect(
+			callTypes(`declare function o(x: number, y?: string): string;
+declare function o(x: number, y: string, z: boolean): number;
+declare function p(x: string): string;
+declare function p(...r: number[]): number;
+o(1);
+o(1, "a", true);
+o(1, "a");
+p();
+p(1, 2);
+p(1);`),
+		).toEqual(["string", "number", "string", "number", "number", null]);
+	});
+
+	it("takes the first signature a call with no arguments fits", () => {
+		expect(
+			callTypes(`declare function o(): string;
+declare function o(x?: number): number;
+declare function p(x?: number): number;
+declare function p(): string;
+o();
+p();`),
+		).toEqual(["string", "number"]);
+	});
+
+	it("tries a later interface declaration's signatures first", () => {
+		expect(
+			callTypes(`interface A { m(): 1 }
+interface A { m(x?: number): 2 }
+interface B { m(x?: number): 2 }
+interface B { m(): 1 }
+declare const a: A;
+declare const b: B;
+a.m();
+b.m();`),
+		).toEqual(["2", "1"]);
+	});
+
+	it("tries a signature with a literal parameter before the rest", () => {
+		expect(
+			callTypes(`interface A { m(x?: string): 1; m(x?: 1): 2; m(x?: number): 3 }
+interface B { m(x?: string): 1; m(x?: 1 | 2): 2 }
+interface C { m(): 1; m(x?: string): 2 }
+interface C { m(x?: number): 3; m(x?: boolean): 4 }
+interface C { m(x?: "a"): 5 }
+declare const a: A;
+declare const b: B;
+declare const c: C;
+a.m();
+b.m();
+c.m();`),
+		).toEqual(["2", "1", "5"]);
+	});
+
+	it("resolves class methods and skips their implementation", () => {
+		expect(
+			callTypes(`class C {
+	m(): string;
+	m(x: number): number;
+	m(x?: any): any { return x; }
+}
+new C().m();
+new C().m(1);`),
+		).toEqual(["string", "number"]);
+	});
+
+	it("lets a parameter that may be void go without an argument", () => {
+		expect(
+			callTypes(`type V = void;
+declare function o(x: void): string;
+declare function o(): number;
+declare function p(x: V): string;
+declare function p(): number;
+declare function q<T>(x: T): string;
+declare function q(): number;
+o();
+p();
+q();`),
+		).toEqual([null, null, null]);
+	});
+
+	it("rules out a signature whose missing parameter is never void", () => {
+		expect(
+			callTypes(`interface I { k: 1 }
+declare function o(x: I): string;
+declare function o(): number;
+declare function p(x: undefined): string;
+declare function p(): number;
+o();
+p();`),
+		).toEqual(["number", "number"]);
+	});
+
+	it("claims nothing past a this parameter, type arguments, or a spread", () => {
+		expect(
+			callTypes(`declare function o(this: Window): string;
+declare function o(): number;
+declare function p(x: string): string;
+declare function p<T>(): T;
+declare function q(x: string): string;
+declare function q(x: number, y: number): number;
+declare const r: [number, number];
+o();
+p<number>();
+q(...r);`),
+		).toEqual([null, null, null]);
+	});
+});
+
 describe("overloaded functions", () => {
 	it("claims no result when the signatures return different types", () => {
 		const code = `function o(x: string): string;

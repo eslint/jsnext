@@ -66,6 +66,12 @@ impl<'a> BinaryAst<'a> {
         ((self.nodes_base + node as usize * self.node_words) * 4) as u32
     }
 
+    /// The node a handle names.
+    #[inline]
+    pub fn node_at_handle(&self, handle: u32) -> u32 {
+        ((handle as usize / 4 - self.nodes_base) / self.node_words) as u32
+    }
+
     /// One word of a node record, addressed the way `AstReader#field` is.
     #[inline]
     pub fn field(&self, node: u32, field: usize) -> u32 {

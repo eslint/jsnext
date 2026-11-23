@@ -199,7 +199,7 @@ import {
 	VF_LIB_GLOBAL,
 	codeOfDefinitionType,
 } from "../scope/index.js";
-import { typeNodeHandle } from "./handles.js";
+import { typeNodeAtHandle, typeNodeHandle } from "./handles.js";
 import { TypesBuilder } from "./types-builder.js";
 import {
 	SY_NAME,
@@ -219,16 +219,21 @@ import {
 	TYF_ANY,
 	TYF_BIGINT_LIKE,
 	TYF_BIGINT_LITERAL,
+	TYF_BOOLEAN_LIKE,
 	TYF_ENUM,
 	TYF_ENUM_LITERAL,
 	TYF_INTERSECTION,
+	TYF_NULL,
 	TYF_NULLISH,
+	TYF_NUMBER,
 	TYF_NUMBER_LITERAL,
 	TYF_OBJECT,
 	TYF_STRING_LIKE,
 	TYF_STRING_LITERAL,
+	TYF_SYMBOL_LIKE,
 	TYF_TEMPLATE_LITERAL,
 	TYF_TYPE_PARAMETER,
+	TYF_UNDEFINED,
 	TYF_UNION,
 	TYF_UNKNOWN,
 	TYO_FILE,
@@ -292,6 +297,31 @@ interface MemberEntry {
 	flags: number;
 }
 
+/** A signature cannot take the call. */
+const FIT_NO = 0;
+
+/** Nothing here rules the signature out, and nothing settles it. */
+const FIT_MAYBE = 1;
+
+/** The signature takes the call, whatever follows it. */
+const FIT_YES = 2;
+
+/**
+ * The flags of a parameter type that can never be `void`, which is what
+ * lets a call leave an argument out.
+ */
+const TYF_NEVER_VOID =
+	TYF_ANY |
+	TYF_UNKNOWN |
+	TYF_STRING_LIKE |
+	TYF_NUMBER |
+	TYF_NUMBER_LITERAL |
+	TYF_BIGINT_LIKE |
+	TYF_BOOLEAN_LIKE |
+	TYF_SYMBOL_LIKE |
+	TYF_UNDEFINED |
+	TYF_NULL;
+
 /** An interface's declarations so far, for merging the ones that follow. */
 interface InterfaceMerge {
 	/** The interface's type ID. */
@@ -299,6 +329,9 @@ interface InterfaceMerge {
 
 	/** Every declaration's members, in source order, overloads unfolded. */
 	entries: MemberEntry[];
+
+	/** Where each later declaration's members start in `entries`. */
+	bounds: number[];
 
 	/** Every declaration's `extends` bases, in source order. */
 	bases: number[];
@@ -351,6 +384,12 @@ export class TypesWalker {
 	 * declaration pass has seen them all.
 	 */
 	readonly #interfaces = new Map<number, InterfaceMerge>();
+
+	/**
+	 * Overloaded type ID to its signatures in the order a call tries them.
+	 * Only a record whose order differs from the one it lists has an entry.
+	 */
+	readonly #candidates = new Map<number, number[]>();
 
 	/** The definition type code of an import binding. */
 	readonly #importCode = codeOfDefinitionType(DEF_IMPORT_BINDING);
@@ -410,11 +449,14 @@ export class TypesWalker {
 		 * signature, before the rest were known; the list goes in now.
 		 */
 		for (const [symbol, signatures] of this.#overloads) {
+			const type = this.#builder.symbolType(symbol);
+
 			this.#builder.patchType(
-				this.#builder.symbolType(symbol),
+				type,
 				TY_DATA0,
 				this.#builder.poolList(signatures),
 			);
+			this.#rememberCandidates(type, signatures, null);
 		}
 
 		/*
@@ -424,7 +466,7 @@ export class TypesWalker {
 		 */
 		for (const merge of this.#interfaces.values()) {
 			if (merge.merged) {
-				this.#mergeOverloads(merge.entries);
+				this.#mergeOverloads(merge.entries, merge.bounds);
 
 				const [first, count] = this.#writeMembers(merge.entries);
 
@@ -2051,7 +2093,7 @@ export class TypesWalker {
 		const entries: MemberEntry[] = [];
 		const shape = this.#signatureEntries(list, entries);
 
-		this.#mergeOverloads(entries);
+		this.#mergeOverloads(entries, null);
 
 		const [first, count] = this.#writeMembers(entries);
 
@@ -2496,9 +2538,26 @@ export class TypesWalker {
 	 * Folds the methods of one name in a member list into a single member
 	 * whose type is their overloaded record, at the first one's position.
 	 * @param entries The entries, in source order; edited in place.
+	 * @param bounds Where each declaration after the first starts in
+	 *      `entries`, or `null` when one declaration wrote them all.
 	 * @returns Nothing.
 	 */
-	#mergeOverloads(entries: MemberEntry[]): void {
+	#mergeOverloads(entries: MemberEntry[], bounds: number[] | null): void {
+		let groups: number[] | null = null;
+
+		// Which declaration each entry came from, kept beside it as it moves.
+		if (bounds !== null) {
+			groups = [];
+
+			for (let i = 0, group = 0; i < entries.length; i++) {
+				while (group < bounds.length && bounds[group] <= i) {
+					group++;
+				}
+
+				groups.push(group);
+			}
+		}
+
 		for (let i = 0; i < entries.length; i++) {
 			const entry = entries[i];
 
@@ -2507,6 +2566,7 @@ export class TypesWalker {
 			}
 
 			let signatures: number[] | null = null;
+			let declarations: number[] | null = null;
 			let kept = i + 1;
 
 			for (let j = i + 1; j < entries.length; j++) {
@@ -2517,24 +2577,310 @@ export class TypesWalker {
 					(other.flags & TMF_METHOD) !== 0
 				) {
 					(signatures ??= [entry.type]).push(other.type);
+
+					if (groups !== null) {
+						(declarations ??= [groups[i]]).push(groups[j]);
+					}
 				} else {
+					if (groups !== null) {
+						groups[kept] = groups[j];
+					}
+
 					entries[kept++] = other;
 				}
 			}
 
 			if (signatures !== null) {
 				entries.length = kept;
+
+				const type = this.#overloadType(
+					signatures,
+					this.#builder.poolList(signatures),
+				);
+
+				this.#rememberCandidates(type, signatures, declarations);
+
 				// A new entry: the list an interface keeps shares this one.
-				entries[i] = {
-					name: entry.name,
-					type: this.#overloadType(
-						signatures,
-						this.#builder.poolList(signatures),
-					),
-					flags: entry.flags,
-				};
+				entries[i] = { name: entry.name, type, flags: entry.flags };
 			}
 		}
+	}
+
+	/**
+	 * Works out the order a call tries an overloaded record's signatures in,
+	 * and keeps it when it is not the order the record lists them in. The
+	 * checker tries a later declaration's signatures before an earlier
+	 * one's, and before either, every signature with a parameter whose type
+	 * is written as a literal; this is its own procedure, step for step.
+	 * @param type The overloaded record's type ID.
+	 * @param signatures The signatures' function type IDs, in source order.
+	 * @param declarations Which declaration each signature came from, or
+	 *      `null` when one declaration holds them all.
+	 * @returns Nothing.
+	 */
+	#rememberCandidates(
+		type: number,
+		signatures: number[],
+		declarations: number[] | null,
+	): void {
+		const ordered: number[] = [];
+		let moved = false;
+		let last = -1;
+		let cutoff = 0;
+		let index = 0;
+		let specialized = -1;
+
+		for (let i = 0; i < signatures.length; i++) {
+			const declaration = declarations === null ? 0 : declarations[i];
+			let at: number;
+
+			if (declaration === last) {
+				index++;
+			} else {
+				last = declaration;
+				index = cutoff;
+			}
+
+			if (this.#hasLiteralParameter(signatures[i])) {
+				specialized++;
+				cutoff++;
+				at = specialized;
+			} else {
+				at = index;
+			}
+
+			if (at < ordered.length) {
+				moved = true;
+				ordered.splice(at, 0, signatures[i]);
+			} else {
+				ordered.push(signatures[i]);
+			}
+		}
+
+		if (moved) {
+			this.#candidates.set(type, ordered);
+		}
+	}
+
+	/**
+	 * The parameter list of a signature.
+	 * @param signature The signature's function type ID.
+	 * @returns The parameter list handle.
+	 */
+	#signatureParameters(signature: number): number {
+		const reader = this.#reader;
+
+		return reader.field(
+			typeNodeAtHandle(
+				reader,
+				this.#builder.typeField(signature, TY_NODE),
+			),
+			NODE_B,
+		);
+	}
+
+	/**
+	 * Whether any parameter of a signature has a type written as a literal:
+	 * `"a"`, `1`, `true`, `null`. A union of literals is not one.
+	 * @param signature The signature's function type ID.
+	 * @returns `true` when one does.
+	 */
+	#hasLiteralParameter(signature: number): boolean {
+		const reader = this.#reader;
+		const params = this.#signatureParameters(signature);
+		const size = reader.listSize(params);
+
+		for (let i = 0; i < size; i++) {
+			let parameter = reader.listItem(params, i);
+
+			if (reader.kind(parameter) === N_TSParameterProperty) {
+				parameter = reader.field(parameter, NODE_A);
+			}
+
+			if (reader.kind(parameter) === N_AssignmentPattern) {
+				parameter = reader.field(parameter, NODE_A);
+			}
+
+			const annotation = reader.field(parameter, NODE_B);
+
+			if (annotation !== 0) {
+				const kind = reader.kind(reader.field(annotation, NODE_A));
+
+				if (kind === N_TSLiteralType || kind === N_TSNullKeyword) {
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Picks the signature of an overloaded record a call selects, when what
+	 * the call states leaves no doubt: the first signature, in the order the
+	 * checker tries them, that certainly takes the call, provided none
+	 * before it might — or the one signature left when the rest cannot.
+	 * @param callee The overloaded record's type ID.
+	 * @param call The `CallExpression` node's index.
+	 * @returns The signature's function type ID, `TYPE_NONE` when the choice
+	 *      is not certain.
+	 */
+	#resolveOverload(callee: number, call: number): number {
+		const reader = this.#reader;
+		const builder = this.#builder;
+
+		// Explicit type arguments rule signatures out by their arity.
+		if (reader.field(call, NODE_C) !== 0) {
+			return TYPE_NONE;
+		}
+
+		const args = reader.field(call, NODE_B);
+		const size = reader.listSize(args);
+
+		for (let i = 0; i < size; i++) {
+			if (reader.kind(reader.listItem(args, i)) === N_SpreadElement) {
+				return TYPE_NONE;
+			}
+		}
+
+		const ordered = this.#candidates.get(callee);
+		const pool = builder.typeField(callee, TY_DATA0);
+		const count =
+			ordered === undefined ? builder.poolCount(pool) : ordered.length;
+		let pending = TYPE_NONE;
+
+		for (let i = 0; i < count; i++) {
+			const signature =
+				ordered === undefined ? builder.poolItem(pool, i) : ordered[i];
+			const fit = this.#signatureFit(signature, size);
+
+			if (fit === FIT_NO) {
+				continue;
+			}
+
+			// Two that might take the call: choosing is the checker's job.
+			if (pending !== TYPE_NONE) {
+				return TYPE_NONE;
+			}
+
+			if (fit === FIT_YES) {
+				return signature;
+			}
+
+			pending = signature;
+		}
+
+		return pending;
+	}
+
+	/**
+	 * Whether a signature can take a call with a number of arguments.
+	 * @param signature The signature's function type ID.
+	 * @param count How many arguments the call passes.
+	 * @returns `FIT_NO`, `FIT_MAYBE`, or `FIT_YES`.
+	 */
+	#signatureFit(signature: number, count: number): number {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const params = this.#signatureParameters(signature);
+		const size = reader.listSize(params);
+		const pool = builder.typeField(signature, TY_DATA0);
+		let start = 0;
+
+		// A `this` parameter takes no argument.
+		if (size > 0) {
+			const first = reader.listItem(params, 0);
+
+			if (
+				reader.kind(first) === N_Identifier &&
+				this.#ast.name(first) === "this"
+			) {
+				start = 1;
+			}
+		}
+
+		let rest = false;
+		let required = 0;
+
+		for (let i = start; i < size; i++) {
+			let parameter = reader.listItem(params, i);
+
+			if (reader.kind(parameter) === N_TSParameterProperty) {
+				parameter = reader.field(parameter, NODE_A);
+			}
+
+			const kind = reader.kind(parameter);
+
+			if (kind === N_RestElement) {
+				rest = true;
+			} else if (
+				kind !== N_AssignmentPattern &&
+				(reader.flags(parameter) & NF_OPTIONAL) === 0
+			) {
+				required = i - start + 1;
+			}
+		}
+
+		if (!rest && count > size - start) {
+			return FIT_NO;
+		}
+
+		/*
+		 * An argument can be left out only when its parameter's type admits
+		 * `void`, so one that never can rules the signature out.
+		 */
+		for (let i = count; i < required; i++) {
+			if (this.#neverVoid(builder.poolItem(pool, start + i), 4)) {
+				return FIT_NO;
+			}
+		}
+
+		if (count < required) {
+			return FIT_MAYBE;
+		}
+
+		// With no arguments there is nothing left that could fail to fit,
+		// apart from the receiver a `this` parameter constrains.
+		return count === 0 && start === 0 ? FIT_YES : FIT_MAYBE;
+	}
+
+	/**
+	 * Whether a parameter type certainly does not admit `void`.
+	 * @param type The parameter's type ID.
+	 * @param depth How many references remain to follow.
+	 * @returns `true` when no value of the type can be `void`.
+	 */
+	#neverVoid(type: number, depth: number): boolean {
+		if (type === TYPE_NONE || depth === 0) {
+			return false;
+		}
+
+		const builder = this.#builder;
+		const flags = builder.typeField(type, TY_FLAGS);
+
+		if (flags !== TYF_OBJECT) {
+			return flags !== 0 && (flags & ~TYF_NEVER_VOID) === 0;
+		}
+
+		const shape = builder.typeField(type, TY_SHAPE);
+
+		if ((shape & (TYS_DEFERRED | TYS_UNRESOLVED | TYS_FOREIGN)) !== 0) {
+			return false;
+		}
+
+		if ((shape & TYS_REFERENCE) === 0) {
+			return true;
+		}
+
+		// A reference is as its target is: an alias can name `void`.
+		const symbol = builder.typeField(type, TY_SYMBOL);
+		const target =
+			symbol === 0 ? 0 : builder.symbolField(symbol - 1, SY_TARGET);
+
+		return (
+			target !== 0 &&
+			this.#neverVoid(builder.declaredType(target - 1), depth - 1)
+		);
 	}
 
 	/**
@@ -2764,7 +3110,7 @@ export class TypesWalker {
 			}
 		}
 
-		this.#mergeOverloads(entries);
+		this.#mergeOverloads(entries, null);
 
 		const [first, count] = this.#writeMembers(entries);
 
@@ -2825,6 +3171,7 @@ export class TypesWalker {
 			const body = reader.field(node, NODE_B);
 			const known = merge.bases.length;
 
+			merge.bounds.push(merge.entries.length);
 			this.#interfaceBases(node, merge.bases);
 			merge.shape |= this.#signatureEntries(
 				reader.field(body, NODE_A),
@@ -2850,7 +3197,7 @@ export class TypesWalker {
 		);
 		const written = entries.slice();
 
-		this.#mergeOverloads(written);
+		this.#mergeOverloads(written, null);
 
 		const [first, count] = this.#writeMembers(written);
 		const type = builder.addType(
@@ -2872,6 +3219,7 @@ export class TypesWalker {
 				this.#interfaces.set(scopeSymbol, {
 					type,
 					entries,
+					bounds: [],
 					bases,
 					shape: 0,
 					merged: false,
@@ -3727,6 +4075,18 @@ export class TypesWalker {
 				(shape & TYS_CONSTRUCTOR) === 0
 			) {
 				type = this.#builder.typeField(callee, TY_DATA1);
+
+				/*
+				 * Overloads that return different types leave the answer
+				 * to which one the call selects.
+				 */
+				if (type === TYPE_NONE && (shape & TYS_OVERLOADED) !== 0) {
+					const signature = this.#resolveOverload(callee, node);
+
+					if (signature !== TYPE_NONE) {
+						type = this.#builder.typeField(signature, TY_DATA1);
+					}
+				}
 			}
 		}
 

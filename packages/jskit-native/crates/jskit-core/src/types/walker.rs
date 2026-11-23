@@ -32,6 +32,29 @@ const MEMBER_LOOKUP_DEPTH: u32 = 8;
 const MKIND_MASK: u32 = 7 << MKIND_SHIFT;
 const DECL_MASK: u32 = 7 << DECL_SHIFT;
 
+/// A signature cannot take the call.
+const FIT_NO: u32 = 0;
+
+/// Nothing here rules the signature out, and nothing settles it.
+const FIT_MAYBE: u32 = 1;
+
+/// The signature takes the call, whatever follows it.
+const FIT_YES: u32 = 2;
+
+/// The flags of a parameter type that can never be `void`, which is what
+/// lets a call leave an argument out.
+const TYF_NEVER_VOID: u32 = TYF_ANY
+    | TYF_UNKNOWN
+    | TYF_STRING_LIKE
+    | TYF_NUMBER
+    | TYF_NUMBER_LITERAL
+    | TYF_BIGINT_LIKE
+    | TYF_BOOLEAN_LIKE
+    | TYF_SYMBOL
+    | TYF_UNIQUE_SYMBOL
+    | TYF_UNDEFINED
+    | TYF_NULL;
+
 /// A member entry collected before its run is written contiguously.
 #[derive(Clone, Copy)]
 struct MemberEntry {
@@ -47,6 +70,9 @@ struct InterfaceMerge {
 
     /// Every declaration's members, in source order, overloads unfolded.
     entries: Vec<MemberEntry>,
+
+    /// Where each later declaration's members start in `entries`.
+    bounds: Vec<usize>,
 
     /// Every declaration's `extends` bases, in source order.
     bases: Vec<u32>,
@@ -89,6 +115,10 @@ pub struct TypesWalker<'a, 'b> {
 
     /// Scope symbol ID to its index in `interfaces`.
     interface_of: HashMap<u32, usize>,
+
+    /// Overloaded type ID to its signatures in the order a call tries them.
+    /// Only a record whose order differs from the one it lists has an entry.
+    candidates: HashMap<u32, Vec<u32>>,
 }
 
 impl<'a, 'b> TypesWalker<'a, 'b> {
@@ -123,6 +153,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             overloads: Vec::new(),
             interfaces: Vec::new(),
             interface_of: HashMap::new(),
+            candidates: HashMap::new(),
         }
     }
 
@@ -137,6 +168,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let merged = self.builder.symbol_type(self.overloads[i].0);
 
             self.builder.patch_type(merged, TY_DATA0, pool);
+
+            let signatures = std::mem::take(&mut self.overloads[i].1);
+
+            self.remember_candidates(merged, &signatures, None);
         }
 
         // An interface declared more than once is one type with every
@@ -146,7 +181,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         for mut merge in interfaces {
             if merge.merged {
-                self.merge_overloads(&mut merge.entries);
+                self.merge_overloads(&mut merge.entries, Some(&merge.bounds));
 
                 let (first, count) = self.write_members(&merge.entries);
 
@@ -1484,7 +1519,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut entries: Vec<MemberEntry> = Vec::new();
         let shape = self.signature_entries(list, &mut entries);
 
-        self.merge_overloads(&mut entries);
+        self.merge_overloads(&mut entries, None);
 
         let (first, count) = self.write_members(&entries);
 
@@ -1915,23 +1950,54 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// Folds the methods of one name in a member list into a single member
     /// whose type is their overloaded record, at the first one's position.
-    fn merge_overloads(&mut self, entries: &mut Vec<MemberEntry>) {
+    /// `bounds` is where each declaration after the first starts in
+    /// `entries`, or `None` when one declaration wrote them all.
+    fn merge_overloads(&mut self, entries: &mut Vec<MemberEntry>, bounds: Option<&[usize]>) {
+        // Which declaration each entry came from, kept beside it as it moves.
+        let mut groups: Vec<u32> = Vec::new();
+
+        if let Some(bounds) = bounds {
+            let mut group = 0;
+
+            for i in 0..entries.len() {
+                while group < bounds.len() && bounds[group] <= i {
+                    group += 1;
+                }
+
+                groups.push(group as u32);
+            }
+        }
+
+        let grouped = bounds.is_some();
         let mut i = 0;
 
         while i < entries.len() {
             if (entries[i].flags & TMF_METHOD) != 0 {
                 let name = entries[i].name;
                 let mut signatures: Vec<u32> = Vec::new();
+                let mut declarations: Vec<u32> = Vec::new();
                 let mut kept = i + 1;
 
                 for j in (i + 1)..entries.len() {
                     if entries[j].name == name && (entries[j].flags & TMF_METHOD) != 0 {
                         if signatures.is_empty() {
                             signatures.push(entries[i].type_id);
+
+                            if grouped {
+                                declarations.push(groups[i]);
+                            }
                         }
 
                         signatures.push(entries[j].type_id);
+
+                        if grouped {
+                            declarations.push(groups[j]);
+                        }
                     } else {
+                        if grouped {
+                            groups[kept] = groups[j];
+                        }
+
                         entries.swap(kept, j);
                         kept += 1;
                     }
@@ -1941,13 +2007,261 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     entries.truncate(kept);
 
                     let pool = self.builder.pool_list(&signatures);
+                    let type_id = self.overload_type(&signatures, pool);
 
-                    entries[i].type_id = self.overload_type(&signatures, pool);
+                    self.remember_candidates(
+                        type_id,
+                        &signatures,
+                        if grouped { Some(&declarations) } else { None },
+                    );
+                    entries[i].type_id = type_id;
                 }
             }
 
             i += 1;
         }
+    }
+
+    /// Works out the order a call tries an overloaded record's signatures in,
+    /// and keeps it when it is not the order the record lists them in. The
+    /// checker tries a later declaration's signatures before an earlier
+    /// one's, and before either, every signature with a parameter whose type
+    /// is written as a literal; this is its own procedure, step for step.
+    /// `declarations` says which declaration each signature came from, or
+    /// is `None` when one declaration holds them all.
+    fn remember_candidates(
+        &mut self,
+        type_id: u32,
+        signatures: &[u32],
+        declarations: Option<&[u32]>,
+    ) {
+        let mut ordered: Vec<u32> = Vec::with_capacity(signatures.len());
+        let mut moved = false;
+        let mut last: i64 = -1;
+        let mut cutoff = 0;
+        let mut index = 0;
+        let mut specialized = 0;
+
+        for (i, &signature) in signatures.iter().enumerate() {
+            let declaration = declarations.map_or(0, |list| list[i] as i64);
+
+            if declaration == last {
+                index += 1;
+            } else {
+                last = declaration;
+                index = cutoff;
+            }
+
+            let at = if self.has_literal_parameter(signature) {
+                specialized += 1;
+                cutoff += 1;
+                specialized - 1
+            } else {
+                index
+            };
+
+            if at < ordered.len() {
+                moved = true;
+                ordered.insert(at, signature);
+            } else {
+                ordered.push(signature);
+            }
+        }
+
+        if moved {
+            self.candidates.insert(type_id, ordered);
+        }
+    }
+
+    /// The parameter list of a signature.
+    fn signature_parameters(&self, signature: u32) -> u32 {
+        let handle = self.builder.type_field(signature, TY_NODE);
+
+        self.ast.field(self.ast.node_at_handle(handle), NODE_B)
+    }
+
+    /// Whether any parameter of a signature has a type written as a literal:
+    /// `"a"`, `1`, `true`, `null`. A union of literals is not one.
+    fn has_literal_parameter(&self, signature: u32) -> bool {
+        let ast = self.ast;
+        let params = self.signature_parameters(signature);
+        let size = ast.raw_list_size(params);
+
+        for i in 0..size {
+            let mut parameter = ast.raw_list_item(params, i);
+
+            if ast.kind(parameter) == N_TS_PARAMETER_PROPERTY {
+                parameter = ast.field(parameter, NODE_A);
+            }
+
+            if ast.kind(parameter) == N_ASSIGNMENT_PATTERN {
+                parameter = ast.field(parameter, NODE_A);
+            }
+
+            let annotation = ast.field(parameter, NODE_B);
+
+            if annotation != 0 {
+                let kind = ast.kind(ast.field(annotation, NODE_A));
+
+                if kind == N_TS_LITERAL_TYPE || kind == N_TS_NULL_KEYWORD {
+                    return true;
+                }
+            }
+        }
+
+        false
+    }
+
+    /// Picks the signature of an overloaded record a call selects, when what
+    /// the call states leaves no doubt: the first signature, in the order the
+    /// checker tries them, that certainly takes the call, provided none
+    /// before it might — or the one signature left when the rest cannot.
+    /// Returns `TYPE_NONE` when the choice is not certain.
+    fn resolve_overload(&self, callee: u32, call: u32) -> u32 {
+        let ast = self.ast;
+
+        // Explicit type arguments rule signatures out by their arity.
+        if ast.field(call, NODE_C) != 0 {
+            return TYPE_NONE;
+        }
+
+        let args = ast.field(call, NODE_B);
+        let size = ast.raw_list_size(args);
+
+        for i in 0..size {
+            if ast.kind(ast.raw_list_item(args, i)) == N_SPREAD_ELEMENT {
+                return TYPE_NONE;
+            }
+        }
+
+        let ordered = self.candidates.get(&callee);
+        let pool = self.builder.type_field(callee, TY_DATA0);
+        let count = match ordered {
+            Some(list) => list.len() as u32,
+            None => self.builder.pool_count(pool),
+        };
+        let mut pending = TYPE_NONE;
+
+        for i in 0..count {
+            let signature = match ordered {
+                Some(list) => list[i as usize],
+                None => self.builder.pool_item(pool, i),
+            };
+            let fit = self.signature_fit(signature, size);
+
+            if fit == FIT_NO {
+                continue;
+            }
+
+            // Two that might take the call: choosing is the checker's job.
+            if pending != TYPE_NONE {
+                return TYPE_NONE;
+            }
+
+            if fit == FIT_YES {
+                return signature;
+            }
+
+            pending = signature;
+        }
+
+        pending
+    }
+
+    /// Whether a signature can take a call with `count` arguments:
+    /// `FIT_NO`, `FIT_MAYBE`, or `FIT_YES`.
+    fn signature_fit(&self, signature: u32, count: u32) -> u32 {
+        let ast = self.ast;
+        let params = self.signature_parameters(signature);
+        let size = ast.raw_list_size(params);
+        let pool = self.builder.type_field(signature, TY_DATA0);
+        let mut start = 0;
+
+        // A `this` parameter takes no argument.
+        if size > 0 {
+            let first = ast.raw_list_item(params, 0);
+
+            if ast.kind(first) == N_IDENTIFIER && ast.name(first) == [116, 104, 105, 115] {
+                start = 1;
+            }
+        }
+
+        let mut rest = false;
+        let mut required = 0;
+
+        for i in start..size {
+            let mut parameter = ast.raw_list_item(params, i);
+
+            if ast.kind(parameter) == N_TS_PARAMETER_PROPERTY {
+                parameter = ast.field(parameter, NODE_A);
+            }
+
+            let kind = ast.kind(parameter);
+
+            if kind == N_REST_ELEMENT {
+                rest = true;
+            } else if kind != N_ASSIGNMENT_PATTERN && (ast.flags(parameter) & NF_OPTIONAL) == 0 {
+                required = i - start + 1;
+            }
+        }
+
+        if !rest && count > size - start {
+            return FIT_NO;
+        }
+
+        // An argument can be left out only when its parameter's type admits
+        // `void`, so one that never can rules the signature out.
+        for i in count..required {
+            if self.never_void(self.builder.pool_item(pool, start + i), 4) {
+                return FIT_NO;
+            }
+        }
+
+        if count < required {
+            return FIT_MAYBE;
+        }
+
+        // With no arguments there is nothing left that could fail to fit,
+        // apart from the receiver a `this` parameter constrains.
+        if count == 0 && start == 0 {
+            FIT_YES
+        } else {
+            FIT_MAYBE
+        }
+    }
+
+    /// Whether a parameter type certainly does not admit `void`, following
+    /// at most `depth` references.
+    fn never_void(&self, type_id: u32, depth: u32) -> bool {
+        if type_id == TYPE_NONE || depth == 0 {
+            return false;
+        }
+
+        let flags = self.builder.type_field(type_id, TY_FLAGS);
+
+        if flags != TYF_OBJECT {
+            return flags != 0 && (flags & !TYF_NEVER_VOID) == 0;
+        }
+
+        let shape = self.builder.type_field(type_id, TY_SHAPE);
+
+        if (shape & (TYS_DEFERRED | TYS_UNRESOLVED | TYS_FOREIGN)) != 0 {
+            return false;
+        }
+
+        if (shape & TYS_REFERENCE) == 0 {
+            return true;
+        }
+
+        // A reference is as its target is: an alias can name `void`.
+        let symbol = self.builder.type_field(type_id, TY_SYMBOL);
+        let target = if symbol == 0 {
+            0
+        } else {
+            self.builder.symbol_field(symbol - 1, SY_TARGET)
+        };
+
+        target != 0 && self.never_void(self.builder.declared_type(target - 1), depth - 1)
     }
 
     /// A function-like node's type, memoized so both passes agree.
@@ -2130,7 +2444,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
-        self.merge_overloads(&mut entries);
+        self.merge_overloads(&mut entries, None);
 
         let (first, count) = self.write_members(&entries);
 
@@ -2182,6 +2496,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let mut entries = std::mem::take(&mut self.interfaces[index].entries);
             let known = bases.len();
 
+            self.interfaces[index].bounds.push(entries.len());
             self.interface_bases(node, &mut bases);
 
             let shape = self.signature_entries(ast.field(body, NODE_A), &mut entries);
@@ -2210,7 +2525,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let extra = self.signature_entries(ast.field(body, NODE_A), &mut entries);
         let mut written = entries.clone();
 
-        self.merge_overloads(&mut written);
+        self.merge_overloads(&mut written, None);
 
         let (first, count) = self.write_members(&written);
         let handle = self.handle(node);
@@ -2235,6 +2550,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 self.interfaces.push(InterfaceMerge {
                     type_id,
                     entries,
+                    bounds: Vec::new(),
                     bases,
                     shape: 0,
                     merged: false,
@@ -3020,6 +3336,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             if (shape & TYS_FUNCTION) != 0 && (shape & TYS_CONSTRUCTOR) == 0 {
                 type_id = self.builder.type_field(callee, TY_DATA1);
+
+                // Overloads that return different types leave the answer
+                // to which one the call selects.
+                if type_id == TYPE_NONE && (shape & TYS_OVERLOADED) != 0 {
+                    let signature = self.resolve_overload(callee, node);
+
+                    if signature != TYPE_NONE {
+                        type_id = self.builder.type_field(signature, TY_DATA1);
+                    }
+                }
             }
         }
 
