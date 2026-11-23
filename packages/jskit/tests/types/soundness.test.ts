@@ -468,6 +468,96 @@ isFoo(1);`;
 	});
 });
 
+describe("interfaces declared more than once", () => {
+	it("types a property only a later declaration has", () => {
+		const code = `interface A { p: string }
+interface A { q: number }
+declare const a: A;
+a.q;
+a.p;`;
+		const fixture = typesOf(code);
+
+		expect(
+			fixture.queries.isTypeOf(
+				nodeOf(fixture, "MemberExpression", 0),
+				"number",
+			),
+		).toBe(true);
+		expect(
+			fixture.queries.isTypeOf(
+				nodeOf(fixture, "MemberExpression", 1),
+				"string",
+			),
+		).toBe(true);
+	});
+
+	it("gives every declaration the one merged type", () => {
+		const code = `interface A { p: string }
+interface A { q: number }
+interface A { r: boolean }`;
+		const fixture = typesOf(code);
+		const first = fixture.queries.getTypeId(
+			nodeOf(fixture, "TSInterfaceDeclaration", 0),
+		);
+
+		expect(first).not.toBe(TYPE_NONE);
+		expect(
+			fixture.queries.getTypeId(
+				nodeOf(fixture, "TSInterfaceDeclaration", 1),
+			),
+		).toBe(first);
+		expect(
+			fixture.queries.getTypeId(
+				nodeOf(fixture, "TSInterfaceDeclaration", 2),
+			),
+		).toBe(first);
+		expect(fixture.queries.typeToStringById(first)).toBe("A");
+	});
+
+	it("inherits through a base only a later declaration names", () => {
+		const code = `interface Base { b: string }
+interface A { p: number }
+interface A extends Base { q: number }
+declare const a: A;
+a.b;`;
+		const fixture = typesOf(code);
+
+		expect(
+			fixture.queries.isTypeOf(
+				nodeOf(fixture, "MemberExpression"),
+				"string",
+			),
+		).toBe(true);
+	});
+
+	it("is callable when only a later declaration has a call signature", () => {
+		const code = `interface A { p: string }
+interface A { (x: number): string }
+declare const a: A;
+a;`;
+		const fixture = typesOf(code);
+		const use = identAt(code, "a;");
+
+		expect(fixture.queries.isTypeOf(use, "function")).toBe(true);
+		expect(fixture.queries.isTypeOf(use, "object")).toBe(false);
+	});
+
+	it("leaves a class that owns the name as it was", () => {
+		const code = `class A { p: string = ""; }
+interface A { q: number }
+declare const a: A;
+a.p;`;
+		const fixture = typesOf(code);
+
+		expect(
+			fixture.queries.isTypeOf(
+				nodeOf(fixture, "MemberExpression"),
+				"string",
+			),
+		).toBe(true);
+	});
+});
+
 describe("overloaded functions", () => {
 	it("claims no result when the signatures return different types", () => {
 		const code = `function o(x: string): string;

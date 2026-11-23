@@ -48,8 +48,17 @@ struct InterfaceMerge {
     /// Every declaration's members, in source order, overloads unfolded.
     entries: Vec<MemberEntry>,
 
-    /// Whether a later declaration has added to `entries`.
+    /// Every declaration's `extends` bases, in source order.
+    bases: Vec<u32>,
+
+    /// The `TYS_*` shape bits the later declarations earned.
+    shape: u32,
+
+    /// Whether there is a later declaration at all.
     merged: bool,
+
+    /// Whether a later declaration has added to `bases`.
+    extended: bool,
 }
 
 /// Reads types out of the parse and scope buffers and records them into a
@@ -143,6 +152,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 self.builder.patch_type(merge.type_id, TY_MEMBER_FIRST, first);
                 self.builder.patch_type(merge.type_id, TY_MEMBER_COUNT, count);
+
+                let shape = self.builder.type_field(merge.type_id, TY_SHAPE) | merge.shape;
+
+                self.builder.patch_type(merge.type_id, TY_SHAPE, shape);
+
+                if merge.extended {
+                    let pool = self.builder.pool_list(&merge.bases);
+
+                    self.builder.patch_type(merge.type_id, TY_DATA0, pool);
+                }
             }
         }
 
@@ -2134,7 +2153,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// Declares an interface: its symbol, heritage, and members. When an
     /// interface is declared twice, the first declaration's record is the
-    /// type and the later ones add their methods to it.
+    /// type and the later ones add their members and bases to it.
     fn interface_type(&mut self, node: u32) {
         let ast = self.ast;
         let id = ast.field(node, NODE_A);
@@ -2159,51 +2178,31 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         if let Some(index) = merge {
             let body = ast.field(node, NODE_B);
-            let mut added: Vec<MemberEntry> = Vec::new();
+            let mut bases = std::mem::take(&mut self.interfaces[index].bases);
+            let mut entries = std::mem::take(&mut self.interfaces[index].entries);
+            let known = bases.len();
 
-            self.signature_entries(ast.field(body, NODE_A), &mut added);
+            self.interface_bases(node, &mut bases);
 
-            for entry in added {
-                if (entry.flags & TMF_METHOD) != 0 {
-                    self.interfaces[index].entries.push(entry);
-                    self.interfaces[index].merged = true;
-                }
-            }
+            let shape = self.signature_entries(ast.field(body, NODE_A), &mut entries);
+            let merge = &mut self.interfaces[index];
 
-            let type_id = self.interfaces[index].type_id;
+            merge.shape |= shape;
+            merge.merged = true;
+            merge.extended |= bases.len() != known;
+            merge.bases = bases;
+            merge.entries = entries;
+
+            let type_id = merge.type_id;
 
             self.record(node, type_id);
             self.record(id, type_id);
             return;
         }
 
-        let extends_list = ast.field(node, NODE_D);
-        let extends_size = ast.raw_list_size(extends_list);
         let mut bases: Vec<u32> = Vec::new();
 
-        for i in 0..extends_size {
-            let heritage = ast.raw_list_item(extends_list, i);
-
-            if ast.kind(heritage) != N_TS_INTERFACE_HERITAGE {
-                continue;
-            }
-
-            let expression = ast.field(heritage, NODE_A);
-
-            // A base named any other way — `extends React.FC<P>` — is a
-            // structure this analysis does not model, and dropping it
-            // would make the interface look self-contained: members it
-            // inherits would seem absent, and callability it inherits
-            // would seem ruled out. A deferred base keeps the unknown on
-            // the record.
-            let base = if ast.kind(expression) == N_IDENTIFIER {
-                self.heritage_reference(expression)
-            } else {
-                self.deferred(expression)
-            };
-
-            bases.push(base);
-        }
+        self.interface_bases(node, &mut bases);
 
         let heritage_pool = self.builder.pool_list(&bases);
         let body = ast.field(node, NODE_B);
@@ -2236,13 +2235,47 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 self.interfaces.push(InterfaceMerge {
                     type_id,
                     entries,
+                    bases,
+                    shape: 0,
                     merged: false,
+                    extended: false,
                 });
             }
         }
 
         self.record(node, type_id);
         self.record(id, type_id);
+    }
+
+    /// Reads an interface declaration's `extends` clause onto `bases`.
+    fn interface_bases(&mut self, node: u32, bases: &mut Vec<u32>) {
+        let ast = self.ast;
+        let extends_list = ast.field(node, NODE_D);
+        let extends_size = ast.raw_list_size(extends_list);
+
+        for i in 0..extends_size {
+            let heritage = ast.raw_list_item(extends_list, i);
+
+            if ast.kind(heritage) != N_TS_INTERFACE_HERITAGE {
+                continue;
+            }
+
+            let expression = ast.field(heritage, NODE_A);
+
+            // A base named any other way — `extends React.FC<P>` — is a
+            // structure this analysis does not model, and dropping it
+            // would make the interface look self-contained: members it
+            // inherits would seem absent, and callability it inherits
+            // would seem ruled out. A deferred base keeps the unknown on
+            // the record.
+            let base = if ast.kind(expression) == N_IDENTIFIER {
+                self.heritage_reference(expression)
+            } else {
+                self.deferred(expression)
+            };
+
+            bases.push(base);
+        }
     }
 
     /// A reference type for one `extends` clause name.

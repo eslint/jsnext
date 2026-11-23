@@ -353,10 +353,13 @@ working as designed.
    signatures is not one of them: callers never see it. This is the one
    place a later declaration changes a symbol's value type instead of losing
    to the first. An interface declared more than once counts the same way:
-   the methods of every declaration are one list, so a method the second
-   declaration repeats is an overload of the first's, and the first
-   declaration's record has its member run rewritten once the declaration
-   pass has seen them all.
+   it is one type, the first declaration's record, holding the members,
+   `extends` bases, and call signatures of every declaration in source
+   order, so a method the second declaration repeats is an overload of the
+   first's. The record's member run is rewritten once the declaration pass
+   has seen them all, and every declaration's node answers with that one
+   type. A class that already owns the name keeps it: an interface that
+   follows a class adds nothing to the class's instance type.
 
 ## Conformance
 

@@ -300,8 +300,17 @@ interface InterfaceMerge {
 	/** Every declaration's members, in source order, overloads unfolded. */
 	entries: MemberEntry[];
 
-	/** Whether a later declaration has added to `entries`. */
+	/** Every declaration's `extends` bases, in source order. */
+	bases: number[];
+
+	/** The `TYS_*` shape bits the later declarations earned. */
+	shape: number;
+
+	/** Whether there is a later declaration at all. */
 	merged: boolean;
+
+	/** Whether a later declaration has added to `bases`. */
+	extended: boolean;
 }
 
 /**
@@ -419,8 +428,23 @@ export class TypesWalker {
 
 				const [first, count] = this.#writeMembers(merge.entries);
 
-				this.#builder.patchType(merge.type, TY_MEMBER_FIRST, first);
-				this.#builder.patchType(merge.type, TY_MEMBER_COUNT, count);
+				const builder = this.#builder;
+
+				builder.patchType(merge.type, TY_MEMBER_FIRST, first);
+				builder.patchType(merge.type, TY_MEMBER_COUNT, count);
+				builder.patchType(
+					merge.type,
+					TY_SHAPE,
+					builder.typeField(merge.type, TY_SHAPE) | merge.shape,
+				);
+
+				if (merge.extended) {
+					builder.patchType(
+						merge.type,
+						TY_DATA0,
+						builder.poolList(merge.bases),
+					);
+				}
 			}
 		}
 
@@ -2772,7 +2796,7 @@ export class TypesWalker {
 	/**
 	 * Declares an interface: its symbol, heritage, and members. When an
 	 * interface is declared twice, the first declaration's record is the
-	 * type and the later ones add their methods to it.
+	 * type and the later ones add their members and bases to it.
 	 * @param node The `TSInterfaceDeclaration` node's index.
 	 * @returns Nothing.
 	 */
@@ -2799,49 +2823,23 @@ export class TypesWalker {
 
 		if (merge !== undefined) {
 			const body = reader.field(node, NODE_B);
-			const added: MemberEntry[] = [];
+			const known = merge.bases.length;
 
-			this.#signatureEntries(reader.field(body, NODE_A), added);
-
-			for (let i = 0; i < added.length; i++) {
-				if ((added[i].flags & TMF_METHOD) !== 0) {
-					merge.entries.push(added[i]);
-					merge.merged = true;
-				}
-			}
-
+			this.#interfaceBases(node, merge.bases);
+			merge.shape |= this.#signatureEntries(
+				reader.field(body, NODE_A),
+				merge.entries,
+			);
+			merge.merged = true;
+			merge.extended ||= merge.bases.length !== known;
 			this.#record(node, merge.type);
 			this.#record(id, merge.type);
 			return;
 		}
 
-		const extendsList = reader.field(node, NODE_D);
-		const extendsSize = reader.listSize(extendsList);
 		const bases: number[] = [];
 
-		for (let i = 0; i < extendsSize; i++) {
-			const heritage = reader.listItem(extendsList, i);
-
-			if (reader.kind(heritage) !== N_TSInterfaceHeritage) {
-				continue;
-			}
-
-			const expression = reader.field(heritage, NODE_A);
-
-			/*
-			 * A base named any other way — `extends React.FC<P>` — is a
-			 * structure this analysis does not model, and dropping it
-			 * would make the interface look self-contained: members it
-			 * inherits would seem absent, and callability it inherits
-			 * would seem ruled out. A deferred base keeps the unknown on
-			 * the record.
-			 */
-			bases.push(
-				reader.kind(expression) === N_Identifier
-					? this.#heritageReference(expression)
-					: this.#deferred(expression),
-			);
-		}
+		this.#interfaceBases(node, bases);
 
 		const heritagePool = builder.poolList(bases);
 		const body = reader.field(node, NODE_B);
@@ -2874,13 +2872,52 @@ export class TypesWalker {
 				this.#interfaces.set(scopeSymbol, {
 					type,
 					entries,
+					bases,
+					shape: 0,
 					merged: false,
+					extended: false,
 				});
 			}
 		}
 
 		this.#record(node, type);
 		this.#record(id, type);
+	}
+
+	/**
+	 * Reads an interface declaration's `extends` clause.
+	 * @param node The `TSInterfaceDeclaration` node's index.
+	 * @param bases The list to add each base's type ID to.
+	 * @returns Nothing.
+	 */
+	#interfaceBases(node: number, bases: number[]): void {
+		const reader = this.#reader;
+		const extendsList = reader.field(node, NODE_D);
+		const extendsSize = reader.listSize(extendsList);
+
+		for (let i = 0; i < extendsSize; i++) {
+			const heritage = reader.listItem(extendsList, i);
+
+			if (reader.kind(heritage) !== N_TSInterfaceHeritage) {
+				continue;
+			}
+
+			const expression = reader.field(heritage, NODE_A);
+
+			/*
+			 * A base named any other way — `extends React.FC<P>` — is a
+			 * structure this analysis does not model, and dropping it
+			 * would make the interface look self-contained: members it
+			 * inherits would seem absent, and callability it inherits
+			 * would seem ruled out. A deferred base keeps the unknown on
+			 * the record.
+			 */
+			bases.push(
+				reader.kind(expression) === N_Identifier
+					? this.#heritageReference(expression)
+					: this.#deferred(expression),
+			);
+		}
 	}
 
 	/**
