@@ -467,3 +467,139 @@ isFoo(1);`;
 		expect(fixture.queries.getElementTypeId(use)).toBe(TYPE_NONE);
 	});
 });
+
+describe("overloaded functions", () => {
+	it("claims no result when the signatures return different types", () => {
+		const code = `function o(x: string): string;
+function o(x: number): number;
+function o(x: any): any { return x; }
+o(1);`;
+		const fixture = typesOf(code);
+		const call = nodeOf(fixture, "CallExpression");
+
+		expect(fixture.queries.getTypeId(call)).toBe(TYPE_NONE);
+		expect(fixture.queries.isTypeOf(call, "string")).toBe(false);
+	});
+
+	it("keeps the result every signature shares", () => {
+		const code = `declare function o(x: string): boolean;
+declare function o(x: number): boolean;
+declare function o(x: bigint): boolean;
+o(1);`;
+		const fixture = typesOf(code);
+		const call = nodeOf(fixture, "CallExpression");
+
+		expect(fixture.queries.isTypeOf(call, "boolean")).toBe(true);
+	});
+
+	it("drops the shared result when a third signature differs", () => {
+		const code = `declare function o(x: string): boolean;
+declare function o(x: number): boolean;
+declare function o(x: bigint): string;
+o(1n);`;
+		const fixture = typesOf(code);
+		const call = nodeOf(fixture, "CallExpression");
+
+		expect(fixture.queries.getTypeId(call)).toBe(TYPE_NONE);
+	});
+
+	it("still classifies the function and lists its signatures", () => {
+		const code = `function o(x: string): string;
+function o(x: number): number;
+function o(x: any): any { return x; }
+o;`;
+		const fixture = typesOf(code);
+		const use = identAt(code, "o;");
+
+		expect(fixture.queries.isTypeOf(use, "function")).toBe(true);
+		expect(fixture.queries.typeToString(use)).toBe(
+			"{ (string): string; (number): number; }",
+		);
+	});
+
+	it("reads one signature and its implementation as that signature", () => {
+		const code = `function o(x: string): string;
+function o(x: any): any { return x; }
+o("a");`;
+		const fixture = typesOf(code);
+		const call = nodeOf(fixture, "CallExpression");
+
+		expect(fixture.queries.isTypeOf(call, "string")).toBe(true);
+	});
+
+	it("claims no result for an overloaded interface method", () => {
+		const code = `interface I { m(x: string): string; p: number; m(x: number): Promise<number>; }
+declare const i: I;
+i.m(1);`;
+		const fixture = typesOf(code);
+		const call = nodeOf(fixture, "CallExpression");
+
+		expect(fixture.queries.getTypeId(call)).toBe(TYPE_NONE);
+		expect(
+			fixture.queries.isTypeOf(identAt(code, "i.m(1)"), "object"),
+		).toBe(true);
+		expect(
+			fixture.queries.getPropertyTypeId(identAt(code, "i.m(1)"), "p"),
+		).not.toBe(TYPE_NONE);
+	});
+
+	it("claims no result for an overloaded class method", () => {
+		const code = `class C {
+	m(x: string): string;
+	m(x: number): number;
+	m(x: any): any { return x; }
+	n(): boolean { return true; }
+}
+const c = new C();
+c.m(1);
+c.n();`;
+		const fixture = typesOf(code);
+
+		expect(
+			fixture.queries.getTypeId(nodeOf(fixture, "CallExpression", 0)),
+		).toBe(TYPE_NONE);
+		expect(
+			fixture.queries.isTypeOf(
+				nodeOf(fixture, "CallExpression", 1),
+				"boolean",
+			),
+		).toBe(true);
+	});
+
+	it("hides a class method's implementation behind its one signature", () => {
+		const code = `class C {
+	m(x: string): string;
+	m(x: any): any { return x; }
+}
+new C().m("a");`;
+		const fixture = typesOf(code);
+		const call = nodeOf(fixture, "CallExpression");
+
+		expect(fixture.queries.isTypeOf(call, "string")).toBe(true);
+	});
+
+	it("claims no result for overloaded abstract methods", () => {
+		const code = `abstract class C {
+	abstract m(x: string): string;
+	abstract m(x: number): number;
+}
+declare const c: C;
+c.m(1);`;
+		const fixture = typesOf(code);
+		const call = nodeOf(fixture, "CallExpression");
+
+		expect(fixture.queries.getTypeId(call)).toBe(TYPE_NONE);
+	});
+
+	it("leaves a getter and setter of one name apart", () => {
+		const code = `class C {
+	get v(): string { return ""; }
+	set v(value: string) {}
+}
+new C().v;`;
+		const fixture = typesOf(code);
+		const access = nodeOf(fixture, "MemberExpression");
+
+		expect(fixture.queries.isTypeOf(access, "string")).toBe(true);
+	});
+});

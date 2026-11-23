@@ -314,6 +314,13 @@ impl TypesBuilder {
         }
     }
 
+    /// Replaces the type of a scope symbol's value — for the one case where
+    /// a later declaration changes the answer rather than losing to the
+    /// first: a second overload signature.
+    pub fn replace_symbol_type(&mut self, symbol: u32, type_id: u32) {
+        self.symbol_types[symbol as usize] = type_id;
+    }
+
     /// The recorded value type of a scope symbol.
     #[inline]
     pub fn symbol_type(&self, symbol: u32) -> u32 {

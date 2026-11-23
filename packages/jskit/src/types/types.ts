@@ -80,6 +80,7 @@ import {
 	TYS_FOREIGN,
 	TYS_FUNCTION,
 	TYS_INTERFACE,
+	TYS_OVERLOADED,
 	TYS_REFERENCE,
 	TYS_TUPLE,
 	TYS_UNRESOLVED,
@@ -1099,6 +1100,36 @@ export class Types<TNode extends number = number> {
 				buffer.typeField(type, TY_DATA1),
 				depth - 1,
 			)}`;
+		}
+
+		/*
+		 * An overloaded function is its signatures, written the way an
+		 * object type with call signatures is.
+		 */
+		if ((shape & TYS_OVERLOADED) !== 0) {
+			const pool = buffer.typeField(type, TY_DATA0);
+			const parts: string[] = [];
+
+			for (let i = 0; i < buffer.listCount(pool); i++) {
+				const signature = buffer.listItem(pool, i);
+				const params = buffer.typeField(signature, TY_DATA0);
+				const types: string[] = [];
+
+				for (let j = 0; j < buffer.listCount(params); j++) {
+					types.push(
+						this.#render(buffer.listItem(params, j), depth - 1),
+					);
+				}
+
+				parts.push(
+					`(${types.join(", ")}): ${this.#render(
+						buffer.typeField(signature, TY_DATA1),
+						depth - 1,
+					)};`,
+				);
+			}
+
+			return `{ ${parts.join(" ")} }`;
 		}
 
 		if ((shape & TYS_FUNCTION) !== 0) {

@@ -134,7 +134,10 @@ type at all, because a bare namespace name is not a type and the interface,
 alias, or enum it merges with is what a type reference means; and a
 namespace whose symbol also has a function, class, enum, or variable
 definition binds no value type either, whichever side of it the merge
-partner sits on, because the merged value is that declaration's.
+partner sits on, because the merged value is that declaration's. The one
+later declaration that does change a value type is a second overload
+signature, which turns the symbol's function record into an
+[overloaded one](#deliberate-silence).
 
 ### References do not copy their targets
 
@@ -340,6 +343,16 @@ working as designed.
    [symbol rules](#symbols-carry-the-meaning) carve out: a namespace never
    claims the type meaning of a merged name, or the value meaning of one a
    function, class, enum, or variable also declares.
+8. **Overloads are not resolved.** Which signature a call selects depends on
+   its arguments, and choosing is a checker's job. A function declaration,
+   interface method, or class method with more than one signature becomes
+   one `TYS_FUNCTION | TYS_OVERLOADED` record that lists the signatures and
+   keeps a return type only when every signature has the same one — so a
+   call through it is typed when the choice could not matter and records
+   nothing when it could. An implementation that follows its overload
+   signatures is not one of them: callers never see it. This is the one
+   place a later declaration changes a symbol's value type instead of losing
+   to the first.
 
 ## Conformance
 

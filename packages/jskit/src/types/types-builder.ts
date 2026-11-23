@@ -639,6 +639,18 @@ export class TypesBuilder {
 	}
 
 	/**
+	 * Replaces the type of a scope symbol's value — for the one case where a
+	 * later declaration changes the answer rather than losing to the first:
+	 * a second overload signature.
+	 * @param symbol The scope symbol's ID.
+	 * @param type The type's ID.
+	 * @returns Nothing.
+	 */
+	replaceSymbolType(symbol: number, type: number): void {
+		this.#symbolTypes[symbol] = type;
+	}
+
+	/**
 	 * The recorded value type of a scope symbol.
 	 * @param symbol The scope symbol's ID.
 	 * @returns The type ID, `TYPE_NONE` when unknown.

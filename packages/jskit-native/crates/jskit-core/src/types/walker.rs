@@ -54,6 +54,11 @@ pub struct TypesWalker<'a, 'b> {
 
     /// Node index to the type already computed for it.
     node_type_memo: HashMap<u32, u32>,
+
+    /// Each overloaded function's scope symbol with its signatures, in the
+    /// order the symbols were first seen. Only a symbol with two or more
+    /// signatures has an entry.
+    overloads: Vec<(u32, Vec<u32>)>,
 }
 
 impl<'a, 'b> TypesWalker<'a, 'b> {
@@ -85,12 +90,23 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             symbol_of_ident,
             type_symbol_of: vec![-1; symbol_count],
             node_type_memo: HashMap::new(),
+            overloads: Vec::new(),
         }
     }
 
     /// Runs both passes over the whole program.
     pub fn build(&mut self) {
         self.declare(self.ast.root);
+
+        // An overloaded function's record was written at its second
+        // signature, before the rest were known; the list goes in now.
+        for i in 0..self.overloads.len() {
+            let pool = self.builder.pool_list(&self.overloads[i].1);
+            let merged = self.builder.symbol_type(self.overloads[i].0);
+
+            self.builder.patch_type(merged, TY_DATA0, pool);
+        }
+
         self.express(self.ast.root);
     }
 
@@ -1477,6 +1493,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
+        self.merge_overloads(&mut entries);
+
         let (first, count) = self.write_members(&entries);
 
         (first, count, shape)
@@ -1618,7 +1636,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     let symbol = self.declared_symbol(id);
 
                     if symbol != -1 {
-                        self.builder.set_symbol_type(symbol as u32, type_id);
+                        self.bind_function(symbol as u32, node, type_id);
                     }
 
                     self.record(id, type_id);
@@ -1753,6 +1771,114 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         self.declare_children(node);
+    }
+
+    /// Binds a function declaration's type to its symbol. The first
+    /// declaration binds as it stands; a further body-less one is another
+    /// overload, and the symbol's type becomes an overloaded record over all
+    /// of them. A declaration with a body that follows signatures is their
+    /// implementation, which callers never see.
+    fn bind_function(&mut self, symbol: u32, node: u32, type_id: u32) {
+        let current = self.builder.symbol_type(symbol);
+
+        if current == TYPE_NONE {
+            self.builder.set_symbol_type(symbol, type_id);
+            return;
+        }
+
+        if self.ast.kind(node) != N_TS_DECLARE_FUNCTION {
+            return;
+        }
+
+        // Overloads sit together, so the newest entry is almost always it.
+        if let Some(index) = self.overloads.iter().rposition(|entry| entry.0 == symbol) {
+            self.overloads[index].1.push(type_id);
+
+            if self.builder.type_field(current, TY_DATA1)
+                != self.builder.type_field(type_id, TY_DATA1)
+            {
+                self.builder.patch_type(current, TY_DATA1, TYPE_NONE);
+            }
+
+            return;
+        }
+
+        // Whatever else already holds the name keeps it.
+        if (self.builder.type_field(current, TY_SHAPE) & (TYS_FUNCTION | TYS_CONSTRUCTOR))
+            != TYS_FUNCTION
+        {
+            return;
+        }
+
+        let pair = vec![current, type_id];
+        let merged = self.overload_type(&pair, 0);
+
+        self.overloads.push((symbol, pair));
+        self.builder.replace_symbol_type(symbol, merged);
+    }
+
+    /// The record of a function with several signatures. Its return type is
+    /// the one every signature shares, and nothing when they differ. `pool`
+    /// is the pool handle of the list, `0` to fill in later.
+    fn overload_type(&mut self, signatures: &[u32], pool: u32) -> u32 {
+        let mut returns = self.builder.type_field(signatures[0], TY_DATA1);
+
+        for &signature in &signatures[1..] {
+            if self.builder.type_field(signature, TY_DATA1) != returns {
+                returns = TYPE_NONE;
+                break;
+            }
+        }
+
+        let node = self.builder.type_field(signatures[0], TY_NODE);
+
+        self.builder.add_type(
+            TYF_OBJECT,
+            TYS_FUNCTION | TYS_OVERLOADED,
+            0,
+            pool,
+            returns,
+            0,
+            0,
+            node,
+        )
+    }
+
+    /// Folds the methods of one name in a member list into a single member
+    /// whose type is their overloaded record, at the first one's position.
+    fn merge_overloads(&mut self, entries: &mut Vec<MemberEntry>) {
+        let mut i = 0;
+
+        while i < entries.len() {
+            if (entries[i].flags & TMF_METHOD) != 0 {
+                let name = entries[i].name;
+                let mut signatures: Vec<u32> = Vec::new();
+                let mut kept = i + 1;
+
+                for j in (i + 1)..entries.len() {
+                    if entries[j].name == name && (entries[j].flags & TMF_METHOD) != 0 {
+                        if signatures.is_empty() {
+                            signatures.push(entries[i].type_id);
+                        }
+
+                        signatures.push(entries[j].type_id);
+                    } else {
+                        entries.swap(kept, j);
+                        kept += 1;
+                    }
+                }
+
+                if !signatures.is_empty() {
+                    entries.truncate(kept);
+
+                    let pool = self.builder.pool_list(&signatures);
+
+                    entries[i].type_id = self.overload_type(&signatures, pool);
+                }
+            }
+
+            i += 1;
+        }
     }
 
     /// A function-like node's type, memoized so both passes agree.
@@ -1895,8 +2021,21 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 let name = self.member_name(ast.field(member, NODE_A));
                 let signature = self.function_type(value);
+                let entry = self.accessor_entry(name, signature, method_kind, 0);
 
-                entries.push(self.accessor_entry(name, signature, method_kind, 0));
+                // A method with a body that follows others of its name is
+                // the implementation behind their overload signatures, and
+                // no caller sees its signature.
+                if (entry.flags & TMF_METHOD) != 0
+                    && ast.kind(value) != N_TS_EMPTY_BODY_FUNCTION_EXPRESSION
+                    && entries
+                        .iter()
+                        .any(|other| other.name == name && (other.flags & TMF_METHOD) != 0)
+                {
+                    continue;
+                }
+
+                entries.push(entry);
                 continue;
             }
 
@@ -1921,6 +2060,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 });
             }
         }
+
+        self.merge_overloads(&mut entries);
 
         let (first, count) = self.write_members(&entries);
 

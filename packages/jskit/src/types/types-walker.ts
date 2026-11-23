@@ -262,6 +262,7 @@ import {
 	TYS_INEXACT,
 	TYS_INTERFACE,
 	TYS_NAMESPACE,
+	TYS_OVERLOADED,
 	TYS_REFERENCE,
 	TYS_TUPLE,
 	TYS_UNRESOLVED,
@@ -317,6 +318,12 @@ export class TypesWalker {
 	/** Node index to the type already computed for it. */
 	readonly #nodeTypeMemo = new Map<number, number>();
 
+	/**
+	 * Scope symbol ID to the signatures of the overloaded function it names,
+	 * in source order. Only a symbol with two or more has an entry.
+	 */
+	readonly #overloads = new Map<number, number[]>();
+
 	/** The definition type code of an import binding. */
 	readonly #importCode = codeOfDefinitionType(DEF_IMPORT_BINDING);
 
@@ -369,6 +376,19 @@ export class TypesWalker {
 	 */
 	build(): void {
 		this.#declare(this.#reader.root);
+
+		/*
+		 * An overloaded function's record was written at its second
+		 * signature, before the rest were known; the list goes in now.
+		 */
+		for (const [symbol, signatures] of this.#overloads) {
+			this.#builder.patchType(
+				this.#builder.symbolType(symbol),
+				TY_DATA0,
+				this.#builder.poolList(signatures),
+			);
+		}
+
 		this.#express(this.#reader.root);
 	}
 
@@ -2043,6 +2063,8 @@ export class TypesWalker {
 			}
 		}
 
+		this.#mergeOverloads(entries);
+
 		const [first, count] = this.#writeMembers(entries);
 
 		return [first, count, shape];
@@ -2178,7 +2200,7 @@ export class TypesWalker {
 					const symbol = this.#declaredSymbol(id);
 
 					if (symbol !== -1) {
-						this.#builder.setSymbolType(symbol, type);
+						this.#bindFunction(symbol, node, type);
 					}
 
 					this.#record(id, type);
@@ -2311,6 +2333,149 @@ export class TypesWalker {
 		}
 
 		this.#eachChild(node, child => this.#declare(child));
+	}
+
+	/**
+	 * Binds a function declaration's type to its symbol. The first
+	 * declaration binds as it stands; a further body-less one is another
+	 * overload, and the symbol's type becomes an overloaded record over all
+	 * of them. A declaration with a body that follows signatures is their
+	 * implementation, which callers never see.
+	 * @param symbol The scope symbol's ID.
+	 * @param node The declaration node's index.
+	 * @param type The declaration's own function type ID.
+	 * @returns Nothing.
+	 */
+	#bindFunction(symbol: number, node: number, type: number): void {
+		const builder = this.#builder;
+		const current = builder.symbolType(symbol);
+
+		if (current === TYPE_NONE) {
+			builder.setSymbolType(symbol, type);
+			return;
+		}
+
+		if (this.#reader.kind(node) !== N_TSDeclareFunction) {
+			return;
+		}
+
+		const signatures = this.#overloads.get(symbol);
+
+		if (signatures !== undefined) {
+			signatures.push(type);
+
+			if (
+				builder.typeField(current, TY_DATA1) !==
+				builder.typeField(type, TY_DATA1)
+			) {
+				builder.patchType(current, TY_DATA1, TYPE_NONE);
+			}
+
+			return;
+		}
+
+		// Whatever else already holds the name keeps it.
+		if (
+			(builder.typeField(current, TY_SHAPE) &
+				(TYS_FUNCTION | TYS_CONSTRUCTOR)) !==
+			TYS_FUNCTION
+		) {
+			return;
+		}
+
+		const pair = [current, type];
+
+		this.#overloads.set(symbol, pair);
+		builder.replaceSymbolType(symbol, this.#overloadType(pair, 0));
+	}
+
+	/**
+	 * The record of a function with several signatures. Its return type is
+	 * the one every signature shares, and nothing when they differ.
+	 * @param signatures The signatures' function type IDs, in source order.
+	 * @param pool The pool handle of that list, `0` to fill in later.
+	 * @returns The type ID.
+	 */
+	#overloadType(signatures: number[], pool: number): number {
+		const builder = this.#builder;
+		let returns = builder.typeField(signatures[0], TY_DATA1);
+
+		for (let i = 1; i < signatures.length; i++) {
+			if (builder.typeField(signatures[i], TY_DATA1) !== returns) {
+				returns = TYPE_NONE;
+				break;
+			}
+		}
+
+		return builder.addType(
+			TYF_OBJECT,
+			TYS_FUNCTION | TYS_OVERLOADED,
+			0,
+			pool,
+			returns,
+			0,
+			0,
+			builder.typeField(signatures[0], TY_NODE),
+		);
+	}
+
+	/**
+	 * Folds the methods of one name in a member list into a single member
+	 * whose type is their overloaded record, at the first one's position.
+	 * @param entries The entries, in source order; edited in place.
+	 * @returns Nothing.
+	 */
+	#mergeOverloads(entries: MemberEntry[]): void {
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i];
+
+			if ((entry.flags & TMF_METHOD) === 0) {
+				continue;
+			}
+
+			let signatures: number[] | null = null;
+			let kept = i + 1;
+
+			for (let j = i + 1; j < entries.length; j++) {
+				const other = entries[j];
+
+				if (
+					other.name === entry.name &&
+					(other.flags & TMF_METHOD) !== 0
+				) {
+					(signatures ??= [entry.type]).push(other.type);
+				} else {
+					entries[kept++] = other;
+				}
+			}
+
+			if (signatures !== null) {
+				entries.length = kept;
+				entry.type = this.#overloadType(
+					signatures,
+					this.#builder.poolList(signatures),
+				);
+			}
+		}
+	}
+
+	/**
+	 * Whether a member list already holds a method of a name.
+	 * @param entries The entries so far.
+	 * @param name The member name's string ID.
+	 * @returns `true` when one does.
+	 */
+	#hasMethod(entries: MemberEntry[], name: number): boolean {
+		for (let i = 0; i < entries.length; i++) {
+			if (
+				entries[i].name === name &&
+				(entries[i].flags & TMF_METHOD) !== 0
+			) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -2476,14 +2641,27 @@ export class TypesWalker {
 					continue;
 				}
 
-				entries.push(
-					this.#accessorEntry(
-						this.#memberName(reader.field(member, NODE_A)),
-						this.#functionType(value),
-						methodKind,
-						0,
-					),
+				const entry = this.#accessorEntry(
+					this.#memberName(reader.field(member, NODE_A)),
+					this.#functionType(value),
+					methodKind,
+					0,
 				);
+
+				/*
+				 * A method with a body that follows others of its name is
+				 * the implementation behind their overload signatures, and
+				 * no caller sees its signature.
+				 */
+				if (
+					(entry.flags & TMF_METHOD) !== 0 &&
+					reader.kind(value) !== N_TSEmptyBodyFunctionExpression &&
+					this.#hasMethod(entries, entry.name)
+				) {
+					continue;
+				}
+
+				entries.push(entry);
 				continue;
 			}
 
@@ -2507,6 +2685,8 @@ export class TypesWalker {
 				});
 			}
 		}
+
+		this.#mergeOverloads(entries);
 
 		const [first, count] = this.#writeMembers(entries);
 

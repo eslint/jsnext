@@ -113,6 +113,9 @@ export const TY_NODE = 7; // node handle the type was read from, 0 for none
  *   pool stores type IDs, and an unannotated parameter stores `TYPE_NONE`),
  *   and `TY_DATA1` is the return type ID, `TYPE_NONE` for unannotated. A
  *   constructor's `TY_DATA1` is the instance type it constructs.
+ * - overloaded function (`TYS_OVERLOADED`): `TY_DATA0` is the pool handle of
+ *   the signatures' function type IDs, and `TY_DATA1` is the return type ID
+ *   they all share, `TYPE_NONE` when they differ.
  * - class, interface: `TY_DATA0` is the pool handle of the base type IDs —
  *   `extends` heritage — and member lookup recurses through them.
  * - string, number, and bigint literals: `TY_DATA0` is the string ID of the
@@ -277,6 +280,16 @@ export const TYS_INEXACT = 1 << 12;
  * of the type answer `"function"`, never `"object"`.
  */
 export const TYS_CALLABLE = 1 << 13;
+
+/**
+ * A function with more than one signature — overloads of a function
+ * declaration, an interface method, or a class method. Always set with
+ * `TYS_FUNCTION`. `TY_DATA0` is the pool handle of the signatures' own
+ * function type IDs, in source order, and `TY_DATA1` is the return type
+ * every signature shares, `TYPE_NONE` when they differ: which signature a
+ * call selects depends on its arguments, and this analysis resolves none.
+ */
+export const TYS_OVERLOADED = 1 << 14;
 
 //-----------------------------------------------------------------------------
 // Origins
