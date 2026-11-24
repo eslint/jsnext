@@ -321,15 +321,80 @@ const head = a[0]; const later = a[4]; for (const item of f) { item; } a; f; hea
 		);
 	});
 
-	it("claims nothing for a tuple it cannot spell", () => {
-		const code = `declare const r: number[]; declare const t: [1, 2]; declare function f(): any;
-const a = [...r, ...r] as const; const b = [1, ...t] as const; const c = [f().x] as const; const d = [...f()] as const; a; b; c; d;`;
+	it("spreads a tuple into positions of its own", () => {
+		const code = `declare const t: [1, 2]; declare const r: readonly ["a", "b"]; declare const v: [1, ...boolean[]];
+const a = [1, ...t] as const; const d = [...t, ...r] as const; const f = [0, ...v, 9] as const; const j = [...t] as const;
+const k = [...[1, "s"] as const, 2] as const; const e = [...[] as const] as const;
+const last = a[2]; const far = f[4]; for (const item of a) { item; } a; d; f; j; k; e; last; far;`;
 		const fixture = typesOf(code);
 
-		expect(fixture.queries.getTypeId(use(code, "a;"))).toBe(TYPE_NONE);
+		expect(fixture.queries.isTuple(use(code, "a;"))).toBe(true);
+		expect(fixture.queries.typeToString(use(code, "a;"))).toBe(
+			"readonly [1, 1, 2]",
+		);
+		expect(fixture.queries.typeToString(use(code, "d;"))).toBe(
+			'readonly [1, 2, "a", "b"]',
+		);
+		expect(fixture.queries.typeToString(use(code, "f;"))).toBe(
+			"readonly [0, 1, ...boolean[], 9]",
+		);
+		expect(fixture.queries.typeToString(use(code, "j;"))).toBe(
+			"readonly [1, 2]",
+		);
+		expect(fixture.queries.typeToString(use(code, "k;"))).toBe(
+			'readonly [1, "s", 2]',
+		);
+		expect(fixture.queries.typeToString(use(code, "e;"))).toBe(
+			"readonly []",
+		);
+		expect(fixture.queries.typeToString(use(code, "last;"))).toBe("2");
+		expect(fixture.queries.typeToString(use(code, "far;"))).toBe(
+			"boolean | 9",
+		);
+		expect(fixture.queries.typeToString(use(code, "item;"))).toBe("1 | 2");
+	});
+
+	it("merges two rest elements, and what is between them, into one", () => {
+		const code = `declare const r: number[]; declare const s: readonly string[]; declare const t: [1, 2]; declare const v: [1, ...boolean[]];
+const b = [...r, ...s] as const; const c = [1, ...r, 2, ...s, 3] as const; const g = [...t, ...r] as const;
+const h = [...r, "k", ...t] as const; const i = [...v, ...r] as const;
+const head = c[0]; const mid = c[1]; for (const item of c) { item; } b; c; g; h; i; head; mid;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.isArray(use(code, "b;"))).toBe(true);
+		expect(fixture.queries.typeToString(use(code, "b;"))).toBe(
+			"readonly (number | string)[]",
+		);
+		expect(fixture.queries.typeToString(use(code, "c;"))).toBe(
+			"readonly [1, ...(number | string)[], 3]",
+		);
+		expect(fixture.queries.typeToString(use(code, "g;"))).toBe(
+			"readonly [1, 2, ...number[]]",
+		);
+		expect(fixture.queries.typeToString(use(code, "h;"))).toBe(
+			'readonly [...number[], "k", 1, 2]',
+		);
+		expect(fixture.queries.typeToString(use(code, "i;"))).toBe(
+			"readonly [1, ...(boolean | number)[]]",
+		);
+		expect(fixture.queries.typeToString(use(code, "head;"))).toBe("1");
+		expect(fixture.queries.typeToString(use(code, "mid;"))).toBe(
+			"number | string",
+		);
+		expect(fixture.queries.typeToString(use(code, "item;"))).toBe(
+			"number | string",
+		);
+	});
+
+	it("claims nothing for a tuple it cannot spell", () => {
+		const code = `declare const o: [1, 2?]; declare const s: Set<number>; declare function f(): any;
+const b = [0, ...o] as const; const c = [f().x] as const; const d = [...f()] as const; const e = [...s] as const; b; c; d; e;`;
+		const fixture = typesOf(code);
+
 		expect(fixture.queries.getTypeId(use(code, "b;"))).toBe(TYPE_NONE);
 		expect(fixture.queries.getTypeId(use(code, "c;"))).toBe(TYPE_NONE);
 		expect(fixture.queries.getTypeId(use(code, "d;"))).toBe(TYPE_NONE);
+		expect(fixture.queries.getTypeId(use(code, "e;"))).toBe(TYPE_NONE);
 	});
 
 	it("keeps the asserted literal on a mutable binding", () => {

@@ -205,12 +205,21 @@ The rules are fixed and conservative. The ones worth knowing:
   unwidened, and an array literal is a `TYS_TUPLE | TYS_READONLY` record of
   its elements whose `TY_NODE` is the literal itself. A hole is an element
   of type `undefined`. A spread of an array is the tuple's rest element —
-  its entry is the array, made mutable if it was readonly, and the readers
-  of tuple positions take a `SpreadElement` in the literal for the rest
-  marker a tuple type spells `...` — and a literal that is nothing but one
-  such spread is that array made readonly. An array literal with a spread
-  of anything else, a second spread, or an untyped element is left untyped
-  rather than recorded as an array, which the checker would contradict.
+  its entry is the array, made mutable if it was readonly — and a spread
+  of a tuple is that tuple's elements in place, so `[1, ...t] as const`
+  with `t: [1, 2]` is `readonly [1, 1, 2]`. A tuple has one rest element,
+  so two or more are merged the way the checker merges them: from the
+  first to the last, the rests' element types and whatever is written
+  between them become one rest element's union, and
+  `[1, ...xs, 2, ...ys, 3]` is `readonly [1, ...(number | string)[], 3]`.
+  A literal that comes to nothing but a rest element is that array made
+  readonly. A literal with a spread no longer has one element per written
+  position, so its record carries one `TUPLE_ELEMENT_*` marker per
+  element in `TY_DATA1`, and the readers of tuple positions take those
+  over the syntax. An array literal with a spread of anything else, of a
+  tuple with an optional element, or with an untyped element is left
+  untyped rather than recorded as an array, which the checker would
+  contradict.
 - **Unions are reduced the way the checker reduces them**: flattened,
   deduplicated, and stripped of any plain literal the union's own
   `string`, `number`, `bigint`, or `boolean` already covers — so
@@ -269,11 +278,13 @@ The rules are fixed and conservative. The ones worth knowing:
 - **Tuple positions** are read from the tuple's own syntax beside its
   record, which keeps one type per element with the rest and optional
   markers unwrapped — a rest element's entry is the array it spreads, a
-  labeled one's included. Indexing a position before any rest reads that
+  labeled one's included. A const array literal with a spread is the
+  exception: its record carries its own markers, as above. Indexing a position before any rest reads that
   element; from a rest on, any position could hold any of the rest's
   elements or any element after it, so it reads their union. A spread tuple
-  — `...[A, B]` — the checker flattens into fixed positions, which the
-  record does not, so indexing from one on claims nothing.
+  in a tuple type — `...[A, B]` — the checker flattens into fixed
+  positions, which that record does not, so indexing from one on claims
+  nothing.
 - **Optionality admits `undefined`**: `x?: T` on a parameter binds
   `T | undefined` — the argument may simply be absent — and reading an
   optional member or an optional tuple element produces `T | undefined`

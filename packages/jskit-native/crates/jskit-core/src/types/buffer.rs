@@ -142,6 +142,12 @@ pub const TYPE_OBJECT: u32 = 12;
 pub const TYPE_TRUE: u32 = 13;
 pub const TYPE_FALSE: u32 = 14;
 
+/// A tuple element at a fixed position, in a tuple record's own markers.
+pub const TUPLE_ELEMENT_FIXED: u32 = 0;
+
+/// A tuple's rest element; its entry is the array it spreads.
+pub const TUPLE_ELEMENT_REST: u32 = 1;
+
 /// How many intrinsic types there are: every ID below it is one.
 pub const TYPE_INTRINSIC_COUNT: u32 = 15;
 

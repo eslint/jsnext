@@ -18,7 +18,6 @@ import {
 	NF_OPTIONAL,
 	NODE_A,
 	NODE_KIND_NAMES,
-	N_SpreadElement,
 	N_TSNamedTupleMember,
 	N_TSOptionalType,
 	N_TSRestType,
@@ -36,6 +35,7 @@ import {
 	TM_FLAGS,
 	TM_NAME,
 	TM_TYPE,
+	TUPLE_ELEMENT_REST,
 	TMF_INDEX_NUMBER,
 	TMF_INDEX_STRING,
 	TYF_ANY,
@@ -1262,10 +1262,12 @@ export class Types<TNode extends number = number> {
 
 			/*
 			 * The record keeps the element types with the rest and optional
-			 * markers unwrapped; the tuple's own syntax still has them — a
-			 * tuple type's, or a const array literal's, whose spread is its
-			 * rest element.
+			 * markers unwrapped; a tuple type's own syntax still has them. A
+			 * const array literal with a spread carries its rest markers in
+			 * the record, since its elements no longer line up with what
+			 * was written.
 			 */
+			const markers = buffer.typeField(type, TY_DATA1);
 			const reader = this.#reader;
 			const list = reader.field(
 				typeNodeAtHandle(reader, buffer.typeField(type, TY_NODE)),
@@ -1273,13 +1275,23 @@ export class Types<TNode extends number = number> {
 			);
 
 			for (let i = 0; i < buffer.listCount(pool); i++) {
+				const text = this.#render(buffer.listItem(pool, i), depth - 1);
+
+				if (markers !== 0) {
+					parts.push(
+						buffer.listItem(markers, i) === TUPLE_ELEMENT_REST
+							? `...${text}`
+							: text,
+					);
+					continue;
+				}
+
 				const element = reader.listItem(list, i);
 
 				// A hole in a const array literal is no node, and no marker.
 				const kind = element === 0 ? 0 : reader.kind(element);
-				const text = this.#render(buffer.listItem(pool, i), depth - 1);
 
-				if (kind === N_TSRestType || kind === N_SpreadElement) {
+				if (kind === N_TSRestType) {
 					parts.push(`...${text}`);
 				} else if (
 					kind === N_TSOptionalType ||

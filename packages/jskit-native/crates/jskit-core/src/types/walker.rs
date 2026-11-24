@@ -1394,13 +1394,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// The union of what iterating a tuple produces: every element, a rest
     /// element contributing its array's element type.
     fn tuple_element_type(&mut self, type_id: u32) -> u32 {
-        let ast = self.ast;
         let list = self.tuple_list(type_id);
-        let size = ast.raw_list_size(list);
+        let size = self.tuple_size(type_id);
         let mut parts: Vec<u32> = Vec::new();
 
         for i in 0..size {
-            let part = if Self::is_tuple_rest(ast, ast.raw_list_item(list, i)) {
+            let part = if self.tuple_rest(type_id, list, i) {
                 let pool = self.builder.type_field(type_id, TY_DATA0);
                 let spread = self.builder.pool_item(pool, i);
                 let element = self.element_type(spread);
@@ -1424,10 +1423,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// that is the element at that position; from the rest on it could be
     /// any of the rest's elements or any element after it.
     fn tuple_index_type(&mut self, type_id: u32, at: u32) -> u32 {
-        let ast = self.ast;
         let list = self.tuple_list(type_id);
-        let size = ast.raw_list_size(list);
-        let rest = (0..size).find(|&i| Self::is_tuple_rest(ast, ast.raw_list_item(list, i)));
+        let size = self.tuple_size(type_id);
+        let rest = (0..size).find(|&i| self.tuple_rest(type_id, list, i));
 
         let rest = match rest {
             Some(rest) if at >= rest => rest,
@@ -1464,17 +1462,47 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.union(&parts, 0)
     }
 
-    /// Whether an element of a tuple's syntax is its rest element: `...T[]`
-    /// in a tuple type, or a spread in the array literal a const assertion
-    /// made a tuple of. A hole in such a literal is no node at all.
-    fn is_tuple_rest(ast: &BinaryAst, element: u32) -> bool {
+    /// How many elements a tuple's record holds.
+    fn tuple_size(&self, type_id: u32) -> u32 {
+        self.builder
+            .pool_count(self.builder.type_field(type_id, TY_DATA0))
+    }
+
+    /// Whether a tuple's element is its rest element. A tuple type spells
+    /// that `...T[]` in its own syntax; a tuple built from an array literal's
+    /// spreads has no syntax its positions line up with, and says it in the
+    /// markers its record carries instead.
+    fn tuple_rest(&self, type_id: u32, list: u32, at: u32) -> bool {
+        let markers = self.builder.type_field(type_id, TY_DATA1);
+
+        if markers != 0 {
+            return self.builder.pool_item(markers, at) == TUPLE_ELEMENT_REST;
+        }
+
+        let element = self.ast.raw_list_item(list, at);
+
+        // A hole in a const array literal is no node at all.
+        element != 0 && self.ast.kind(element) == N_TS_REST_TYPE
+    }
+
+    /// Whether a tuple's element is optional: `T?`, or a label with `?`.
+    /// Only a tuple type can say so.
+    fn tuple_optional(&self, type_id: u32, list: u32, at: u32) -> bool {
+        if self.builder.type_field(type_id, TY_DATA1) != 0 {
+            return false;
+        }
+
+        let ast = self.ast;
+        let element = ast.raw_list_item(list, at);
+
         if element == 0 {
             return false;
         }
 
         let kind = ast.kind(element);
 
-        kind == N_TS_REST_TYPE || kind == N_SPREAD_ELEMENT
+        kind == N_TS_OPTIONAL_TYPE
+            || (kind == N_TS_NAMED_TUPLE_MEMBER && (ast.flags(element) & NF_OPTIONAL) != 0)
     }
 
     /// The element list of a tuple's own syntax — a tuple type's, or that of
@@ -1490,16 +1518,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// holds `undefined` as readily as its type, the checker's answer under
     /// `strict`.
     fn tuple_slot(&mut self, type_id: u32, list: u32, at: u32) -> u32 {
-        let ast = self.ast;
-        let element = ast.raw_list_item(list, at);
-        let kind = ast.kind(element);
         let pool = self.builder.type_field(type_id, TY_DATA0);
         let part = self.builder.pool_item(pool, at);
 
-        if part != TYPE_NONE
-            && (kind == N_TS_OPTIONAL_TYPE
-                || (kind == N_TS_NAMED_TUPLE_MEMBER && (ast.flags(element) & NF_OPTIONAL) != 0))
-        {
+        if part != TYPE_NONE && self.tuple_optional(type_id, list, at) {
             return self.union(&[part, TYPE_UNDEFINED], 0);
         }
 
@@ -4151,52 +4173,43 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// Types an array literal in a const context as the readonly tuple of
     /// its elements, each kept as written. A hole is an element of type
-    /// `undefined`; a spread of an array is the rest element, and a literal
-    /// that is nothing but that spread is the array made readonly. A spread
-    /// of anything else, a second spread, or an element nothing is known
-    /// about leaves the literal untyped.
+    /// `undefined`; a spread of an array is the rest element, and a spread of
+    /// a tuple is that tuple's elements in place. Two or more rest elements
+    /// are merged, with everything between them, into one, and a literal
+    /// that comes to nothing but a rest element is the array made readonly.
+    ///
+    /// A literal with a spread no longer has one element per written
+    /// position, so its record carries the rest markers itself, in
+    /// `TY_DATA1`. A spread of anything else, of a tuple with an optional
+    /// element, or an element nothing is known about leaves the literal
+    /// untyped.
     fn express_const_array(&mut self, node: u32) -> u32 {
         let ast = self.ast;
         let list = ast.field(node, NODE_A);
         let size = ast.raw_list_size(list);
         let mut elements: Vec<u32> = Vec::new();
+
+        // One marker per element: fixed, or the rest element.
+        let mut markers: Vec<u32> = Vec::new();
         let mut known = true;
-        let mut spreads = 0;
+        let mut spread = false;
 
         for i in 0..size {
             let element = ast.raw_list_item(list, i);
 
             if element == 0 {
                 elements.push(TYPE_UNDEFINED);
+                markers.push(TUPLE_ELEMENT_FIXED);
                 continue;
             }
 
             if ast.kind(element) == N_SPREAD_ELEMENT {
-                let spread = self.express(ast.field(element, NODE_A));
+                spread = true;
 
-                if spread == TYPE_NONE
-                    || (self.builder.type_field(spread, TY_SHAPE) & TYS_ARRAY) == 0
-                    || self
-                        .builder
-                        .pool_count(self.builder.type_field(spread, TY_DATA0))
-                        == 0
-                {
+                let spread_type = self.express(ast.field(element, NODE_A));
+
+                if !self.spread_into(spread_type, element, &mut elements, &mut markers) {
                     known = false;
-                } else {
-                    spreads += 1;
-
-                    if spreads > 1 {
-                        known = false;
-                    } else if (self.builder.type_field(spread, TY_SHAPE) & TYS_READONLY) != 0 {
-                        // The tuple is what is readonly, not its rest element.
-                        let pool = self.builder.type_field(spread, TY_DATA0);
-                        let item = self.builder.pool_item(pool, 0);
-                        let plain = self.array_type(item, element, false);
-
-                        elements.push(plain);
-                    } else {
-                        elements.push(spread);
-                    }
                 }
 
                 continue;
@@ -4208,6 +4221,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 known = false;
             } else {
                 elements.push(type_id);
+                markers.push(TUPLE_ELEMENT_FIXED);
             }
         }
 
@@ -4215,13 +4229,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return TYPE_NONE;
         }
 
-        let type_id = if size == 1 && spreads == 1 {
+        self.merge_rests(&mut elements, &mut markers, node);
+
+        let type_id = if elements.len() == 1 && markers[0] == TUPLE_ELEMENT_REST {
             let pool = self.builder.type_field(elements[0], TY_DATA0);
             let element = self.builder.pool_item(pool, 0);
 
             self.array_type(element, node, true)
         } else {
             let pool = self.builder.pool_list(&elements);
+            let marker_pool = if spread {
+                self.builder.pool_list(&markers)
+            } else {
+                0
+            };
             let handle = self.handle(node);
 
             self.builder.add_type(
@@ -4229,7 +4250,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 TYS_TUPLE | TYS_READONLY,
                 0,
                 pool,
-                0,
+                marker_pool,
                 0,
                 0,
                 handle,
@@ -4239,6 +4260,123 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.record(node, type_id);
 
         type_id
+    }
+
+    /// Adds what a spread contributes to a const array literal's elements:
+    /// an array as the rest element, a tuple as its own elements in place.
+    /// `false` when the spread is of nothing this can spell.
+    fn spread_into(
+        &mut self,
+        type_id: u32,
+        node: u32,
+        elements: &mut Vec<u32>,
+        markers: &mut Vec<u32>,
+    ) -> bool {
+        if type_id == TYPE_NONE {
+            return false;
+        }
+
+        let shape = self.builder.type_field(type_id, TY_SHAPE);
+
+        if (shape & TYS_ARRAY) != 0 {
+            let rest = self.rest_array(type_id, node);
+
+            if rest == TYPE_NONE {
+                return false;
+            }
+
+            elements.push(rest);
+            markers.push(TUPLE_ELEMENT_REST);
+
+            return true;
+        }
+
+        if (shape & TYS_TUPLE) == 0 {
+            return false;
+        }
+
+        let pool = self.builder.type_field(type_id, TY_DATA0);
+        let list = self.tuple_list(type_id);
+        let size = self.tuple_size(type_id);
+
+        for i in 0..size {
+            let part = self.builder.pool_item(pool, i);
+
+            // An optional element makes the positions after it uncertain.
+            if part == TYPE_NONE || self.tuple_optional(type_id, list, i) {
+                return false;
+            }
+
+            if !self.tuple_rest(type_id, list, i) {
+                elements.push(part);
+                markers.push(TUPLE_ELEMENT_FIXED);
+                continue;
+            }
+
+            let rest = self.rest_array(part, node);
+
+            if rest == TYPE_NONE {
+                return false;
+            }
+
+            elements.push(rest);
+            markers.push(TUPLE_ELEMENT_REST);
+        }
+
+        true
+    }
+
+    /// The array a rest element of a readonly tuple spreads: the array
+    /// itself, made mutable if it was readonly, since the tuple is what is
+    /// readonly and not its rest element. `TYPE_NONE` when the type is no
+    /// array of a known element.
+    fn rest_array(&mut self, type_id: u32, node: u32) -> u32 {
+        let shape = self.builder.type_field(type_id, TY_SHAPE);
+        let pool = self.builder.type_field(type_id, TY_DATA0);
+
+        if (shape & TYS_ARRAY) == 0 || self.builder.pool_count(pool) == 0 {
+            return TYPE_NONE;
+        }
+
+        if (shape & TYS_READONLY) != 0 {
+            let item = self.builder.pool_item(pool, 0);
+
+            self.array_type(item, node, false)
+        } else {
+            type_id
+        }
+    }
+
+    /// Merges every rest element of a tuple literal into one, as the checker
+    /// does: from the first rest to the last, the rests' element types and
+    /// the fixed elements written between them become the one rest
+    /// element's union.
+    fn merge_rests(&mut self, elements: &mut Vec<u32>, markers: &mut Vec<u32>, node: u32) {
+        let first = markers.iter().position(|&m| m == TUPLE_ELEMENT_REST);
+        let last = markers.iter().rposition(|&m| m == TUPLE_ELEMENT_REST);
+
+        let (first, last) = match (first, last) {
+            (Some(first), Some(last)) if first != last => (first, last),
+            _ => return,
+        };
+
+        let mut parts: Vec<u32> = Vec::with_capacity(last - first + 1);
+
+        for i in first..=last {
+            parts.push(if markers[i] == TUPLE_ELEMENT_REST {
+                let pool = self.builder.type_field(elements[i], TY_DATA0);
+
+                self.builder.pool_item(pool, 0)
+            } else {
+                elements[i]
+            });
+        }
+
+        let union = self.union(&parts, 0);
+        let merged = self.array_type(union, node, false);
+
+        elements.splice(first..=last, [merged]);
+        markers.splice(first..=last, [TUPLE_ELEMENT_REST]);
     }
 
     /// Types an array literal as `Array<union of its widened elements>`. An

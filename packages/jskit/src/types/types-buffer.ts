@@ -110,6 +110,10 @@ export const TY_NODE = 7; // node handle the type was read from, 0 for none
  * - reference (`TYS_REFERENCE`): `TY_DATA0` is the pool handle of the type
  *   argument IDs, `0` for none.
  * - tuple: `TY_DATA0` is the pool handle of the element type IDs.
+ *   `TY_DATA1` is `0` for a tuple whose elements line up with its node's
+ *   own element list, where the rest and optional markers are read; for
+ *   one that does not — a const array literal with a spread — it is the
+ *   pool handle of one `TUPLE_ELEMENT_*` marker per element.
  * - function, constructor: `TY_DATA0` is the pool handle of the parameter
  *   type IDs (`0` in a slot for an unannotated parameter is impossible — the
  *   pool stores type IDs, and an unannotated parameter stores `TYPE_NONE`),
@@ -247,6 +251,12 @@ export const TYS_INTERFACE = 1 << 3;
  * array literal.
  */
 export const TYS_ARRAY = 1 << 4;
+
+/** A tuple element at a fixed position. */
+export const TUPLE_ELEMENT_FIXED = 0;
+
+/** A tuple's rest element; its entry is the array it spreads. */
+export const TUPLE_ELEMENT_REST = 1;
 
 /** A tuple: `[A, B]`, `readonly [A, B]`. */
 export const TYS_TUPLE = 1 << 5;

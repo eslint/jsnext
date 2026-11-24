@@ -217,6 +217,8 @@ import {
 	TMF_METHOD,
 	TMF_OPTIONAL,
 	TMF_READONLY,
+	TUPLE_ELEMENT_FIXED,
+	TUPLE_ELEMENT_REST,
 	TMF_SETTER,
 	TYF_ANY,
 	TYF_BIGINT,
@@ -2088,15 +2090,14 @@ export class TypesWalker {
 	 * @returns The element type ID, `TYPE_NONE` when unknown.
 	 */
 	#tupleElementType(type: number): number {
-		const reader = this.#reader;
 		const list = this.#tupleList(type);
-		const size = reader.listSize(list);
+		const size = this.#tupleSize(type);
 		const parts: number[] = [];
 
 		for (let i = 0; i < size; i++) {
 			let part: number;
 
-			if (this.#isTupleRest(reader.listItem(list, i))) {
+			if (this.#tupleRest(type, list, i)) {
 				part = this.#elementType(
 					this.#builder.poolItem(
 						this.#builder.typeField(type, TY_DATA0),
@@ -2127,14 +2128,13 @@ export class TypesWalker {
 	 * @returns The type ID, `TYPE_NONE` when unknown.
 	 */
 	#tupleIndexType(type: number, at: number): number {
-		const reader = this.#reader;
 		const builder = this.#builder;
 		const list = this.#tupleList(type);
-		const size = reader.listSize(list);
+		const size = this.#tupleSize(type);
 		let rest = -1;
 
 		for (let i = 0; i < size; i++) {
-			if (this.#isTupleRest(reader.listItem(list, i))) {
+			if (this.#tupleRest(type, list, i)) {
 				rest = i;
 				break;
 			}
@@ -2145,9 +2145,9 @@ export class TypesWalker {
 		}
 
 		/*
-		 * Only an array rest is read this way: a spread tuple — `...[A, B]`
-		 * — is flattened into fixed positions by the checker, which this
-		 * record does not do.
+		 * Only an array rest is read this way: a spread tuple in a tuple
+		 * type — `...[A, B]` — is flattened into fixed positions by the
+		 * checker, which that record does not do.
 		 */
 		const spread = builder.poolItem(
 			builder.typeField(type, TY_DATA0),
@@ -2174,27 +2174,72 @@ export class TypesWalker {
 	}
 
 	/**
-	 * Whether an element of a tuple's syntax is its rest element: `...T[]`
-	 * in a tuple type, or a spread in the array literal a const assertion
-	 * made a tuple of. A hole in such a literal is no node at all.
-	 * @param element The element node's index, `0` for a hole.
+	 * How many elements a tuple's record holds.
+	 * @param type The tuple's type ID.
+	 * @returns The element count.
+	 */
+	#tupleSize(type: number): number {
+		return this.#builder.poolCount(this.#builder.typeField(type, TY_DATA0));
+	}
+
+	/**
+	 * Whether a tuple's element is its rest element. A tuple type spells
+	 * that `...T[]` in its own syntax; a tuple built from an array literal's
+	 * spreads has no syntax its positions line up with, and says it in the
+	 * markers its record carries instead.
+	 * @param type The tuple's type ID.
+	 * @param list The tuple's element list.
+	 * @param at The position.
 	 * @returns `true` for a rest element.
 	 */
-	#isTupleRest(element: number): boolean {
+	#tupleRest(type: number, list: number, at: number): boolean {
+		const markers = this.#builder.typeField(type, TY_DATA1);
+
+		if (markers !== 0) {
+			return this.#builder.poolItem(markers, at) === TUPLE_ELEMENT_REST;
+		}
+
+		const element = this.#reader.listItem(list, at);
+
+		// A hole in a const array literal is no node at all.
+		return element !== 0 && this.#reader.kind(element) === N_TSRestType;
+	}
+
+	/**
+	 * Whether a tuple's element is optional: `T?`, or a label with `?`.
+	 * Only a tuple type can say so.
+	 * @param type The tuple's type ID.
+	 * @param list The tuple's element list.
+	 * @param at The position.
+	 * @returns `true` for an optional element.
+	 */
+	#tupleOptional(type: number, list: number, at: number): boolean {
+		if (this.#builder.typeField(type, TY_DATA1) !== 0) {
+			return false;
+		}
+
+		const reader = this.#reader;
+		const element = reader.listItem(list, at);
+
 		if (element === 0) {
 			return false;
 		}
 
-		const kind = this.#reader.kind(element);
+		const kind = reader.kind(element);
 
-		return kind === N_TSRestType || kind === N_SpreadElement;
+		return (
+			kind === N_TSOptionalType ||
+			(kind === N_TSNamedTupleMember &&
+				(reader.flags(element) & NF_OPTIONAL) !== 0)
+		);
 	}
 
 	/**
 	 * The element list of a tuple's own syntax — a tuple type's, or that of
 	 * the array literal a const assertion made a tuple of. The record keeps
 	 * one type per element with the optional and rest markers unwrapped, so
-	 * the readers that need the markers read them here.
+	 * `#tupleRest()` and `#tupleOptional()` read them here, unless the
+	 * record carries markers of its own.
 	 * @param type The tuple's type ID.
 	 * @returns The list handle.
 	 */
@@ -2214,20 +2259,12 @@ export class TypesWalker {
 	 * @returns The type ID.
 	 */
 	#tupleSlot(type: number, list: number, at: number): number {
-		const reader = this.#reader;
-		const element = reader.listItem(list, at);
-		const kind = reader.kind(element);
 		const part = this.#builder.poolItem(
 			this.#builder.typeField(type, TY_DATA0),
 			at,
 		);
 
-		if (
-			part !== TYPE_NONE &&
-			(kind === N_TSOptionalType ||
-				(kind === N_TSNamedTupleMember &&
-					(reader.flags(element) & NF_OPTIONAL) !== 0))
-		) {
+		if (part !== TYPE_NONE && this.#tupleOptional(type, list, at)) {
 			return this.#union([part, TYPE_UNDEFINED], 0);
 		}
 
@@ -5230,15 +5267,20 @@ export class TypesWalker {
 
 	/**
 	 * Types an array literal in a const context as the readonly tuple of its
-	 * elements, each kept as written. The record's node is the literal, whose
-	 * element list stands where a tuple type's would.
+	 * elements, each kept as written. The record's node is the literal.
 	 *
 	 * A hole is an element of type `undefined`. A spread of an array is the
-	 * tuple's rest element, and a literal that is nothing but that spread is
-	 * the array made readonly — the normalization `#tupleType()` applies to
-	 * `[...T[]]`. A spread of anything else, a second spread, or an element
-	 * nothing is known about leaves the literal untyped: the checker still
-	 * types it, but as a shape this record cannot spell.
+	 * tuple's rest element, and a spread of a tuple is that tuple's elements
+	 * in place. The checker allows a tuple one rest element, so two or more
+	 * are merged, with everything written between them, into one. A literal
+	 * that comes to nothing but a rest element is the array made readonly —
+	 * the normalization `#tupleType()` applies to `[...T[]]`.
+	 *
+	 * A literal with a spread no longer has one element per written
+	 * position, so its record carries the rest markers itself, in
+	 * `TY_DATA1`, where a tuple type's are read off its syntax. A spread of
+	 * anything else, of a tuple with an optional element, or an element
+	 * nothing is known about leaves the literal untyped.
 	 * @param node The `ArrayExpression` node's index.
 	 * @returns The type ID, `TYPE_NONE` when nothing can be said.
 	 */
@@ -5248,44 +5290,33 @@ export class TypesWalker {
 		const size = reader.listSize(list);
 		const builder = this.#builder;
 		const elements: number[] = [];
+
+		// One marker per element: `TUPLE_ELEMENT_FIXED` or `TUPLE_ELEMENT_REST`.
+		const markers: number[] = [];
 		let known = true;
-		let spreads = 0;
+		let spread = false;
 
 		for (let i = 0; i < size; i++) {
 			const element = reader.listItem(list, i);
 
 			if (element === 0) {
 				elements.push(TYPE_UNDEFINED);
+				markers.push(TUPLE_ELEMENT_FIXED);
 				continue;
 			}
 
 			if (reader.kind(element) === N_SpreadElement) {
-				const spread = this.#express(reader.field(element, NODE_A));
+				spread = true;
 
 				if (
-					spread === TYPE_NONE ||
-					(builder.typeField(spread, TY_SHAPE) & TYS_ARRAY) === 0 ||
-					builder.poolCount(builder.typeField(spread, TY_DATA0)) ===
-						0 ||
-					++spreads > 1
+					!this.#spreadInto(
+						this.#express(reader.field(element, NODE_A)),
+						element,
+						elements,
+						markers,
+					)
 				) {
 					known = false;
-				} else if (
-					(builder.typeField(spread, TY_SHAPE) & TYS_READONLY) !==
-					0
-				) {
-					// The tuple is what is readonly, not its rest element.
-					elements.push(
-						this.#arrayType(
-							builder.poolItem(
-								builder.typeField(spread, TY_DATA0),
-								0,
-							),
-							element,
-						),
-					);
-				} else {
-					elements.push(spread);
 				}
 
 				continue;
@@ -5297,6 +5328,7 @@ export class TypesWalker {
 				known = false;
 			} else {
 				elements.push(type);
+				markers.push(TUPLE_ELEMENT_FIXED);
 			}
 		}
 
@@ -5304,8 +5336,10 @@ export class TypesWalker {
 			return TYPE_NONE;
 		}
 
+		this.#mergeRests(elements, markers, node);
+
 		const type =
-			size === 1 && spreads === 1
+			elements.length === 1 && markers[0] === TUPLE_ELEMENT_REST
 				? this.#arrayType(
 						builder.poolItem(
 							builder.typeField(elements[0], TY_DATA0),
@@ -5314,7 +5348,16 @@ export class TypesWalker {
 						node,
 						true,
 					)
-				: this.#tupleLiteral(elements, node);
+				: builder.addType(
+						TYF_OBJECT,
+						TYS_TUPLE | TYS_READONLY,
+						0,
+						builder.poolList(elements),
+						spread ? builder.poolList(markers) : 0,
+						0,
+						0,
+						this.#handle(node),
+					);
 
 		this.#record(node, type);
 
@@ -5322,22 +5365,136 @@ export class TypesWalker {
 	}
 
 	/**
-	 * The readonly tuple record of a const array literal.
-	 * @param elements The element type IDs, one per written element.
-	 * @param node The `ArrayExpression` node's index.
-	 * @returns The type ID.
+	 * Adds what a spread contributes to a const array literal's elements: an
+	 * array as the rest element, a tuple as its own elements in place.
+	 * @param type The spread expression's type ID.
+	 * @param node The `SpreadElement` node's index.
+	 * @param elements The element type IDs so far, added to.
+	 * @param markers The element markers so far, added to.
+	 * @returns `false` when the spread is of nothing this can spell.
 	 */
-	#tupleLiteral(elements: number[], node: number): number {
-		return this.#builder.addType(
-			TYF_OBJECT,
-			TYS_TUPLE | TYS_READONLY,
-			0,
-			this.#builder.poolList(elements),
-			0,
-			0,
-			0,
-			this.#handle(node),
+	#spreadInto(
+		type: number,
+		node: number,
+		elements: number[],
+		markers: number[],
+	): boolean {
+		if (type === TYPE_NONE) {
+			return false;
+		}
+
+		const builder = this.#builder;
+		const shape = builder.typeField(type, TY_SHAPE);
+
+		if ((shape & TYS_ARRAY) !== 0) {
+			const rest = this.#restArray(type, node);
+
+			if (rest === TYPE_NONE) {
+				return false;
+			}
+
+			elements.push(rest);
+			markers.push(TUPLE_ELEMENT_REST);
+
+			return true;
+		}
+
+		if ((shape & TYS_TUPLE) === 0) {
+			return false;
+		}
+
+		const pool = builder.typeField(type, TY_DATA0);
+		const list = this.#tupleList(type);
+		const size = this.#tupleSize(type);
+
+		for (let i = 0; i < size; i++) {
+			let part = builder.poolItem(pool, i);
+
+			// An optional element makes the positions after it uncertain.
+			if (part === TYPE_NONE || this.#tupleOptional(type, list, i)) {
+				return false;
+			}
+
+			if (!this.#tupleRest(type, list, i)) {
+				elements.push(part);
+				markers.push(TUPLE_ELEMENT_FIXED);
+				continue;
+			}
+
+			part = this.#restArray(part, node);
+
+			if (part === TYPE_NONE) {
+				return false;
+			}
+
+			elements.push(part);
+			markers.push(TUPLE_ELEMENT_REST);
+		}
+
+		return true;
+	}
+
+	/**
+	 * The array a rest element of a readonly tuple spreads: the array
+	 * itself, made mutable if it was readonly, since the tuple is what is
+	 * readonly and not its rest element.
+	 * @param type The spread type's ID.
+	 * @param node The node a new array record is written for.
+	 * @returns The array type's ID, `TYPE_NONE` when the type is no array
+	 *      of a known element.
+	 */
+	#restArray(type: number, node: number): number {
+		const builder = this.#builder;
+		const shape = builder.typeField(type, TY_SHAPE);
+		const pool = builder.typeField(type, TY_DATA0);
+
+		if ((shape & TYS_ARRAY) === 0 || builder.poolCount(pool) === 0) {
+			return TYPE_NONE;
+		}
+
+		return (shape & TYS_READONLY) !== 0
+			? this.#arrayType(builder.poolItem(pool, 0), node)
+			: type;
+	}
+
+	/**
+	 * Merges, in place, every rest element of a tuple literal into one, as
+	 * the checker does: from the first rest to the last, the rests' element
+	 * types and the fixed elements written between them become the one rest
+	 * element's union.
+	 * @param elements The element type IDs.
+	 * @param markers The element markers.
+	 * @param node The `ArrayExpression` node's index.
+	 * @returns Nothing.
+	 */
+	#mergeRests(elements: number[], markers: number[], node: number): void {
+		const first = markers.indexOf(TUPLE_ELEMENT_REST);
+		const last = markers.lastIndexOf(TUPLE_ELEMENT_REST);
+
+		if (first === last) {
+			return;
+		}
+
+		const builder = this.#builder;
+		const parts: number[] = [];
+
+		for (let i = first; i <= last; i++) {
+			parts.push(
+				markers[i] === TUPLE_ELEMENT_REST
+					? builder.poolItem(
+							builder.typeField(elements[i], TY_DATA0),
+							0,
+						)
+					: elements[i],
+			);
+		}
+
+		elements.splice(
+			first,
+			last - first + 1,
+			this.#arrayType(this.#union(parts, 0), node),
 		);
+		markers.splice(first, last - first + 1, TUPLE_ELEMENT_REST);
 	}
 
 	/**
