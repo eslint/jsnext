@@ -7373,8 +7373,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             N_TAGGED_TEMPLATE_EXPRESSION => {
                 let type_arguments = ast.field(node, NODE_C);
+                let tag = self.express(ast.field(node, NODE_A));
+                let tag = self.callee_type(tag);
 
-                self.express(ast.field(node, NODE_A));
                 self.tagged_quasi = ast.field(node, NODE_B);
                 self.express(ast.field(node, NODE_B));
 
@@ -7382,7 +7383,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     self.express(type_arguments);
                 }
 
-                TYPE_NONE
+                let type_id = self.tagged_result(tag, type_arguments);
+
+                self.record(node, type_id);
+
+                type_id
             }
 
             N_TEMPLATE_LITERAL => {
@@ -8974,6 +8979,58 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         self.instantiate(returns, &from, &to, MEMBER_LOOKUP_DEPTH)
+    }
+
+    /// What a tagged template produces: what its tag returns. Type
+    /// arguments written after the tag stand in for the tag's own type
+    /// parameters; none are inferred, so a return type that mentions one
+    /// the template does not write leaves the template untyped.
+    /// `TYPE_NONE` when the tag is not one function with a return type.
+    fn tagged_result(&mut self, tag: u32, args_node: u32) -> u32 {
+        if tag == TYPE_NONE {
+            return TYPE_NONE;
+        }
+
+        let shape = self.builder.type_field(tag, TY_SHAPE);
+
+        if (self.builder.type_field(tag, TY_FLAGS) & TYF_UNION) != 0
+            || (shape & (TYS_FUNCTION | TYS_CONSTRUCTOR)) != TYS_FUNCTION
+        {
+            return TYPE_NONE;
+        }
+
+        let mut type_id = self.builder.type_field(tag, TY_DATA1);
+
+        if type_id == TYPE_NONE {
+            return TYPE_NONE;
+        }
+
+        if (shape & TYS_OVERLOADED) == 0 {
+            let from = self.own_parameters(tag);
+
+            if args_node != 0 {
+                type_id = self.written_arguments(tag, args_node, type_id);
+            } else if !from.is_empty() {
+                let none = vec![TYPE_NONE; from.len()];
+
+                type_id = self.instantiate(type_id, &from, &none, MEMBER_LOOKUP_DEPTH);
+            }
+        } else if args_node != 0 {
+            return TYPE_NONE;
+        }
+
+        // A predicate returns the plain value, as in any call.
+        if type_id != TYPE_NONE
+            && (self.builder.type_field(type_id, TY_SHAPE) & TYS_PREDICATE) != 0
+        {
+            return if (self.builder.type_field(type_id, TY_FLAGS) & TYF_VOID) != 0 {
+                TYPE_VOID
+            } else {
+                TYPE_BOOLEAN
+            };
+        }
+
+        type_id
     }
 
     /// The parameter list of a signature of any written kind, `None` for a

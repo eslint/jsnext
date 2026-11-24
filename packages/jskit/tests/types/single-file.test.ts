@@ -2959,3 +2959,31 @@ new G(lit).v; new G(lit).n; new H(s).v; new H(s).n; new O(s).v; new O(s).k; new 
 		expect(queries.getPropertyTypeId(made, "v")).not.toBe(0);
 	});
 });
+
+describe("a tagged template", () => {
+	it("is what its tag returns", () => {
+		const types =
+			statementTypes(`declare function tag(s: TemplateStringsArray, ...v: unknown[]): number;
+declare function gen<T>(s: TemplateStringsArray, ...v: T[]): T[];
+declare function plain<T>(s: TemplateStringsArray): string;
+declare function over(s: TemplateStringsArray): boolean; declare function over(s: TemplateStringsArray, a: number): boolean;
+declare function diff(s: TemplateStringsArray): boolean; declare function diff(s: TemplateStringsArray, a: number): string;
+type Tag = (s: TemplateStringsArray) => bigint; declare const aliased: Tag;
+declare const o: { t(s: TemplateStringsArray): string[] }; declare const nothing: Elsewhere;
+tag\`a\${1}\`; gen<string>\`a\`; gen\`a\${1}\`; plain\`a\`; over\`a\`; diff\`a\`; aliased\`a\`; o.t\`a\`; nothing\`a\`;
+const made = tag\`b\`; made;`);
+
+		expect(types).toEqual({
+			"tag`a${1}`": "number",
+			"gen<string>`a`": "string[]",
+			"gen`a${1}`": "unknown",
+			"plain`a`": "string",
+			"over`a`": "boolean",
+			"diff`a`": "unknown",
+			"aliased`a`": "bigint",
+			"o.t`a`": "string[]",
+			"nothing`a`": "unknown",
+			made: "number",
+		});
+	});
+});

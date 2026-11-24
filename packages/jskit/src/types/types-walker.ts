@@ -8866,8 +8866,10 @@ export class TypesWalker {
 
 			case N_TaggedTemplateExpression: {
 				const typeArguments = reader.field(node, NODE_C);
+				const tag = this.#calleeType(
+					this.#express(reader.field(node, NODE_A)),
+				);
 
-				this.#express(reader.field(node, NODE_A));
 				this.#taggedQuasi = reader.field(node, NODE_B);
 				this.#express(reader.field(node, NODE_B));
 
@@ -8875,7 +8877,11 @@ export class TypesWalker {
 					this.#express(typeArguments);
 				}
 
-				return TYPE_NONE;
+				const type = this.#taggedResult(tag, typeArguments);
+
+				this.#record(node, type);
+
+				return type;
 			}
 
 			case N_TemplateLiteral: {
@@ -10635,6 +10641,69 @@ export class TypesWalker {
 		}
 
 		return this.#instantiate(returns, from, to, MEMBER_LOOKUP_DEPTH);
+	}
+
+	/**
+	 * What a tagged template produces: what its tag returns, the tag being
+	 * a function that is called with the template's strings and values.
+	 * Type arguments written after the tag stand in for the tag's own type
+	 * parameters; none are inferred, so a return type that mentions one
+	 * the template does not write leaves the template untyped.
+	 * @param tag The tag's type ID, `TYPE_NONE` when unknown.
+	 * @param argsNode The `TSTypeParameterInstantiation` node, or `0`.
+	 * @returns The type ID, `TYPE_NONE` when the tag is not one function
+	 *      with a return type.
+	 */
+	#taggedResult(tag: number, argsNode: number): number {
+		if (tag === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		const builder = this.#builder;
+		const shape = builder.typeField(tag, TY_SHAPE);
+
+		if (
+			(builder.typeField(tag, TY_FLAGS) & TYF_UNION) !== 0 ||
+			(shape & (TYS_FUNCTION | TYS_CONSTRUCTOR)) !== TYS_FUNCTION
+		) {
+			return TYPE_NONE;
+		}
+
+		let type = builder.typeField(tag, TY_DATA1);
+
+		if (type === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		if ((shape & TYS_OVERLOADED) === 0) {
+			const from = this.#ownParameters(tag);
+
+			if (argsNode !== 0) {
+				type = this.#writtenArguments(tag, argsNode, type);
+			} else if (from.length > 0) {
+				const none: number[] = [];
+
+				for (let i = 0; i < from.length; i++) {
+					none.push(TYPE_NONE);
+				}
+
+				type = this.#instantiate(type, from, none, MEMBER_LOOKUP_DEPTH);
+			}
+		} else if (argsNode !== 0) {
+			return TYPE_NONE;
+		}
+
+		// A predicate returns the plain value, as in any call.
+		if (
+			type !== TYPE_NONE &&
+			(builder.typeField(type, TY_SHAPE) & TYS_PREDICATE) !== 0
+		) {
+			return (builder.typeField(type, TY_FLAGS) & TYF_VOID) !== 0
+				? TYPE_VOID
+				: TYPE_BOOLEAN;
+		}
+
+		return type;
 	}
 
 	/**

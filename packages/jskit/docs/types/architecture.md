@@ -609,6 +609,12 @@ T`, `id<string>("a")` is `string`. A parameter the call writes no
     the callee's own type parameter. A return type left unevaluated,
     `T[K]`, is not read into and is returned as written.
 
+- **A tagged template** is what its tag returns, when the tag is one
+  function, or an overloaded one whose signatures all return the same
+  type. Type arguments written after the tag stand in for the tag's own
+  type parameters. None are inferred from the template, so a tag whose
+  return type mentions a type parameter the template does not write
+  leaves the template untyped.
 - **A member read through a type parameter** is read through its
   constraint: in `function f<T extends Box<string>>(t: T)`, `t.value` is
   `string`, and an index signature the constraint declares answers a
