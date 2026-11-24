@@ -1604,7 +1604,8 @@ export class TypesWalker {
 	 * intersection, and a reader that tests the union bit first would walk
 	 * its two parts as alternatives.
 	 * @param written The constituent type IDs, in source order.
-	 * @param node The `TSIntersectionType` node's index.
+	 * @param node The `TSIntersectionType` node's index, `0` for an
+	 *      intersection no node wrote.
 	 * @param keepEmpty Whether `{}` stays beside a primitive, as it does
 	 *      in the type written `string & {}`.
 	 * @returns The type ID.
@@ -1680,7 +1681,7 @@ export class TypesWalker {
 			0,
 			0,
 			0,
-			this.#handle(node),
+			node === 0 ? 0 : this.#handle(node),
 		);
 	}
 
@@ -1771,7 +1772,7 @@ export class TypesWalker {
 		const alternatives: number[] = [];
 
 		// The one alternative of an intersection with no union is its record.
-		const handle = total === 1 ? this.#handle(node) : 0;
+		const handle = total === 1 && node !== 0 ? this.#handle(node) : 0;
 
 		// The constituent sets already written, each sorted, as a key.
 		const written: string[] = [];
@@ -3767,7 +3768,9 @@ export class TypesWalker {
 	 * The type of a member on a type, following references to their declared
 	 * targets and `extends` heritage, to a fixed depth. A member read
 	 * through a union is the union of what each constituent declares for
-	 * it, and nothing when any of them declares nothing.
+	 * it, and nothing when any of them declares nothing. One read through
+	 * an intersection is the intersection of what its constituents declare
+	 * for it, from as many of them as declare anything.
 	 * @param type The object's type ID.
 	 * @param name The member's name.
 	 * @param depth How many hops remain.
@@ -3801,6 +3804,30 @@ export class TypesWalker {
 			}
 
 			return this.#union(parts, 0);
+		}
+
+		if ((builder.typeField(type, TY_FLAGS) & TYF_INTERSECTION) !== 0) {
+			const pool = builder.typeField(type, TY_DATA0);
+			const count = builder.poolCount(pool);
+			const parts: number[] = [];
+
+			for (let i = 0; i < count; i++) {
+				const found = this.#memberType(
+					builder.poolItem(pool, i),
+					name,
+					depth - 1,
+				);
+
+				if (found !== TYPE_NONE && parts.indexOf(found) === -1) {
+					parts.push(found);
+				}
+			}
+
+			if (parts.length < 2) {
+				return parts.length === 0 ? TYPE_NONE : parts[0];
+			}
+
+			return this.#intersection(parts, 0, false);
 		}
 
 		const shape = builder.typeField(type, TY_SHAPE);

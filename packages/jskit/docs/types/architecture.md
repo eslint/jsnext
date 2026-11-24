@@ -408,6 +408,11 @@ The rules are fixed and conservative. The ones worth knowing:
   constituent declares for the name — an optional member with
   `undefined` — and nothing as soon as one constituent declares nothing
   for it, a `null` or `undefined` constituent included.
+- **A member read through an intersection** is the intersection of what
+  its constituents declare for the name, reduced as a written one is, from
+  as many of them as declare anything: `({ k: string } & { j: number }).k`
+  is `string`. A constituent that says nothing — a primitive behind a
+  brand, an imported type — only fails to narrow the answer.
 - **Parameter properties** are instance members: `constructor(readonly
 x: string)` adds `x` to the class's member run where the constructor
   stands, typed by the parameter's annotation, optional when the parameter

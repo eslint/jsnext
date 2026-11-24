@@ -633,3 +633,44 @@ a.length;`);
 		expect(types).toEqual({ "a.length": "number" });
 	});
 });
+
+describe("a member read through an intersection", () => {
+	it("is what the constituent that declares it says", () => {
+		const types =
+			statementTypes(`declare const v: { k: string } & { j: number };
+type Branded = string & { __brand: "id" };
+declare const b: Branded;
+v.k; v.j; v.missing; b.__brand;`);
+
+		expect(types).toEqual({
+			"v.k": "string",
+			"v.j": "number",
+			"v.missing": "unknown",
+			"b.__brand": '"id"',
+		});
+	});
+
+	it("intersects what several constituents declare", () => {
+		const types =
+			statementTypes(`interface A { k: string | number; o?: string; same: boolean; x: string }
+interface B { k: number | bigint; o: string; same: boolean; x: number }
+declare const v: A & B;
+v.k; v.o; v.same; v.x;`);
+
+		expect(types).toEqual({
+			"v.k": "number",
+			"v.o": "string",
+			"v.same": "boolean",
+			"v.x": "never",
+		});
+	});
+
+	it("reads through an intersection beside a type it cannot see into", () => {
+		const types =
+			statementTypes(`declare const v: { k: string } & Elsewhere;
+const { k } = v;
+v.k; k;`);
+
+		expect(types).toEqual({ "v.k": "string", k: "string" });
+	});
+});

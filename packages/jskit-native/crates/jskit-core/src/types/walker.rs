@@ -1107,7 +1107,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         let pool = self.builder.pool_list(&known);
-        let handle = self.handle(node);
+        let handle = if node == 0 { 0 } else { self.handle(node) };
 
         self.builder.add_type(flags, 0, 0, pool, 0, 0, 0, handle)
     }
@@ -1181,7 +1181,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut alternatives: Vec<u32> = Vec::new();
 
         // The one alternative of an intersection with no union is its record.
-        let handle = if total == 1 { self.handle(node) } else { 0 };
+        let handle = if total == 1 && node != 0 {
+            self.handle(node)
+        } else {
+            0
+        };
 
         // The constituent sets already written, each sorted.
         let mut written: Vec<Vec<u32>> = Vec::new();
@@ -2934,6 +2938,29 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             return self.union(&parts, 0);
+        }
+
+        // A member read through an intersection is the intersection of what
+        // its constituents declare for it, from as many as declare anything.
+        if (self.builder.type_field(type_id, TY_FLAGS) & TYF_INTERSECTION) != 0 {
+            let pool = self.builder.type_field(type_id, TY_DATA0);
+            let count = self.builder.pool_count(pool);
+            let mut parts: Vec<u32> = Vec::new();
+
+            for i in 0..count {
+                let part = self.builder.pool_item(pool, i);
+                let found = self.member_type(part, name, depth - 1);
+
+                if found != TYPE_NONE && !parts.contains(&found) {
+                    parts.push(found);
+                }
+            }
+
+            if parts.len() < 2 {
+                return parts.first().copied().unwrap_or(TYPE_NONE);
+            }
+
+            return self.intersection(&parts, 0, false);
         }
 
         let shape = self.builder.type_field(type_id, TY_SHAPE);
