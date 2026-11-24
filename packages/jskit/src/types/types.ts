@@ -318,6 +318,11 @@ export class Types<TNode extends number = number> {
 
 	/**
 	 * The `TYF_*` flags of a type.
+	 *
+	 * A union's flags are `TYF_UNION` together with every constituent's, and
+	 * an intersection's likewise — unlike `ts.TypeFlags`, where a union is
+	 * `Union` alone. A single-flag test on a type that may be a union
+	 * therefore answers "some constituent", so test `TYF_UNION` first.
 	 * @param type The type ID.
 	 * @returns The flags, `0` for `TYPE_NONE`.
 	 */

@@ -8,11 +8,16 @@ import { describe, expect, it } from "vitest";
 import {
 	TMF_READONLY,
 	TM_FLAGS,
+	TYF_BIGINT,
+	TYF_BOOLEAN_LITERAL,
 	TYF_ENUM,
+	TYF_INTERSECTION,
 	TYF_NULL,
 	TYF_NUMBER,
+	TYF_NUMBER_LITERAL,
 	TYF_OBJECT,
 	TYF_STRING,
+	TYF_STRING_LITERAL,
 	TYF_UNION,
 	TYPE_NONE,
 	TYPE_NUMBER,
@@ -436,5 +441,54 @@ x; p; g; u;`;
 				fixture.queries.propertyTypeIdById(resolved, "value"),
 			),
 		).toBe("T");
+	});
+});
+
+describe("a union's flags", () => {
+	it("are TYF_UNION and every constituent's", () => {
+		const code = `declare const u: string | null; declare const s: string; u; s;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.getTypeFlags(use(code, "u;"))).toBe(
+			TYF_UNION | TYF_STRING | TYF_NULL,
+		);
+		expect(fixture.queries.getTypeFlags(use(code, "s;"))).toBe(TYF_STRING);
+	});
+
+	it("are an intersection's too", () => {
+		const code = `declare const b: string & { brand: true }; b;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.getTypeFlags(use(code, "b;"))).toBe(
+			TYF_INTERSECTION | TYF_STRING | TYF_OBJECT,
+		);
+	});
+
+	it("carry a nested union's constituents, flattened", () => {
+		const code = `type N = null | undefined; declare const u: 1 | "a" | (true | bigint); declare const n: N | number; u; n;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.getTypeFlags(use(code, "u;"))).toBe(
+			TYF_UNION |
+				TYF_NUMBER_LITERAL |
+				TYF_STRING_LITERAL |
+				TYF_BOOLEAN_LITERAL |
+				TYF_BIGINT,
+		);
+
+		// A reference constituent is not followed: it is flagged as one.
+		expect(fixture.queries.getTypeFlags(use(code, "n;"))).toBe(
+			TYF_UNION | TYF_OBJECT | TYF_NUMBER,
+		);
+	});
+
+	it("answer the whole-type questions in one read", () => {
+		const code = `declare const u: string | null; declare const v: null | undefined; u; v;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.mayBeNullish(use(code, "u;"))).toBe(true);
+		expect(fixture.queries.isNullish(use(code, "u;"))).toBe(false);
+		expect(fixture.queries.isNullish(use(code, "v;"))).toBe(true);
+		expect(fixture.queries.isTypeOf(use(code, "u;"), "string")).toBe(false);
 	});
 });

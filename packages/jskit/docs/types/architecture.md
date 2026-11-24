@@ -54,14 +54,14 @@ The design target is the cheapest and most common use type-aware lint rules
 make of a type checker, read off the sixty-one type-aware rules in
 `typescript-eslint`:
 
-| What rules actually do                          | How often            | What the format provides                                       |
-| ----------------------------------------------- | -------------------- | -------------------------------------------------------------- |
-| Test a `TypeFlags` bit                          | nearly every rule    | `TY_FLAGS`, `ts.TypeFlags`-aligned, one word read              |
-| Ask `isArrayType`/`isTupleType`                 | classification rules | `TY_SHAPE` bits                                                |
-| Decompose a union                               | several rules        | pooled constituents; the union's flags OR its constituents'    |
-| Match a type by name **and where it came from** | seven rules          | symbols with `TYO_*` origins and specifiers                    |
-| Ask "is this a `Promise`?" two different ways   | six rules            | nominal-with-provenance (`lib` + name) and structural (`then`) |
-| Read a property's type                          | member rules         | member runs plus heritage pools                                |
+| What rules actually do                          | How often            | What the format provides                                                                                |
+| ----------------------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------- |
+| Test a `TypeFlags` bit                          | nearly every rule    | `TY_FLAGS`, `ts.TypeFlags`-aligned, one word read                                                       |
+| Ask `isArrayType`/`isTupleType`                 | classification rules | `TY_SHAPE` bits                                                                                         |
+| Decompose a union                               | several rules        | pooled constituents; the union's flags OR [its constituents'](#a-unions-flags-are-its-constituents-too) |
+| Match a type by name **and where it came from** | seven rules          | symbols with `TYO_*` origins and specifiers                                                             |
+| Ask "is this a `Promise`?" two different ways   | six rules            | nominal-with-provenance (`lib` + name) and structural (`then`)                                          |
+| Read a property's type                          | member rules         | member runs plus heritage pools                                                                         |
 
 Two `ts.TypeChecker` capabilities were deliberately **not** kept: computed
 relations (`isTypeAssignableTo`, contextual types) and flow-sensitive
@@ -297,6 +297,35 @@ recorded".
 
 Every flag table — `TYF_*`, `TYS_*`, `TMF_*`, `TYO_*` — and the intrinsic
 order are **append-only**.
+
+### A union's flags are its constituents' too
+
+`ts.TypeChecker` gives `string | null` the flags `Union` and nothing else,
+and a rule asks about the parts by walking `type.types`. Here the same type
+is `TYF_UNION | TYF_STRING | TYF_NULL`: a union's flags word — and an
+intersection's — is its own bit ORed with every constituent's. That is a
+deliberate difference, not an oversight, and it is the one place a flags
+word does not mean what the same bits mean in TypeScript.
+
+It stays because the questions this format exists to answer are asked of the
+whole type in one read. `mayBeNullish()` is `flags & TYF_NULLISH`,
+`isNullish()` is "nothing but nullish bits besides `TYF_UNION`", and neither
+touches the pool; `Union`-only flags would turn each into a loop over the
+constituents, on the path a lint rule runs for every node. The walk leans on
+the same word for widening, overload resolution, and `x!`.
+
+What it costs is that a test for one flag cannot tell `string` from
+`string | null`. So:
+
+- Test `TYF_UNION` (or `TYF_INTERSECTION`) **first** when the question is
+  "is this type exactly a …". The walker and `Types` both do, and each
+  place that would otherwise misread a union says so in a comment.
+- A flag test on a union answers "does **some** constituent have it", never
+  "do all". For "all", mask `TYF_UNION` off and check that nothing outside
+  the family is left, or walk `constituentTypeIds()`.
+- Code ported from a `ts.TypeChecker` rule that tests `type.flags` after
+  ruling out a union ports unchanged; code that tests `type.flags` on a
+  type that may be a union needs the mask.
 
 ### The three lookups
 

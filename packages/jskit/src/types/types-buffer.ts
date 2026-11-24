@@ -160,7 +160,9 @@ export const SY_TARGET = 4; // scope symbol ID + 1, 0 for none
 
 /*
  * The values match `ts.TypeFlags` bit for bit on every flag both define, so
- * a rule ported from a `ts.TypeChecker` keeps its constants. Flags TypeScript
+ * a rule ported from a `ts.TypeChecker` keeps its constants. What a word
+ * holds differs in one case: a union's or intersection's flags are its own
+ * bit ORed with every constituent's, where TypeScript sets that bit alone. Flags TypeScript
  * defines that this analysis never produces are not defined here, but their
  * bit positions are considered taken.
  */
