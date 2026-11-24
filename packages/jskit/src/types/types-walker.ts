@@ -189,7 +189,9 @@ import {
 	DEF_CLASS_NAME,
 	DEF_TYPE,
 	DEF_FUNCTION_NAME,
+	DEF_TS_ENUM_MEMBER,
 	DEF_TS_ENUM_NAME,
+	DEF_TS_MODULE_NAME,
 	DEF_VARIABLE,
 	D_NAME,
 	D_NODE,
@@ -621,6 +623,19 @@ const ENUM_VALUE_NUMBER = 1;
 const ENUM_VALUE_STRING = 2;
 
 /**
+ * An enum member whose initializer names something this file does not
+ * settle — an import, a global, a namespace's member — so it may be any of
+ * the other three.
+ */
+const ENUM_VALUE_UNKNOWN = 3;
+
+/** How many constants and enums an enum member's initializer is read through. */
+const ENUM_VALUE_DEPTH = 8;
+
+/** The members in scope where no enum's body is: none. */
+const NO_ENUM_VALUES = new Map<number, number>();
+
+/**
  * Reads types out of the parse and scope buffers and records them into a
  * `TypesBuilder`.
  */
@@ -674,6 +689,13 @@ export class TypesWalker {
 	 */
 	readonly #computedEnumMembers = new Set<number>();
 
+	/**
+	 * The enum member types whose initializer names a value this file does
+	 * not settle. Such a member is among the computed ones too, and unlike
+	 * the rest of them is not even known for a number.
+	 */
+	readonly #unknownEnumMembers = new Set<number>();
+
 	/** The definition type code of an import binding. */
 	readonly #importCode = codeOfDefinitionType(DEF_IMPORT_BINDING);
 
@@ -685,6 +707,15 @@ export class TypesWalker {
 
 	/** The definition type code of a class's name. */
 	readonly #classCode = codeOfDefinitionType(DEF_CLASS_NAME);
+
+	/** The definition type code of a variable. */
+	readonly #variableCode = codeOfDefinitionType(DEF_VARIABLE);
+
+	/** The definition type code of a namespace's name. */
+	readonly #moduleCode = codeOfDefinitionType(DEF_TS_MODULE_NAME);
+
+	/** The definition type code of an enum member. */
+	readonly #enumMemberCode = codeOfDefinitionType(DEF_TS_ENUM_MEMBER);
 
 	/** The `TSTypeAliasDeclaration` nodes already declared. */
 	readonly #declaredAliases = new Set<number>();
@@ -4973,7 +5004,12 @@ export class TypesWalker {
 				let value: number;
 
 				if (initializer !== 0) {
-					value = this.#enumValue(initializer, values, enumName);
+					value = this.#enumValue(
+						initializer,
+						values,
+						enumName,
+						ENUM_VALUE_DEPTH,
+					);
 				} else {
 					// One more than the member before, when that is a number.
 					value =
@@ -4995,8 +5031,15 @@ export class TypesWalker {
 					enumType,
 				);
 
-				if (value === ENUM_VALUE_COMPUTED) {
+				if (
+					value === ENUM_VALUE_COMPUTED ||
+					value === ENUM_VALUE_UNKNOWN
+				) {
 					this.#computedEnumMembers.add(memberType);
+				}
+
+				if (value === ENUM_VALUE_UNKNOWN) {
+					this.#unknownEnumMembers.add(memberType);
 				}
 
 				entries.push({ name: nameId, type: memberType, flags: 0 });
@@ -5077,18 +5120,22 @@ export class TypesWalker {
 	/**
 	 * What an enum member's initializer evaluates to, read off its syntax
 	 * the way the checker folds a constant enum expression: literals, the
-	 * operators over them, and the members declared before it, named bare
-	 * or through the enum. Anything else — a call, a name from outside — is
-	 * a value only running the program produces.
+	 * operators over them, the members declared before it, named bare or
+	 * through the enum, another enum's members, and a `const` variable
+	 * whose own initializer folds. A call, or any other value only running
+	 * the program produces, is a number the checker cannot name. A name
+	 * whose value lies outside this file is not known to be any of those.
 	 * @param node The initializer expression's node index.
 	 * @param values Member name ID to the value of each member so far.
-	 * @param enumName The enum's own name.
+	 * @param enumName The enum's own name, `""` outside an enum's body.
+	 * @param depth How many constants and enums remain to read through.
 	 * @returns One of the `ENUM_VALUE_*` kinds.
 	 */
 	#enumValue(
 		node: number,
 		values: Map<number, number>,
 		enumName: string,
+		depth: number,
 	): number {
 		const reader = this.#reader;
 
@@ -5111,15 +5158,21 @@ export class TypesWalker {
 
 			case N_UnaryExpression: {
 				const operator = reader.field(node, NODE_B);
+				const operand = this.#enumValue(
+					reader.field(node, NODE_A),
+					values,
+					enumName,
+					depth,
+				);
+
+				if (operand === ENUM_VALUE_UNKNOWN) {
+					return ENUM_VALUE_UNKNOWN;
+				}
 
 				return (operator === T_PLUS ||
 					operator === T_MINUS ||
 					operator === T_TILDE) &&
-					this.#enumValue(
-						reader.field(node, NODE_A),
-						values,
-						enumName,
-					) === ENUM_VALUE_NUMBER
+					operand === ENUM_VALUE_NUMBER
 					? ENUM_VALUE_NUMBER
 					: ENUM_VALUE_COMPUTED;
 			}
@@ -5129,11 +5182,13 @@ export class TypesWalker {
 					reader.field(node, NODE_A),
 					values,
 					enumName,
+					depth,
 				);
 				const right = this.#enumValue(
 					reader.field(node, NODE_B),
 					values,
 					enumName,
+					depth,
 				);
 
 				if (
@@ -5141,6 +5196,13 @@ export class TypesWalker {
 					right === ENUM_VALUE_COMPUTED
 				) {
 					return ENUM_VALUE_COMPUTED;
+				}
+
+				if (
+					left === ENUM_VALUE_UNKNOWN ||
+					right === ENUM_VALUE_UNKNOWN
+				) {
+					return ENUM_VALUE_UNKNOWN;
 				}
 
 				if (left === ENUM_VALUE_NUMBER && right === ENUM_VALUE_NUMBER) {
@@ -5153,36 +5215,227 @@ export class TypesWalker {
 					: ENUM_VALUE_COMPUTED;
 			}
 
-			case N_Identifier:
-				return (
-					values.get(this.#builder.stringId(this.#ast.name(node))) ??
-					ENUM_VALUE_COMPUTED
-				);
+			case N_Identifier: {
+				const name = this.#ast.name(node);
+				const member = values.get(this.#builder.stringId(name));
+
+				if (member !== undefined) {
+					return member;
+				}
+
+				const symbol = this.#resolvedSymbol(node, RF_VALUE);
+
+				if (symbol !== -1) {
+					return this.#constantValue(symbol, node, depth);
+				}
+
+				if (name === "Infinity" || name === "NaN") {
+					return ENUM_VALUE_NUMBER;
+				}
+
+				// The library declares its values with a type, never a value.
+				return this.#isLibReference(node)
+					? ENUM_VALUE_COMPUTED
+					: ENUM_VALUE_UNKNOWN;
+			}
 
 			case N_MemberExpression: {
 				const object = reader.field(node, NODE_A);
 				const property = reader.field(node, NODE_B);
+				let name: string;
 
-				if (
-					(reader.flags(node) & NF_COMPUTED) !== 0 ||
-					reader.kind(object) !== N_Identifier ||
-					reader.kind(property) !== N_Identifier ||
-					this.#ast.name(object) !== enumName ||
-					values.has(this.#builder.stringId(enumName))
+				if ((reader.flags(node) & NF_COMPUTED) === 0) {
+					if (reader.kind(property) !== N_Identifier) {
+						return ENUM_VALUE_UNKNOWN;
+					}
+
+					name = this.#ast.name(property);
+				} else if (
+					reader.kind(property) === N_Literal &&
+					reader.field(property, NODE_A) === LIT_STRING
 				) {
+					name = this.#ast.literalString(property);
+				} else {
+					// `E[k]` is read while the program runs.
 					return ENUM_VALUE_COMPUTED;
 				}
 
-				return (
-					values.get(
-						this.#builder.stringId(this.#ast.name(property)),
-					) ?? ENUM_VALUE_COMPUTED
-				);
+				// `A.B.C` may be a namespace's enum, which is not modeled.
+				if (reader.kind(object) !== N_Identifier) {
+					return ENUM_VALUE_UNKNOWN;
+				}
+
+				const nameId = this.#builder.stringId(name);
+
+				if (this.#ast.name(object) === enumName) {
+					// A member named as the enum is hides the enum itself.
+					return values.has(this.#builder.stringId(enumName))
+						? ENUM_VALUE_UNKNOWN
+						: (values.get(nameId) ?? ENUM_VALUE_UNKNOWN);
+				}
+
+				const symbol = this.#resolvedSymbol(object, RF_VALUE);
+
+				if (symbol === -1) {
+					return this.#isLibReference(object)
+						? ENUM_VALUE_COMPUTED
+						: ENUM_VALUE_UNKNOWN;
+				}
+
+				return depth === 0
+					? ENUM_VALUE_UNKNOWN
+					: this.#enumMemberValue(symbol, nameId);
 			}
 
 			default:
 				return ENUM_VALUE_COMPUTED;
 		}
+	}
+
+	/**
+	 * Whether an identifier names a global the `lib` option declared.
+	 * @param ident The identifier node index.
+	 * @returns `true` when a reference at it resolves to a `lib` global.
+	 */
+	#isLibReference(ident: number): boolean {
+		const refs = this.#scope.referencesAtIdentifier(this.#handle(ident));
+
+		for (let i = 0; i < refs.length; i++) {
+			const resolved = this.#scope.referenceField(refs[i], R_RESOLVED);
+
+			if (resolved !== 0 && this.#isLibGlobal(resolved - 1)) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * What a local name is worth in an enum member's initializer. The
+	 * checker folds a `const` variable declared before the use, with an
+	 * initializer and no type annotation, and nothing else that holds a
+	 * value: a function, a class, a `let`.
+	 * @param symbol The scope symbol ID the name resolves to.
+	 * @param use The identifier node that names it.
+	 * @param depth How many constants and enums remain to read through.
+	 * @returns One of the `ENUM_VALUE_*` kinds.
+	 */
+	#constantValue(symbol: number, use: number, depth: number): number {
+		const scope = this.#scope;
+		const reader = this.#reader;
+		const defs = scope.listItems(scope.symbolField(symbol, V_DEFINITIONS));
+
+		if (defs.length !== 1) {
+			// Declarations that merge: a namespace may be among them.
+			return defs.length === 0 ? ENUM_VALUE_COMPUTED : ENUM_VALUE_UNKNOWN;
+		}
+
+		const code = scope.definitionField(defs[0], D_TYPE);
+
+		if (
+			code === this.#importCode ||
+			code === this.#moduleCode ||
+			code === this.#enumMemberCode
+		) {
+			return ENUM_VALUE_UNKNOWN;
+		}
+
+		if (code !== this.#variableCode) {
+			return ENUM_VALUE_COMPUTED;
+		}
+
+		const declarator = this.#nodeAt(scope.definitionField(defs[0], D_NODE));
+		const parent = scope.definitionField(defs[0], D_PARENT);
+
+		if (
+			parent === 0 ||
+			reader.kind(declarator) !== N_VariableDeclarator ||
+			(reader.flags(this.#nodeAt(parent)) & DECL_MASK) >>> DECL_SHIFT !==
+				DECL_CONST
+		) {
+			return ENUM_VALUE_COMPUTED;
+		}
+
+		const id = reader.field(declarator, NODE_A);
+		const init = reader.field(declarator, NODE_B);
+
+		if (
+			reader.kind(id) !== N_Identifier ||
+			reader.field(id, NODE_B) !== 0 ||
+			init === 0 ||
+			reader.start(declarator) >= reader.start(use)
+		) {
+			return ENUM_VALUE_COMPUTED;
+		}
+
+		return depth === 0
+			? ENUM_VALUE_UNKNOWN
+			: this.#enumValue(init, NO_ENUM_VALUES, "", depth - 1);
+	}
+
+	/**
+	 * What a member named on another local name is worth in an enum member's
+	 * initializer: the member's own value when the name is an enum.
+	 * @param symbol The scope symbol ID the object resolves to.
+	 * @param nameId The member name's string ID, `-1` for a name no type
+	 *      mentions.
+	 * @returns One of the `ENUM_VALUE_*` kinds.
+	 */
+	#enumMemberValue(symbol: number, nameId: number): number {
+		const scope = this.#scope;
+		const builder = this.#builder;
+		const defs = scope.listItems(scope.symbolField(symbol, V_DEFINITIONS));
+		let isEnum = false;
+
+		for (let i = 0; i < defs.length; i++) {
+			const code = scope.definitionField(defs[i], D_TYPE);
+
+			if (code === this.#enumCode) {
+				isEnum = true;
+			} else if (code === this.#importCode || code === this.#moduleCode) {
+				return ENUM_VALUE_UNKNOWN;
+			}
+		}
+
+		// A property of a variable, a function, a class: read at run time.
+		if (!isEnum) {
+			return ENUM_VALUE_COMPUTED;
+		}
+
+		// `TYPE_NONE` for an enum that is being declared right now.
+		const enumType = this.#enumOf(symbol);
+
+		if (enumType === TYPE_NONE) {
+			return ENUM_VALUE_UNKNOWN;
+		}
+
+		const first = builder.typeField(enumType, TY_MEMBER_FIRST);
+		const count = builder.typeField(enumType, TY_MEMBER_COUNT);
+
+		for (let i = 0; i < count; i++) {
+			if (builder.memberField(first + i, TM_NAME) !== nameId) {
+				continue;
+			}
+
+			const member = builder.memberField(first + i, TM_TYPE);
+
+			if (this.#unknownEnumMembers.has(member)) {
+				return ENUM_VALUE_UNKNOWN;
+			}
+
+			if (this.#computedEnumMembers.has(member)) {
+				return ENUM_VALUE_COMPUTED;
+			}
+
+			return (builder.typeField(member, TY_FLAGS) &
+				TYF_STRING_LITERAL) !==
+				0
+				? ENUM_VALUE_STRING
+				: ENUM_VALUE_NUMBER;
+		}
+
+		return ENUM_VALUE_UNKNOWN;
 	}
 
 	/**

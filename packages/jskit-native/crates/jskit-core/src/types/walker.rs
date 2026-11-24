@@ -14,8 +14,8 @@ use crate::parse::token_kinds::{
 };
 use crate::scope::binary_ast::BinaryAst;
 use crate::scope::buffer::{
-    DEF_CODE_CLASS, DEF_CODE_ENUM, DEF_CODE_FUNCTION, DEF_CODE_IMPORT, DEF_CODE_TYPE,
-    DEF_CODE_VARIABLE,
+    DEF_CODE_CLASS, DEF_CODE_ENUM, DEF_CODE_ENUM_MEMBER, DEF_CODE_FUNCTION, DEF_CODE_IMPORT,
+    DEF_CODE_MODULE, DEF_CODE_TYPE, DEF_CODE_VARIABLE,
     DEFINITION_WORDS, D_NAME, D_NODE, D_PARENT, D_TYPE, REFERENCE_WORDS, RF_TYPE,
     RF_VALUE, R_FLAGS, R_RESOLVED, SCOPE_H_DEFINITIONS_BASE, SCOPE_H_IDENT_REF_BASE,
     SCOPE_H_IDENT_REF_COUNT, SCOPE_H_POOL_BASE, SCOPE_H_REFERENCES_BASE, SCOPE_H_STRINGS_BASE,
@@ -182,6 +182,14 @@ const ENUM_VALUE_NUMBER: u8 = 1;
 /// An enum member whose initializer states a string.
 const ENUM_VALUE_STRING: u8 = 2;
 
+/// An enum member whose initializer names something this file does not
+/// settle — an import, a global, a namespace's member — so it may be any of
+/// the other three.
+const ENUM_VALUE_UNKNOWN: u8 = 3;
+
+/// How many constants and enums an enum member's initializer is read through.
+const ENUM_VALUE_DEPTH: u32 = 8;
+
 /// Reads types out of the parse and scope buffers and records them into a
 /// `TypesBuilder`.
 pub struct TypesWalker<'a, 'b> {
@@ -225,6 +233,7 @@ pub struct TypesWalker<'a, 'b> {
     /// than states. The checker does not reduce such a member against
     /// `number`.
     computed_enum_members: HashSet<u32>,
+    unknown_enum_members: HashSet<u32>,
 }
 
 impl<'a, 'b> TypesWalker<'a, 'b> {
@@ -263,6 +272,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             declared_enums: HashSet::new(),
             declared_aliases: HashSet::new(),
             computed_enum_members: HashSet::new(),
+            unknown_enum_members: HashSet::new(),
         }
     }
 
@@ -3806,23 +3816,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// What an enum member's initializer evaluates to, read off its syntax
     /// the way the checker folds a constant enum expression: literals, the
-    /// operators over them, and the members declared before it, named bare
-    /// or through the enum. Anything else is a value only running the
-    /// program produces.
-    fn enum_value(&self, node: u32, values: &HashMap<u32, u8>, enum_name: &[u16]) -> u8 {
+    /// operators over them, the members declared before it, named bare or
+    /// through the enum, another enum's members, and a `const` variable
+    /// whose own initializer folds. A call, or any other value only running
+    /// the program produces, is a number the checker cannot name. A name
+    /// whose value lies outside this file is not known to be any of those.
+    fn enum_value(
+        &mut self,
+        node: u32,
+        values: &HashMap<u32, u8>,
+        enum_name: &[u16],
+        depth: u32,
+    ) -> u8 {
         let ast = self.ast;
-        let named = |name: &[u16]| -> u8 {
-            let id = self.builder.string_id(name);
-
-            if id < 0 {
-                ENUM_VALUE_COMPUTED
-            } else {
-                values
-                    .get(&(id as u32))
-                    .copied()
-                    .unwrap_or(ENUM_VALUE_COMPUTED)
-            }
-        };
 
         match ast.kind(node) {
             N_LITERAL => match ast.field(node, NODE_A) {
@@ -3836,10 +3842,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             N_UNARY_EXPRESSION => {
                 let operator = ast.field(node, NODE_B);
+                let operand = self.enum_value(ast.field(node, NODE_A), values, enum_name, depth);
 
-                if (operator == T_PLUS || operator == T_MINUS || operator == T_TILDE)
-                    && self.enum_value(ast.field(node, NODE_A), values, enum_name)
-                        == ENUM_VALUE_NUMBER
+                if operand == ENUM_VALUE_UNKNOWN {
+                    ENUM_VALUE_UNKNOWN
+                } else if (operator == T_PLUS || operator == T_MINUS || operator == T_TILDE)
+                    && operand == ENUM_VALUE_NUMBER
                 {
                     ENUM_VALUE_NUMBER
                 } else {
@@ -3848,11 +3856,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             N_BINARY_EXPRESSION => {
-                let left = self.enum_value(ast.field(node, NODE_A), values, enum_name);
-                let right = self.enum_value(ast.field(node, NODE_B), values, enum_name);
+                let left = self.enum_value(ast.field(node, NODE_A), values, enum_name, depth);
+                let right = self.enum_value(ast.field(node, NODE_B), values, enum_name, depth);
 
                 if left == ENUM_VALUE_COMPUTED || right == ENUM_VALUE_COMPUTED {
                     ENUM_VALUE_COMPUTED
+                } else if left == ENUM_VALUE_UNKNOWN || right == ENUM_VALUE_UNKNOWN {
+                    ENUM_VALUE_UNKNOWN
                 } else if left == ENUM_VALUE_NUMBER && right == ENUM_VALUE_NUMBER {
                     ENUM_VALUE_NUMBER
                 } else if ast.field(node, NODE_C) == T_PLUS {
@@ -3863,26 +3873,215 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 }
             }
 
-            N_IDENTIFIER => named(&ast.name(node)),
+            N_IDENTIFIER => {
+                let name = ast.name(node);
+                let id = self.builder.string_id(&name);
+
+                if id >= 0 {
+                    if let Some(&member) = values.get(&(id as u32)) {
+                        return member;
+                    }
+                }
+
+                let symbol = self.resolved_symbol(node, RF_VALUE);
+
+                if symbol != -1 {
+                    return self.constant_value(symbol as u32, node, depth);
+                }
+
+                if is_ascii_name(&name, "Infinity") || is_ascii_name(&name, "NaN") {
+                    ENUM_VALUE_NUMBER
+                } else if self.is_lib_reference(node) {
+                    // The library declares its values with a type, never a value.
+                    ENUM_VALUE_COMPUTED
+                } else {
+                    ENUM_VALUE_UNKNOWN
+                }
+            }
 
             N_MEMBER_EXPRESSION => {
                 let object = ast.field(node, NODE_A);
                 let property = ast.field(node, NODE_B);
+                let name = if (ast.flags(node) & NF_COMPUTED) == 0 {
+                    if ast.kind(property) != N_IDENTIFIER {
+                        return ENUM_VALUE_UNKNOWN;
+                    }
 
-                if (ast.flags(node) & NF_COMPUTED) != 0
-                    || ast.kind(object) != N_IDENTIFIER
-                    || ast.kind(property) != N_IDENTIFIER
-                    || ast.name(object)[..] != *enum_name
-                    || self.names_member(values, enum_name)
+                    ast.name(property)
+                } else if ast.kind(property) == N_LITERAL
+                    && ast.field(property, NODE_A) == LIT_STRING
                 {
-                    ENUM_VALUE_COMPUTED
+                    ast.literal_string(property)
                 } else {
-                    named(&ast.name(property))
+                    // `E[k]` is read while the program runs.
+                    return ENUM_VALUE_COMPUTED;
+                };
+
+                // `A.B.C` may be a namespace's enum, which is not modeled.
+                if ast.kind(object) != N_IDENTIFIER {
+                    return ENUM_VALUE_UNKNOWN;
+                }
+
+                let name_id = self.builder.string_id(&name);
+
+                if ast.name(object)[..] == *enum_name {
+                    // A member named as the enum is hides the enum itself.
+                    return if self.names_member(values, enum_name) || name_id < 0 {
+                        ENUM_VALUE_UNKNOWN
+                    } else {
+                        values
+                            .get(&(name_id as u32))
+                            .copied()
+                            .unwrap_or(ENUM_VALUE_UNKNOWN)
+                    };
+                }
+
+                let symbol = self.resolved_symbol(object, RF_VALUE);
+
+                if symbol == -1 {
+                    return if self.is_lib_reference(object) {
+                        ENUM_VALUE_COMPUTED
+                    } else {
+                        ENUM_VALUE_UNKNOWN
+                    };
+                }
+
+                if depth == 0 {
+                    ENUM_VALUE_UNKNOWN
+                } else {
+                    self.enum_member_value(symbol as u32, name_id)
                 }
             }
 
             _ => ENUM_VALUE_COMPUTED,
         }
+    }
+
+    /// Whether an identifier names a global the `lib` option declared.
+    fn is_lib_reference(&self, ident: u32) -> bool {
+        let refs = self.references_at(self.handle(ident));
+
+        for &reference in &refs {
+            let resolved = self.reference_field(reference, R_RESOLVED);
+
+            if resolved != 0 && self.is_lib_global(resolved - 1) {
+                return true;
+            }
+        }
+
+        false
+    }
+
+    /// What a local name is worth in an enum member's initializer. The
+    /// checker folds a `const` variable declared before the use, with an
+    /// initializer and no type annotation, and nothing else that holds a
+    /// value: a function, a class, a `let`.
+    fn constant_value(&mut self, symbol: u32, use_node: u32, depth: u32) -> u8 {
+        let ast = self.ast;
+        let defs_pool = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
+        let count = scope_list_count(self.scope_words, defs_pool);
+
+        if count != 1 {
+            // Declarations that merge: a namespace may be among them.
+            return if count == 0 {
+                ENUM_VALUE_COMPUTED
+            } else {
+                ENUM_VALUE_UNKNOWN
+            };
+        }
+
+        let def = scope_list_item(self.scope_words, defs_pool, 0);
+        let code = scope_definition_field(self.scope_words, def, D_TYPE);
+
+        if code == DEF_CODE_IMPORT || code == DEF_CODE_MODULE || code == DEF_CODE_ENUM_MEMBER {
+            return ENUM_VALUE_UNKNOWN;
+        }
+
+        if code != DEF_CODE_VARIABLE {
+            return ENUM_VALUE_COMPUTED;
+        }
+
+        let declarator = self.node_at(scope_definition_field(self.scope_words, def, D_NODE));
+        let parent = scope_definition_field(self.scope_words, def, D_PARENT);
+
+        if parent == 0
+            || ast.kind(declarator) != N_VARIABLE_DECLARATOR
+            || (ast.flags(self.node_at(parent)) & DECL_MASK) >> DECL_SHIFT != DECL_CONST
+        {
+            return ENUM_VALUE_COMPUTED;
+        }
+
+        let id = ast.field(declarator, NODE_A);
+        let init = ast.field(declarator, NODE_B);
+
+        if ast.kind(id) != N_IDENTIFIER
+            || ast.field(id, NODE_B) != 0
+            || init == 0
+            || ast.start(declarator) >= ast.start(use_node)
+        {
+            return ENUM_VALUE_COMPUTED;
+        }
+
+        if depth == 0 {
+            ENUM_VALUE_UNKNOWN
+        } else {
+            self.enum_value(init, &HashMap::new(), &[], depth - 1)
+        }
+    }
+
+    /// What a member named on another local name is worth in an enum
+    /// member's initializer: the member's own value when the name is an
+    /// enum. The name ID is `-1` for a name no type mentions.
+    fn enum_member_value(&mut self, symbol: u32, name_id: i64) -> u8 {
+        let defs_pool = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
+        let count = scope_list_count(self.scope_words, defs_pool);
+        let mut is_enum = false;
+
+        for i in 0..count {
+            let def = scope_list_item(self.scope_words, defs_pool, i);
+            let code = scope_definition_field(self.scope_words, def, D_TYPE);
+
+            if code == DEF_CODE_ENUM {
+                is_enum = true;
+            } else if code == DEF_CODE_IMPORT || code == DEF_CODE_MODULE {
+                return ENUM_VALUE_UNKNOWN;
+            }
+        }
+
+        // A property of a variable, a function, a class: read at run time.
+        if !is_enum {
+            return ENUM_VALUE_COMPUTED;
+        }
+
+        // `TYPE_NONE` for an enum that is being declared right now.
+        let enum_type = self.enum_of(symbol);
+
+        if enum_type == TYPE_NONE {
+            return ENUM_VALUE_UNKNOWN;
+        }
+
+        let first = self.builder.type_field(enum_type, TY_MEMBER_FIRST);
+        let count = self.builder.type_field(enum_type, TY_MEMBER_COUNT);
+
+        for i in 0..count {
+            if i64::from(self.builder.member_field(first + i, TM_NAME)) != name_id {
+                continue;
+            }
+
+            let member = self.builder.member_field(first + i, TM_TYPE);
+
+            return if self.unknown_enum_members.contains(&member) {
+                ENUM_VALUE_UNKNOWN
+            } else if self.computed_enum_members.contains(&member) {
+                ENUM_VALUE_COMPUTED
+            } else if (self.builder.type_field(member, TY_FLAGS) & TYF_STRING_LITERAL) != 0 {
+                ENUM_VALUE_STRING
+            } else {
+                ENUM_VALUE_NUMBER
+            };
+        }
+
+        ENUM_VALUE_UNKNOWN
     }
 
     /// Whether a name is one of the members declared so far.
@@ -3951,7 +4150,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let name_id = self.member_name(member_id);
                 let initializer = ast.field(member, NODE_B);
                 let value = if initializer != 0 {
-                    self.enum_value(initializer, &values, &enum_name)
+                    self.enum_value(initializer, &values, &enum_name, ENUM_VALUE_DEPTH)
                 } else if previous == ENUM_VALUE_NUMBER {
                     // One more than the member before, when that is a number.
                     ENUM_VALUE_NUMBER
@@ -3974,8 +4173,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     enum_type,
                 );
 
-                if value == ENUM_VALUE_COMPUTED {
+                if value == ENUM_VALUE_COMPUTED || value == ENUM_VALUE_UNKNOWN {
                     self.computed_enum_members.insert(member_type);
+                }
+
+                if value == ENUM_VALUE_UNKNOWN {
+                    self.unknown_enum_members.insert(member_type);
                 }
 
                 entries.push(MemberEntry {

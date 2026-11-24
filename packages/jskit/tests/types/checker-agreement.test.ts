@@ -1180,6 +1180,44 @@ describe("literals a union's base type covers", () => {
 		expect(declared("N | number", prelude)[0]).toBe("N.A | number");
 	});
 
+	it("reads an enum member's value through a constant", () => {
+		const prelude =
+			'const cs = "s"; const cn = 3; let ln = 4; const an: number = 5; enum P { A = cs, B = cn, G = -cn, H = cn + cs, I = ln, J = an, K = Infinity, L = late } const late = 7; ';
+
+		expect(declared("P.A | P.H | string", prelude)[0]).toBe("string");
+		expect(declared("P.B | P.G | P.K | number", prelude)[0]).toBe("number");
+
+		// A `let`, an annotated constant, and one declared after its use.
+		expect(declared("P.I | P.J | P.L | number", prelude)[0]).toBe(
+			"P.I | P.J | P.L | number",
+		);
+		expect(declared("P | string", prelude)[0]).toBe(
+			"P.B | P.G | P.I | P.J | P.K | P.L | string",
+		);
+	});
+
+	it("reads an enum member's value through another enum", () => {
+		const prelude =
+			'enum O { X = "x", Y = 2 } enum P { C = O.X, D = O.Y, E = O["Y"], F = Math.PI, N = O.Missing } enum Q { A = R.A, B = "q" } enum R { A = 1, B = Q.B as any } ';
+
+		expect(declared("P.C | string", prelude)[0]).toBe("string");
+		expect(declared("P.D | P.E | number", prelude)[0]).toBe("number");
+		expect(declared("P.F | number", prelude)[0]).toBe("P.F | number");
+		expect(declared("P.N | number", prelude)[0]).toBe("P.N | number");
+
+		// `Q` is declared while `R` is, and `R` on the way.
+		expect(declared("Q | number", prelude)[0]).toBe("Q.B | number");
+		expect(declared("R.A | number", prelude)[0]).toBe("number");
+	});
+
+	it("claims nothing for an enum member a name from elsewhere initializes", () => {
+		const prelude =
+			'import { v, w } from "./v"; namespace NS { export const x = 1; } enum P { A = v, B = w.x, C = NS.x, D = globalThing, E = -v, F = v + 1, G = a.b.c } ';
+
+		expect(declared("P | number", prelude)[0]).toBe("P | number");
+		expect(declared("P | string", prelude)[0]).toBe("P | string");
+	});
+
 	it("drops an enum every member of which is covered", () => {
 		expect(declared("E | number", "enum E { A, B } ")).toEqual([
 			"number",

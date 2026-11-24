@@ -234,9 +234,12 @@ The rules are fixed and conservative. The ones worth knowing:
   not cover — `E | number` is `number`, and with
   `enum M { A, B = "b" }`, `M | number` is `M.B | number`. What a member's value is comes off its initializer the
   way the checker folds a constant enum expression: literals, the
-  operators over them, and earlier members named bare or as `E.A`. A
-  member whose value is computed — `A = f()` — is kept beside `number`,
-  as the checker keeps it. An enum is
+  operators over them, earlier members named bare or as `E.A`, another
+  local enum's members, and a `const` variable declared before the enum
+  with an initializer that folds and no annotation. A member whose value
+  is computed — `A = f()` — is kept beside `number`, as the checker
+  keeps it, and so is one whose initializer names a value this file does
+  not settle: an import, an undeclared global, a namespace's member. An enum is
   complete from its own syntax, so one used ahead of its declaration is
   declared on the spot; one declared more than once is a single record,
   whose `TY_NODE` is its first declaration, over one member run holding
