@@ -271,7 +271,7 @@ A.k; A.u; A.name; A.prototype; ctor.n;`);
 
 		expect(types).toEqual({
 			"A.k": "unknown",
-			"A.u": "unknown",
+			"A.u": "number",
 			"A.name": "unknown",
 			"A.prototype": "unknown",
 			"ctor.n": "unknown",
@@ -316,12 +316,12 @@ class Q extends P { m() { this.x; } }`);
 		expect(tree).not.toContain("inexact");
 	});
 
-	it("claim nothing for one with no annotation", () => {
+	it("take the type of a default when they have no annotation", () => {
 		const types = statementTypes(`class P { constructor(public u = 1) {} }
 declare const p: P;
 p.u;`);
 
-		expect(types).toEqual({ "p.u": "unknown" });
+		expect(types).toEqual({ "p.u": "number" });
 	});
 });
 
@@ -1563,5 +1563,98 @@ e; g; a; deep;`);
 			a: "number",
 			deep: "unknown",
 		});
+	});
+});
+
+describe("a class field with no annotation", () => {
+	it("has its initializer's type, widened", () => {
+		const types = statementTypes(`class C {
+	n = 1; label = "a"; flag = true; list = [1, 2]; obj = { k: 1 }; nul = null; #priv = 1n; accessor acc = 5;
+	m() { this.n; this.label; this.flag; this.list; this.obj.k; this.nul; this.#priv; this.acc; }
+}
+declare const c: C;
+c.n; c.label;`);
+
+		expect(types).toEqual({
+			"this.n": "number",
+			"this.label": "string",
+			"this.flag": "boolean",
+			"this.list": "number[]",
+			"this.obj.k": "number",
+			"this.nul": "null",
+			"this.#priv": "bigint",
+			"this.acc": "number",
+			"c.n": "number",
+			"c.label": "string",
+		});
+	});
+
+	it("keeps a literal on a readonly field and after an assertion", () => {
+		const types =
+			statementTypes(`class C { readonly fixed = 2; asserted = "x" as const; static readonly tag = "t"; static s = "s"; }
+declare const c: C;
+c.fixed; c.asserted; C.tag; C.s;`);
+
+		expect(types).toEqual({
+			"c.fixed": "2",
+			"c.asserted": '"x"',
+			"C.tag": '"t"',
+			"C.s": "string",
+		});
+	});
+
+	it("is read by a method written above it, and by an arrow field", () => {
+		const types = statementTypes(`class C {
+	early() { this.n; this.fn; }
+	n = 1;
+	fn = () => this.n;
+	late() { this.fn(); }
+}`);
+
+		expect(types).toEqual({
+			"this.n": "number",
+			"this.fn": "() => number",
+			"this.fn()": "number",
+		});
+	});
+
+	it("overrides an inherited member's type, and is inherited", () => {
+		const types =
+			statementTypes(`class A { n: string | number = 1; label = "a"; }
+class B extends A { n = 2; r() { this.n; this.label; } }`);
+
+		expect(types).toEqual({ "this.n": "number", "this.label": "string" });
+	});
+
+	it("fills in a parameter property with a default", () => {
+		const types = statementTypes(
+			`class C { constructor(public u = true, readonly v = 2, w = "w") {} m() { this.u; this.v; this.w; } }`,
+		);
+
+		expect(types).toEqual({
+			"this.u": "boolean",
+			"this.v": "number",
+			"this.w": "unknown",
+		});
+	});
+
+	it("leaves an annotation, a field with no initializer, and a computed key alone", () => {
+		const types = statementTypes(
+			`class C { annotated: string | number = 1; declared!: bigint; bare; ["computed"] = 1; m() { this.annotated; this.declared; this.bare; this.computed; } }`,
+		);
+
+		expect(types).toEqual({
+			"this.annotated": "string | number",
+			"this.declared": "bigint",
+			"this.bare": "unknown",
+			"this.computed": "unknown",
+		});
+	});
+
+	it("is not known to code typed before the class", () => {
+		const types = statementTypes(`function early(c: C) { c.n; }
+class C { n = 1; }`);
+
+		expect(types).toEqual({ "c.n": "unknown" });
 	});
 });

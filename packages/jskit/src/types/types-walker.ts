@@ -71,6 +71,7 @@ import {
 	N_BlockStatement,
 	N_CallExpression,
 	N_CatchClause,
+	N_ClassBody,
 	N_ChainExpression,
 	N_ClassDeclaration,
 	N_ClassExpression,
@@ -8163,6 +8164,8 @@ export class TypesWalker {
 					}
 				});
 
+				const isProperty = this.#defaulted.get(node) === true;
+
 				if (type === TYPE_NONE) {
 					this.#defaulted.delete(node);
 				} else if (!this.#defaulted.delete(node)) {
@@ -8181,6 +8184,43 @@ export class TypesWalker {
 
 						this.#builder.setSymbolType(symbol, bound);
 						this.#record(name, bound);
+
+						// A parameter property is a member of that type too.
+						if (isProperty) {
+							this.#patchField(
+								this.#classInstance,
+								this.#ast.name(name),
+								bound,
+							);
+						}
+					}
+				}
+
+				return TYPE_NONE;
+			}
+
+			/*
+			 * A class body's fields are typed ahead of its methods, since a
+			 * field with no annotation has its initializer's type and a
+			 * method written above the field may read it.
+			 */
+			case N_ClassBody: {
+				const list = reader.field(node, NODE_A);
+				const size = reader.listSize(list);
+
+				for (let pass = 0; pass < 2; pass++) {
+					for (let i = 0; i < size; i++) {
+						const member = reader.listItem(list, i);
+						const kind = reader.kind(member);
+						const isField =
+							kind === N_PropertyDefinition ||
+							kind === N_AccessorProperty ||
+							kind === N_TSAbstractPropertyDefinition ||
+							kind === N_TSAbstractAccessorProperty;
+
+						if (isField === (pass === 0)) {
+							this.#express(member);
+						}
 					}
 				}
 
@@ -8310,7 +8350,33 @@ export class TypesWalker {
 					} else if (isMethod) {
 						this.#expressFunction(child, own);
 					} else {
-						this.#expressWithThis(child, true, own);
+						const outer = this.#thisType;
+
+						this.#thisType = own;
+
+						const type = this.#express(child);
+
+						this.#thisType = outer;
+
+						/*
+						 * A field with no annotation has its initializer's
+						 * type: widened, unless the field is `readonly` or
+						 * an assertion stated the type.
+						 */
+						if (
+							type !== TYPE_NONE &&
+							!computed &&
+							reader.field(node, NODE_D) === 0
+						) {
+							this.#patchField(
+								own,
+								this.#keyName(key),
+								(flags & NF_READONLY) !== 0 ||
+									this.#isAssertion(child)
+									? type
+									: this.#widen(type),
+							);
+						}
 					}
 				});
 
@@ -8321,6 +8387,45 @@ export class TypesWalker {
 				this.#eachChild(node, child => this.#express(child));
 
 				return TYPE_NONE;
+		}
+	}
+
+	/**
+	 * Gives a type to a member that was declared with none: a class field
+	 * or a parameter property with no annotation, whose type is only known
+	 * once the expression pass has typed its initializer.
+	 * @param owner The type ID the member belongs to: a class's instance
+	 *      type, or its constructor type for a static member.
+	 * @param name The member's name.
+	 * @param type The type ID to record.
+	 * @returns Nothing.
+	 */
+	#patchField(owner: number, name: string, type: number): void {
+		const builder = this.#builder;
+		const nameId = builder.stringId(name);
+
+		if (owner === TYPE_NONE || nameId === -1) {
+			return;
+		}
+
+		const first = builder.typeField(owner, TY_MEMBER_FIRST);
+		const count = builder.typeField(owner, TY_MEMBER_COUNT);
+
+		for (let i = 0; i < count; i++) {
+			if (
+				builder.memberField(first + i, TM_NAME) === nameId &&
+				builder.memberField(first + i, TM_TYPE) === TYPE_NONE &&
+				(builder.memberField(first + i, TM_FLAGS) &
+					(TMF_METHOD |
+						TMF_GETTER |
+						TMF_SETTER |
+						TMF_INDEX_STRING |
+						TMF_INDEX_NUMBER)) ===
+					0
+			) {
+				builder.patchMember(first + i, TM_TYPE, type);
+				return;
+			}
 		}
 	}
 

@@ -495,6 +495,15 @@ template whose every placeholder is a literal type, `boolean`, or a
   `number`. The parameters are typed in order before the body, so a
   default may read the parameters before it. The signature's own record
   is not changed — its slot for the parameter stays empty.
+- **A class field with no annotation** has its initializer's type:
+  widened, unless the field is `readonly` or an assertion stated the
+  type. The member is declared with no type, and the expression pass
+  writes the type into its record when it types the initializer; a class
+  body's fields are typed ahead of its methods for that reason, so a
+  method written above a field still reads it. A parameter property with
+  a default and no annotation is filled in the same way when its
+  constructor is typed. Code typed before the class is — a function
+  declared above it — reads the member while it still has no type.
 - **Parameter properties** are instance members: `constructor(readonly
 x: string)` adds `x` to the class's member run where the constructor
   stands, typed by the parameter's annotation, optional when the parameter

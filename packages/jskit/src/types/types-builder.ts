@@ -487,6 +487,17 @@ export class TypesBuilder {
 	}
 
 	/**
+	 * Rewrites a field of a member already recorded.
+	 * @param member The member's ID.
+	 * @param field The `TM_*` field index.
+	 * @param value The word to store.
+	 * @returns Nothing.
+	 */
+	patchMember(member: number, field: number, value: number): void {
+		this.#members.data[member * MEMBER_WORDS + field] = value;
+	}
+
+	/**
 	 * Reads a field back from a member already recorded.
 	 * @param member The member's ID.
 	 * @param field The `TM_*` field index.

@@ -6825,6 +6825,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 // The name and the default are the first two slots.
                 self.express_slots(node, 2, 0);
 
+                let is_property = self.defaulted.get(&node).copied() == Some(true);
+
                 if type_id == TYPE_NONE {
                     self.defaulted.remove(&node);
                 } else if self.defaulted.remove(&node).is_none() {
@@ -6842,6 +6844,38 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                         self.builder.set_symbol_type(symbol as u32, bound);
                         self.record(name, bound);
+
+                        // A parameter property is a member of that type too.
+                        if is_property {
+                            let member = ast.name(name);
+
+                            self.patch_field(self.class_instance, &member, bound);
+                        }
+                    }
+                }
+
+                TYPE_NONE
+            }
+
+            // A class body's fields are typed ahead of its methods, since a
+            // field with no annotation has its initializer's type and a
+            // method written above the field may read it.
+            N_CLASS_BODY => {
+                let list = ast.field(node, NODE_A);
+                let size = ast.raw_list_size(list);
+
+                for pass in 0..2 {
+                    for i in 0..size {
+                        let member = ast.raw_list_item(list, i);
+                        let kind = ast.kind(member);
+                        let is_field = kind == N_PROPERTY_DEFINITION
+                            || kind == N_ACCESSOR_PROPERTY
+                            || kind == N_TS_ABSTRACT_PROPERTY_DEFINITION
+                            || kind == N_TS_ABSTRACT_ACCESSOR_PROPERTY;
+
+                        if is_field == (pass == 0) {
+                            self.express(member);
+                        }
                     }
                 }
 
@@ -6955,7 +6989,31 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     if is_method {
                         self.express_function(value, own);
                     } else {
-                        self.express_with_this(value, true, own);
+                        let outer = self.this_type;
+
+                        self.this_type = own;
+
+                        let type_id = self.express(value);
+
+                        self.this_type = outer;
+
+                        // A field with no annotation has its initializer's
+                        // type: widened, unless the field is `readonly` or
+                        // an assertion stated the type.
+                        if type_id != TYPE_NONE
+                            && (flags & NF_COMPUTED) == 0
+                            && ast.field(node, NODE_D) == 0
+                        {
+                            let name = self.key_name(key);
+                            let bound = if (flags & NF_READONLY) != 0 || self.is_assertion(value)
+                            {
+                                type_id
+                            } else {
+                                self.widen(type_id)
+                            };
+
+                            self.patch_field(own, &name, bound);
+                        }
                     }
                 }
 
@@ -6969,6 +7027,37 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 self.express_children(node);
 
                 TYPE_NONE
+            }
+        }
+    }
+
+    /// Gives a type to a member that was declared with none: a class field
+    /// or a parameter property with no annotation, whose type is only known
+    /// once the expression pass has typed its initializer. `owner` is a
+    /// class's instance type, or its constructor type for a static member.
+    fn patch_field(&mut self, owner: u32, name: &[u16], type_id: u32) {
+        let name_id = self.builder.string_id(name);
+
+        if owner == TYPE_NONE || name_id == -1 {
+            return;
+        }
+
+        let first = self.builder.type_field(owner, TY_MEMBER_FIRST);
+        let count = self.builder.type_field(owner, TY_MEMBER_COUNT);
+
+        for i in 0..count {
+            if i64::from(self.builder.member_field(first + i, TM_NAME)) == name_id
+                && self.builder.member_field(first + i, TM_TYPE) == TYPE_NONE
+                && (self.builder.member_field(first + i, TM_FLAGS)
+                    & (TMF_METHOD
+                        | TMF_GETTER
+                        | TMF_SETTER
+                        | TMF_INDEX_STRING
+                        | TMF_INDEX_NUMBER))
+                    == 0
+            {
+                self.builder.patch_member(first + i, TM_TYPE, type_id);
+                return;
             }
         }
     }

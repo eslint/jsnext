@@ -222,6 +222,11 @@ impl TypesBuilder {
         id
     }
 
+    /// Rewrites a field of a member already recorded.
+    pub fn patch_member(&mut self, member: u32, field: usize, value: u32) {
+        self.members[member as usize * MEMBER_WORDS + field] = value;
+    }
+
     /// Reads a field back from a member already recorded.
     #[inline]
     pub fn member_field(&self, member: u32, field: usize) -> u32 {
