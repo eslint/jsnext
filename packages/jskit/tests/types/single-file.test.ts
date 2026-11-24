@@ -674,3 +674,30 @@ v.k; k;`);
 		expect(types).toEqual({ "v.k": "string", k: "string" });
 	});
 });
+
+describe("an index signature", () => {
+	it("is recorded only for a string or a number key", () => {
+		const types =
+			statementTypes(`interface BySymbol { [key: symbol]: number; named: string }
+interface ByPattern { [key: \`data-\${string}\`]: boolean }
+interface ByString { [key: string]: number }
+interface ByNumber { [index: number]: string }
+declare const a: BySymbol; declare const b: ByPattern; declare const c: ByString; declare const d: ByNumber;
+const all = { a, b, c, d };
+a.named;`);
+
+		expect(types).toEqual({ "a.named": "string" });
+
+		const parsed = parse(
+			"let o: { [key: symbol]: number; [key: string]: 1; [index: number]: 1 };",
+		);
+		const scope = analyze(parsed, { sourceType: "module" });
+		const tree = JSON.stringify(
+			toTypeTree(inferTypes(parsed, scope), parsed, scope),
+		);
+
+		expect(tree.match(/index-string/gu)).toHaveLength(1);
+		expect(tree.match(/index-number/gu)).toHaveLength(1);
+		expect(tree).toContain("inexact");
+	});
+});

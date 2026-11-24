@@ -4822,11 +4822,23 @@ export class TypesWalker {
 			}
 
 			if (kind === N_TSIndexSignature) {
-				entries.push({
-					name: 0,
-					type: this.#annotated(reader.field(member, NODE_B)),
-					flags: this.#indexKindOf(reader.field(member, NODE_A)),
-				});
+				const type = this.#annotated(reader.field(member, NODE_B));
+				const indexKind = this.#indexKindOf(
+					reader.field(member, NODE_A),
+				);
+
+				/*
+				 * A signature keyed by anything but `string` or `number`
+				 * — a symbol, a template pattern, a named type — covers
+				 * keys no flag here describes, so it is left out and the
+				 * type is inexact for it.
+				 */
+				if (indexKind === 0) {
+					shape |= TYS_INEXACT;
+				} else {
+					entries.push({ name: 0, type, flags: indexKind });
+				}
+
 				continue;
 			}
 
@@ -4849,7 +4861,8 @@ export class TypesWalker {
 	/**
 	 * The index-signature flag for a parameter list's key type.
 	 * @param parameters The index parameter list handle.
-	 * @returns `TMF_INDEX_NUMBER` or `TMF_INDEX_STRING`.
+	 * @returns `TMF_INDEX_NUMBER` or `TMF_INDEX_STRING`, and `0` for a
+	 *      key that is neither `number` nor `string`.
 	 */
 	#indexKindOf(parameters: number): number {
 		const reader = this.#reader;
@@ -4860,17 +4873,22 @@ export class TypesWalker {
 			if (reader.kind(parameter) === N_Identifier) {
 				const annotation = reader.field(parameter, NODE_B);
 
-				if (
-					annotation !== 0 &&
-					reader.kind(reader.field(annotation, NODE_A)) ===
-						N_TSNumberKeyword
-				) {
+				const key =
+					annotation === 0
+						? 0
+						: reader.kind(reader.field(annotation, NODE_A));
+
+				if (key === N_TSNumberKeyword) {
 					return TMF_INDEX_NUMBER;
+				}
+
+				if (key === N_TSStringKeyword) {
+					return TMF_INDEX_STRING;
 				}
 			}
 		}
 
-		return TMF_INDEX_STRING;
+		return 0;
 	}
 
 	/**

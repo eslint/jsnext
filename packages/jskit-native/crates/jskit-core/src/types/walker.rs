@@ -3781,11 +3781,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let type_id = self.annotated(ast.field(member, NODE_B));
                 let flags = self.index_kind_of(ast.field(member, NODE_A));
 
-                entries.push(MemberEntry {
-                    name: 0,
-                    type_id,
-                    flags,
-                });
+                // A signature keyed by anything but string or number - a
+                // symbol, a template pattern, a named type - covers keys no
+                // flag here describes, so it is left out and the type is
+                // inexact for it.
+                if flags == 0 {
+                    shape |= TYS_INEXACT;
+                } else {
+                    entries.push(MemberEntry {
+                        name: 0,
+                        type_id,
+                        flags,
+                    });
+                }
+
                 continue;
             }
 
@@ -3802,7 +3811,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         shape
     }
 
-    /// The index-signature flag for a parameter list's key type.
+    /// The index-signature flag for a parameter list's key type, `0` for a
+    /// key that is neither `number` nor `string`.
     fn index_kind_of(&self, parameters: u32) -> u32 {
         let ast = self.ast;
 
@@ -3812,15 +3822,23 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             if ast.kind(parameter) == N_IDENTIFIER {
                 let annotation = ast.field(parameter, NODE_B);
 
-                if annotation != 0
-                    && ast.kind(ast.field(annotation, NODE_A)) == N_TS_NUMBER_KEYWORD
-                {
+                let key = if annotation == 0 {
+                    0
+                } else {
+                    ast.kind(ast.field(annotation, NODE_A))
+                };
+
+                if key == N_TS_NUMBER_KEYWORD {
                     return TMF_INDEX_NUMBER;
+                }
+
+                if key == N_TS_STRING_KEYWORD {
+                    return TMF_INDEX_STRING;
                 }
             }
         }
 
-        TMF_INDEX_STRING
+        0
     }
 
     /// A member entry for a method, getter, or setter.
