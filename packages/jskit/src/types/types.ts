@@ -242,12 +242,35 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
+	 * The type a node's type resolves to: `getTypeId()`, then
+	 * `resolveTypeId()`.
+	 * @param node The node index or reference.
+	 * @returns The resolved type ID, `TYPE_NONE` when the analysis recorded
+	 *      nothing.
+	 */
+	getResolvedTypeId(node: TNode | NodeRef): number {
+		return this.resolveTypeId(this.getTypeId(node));
+	}
+
+	/**
 	 * A reference chased to the type its symbol declares, to a fixed depth.
-	 * An alias reaches its target; an unresolved or foreign name stays put.
+	 *
+	 * The buffer keeps a named type as a reference record and the
+	 * declaration's structure as another, so `getTypeId()` on a value typed
+	 * `Foo` answers with the reference — where a `ts.TypeChecker` has no
+	 * such layer and hands back the interface. This is the hop between the
+	 * two: a reference to a local interface, class, or enum reaches that
+	 * declaration's record, and one to an alias reaches the alias's target,
+	 * through further aliases. A name declared elsewhere — imported,
+	 * unresolved, or the standard library's — stays a reference, and any
+	 * type that is no reference at all is returned as it is.
+	 *
+	 * Written type arguments are not applied: `Box<string>` resolves to the
+	 * record of `Box`, whose members still mention `T`.
 	 * @param type The type ID.
 	 * @returns The resolved type ID.
 	 */
-	#resolved(type: number): number {
+	resolveTypeId(type: number): number {
 		for (let hop = 0; hop < LOOKUP_DEPTH; hop++) {
 			if (
 				type === TYPE_NONE ||
@@ -335,7 +358,7 @@ export class Types<TNode extends number = number> {
 			return 0;
 		}
 
-		const resolved = this.#resolved(type);
+		const resolved = this.resolveTypeId(type);
 		const shape = this.#buffer.typeField(resolved, TY_SHAPE);
 
 		if ((shape & TYS_REFERENCE) !== 0 && (shape & TYS_ARRAY) === 0) {
@@ -388,7 +411,7 @@ export class Types<TNode extends number = number> {
 		}
 
 		const value =
-			this.typeFlagsById(this.#resolved(type)) &
+			this.typeFlagsById(this.resolveTypeId(type)) &
 			~(TYF_UNION | TYF_INTERSECTION);
 
 		return value !== 0 && (value & ~TYF_NULLISH) === 0;
@@ -416,7 +439,7 @@ export class Types<TNode extends number = number> {
 			return false;
 		}
 
-		const flags = this.typeFlagsById(this.#resolved(type));
+		const flags = this.typeFlagsById(this.resolveTypeId(type));
 
 		return (flags & (TYF_NULLISH | TYF_ANY | TYF_UNKNOWN)) !== 0;
 	}
@@ -442,7 +465,7 @@ export class Types<TNode extends number = number> {
 			return false;
 		}
 
-		type = this.#resolved(type);
+		type = this.resolveTypeId(type);
 
 		const flags = this.#buffer.typeField(type, TY_FLAGS);
 
@@ -560,7 +583,7 @@ export class Types<TNode extends number = number> {
 		const count = this.#buffer.listCount(pool);
 
 		for (let i = 0; i < count; i++) {
-			const base = this.#resolved(this.#buffer.listItem(pool, i));
+			const base = this.resolveTypeId(this.#buffer.listItem(pool, i));
 			const shape = this.#buffer.typeField(base, TY_SHAPE);
 
 			if (
@@ -729,7 +752,7 @@ export class Types<TNode extends number = number> {
 			return true;
 		}
 
-		return this.#findMember(this.#resolved(type), "then", depth) !== -1;
+		return this.#findMember(this.resolveTypeId(type), "then", depth) !== -1;
 	}
 
 	/**
@@ -812,7 +835,7 @@ export class Types<TNode extends number = number> {
 
 		return (
 			type !== TYPE_NONE &&
-			(this.typeFlagsById(this.#resolved(type)) & TYF_ENUM_LIKE) !== 0
+			(this.typeFlagsById(this.resolveTypeId(type)) & TYF_ENUM_LIKE) !== 0
 		);
 	}
 
@@ -905,7 +928,7 @@ export class Types<TNode extends number = number> {
 	 */
 	propertyTypeIdById(type: number, name: string): number {
 		const member = this.#findMember(
-			this.#resolved(type),
+			this.resolveTypeId(type),
 			name,
 			LOOKUP_DEPTH,
 		);
@@ -927,7 +950,7 @@ export class Types<TNode extends number = number> {
 			return -1;
 		}
 
-		type = this.#resolved(type);
+		type = this.resolveTypeId(type);
 
 		const first = this.#buffer.typeField(type, TY_MEMBER_FIRST);
 		const count = this.#buffer.typeField(type, TY_MEMBER_COUNT);

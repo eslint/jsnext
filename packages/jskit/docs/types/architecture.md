@@ -309,7 +309,9 @@ order are **append-only**.
 
 ### The consumers
 
-- `Types` — resolution (`NodeRef` by position, references by symbol),
+- `Types` — resolution (`NodeRef` by position, references by symbol —
+  `resolveTypeId()` is that second hop, public because a consumer walking
+  members or constituents needs it as much as the predicates do),
   classification predicates, rendering. All conservatism lives here and in
   the walker; `TypesBufferReader` below it is mechanical.
 - `toTypeTree()` — the JSON view, self-contained and serializable.

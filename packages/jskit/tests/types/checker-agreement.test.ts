@@ -17,7 +17,11 @@ import {
 	TYPE_NONE,
 	TYPE_NUMBER,
 	TYPE_STRING,
+	TYS_CLASS,
+	TYS_FOREIGN,
+	TYS_INTERFACE,
 	TYS_READONLY,
+	TYS_REFERENCE,
 	TY_MEMBER_COUNT,
 	TY_MEMBER_FIRST,
 	TY_SHAPE,
@@ -346,5 +350,91 @@ x; p; g; n; f();`;
 			),
 		).toBe(0);
 		expect(fixture.queries.resolvedTypeFlagsById(TYPE_NONE)).toBe(0);
+	});
+});
+
+describe("resolving a reference", () => {
+	it("reaches the record a local declaration wrote", () => {
+		const code = `interface I { p: number }
+class C { q = 1 }
+enum E { A }
+declare const i: I; declare const c: C; declare const e: E;
+i; c; e;`;
+		const fixture = typesOf(code);
+		const shapeOf = (snippet: string): number =>
+			fixture.reader.typeField(
+				fixture.queries.getResolvedTypeId(use(code, snippet)),
+				TY_SHAPE,
+			);
+
+		expect(shapeAt(fixture, code, "i;") & TYS_REFERENCE).toBe(
+			TYS_REFERENCE,
+		);
+		expect(shapeOf("i;")).toBe(TYS_INTERFACE);
+		expect(shapeOf("c;") & TYS_CLASS).toBe(TYS_CLASS);
+		expect(
+			fixture.queries.typeFlagsById(
+				fixture.queries.getResolvedTypeId(use(code, "e;")),
+			) & TYF_ENUM,
+		).toBe(TYF_ENUM);
+		expect(fixture.queries.getResolvedTypeId(use(code, "i;"))).toBe(
+			fixture.queries.getTypeId(
+				nodeOf(fixture, "TSInterfaceDeclaration"),
+			),
+		);
+	});
+
+	it("follows an alias to its target, through other aliases", () => {
+		const code = `type A = { k: string }; type B = A; type N = number;
+declare const b: B; declare const n: N;
+b; n;`;
+		const fixture = typesOf(code);
+		const resolved = fixture.queries.getResolvedTypeId(use(code, "b;"));
+
+		expect(fixture.queries.typeToStringById(resolved)).toBe(
+			"{ k: string }",
+		);
+		expect(fixture.queries.propertyTypeIdById(resolved, "k")).toBe(
+			TYPE_STRING,
+		);
+		expect(fixture.queries.getResolvedTypeId(use(code, "n;"))).toBe(
+			TYPE_NUMBER,
+		);
+	});
+
+	it("leaves a type that is no local reference where it is", () => {
+		const code = `import type { X } from "x";
+declare const x: X; declare const p: Promise<string>; declare const g: Missing; declare const u: string | null;
+x; p; g; u;`;
+		const fixture = typesOf(code);
+
+		for (const snippet of ["p;", "g;", "u;"]) {
+			expect(fixture.queries.getResolvedTypeId(use(code, snippet))).toBe(
+				fixture.queries.getTypeId(use(code, snippet)),
+			);
+		}
+
+		// An imported name reaches the import binding, which is foreign.
+		expect(
+			fixture.reader.typeField(
+				fixture.queries.getResolvedTypeId(use(code, "x;")),
+				TY_SHAPE,
+			),
+		).toBe(TYS_REFERENCE | TYS_FOREIGN);
+
+		expect(fixture.queries.resolveTypeId(TYPE_NONE)).toBe(TYPE_NONE);
+		expect(fixture.queries.resolveTypeId(TYPE_STRING)).toBe(TYPE_STRING);
+	});
+
+	it("does not apply type arguments", () => {
+		const code = `interface Box<T> { value: T } declare const b: Box<string>; b;`;
+		const fixture = typesOf(code);
+		const resolved = fixture.queries.getResolvedTypeId(use(code, "b;"));
+
+		expect(
+			fixture.queries.typeToStringById(
+				fixture.queries.propertyTypeIdById(resolved, "value"),
+			),
+		).toBe("T");
 	});
 });

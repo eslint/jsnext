@@ -84,6 +84,11 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
   for answers `false`, and `getTypeId()` returning `TYPE_NONE` is how a
   caller tells "no" from "no idea".
     - `getTypeId(node)`, `getSymbolTypeId(symbol)`, `getDeclaredTypeId(symbol)`
+    - `getResolvedTypeId(node)` / `resolveTypeId(typeId)` — a value typed
+      `Foo` records a _reference_ to `Foo`, not the interface; this follows
+      a reference to the record its local declaration wrote, and an alias to
+      its target. A name declared in another file or the standard library
+      stays a reference, and written type arguments are not applied.
     - `isNullish(node)` / `mayBeNullish(node)` — definitely nullish versus
       cannot-rule-it-out (`any` and `unknown` count as "may").
     - `isTypeOf(node, name)` — whether `typeof` definitely produces `name`;
