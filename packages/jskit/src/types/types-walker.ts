@@ -187,6 +187,7 @@ import {
 	R_RESOLVED,
 	ScopeBufferReader,
 	DEF_CLASS_NAME,
+	DEF_TYPE,
 	DEF_FUNCTION_NAME,
 	DEF_TS_ENUM_NAME,
 	DEF_VARIABLE,
@@ -665,6 +666,15 @@ export class TypesWalker {
 
 	/** The definition type code of an enum's name. */
 	readonly #enumCode = codeOfDefinitionType(DEF_TS_ENUM_NAME);
+
+	/** The definition type code of an interface, alias, or type parameter. */
+	readonly #typeCode = codeOfDefinitionType(DEF_TYPE);
+
+	/** The definition type code of a class's name. */
+	readonly #classCode = codeOfDefinitionType(DEF_CLASS_NAME);
+
+	/** The `TSTypeAliasDeclaration` nodes already declared. */
+	readonly #declaredAliases = new Set<number>();
 
 	/** The definition type codes of value declarations a namespace merges with. */
 	readonly #valueMergeCodes = [
@@ -1384,6 +1394,7 @@ export class TypesWalker {
 		const kinds: number[] = [];
 		let base = 0;
 		let narrowed = false;
+		let hasKeyword = false;
 		let hasEmpty = false;
 		let hasObject = false;
 		let hasNonPrimitive = false;
@@ -1430,6 +1441,14 @@ export class TypesWalker {
 					}
 
 					narrowed = true;
+					break;
+				case IK_KEYWORD:
+					// A second name for a primitive already kept.
+					if (hasKeyword) {
+						kinds.push(-1);
+					}
+
+					hasKeyword = true;
 					break;
 				case IK_NARROW:
 					narrowed = true;
@@ -1594,8 +1613,9 @@ export class TypesWalker {
 	 * The reference stays the constituent — its target is not written in
 	 * its place — so a name for one value, `type L = "a"`, is only known to
 	 * be narrower than `string`: nothing is compared against it. A name
-	 * declared further down the file than the intersection is not known
-	 * yet, an enum apart, and is left alone.
+	 * declared further down the file than the intersection is read all the
+	 * same: an alias and an enum are declared on the spot, and an interface
+	 * or a class is known for an object from the scope analysis.
 	 * @param id The reference's type ID.
 	 * @param depth How many names remain to follow.
 	 * @returns One of the `IK_*` kinds, never `IK_UNIT`.
@@ -1637,10 +1657,10 @@ export class TypesWalker {
 			return kind;
 		}
 
-		const declared = builder.declaredType(target - 1);
+		const declared = this.#declaredAhead(target - 1);
 
 		if (declared === TYPE_NONE) {
-			return IK_OPAQUE;
+			return this.#declaresObject(target - 1) ? IK_OBJECT : IK_OPAQUE;
 		}
 
 		const kind = this.#intersectionKind(declared, depth - 1);
@@ -3486,19 +3506,9 @@ export class TypesWalker {
 				this.#interfaceType(node);
 				return;
 
-			case N_TSTypeAliasDeclaration: {
-				this.#declareTypeParameters(reader.field(node, NODE_C));
-
-				const type = this.#convert(reader.field(node, NODE_B));
-				const symbol = this.#declaredSymbol(reader.field(node, NODE_A));
-
-				if (symbol !== -1) {
-					this.#builder.setDeclaredType(symbol, type);
-				}
-
-				this.#record(reader.field(node, NODE_A), type);
+			case N_TSTypeAliasDeclaration:
+				this.#aliasType(node);
 				return;
-			}
 
 			case N_TSEnumDeclaration:
 				this.#enumType(node);
@@ -4543,6 +4553,104 @@ export class TypesWalker {
 		}
 
 		return builder.internType(TYF_OBJECT, shape, symbol + 1, 0, 0);
+	}
+
+	/**
+	 * Declares a type alias: its name's declared type is the type it is an
+	 * alias of.
+	 * @param node The `TSTypeAliasDeclaration` node's index.
+	 * @returns Nothing.
+	 */
+	#aliasType(node: number): void {
+		/*
+		 * A use ahead of the declaration may have declared it already — and
+		 * may be asking again from inside it, for an alias that names
+		 * itself, which then finds no declared type yet.
+		 */
+		if (this.#declaredAliases.has(node)) {
+			return;
+		}
+
+		this.#declaredAliases.add(node);
+
+		const reader = this.#reader;
+
+		this.#declareTypeParameters(reader.field(node, NODE_C));
+
+		const type = this.#convert(reader.field(node, NODE_B));
+		const symbol = this.#declaredSymbol(reader.field(node, NODE_A));
+
+		if (symbol !== -1) {
+			this.#builder.setDeclaredType(symbol, type);
+		}
+
+		this.#record(reader.field(node, NODE_A), type);
+	}
+
+	/**
+	 * The declared type of a name an intersection is being reduced through,
+	 * declaring it first when it is a type alias the declaration pass has
+	 * not reached: an alias is settled by its own syntax, wherever in the
+	 * file it is written.
+	 * @param symbol The scope symbol ID.
+	 * @returns The declared type's ID, `TYPE_NONE` when there is none yet.
+	 */
+	#declaredAhead(symbol: number): number {
+		const builder = this.#builder;
+
+		if (builder.declaredType(symbol) === TYPE_NONE) {
+			const scope = this.#scope;
+			const defs = scope.listItems(
+				scope.symbolField(symbol, V_DEFINITIONS),
+			);
+
+			for (let i = 0; i < defs.length; i++) {
+				if (scope.definitionField(defs[i], D_TYPE) !== this.#typeCode) {
+					continue;
+				}
+
+				const node = this.#nodeAt(
+					scope.definitionField(defs[i], D_NODE),
+				);
+
+				if (this.#reader.kind(node) === N_TSTypeAliasDeclaration) {
+					this.#aliasType(node);
+				}
+			}
+		}
+
+		return builder.declaredType(symbol);
+	}
+
+	/**
+	 * Whether a name is declared as an interface or a class, whose values
+	 * are objects whatever the declaration holds. Answered from the scope
+	 * analysis, so it does not wait for the declaration pass.
+	 * @param symbol The scope symbol ID.
+	 * @returns `true` when the name's type is an interface or a class.
+	 */
+	#declaresObject(symbol: number): boolean {
+		const scope = this.#scope;
+		const defs = scope.listItems(scope.symbolField(symbol, V_DEFINITIONS));
+
+		for (let i = 0; i < defs.length; i++) {
+			const code = scope.definitionField(defs[i], D_TYPE);
+
+			if (code === this.#classCode) {
+				return true;
+			}
+
+			if (
+				code === this.#typeCode &&
+				this.#reader.kind(
+					this.#nodeAt(scope.definitionField(defs[i], D_NODE)),
+				) === N_TSInterfaceDeclaration
+			) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**

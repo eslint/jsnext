@@ -622,6 +622,34 @@ describe("an intersection with a union constituent", () => {
 		).toBe("M & number");
 	});
 
+	it("reads a name declared further down the file", () => {
+		expect(distributed("(Late | null) & {}; type Late = { l: 1 }")[0]).toBe(
+			"Late",
+		);
+		expect(distributed("(LI | null) & {}; interface LI { x: 1 }")[0]).toBe(
+			"LI",
+		);
+		expect(
+			distributed("(LC | undefined) & {}; class LC { c = 1 }")[0],
+		).toBe("LC");
+		expect(distributed("(LS | 1) & string; type LS = string")[0]).toBe(
+			"LS",
+		);
+		expect(
+			distributed(
+				"(L2 | null) & {}; type L2 = L1; type L1 = { l: 1 }",
+			)[0],
+		).toBe("L2");
+	});
+
+	it("survives an alias that names itself", () => {
+		expect(
+			distributed(
+				"(R1 | null) & {}; type R1 = (R2 | null) & {}; type R2 = (R1 | null) & {}",
+			)[0],
+		).toBe("R1 & {}");
+	});
+
 	it("leaves a name standing when what it declares is not known", () => {
 		expect(
 			distributed(
@@ -629,9 +657,6 @@ describe("an intersection with a union constituent", () => {
 				"type U = string | number; ",
 			)[0],
 		).toBe("(string & U) | (number & U)");
-		expect(distributed("(Late | null) & {}; type Late = { l: 1 }")[0]).toBe(
-			"Late & {}",
-		);
 		expect(distributed("(Missing | null) & {}")[0]).toBe("Missing & {}");
 		expect(distributed('(L | 1) & "b"', 'type L = "a"; ')[0]).toBe(
 			'L & "b"',

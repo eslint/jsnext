@@ -14,7 +14,8 @@ use crate::parse::token_kinds::{
 };
 use crate::scope::binary_ast::BinaryAst;
 use crate::scope::buffer::{
-    DEF_CODE_CLASS, DEF_CODE_ENUM, DEF_CODE_FUNCTION, DEF_CODE_IMPORT, DEF_CODE_VARIABLE,
+    DEF_CODE_CLASS, DEF_CODE_ENUM, DEF_CODE_FUNCTION, DEF_CODE_IMPORT, DEF_CODE_TYPE,
+    DEF_CODE_VARIABLE,
     DEFINITION_WORDS, D_NAME, D_NODE, D_PARENT, D_TYPE, REFERENCE_WORDS, RF_TYPE,
     RF_VALUE, R_FLAGS, R_RESOLVED, SCOPE_H_DEFINITIONS_BASE, SCOPE_H_IDENT_REF_BASE,
     SCOPE_H_IDENT_REF_COUNT, SCOPE_H_POOL_BASE, SCOPE_H_REFERENCES_BASE, SCOPE_H_STRINGS_BASE,
@@ -207,6 +208,9 @@ pub struct TypesWalker<'a, 'b> {
     /// The `TSEnumDeclaration` nodes already declared.
     declared_enums: HashSet<u32>,
 
+    /// The `TSTypeAliasDeclaration` nodes already declared.
+    declared_aliases: HashSet<u32>,
+
     /// The enum member types whose value the declaration computes rather
     /// than states. The checker does not reduce such a member against
     /// `number`.
@@ -247,6 +251,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             interface_of: HashMap::new(),
             candidates: HashMap::new(),
             declared_enums: HashSet::new(),
+            declared_aliases: HashSet::new(),
             computed_enum_members: HashSet::new(),
         }
     }
@@ -796,6 +801,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut kinds: Vec<u32> = Vec::with_capacity(ids.len());
         let mut base = 0;
         let mut narrowed = false;
+        let mut has_keyword = false;
         let mut has_empty = false;
         let mut has_object = false;
         let mut has_non_primitive = false;
@@ -836,6 +842,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     }
 
                     narrowed = true;
+                }
+                IK_KEYWORD => {
+                    // A second name for a primitive already kept.
+                    if has_keyword {
+                        continue 'ids;
+                    }
+
+                    has_keyword = true;
                 }
                 IK_NARROW => narrowed = true,
                 IK_EMPTY => has_empty = true,
@@ -974,7 +988,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// The reference stays the constituent, so a name for one value is only
     /// known to be narrower than its primitive — never `IK_UNIT` — and
     /// nothing is compared against it. A name declared further down the file
-    /// than the intersection is not known yet, an enum apart.
+    /// than the intersection is read all the same: an alias and an enum are
+    /// declared on the spot, and an interface or a class is known for an
+    /// object from the scope analysis.
     fn named_kind(&mut self, id: u32, depth: u32) -> u32 {
         // Every reference this walk writes carries a symbol.
         let symbol = self.builder.type_field(id, TY_SYMBOL);
@@ -1006,10 +1022,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return kind;
         }
 
-        let declared = self.builder.declared_type(target - 1);
+        let declared = self.declared_ahead(target - 1);
 
         if declared == TYPE_NONE {
-            return IK_OPAQUE;
+            return if self.declares_object(target - 1) {
+                IK_OBJECT
+            } else {
+                IK_OPAQUE
+            };
         }
 
         let kind = self.intersection_kind(declared, depth - 1);
@@ -2560,16 +2580,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             N_TS_TYPE_ALIAS_DECLARATION => {
-                self.declare_type_parameters(ast.field(node, NODE_C));
-
-                let type_id = self.convert(ast.field(node, NODE_B));
-                let symbol = self.declared_symbol(ast.field(node, NODE_A));
-
-                if symbol != -1 {
-                    self.builder.set_declared_type(symbol as u32, type_id);
-                }
-
-                self.record(ast.field(node, NODE_A), type_id);
+                self.alias_type(node);
                 return;
             }
 
@@ -3490,6 +3501,85 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         self.builder
             .intern_type(TYF_OBJECT, shape, symbol + 1, 0, 0)
+    }
+
+    /// Declares a type alias: its name's declared type is the type it is an
+    /// alias of.
+    fn alias_type(&mut self, node: u32) {
+        // A use ahead of the declaration may have declared it already — and
+        // may be asking again from inside it, for an alias that names
+        // itself, which then finds no declared type yet.
+        if !self.declared_aliases.insert(node) {
+            return;
+        }
+
+        let ast = self.ast;
+
+        self.declare_type_parameters(ast.field(node, NODE_C));
+
+        let type_id = self.convert(ast.field(node, NODE_B));
+        let symbol = self.declared_symbol(ast.field(node, NODE_A));
+
+        if symbol != -1 {
+            self.builder.set_declared_type(symbol as u32, type_id);
+        }
+
+        self.record(ast.field(node, NODE_A), type_id);
+    }
+
+    /// The declared type of a name an intersection is being reduced through,
+    /// declaring it first when it is a type alias the declaration pass has
+    /// not reached: an alias is settled by its own syntax, wherever in the
+    /// file it is written.
+    fn declared_ahead(&mut self, symbol: u32) -> u32 {
+        if self.builder.declared_type(symbol) == TYPE_NONE {
+            let defs_pool = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
+            let count = scope_list_count(self.scope_words, defs_pool);
+
+            for i in 0..count {
+                let def = scope_list_item(self.scope_words, defs_pool, i);
+
+                if scope_definition_field(self.scope_words, def, D_TYPE) != DEF_CODE_TYPE {
+                    continue;
+                }
+
+                let node = self.node_at(scope_definition_field(self.scope_words, def, D_NODE));
+
+                if self.ast.kind(node) == N_TS_TYPE_ALIAS_DECLARATION {
+                    self.alias_type(node);
+                }
+            }
+        }
+
+        self.builder.declared_type(symbol)
+    }
+
+    /// Whether a name is declared as an interface or a class, whose values
+    /// are objects whatever the declaration holds. Answered from the scope
+    /// analysis, so it does not wait for the declaration pass.
+    fn declares_object(&self, symbol: u32) -> bool {
+        let defs_pool = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
+        let count = scope_list_count(self.scope_words, defs_pool);
+
+        for i in 0..count {
+            let def = scope_list_item(self.scope_words, defs_pool, i);
+            let code = scope_definition_field(self.scope_words, def, D_TYPE);
+
+            if code == DEF_CODE_CLASS {
+                return true;
+            }
+
+            if code == DEF_CODE_TYPE
+                && self
+                    .ast
+                    .kind(self.node_at(scope_definition_field(self.scope_words, def, D_NODE)))
+                    == N_TS_INTERFACE_DECLARATION
+            {
+                return true;
+            }
+        }
+
+        false
     }
 
     /// The type of a member named on an enum, for `E.A` in type position:
