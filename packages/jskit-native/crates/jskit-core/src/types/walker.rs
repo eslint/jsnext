@@ -562,6 +562,11 @@ pub struct TypesWalker<'a, 'b> {
     /// pattern written twice is one type.
     templates: HashMap<(Vec<u32>, Vec<u32>), u32>,
 
+    /// The parameters written with a default and no annotation — each
+    /// `AssignmentPattern` node — whose default has yet to be typed, and
+    /// whether the parameter is a parameter property.
+    defaulted: HashMap<u32, bool>,
+
     /// What `this` is where the expression pass stands: the instance inside
     /// a class's own methods and field initializers, the constructor inside
     /// its static ones, and nothing anywhere a function of its own rebinds
@@ -646,6 +651,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             unknown_enum_members: HashSet::new(),
             enum_member_values: HashMap::new(),
             templates: HashMap::new(),
+            defaulted: HashMap::new(),
             this_type: TYPE_NONE,
             chain_short: false,
             chain_end: 0,
@@ -6787,6 +6793,44 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 type_id
             }
 
+            // A name with a default. For a parameter that has no annotation
+            // the default is all the program states about it, so the name
+            // takes the default's type, widened as an initializer's is.
+            N_ASSIGNMENT_PATTERN => {
+                let name = ast.field(node, NODE_A);
+                let value = ast.field(node, NODE_B);
+
+                if name != 0 {
+                    self.express(name);
+                }
+
+                let type_id = if value == 0 {
+                    TYPE_NONE
+                } else {
+                    self.express(value)
+                };
+
+                // The name and the default are the first two slots.
+                self.express_slots(node, 2, 0);
+
+                if self.defaulted.remove(&node).is_some() && type_id != TYPE_NONE {
+                    let symbol = self.declared_symbol(name);
+
+                    if symbol != -1 && self.builder.symbol_type(symbol as u32) == TYPE_NONE {
+                        let bound = if self.is_assertion(value) {
+                            type_id
+                        } else {
+                            self.widen(type_id)
+                        };
+
+                        self.builder.set_symbol_type(symbol as u32, bound);
+                        self.record(name, bound);
+                    }
+                }
+
+                TYPE_NONE
+            }
+
             N_VARIABLE_DECLARATION => {
                 self.express_declaration(node, false, TYPE_NONE);
 
@@ -6916,8 +6960,40 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     fn express_function(&mut self, node: u32, this_type: u32) -> u32 {
         let ast = self.ast;
         let type_id = self.function_type(node);
+        let id = ast.field(node, NODE_A);
         let params = ast.field(node, NODE_B);
+        let body = ast.field(node, NODE_C);
         let size = ast.raw_list_size(params);
+        let outer = self.this_type;
+
+        self.this_type = this_type;
+
+        if id != 0 {
+            self.express(id);
+        }
+
+        // The parameters, defaults and all. A parameter with a default and
+        // no annotation is noted first, so that typing the default binds
+        // the name.
+        for i in 0..size {
+            let parameter = ast.raw_list_item(params, i);
+            let is_property = ast.kind(parameter) == N_TS_PARAMETER_PROPERTY;
+            let binding = if is_property {
+                ast.field(parameter, NODE_A)
+            } else {
+                parameter
+            };
+
+            if ast.kind(binding) == N_ASSIGNMENT_PATTERN {
+                let name = ast.field(binding, NODE_A);
+
+                if ast.kind(name) == N_IDENTIFIER && ast.field(name, NODE_B) == 0 {
+                    self.defaulted.insert(binding, is_property);
+                }
+            }
+
+            self.express(parameter);
+        }
 
         // A destructured parameter binds its names from its annotation. It
         // waits for this pass because the annotation may name a type the
@@ -6942,7 +7018,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
-        let body = ast.field(node, NODE_C);
+        // What follows the body in the node is type syntax, never expressed.
+        let returned = if body == 0 {
+            TYPE_NONE
+        } else {
+            self.express(body)
+        };
+
+        self.this_type = outer;
 
         // An arrow function with an expression for a body returns that
         // expression, so one with no return annotation is given the body's
@@ -6951,29 +7034,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // as an initializer's is; a union of them is returned as it stands,
         // which is where the checker stops widening too. A call typed
         // before this point has already seen the signature without it.
-        if ast.kind(node) != N_ARROW_FUNCTION_EXPRESSION
-            || body == 0
-            || ast.kind(body) == N_BLOCK_STATEMENT
-            || ast.field(node, NODE_E) != 0
+        if returned != TYPE_NONE
+            && ast.kind(node) == N_ARROW_FUNCTION_EXPRESSION
+            && ast.kind(body) != N_BLOCK_STATEMENT
+            && ast.field(node, NODE_E) == 0
         {
-            self.express_with_this(node, false, this_type);
-            self.record(node, type_id);
-
-            return type_id;
-        }
-
-        let outer = self.this_type;
-
-        self.this_type = this_type;
-
-        // What follows the body in the node is type syntax, never expressed.
-        self.express_children_except(node, body);
-
-        let returned = self.express(body);
-
-        self.this_type = outer;
-
-        if returned != TYPE_NONE {
             let mut returns = if self.is_assertion(body)
                 || (self.builder.type_field(returned, TY_FLAGS) & TYF_UNION) != 0
             {

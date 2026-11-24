@@ -1440,3 +1440,68 @@ describe("a template literal type with literal placeholders", () => {
 		);
 	});
 });
+
+describe("a parameter with a default and no annotation", () => {
+	it("takes the default's type, widened", () => {
+		const types =
+			statementTypes(`function f(x = 1, s = "a", b = true, n = null, o = { k: 1 }, arr = [1, 2], lit = "x" as const) {
+	x; s; b; n; o.k; arr; lit;
+}`);
+
+		expect(types).toEqual({
+			x: "number",
+			s: "string",
+			b: "boolean",
+			n: "null",
+			"o.k": "number",
+			arr: "number[]",
+			lit: '"x"',
+		});
+	});
+
+	it("is typed in an arrow function, a method, and a constructor", () => {
+		const types =
+			statementTypes(`const g = (count = 0, label = \`n\${count}\`) => { count; label; };
+const h = (a = 1) => a;
+class K { constructor(w = "w") { w; } m(step = 1n, from = this.id()) { step; from; } id(): boolean { return true; } }
+const o = { m(q = 1) { q; } };
+h();`);
+
+		expect(types).toEqual({
+			count: "number",
+			label: "string",
+			w: "string",
+			step: "bigint",
+			from: "boolean",
+			q: "number",
+			"h()": "number",
+		});
+	});
+
+	it("reads the parameters before it", () => {
+		const types =
+			statementTypes(`function f(a = 1, b = a, c = later) { b; c; }
+const later = 1;`);
+
+		expect(types).toEqual({ b: "number", c: "unknown" });
+	});
+
+	it("leaves an annotated parameter to its annotation", () => {
+		const types = statementTypes(
+			`function f(a: string | number = 1, b?: string) { a; b; }`,
+		);
+
+		expect(types).toEqual({
+			a: "string | number",
+			b: "string | undefined",
+		});
+	});
+
+	it("binds nothing from a pattern's default alone", () => {
+		const types = statementTypes(
+			`function f({ a = 1 } = {}, [b = 2] = []) { a; b; }`,
+		);
+
+		expect(types).toEqual({ a: "unknown", b: "unknown" });
+	});
+});

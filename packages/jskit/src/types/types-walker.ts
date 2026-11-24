@@ -974,6 +974,13 @@ export class TypesWalker {
 	readonly #constructors = new Map<number, number>();
 
 	/**
+	 * The parameters written with a default and no annotation — each
+	 * `AssignmentPattern` node — whose default has yet to be typed, and
+	 * whether the parameter is a parameter property.
+	 */
+	readonly #defaulted = new Map<number, boolean>();
+
+	/**
 	 * What `this` is where the expression pass stands: the instance inside
 	 * a class's own methods and field initializers, the constructor inside
 	 * its static ones, and nothing anywhere a function of its own rebinds
@@ -8124,6 +8131,43 @@ export class TypesWalker {
 				return type;
 			}
 
+			/*
+			 * A name with a default. For a parameter that has no annotation
+			 * the default is all the program states about it, so the name
+			 * takes the default's type, widened as an initializer's is.
+			 */
+			case N_AssignmentPattern: {
+				const name = reader.field(node, NODE_A);
+				const value = reader.field(node, NODE_B);
+				let type = TYPE_NONE;
+
+				this.#eachChild(node, child => {
+					const expressed = this.#express(child);
+
+					if (child === value) {
+						type = expressed;
+					}
+				});
+
+				if (this.#defaulted.delete(node) && type !== TYPE_NONE) {
+					const symbol = this.#declaredSymbol(name);
+
+					if (
+						symbol !== -1 &&
+						this.#builder.symbolType(symbol) === TYPE_NONE
+					) {
+						const bound = this.#isAssertion(value)
+							? type
+							: this.#widen(type);
+
+						this.#builder.setSymbolType(symbol, bound);
+						this.#record(name, bound);
+					}
+				}
+
+				return TYPE_NONE;
+			}
+
 			case N_VariableDeclaration:
 				this.#expressDeclaration(node, false, TYPE_NONE);
 
@@ -8270,8 +8314,43 @@ export class TypesWalker {
 	#expressFunction(node: number, thisType: number): number {
 		const type = this.#functionType(node);
 		const reader = this.#reader;
+		const id = reader.field(node, NODE_A);
 		const params = reader.field(node, NODE_B);
+		const body = reader.field(node, NODE_C);
 		const size = reader.listSize(params);
+		const outer = this.#thisType;
+
+		this.#thisType = thisType;
+
+		if (id !== 0) {
+			this.#express(id);
+		}
+
+		/*
+		 * The parameters, defaults and all. A parameter with a default and
+		 * no annotation is noted first, so that typing the default binds
+		 * the name.
+		 */
+		for (let i = 0; i < size; i++) {
+			const parameter = reader.listItem(params, i);
+			const isProperty = reader.kind(parameter) === N_TSParameterProperty;
+			const binding = isProperty
+				? reader.field(parameter, NODE_A)
+				: parameter;
+
+			if (reader.kind(binding) === N_AssignmentPattern) {
+				const name = reader.field(binding, NODE_A);
+
+				if (
+					reader.kind(name) === N_Identifier &&
+					reader.field(name, NODE_B) === 0
+				) {
+					this.#defaulted.set(binding, isProperty);
+				}
+			}
+
+			this.#express(parameter);
+		}
 
 		/*
 		 * A destructured parameter binds its names from its annotation. It
@@ -8300,7 +8379,10 @@ export class TypesWalker {
 			}
 		}
 
-		const body = reader.field(node, NODE_C);
+		// What follows the body in the node is type syntax, never expressed.
+		const returned = body === 0 ? TYPE_NONE : this.#express(body);
+
+		this.#thisType = outer;
 
 		/*
 		 * An arrow function with an expression for a body returns that
@@ -8312,33 +8394,11 @@ export class TypesWalker {
 		 * before this point has already seen the signature without it.
 		 */
 		if (
-			reader.kind(node) !== N_ArrowFunctionExpression ||
-			body === 0 ||
-			reader.kind(body) === N_BlockStatement ||
-			reader.field(node, NODE_E) !== 0
+			returned !== TYPE_NONE &&
+			reader.kind(node) === N_ArrowFunctionExpression &&
+			reader.kind(body) !== N_BlockStatement &&
+			reader.field(node, NODE_E) === 0
 		) {
-			this.#expressWithThis(node, false, thisType);
-			this.#record(node, type);
-
-			return type;
-		}
-
-		const outer = this.#thisType;
-
-		this.#thisType = thisType;
-
-		// What follows the body in the node is type syntax, never expressed.
-		this.#eachChild(node, child => {
-			if (child !== body) {
-				this.#express(child);
-			}
-		});
-
-		const returned = this.#express(body);
-
-		this.#thisType = outer;
-
-		if (returned !== TYPE_NONE) {
 			let returns =
 				this.#isAssertion(body) ||
 				(this.#builder.typeField(returned, TY_FLAGS) & TYF_UNION) !== 0

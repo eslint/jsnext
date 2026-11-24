@@ -487,6 +487,11 @@ template whose every placeholder is a literal type, `boolean`, or a
   the type the name stands for: with `type Fn = () => string`, a callee
   typed `Fn` returns `string`. `new` follows a name for a constructor
   type the same way. A name with type arguments is not followed.
+- **A parameter with a default and no annotation** takes the default's
+  type, widened as an initializer's is: in `function f(x = 1)`, `x` is
+  `number`. The parameters are typed in order before the body, so a
+  default may read the parameters before it. The signature's own record
+  is not changed — its slot for the parameter stays empty.
 - **Parameter properties** are instance members: `constructor(readonly
 x: string)` adds `x` to the class's member run where the constructor
   stands, typed by the parameter's annotation, optional when the parameter
