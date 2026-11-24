@@ -1061,6 +1061,13 @@ export class TypesWalker {
 	 */
 	readonly #templates = new Map<string, number>();
 
+	/**
+	 * What each type read through a reference to a generic declaration
+	 * became, keyed by the reference and then by the type, so that one
+	 * member read twice is one type.
+	 */
+	readonly #appliedMemo = new Map<number, Map<number, number>>();
+
 	/** The definition type code of an import binding. */
 	readonly #importCode = codeOfDefinitionType(DEF_IMPORT_BINDING);
 
@@ -4136,6 +4143,227 @@ export class TypesWalker {
 	}
 
 	/**
+	 * What a type read out of a generic declaration is when it is read
+	 * through a reference to it: each of the declaration's type parameters
+	 * replaced by the argument the reference writes for it, or by the
+	 * parameter's default where it writes none. `Box<string>`'s `value: T`
+	 * is a `string`.
+	 *
+	 * An interface declared twice declares its parameters twice, and each
+	 * list takes the same arguments.
+	 * @param reference The reference's type ID.
+	 * @param symbol The scope symbol ID the reference names.
+	 * @param found The type read from the declaration, or `TYPE_NONE`.
+	 * @returns The type ID; `TYPE_NONE` when the type mentions a parameter
+	 *      that has neither an argument nor a default, or cannot be
+	 *      rewritten.
+	 */
+	#applied(reference: number, symbol: number, found: number): number {
+		if (found < TYPE_INTRINSIC_COUNT) {
+			return found;
+		}
+
+		let memo = this.#appliedMemo.get(reference);
+		const known = memo?.get(found);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		const builder = this.#builder;
+		const scope = this.#scope;
+		const reader = this.#reader;
+		const args = builder.typeField(reference, TY_DATA0);
+		const given = args === 0 ? 0 : builder.poolCount(args);
+		const defs = scope.listItems(scope.symbolField(symbol, V_DEFINITIONS));
+		const from: number[] = [];
+		const to: number[] = [];
+
+		for (let i = 0; i < defs.length; i++) {
+			const node = this.#nodeAt(scope.definitionField(defs[i], D_NODE));
+			const kind = reader.kind(node);
+
+			if (
+				kind !== N_ClassDeclaration &&
+				kind !== N_TSInterfaceDeclaration &&
+				kind !== N_TSTypeAliasDeclaration
+			) {
+				continue;
+			}
+
+			const parameters = this.#parameterTypes(this.#typeParameters(node));
+
+			for (let j = 0; j < parameters.length; j++) {
+				let value = TYPE_NONE;
+
+				if (j < given) {
+					value = builder.poolItem(args, j);
+				} else if (parameters[j] !== TYPE_NONE) {
+					// A default may name a parameter before it: `U = T`.
+					value = this.#instantiate(
+						builder.typeField(parameters[j], TY_DATA1),
+						from,
+						to,
+						MEMBER_LOOKUP_DEPTH,
+					);
+				}
+
+				from.push(parameters[j]);
+				to.push(value);
+			}
+		}
+
+		const type =
+			from.length === 0
+				? found
+				: this.#instantiate(found, from, to, MEMBER_LOOKUP_DEPTH);
+
+		if (memo === undefined) {
+			memo = new Map();
+			this.#appliedMemo.set(reference, memo);
+		}
+
+		memo.set(found, type);
+
+		return type;
+	}
+
+	/**
+	 * A type with some type parameters replaced, wherever it holds them: in
+	 * a union or an intersection, in the arguments of a reference — an
+	 * array's element among them — in a tuple's elements, and in the
+	 * members of an object type. A type that holds none of them is
+	 * returned as it is, and so is one that is not read into: a class, an
+	 * interface, a function, a type left unevaluated.
+	 * @param type The type ID, or `TYPE_NONE`.
+	 * @param from The type parameters' type IDs.
+	 * @param to What stands in each one's place, `TYPE_NONE` when unknown.
+	 * @param depth How many levels remain.
+	 * @returns The type ID; `TYPE_NONE` when the type holds a parameter
+	 *      nothing stands in for, or is nested too deep to read.
+	 */
+	#instantiate(
+		type: number,
+		from: number[],
+		to: number[],
+		depth: number,
+	): number {
+		if (type < TYPE_INTRINSIC_COUNT) {
+			return type;
+		}
+
+		const at = from.indexOf(type);
+
+		if (at !== -1) {
+			return to[at];
+		}
+
+		if (depth === 0) {
+			return TYPE_NONE;
+		}
+
+		const builder = this.#builder;
+		const flags = builder.typeField(type, TY_FLAGS);
+		const shape = builder.typeField(type, TY_SHAPE);
+		const pool = builder.typeField(type, TY_DATA0);
+
+		if (
+			(flags & (TYF_UNION | TYF_INTERSECTION)) !== 0 ||
+			(shape & (TYS_REFERENCE | TYS_TUPLE)) !== 0
+		) {
+			const count = pool === 0 ? 0 : builder.poolCount(pool);
+			const parts: number[] = [];
+			let changed = false;
+
+			for (let i = 0; i < count; i++) {
+				const part = builder.poolItem(pool, i);
+				const next = this.#instantiate(part, from, to, depth - 1);
+
+				if (next === TYPE_NONE && part !== TYPE_NONE) {
+					return TYPE_NONE;
+				}
+
+				changed ||= next !== part;
+				parts.push(next);
+			}
+
+			if (!changed) {
+				return type;
+			}
+
+			if ((flags & TYF_UNION) !== 0) {
+				return this.#union(parts, 0);
+			}
+
+			if ((flags & TYF_INTERSECTION) !== 0) {
+				return this.#intersection(parts, 0, false);
+			}
+
+			return builder.addType(
+				flags,
+				shape,
+				builder.typeField(type, TY_SYMBOL),
+				builder.poolList(parts),
+				builder.typeField(type, TY_DATA1),
+				0,
+				0,
+				builder.typeField(type, TY_NODE),
+			);
+		}
+
+		if ((shape & TYS_ANONYMOUS) === 0 || (flags & TYF_OBJECT) === 0) {
+			return type;
+		}
+
+		const first = builder.typeField(type, TY_MEMBER_FIRST);
+		const count = builder.typeField(type, TY_MEMBER_COUNT);
+		const types: number[] = [];
+		let changed = false;
+
+		for (let i = 0; i < count; i++) {
+			const member = builder.memberField(first + i, TM_TYPE);
+			const next = this.#instantiate(member, from, to, depth - 1);
+
+			if (next === TYPE_NONE && member !== TYPE_NONE) {
+				return TYPE_NONE;
+			}
+
+			changed ||= next !== member;
+			types.push(next);
+		}
+
+		if (!changed) {
+			return type;
+		}
+
+		// Written after every member's own type, so the run is contiguous.
+		let run = 0;
+
+		for (let i = 0; i < count; i++) {
+			const member = builder.addMember(
+				builder.memberField(first + i, TM_NAME),
+				types[i],
+				builder.memberField(first + i, TM_FLAGS),
+			);
+
+			if (i === 0) {
+				run = member;
+			}
+		}
+
+		return builder.addType(
+			flags,
+			shape,
+			builder.typeField(type, TY_SYMBOL),
+			pool,
+			builder.typeField(type, TY_DATA1),
+			run,
+			count,
+			builder.typeField(type, TY_NODE),
+		);
+	}
+
+	/**
 	 * The type of a member on a type, following references to their declared
 	 * targets and `extends` heritage, to a fixed depth. A member read
 	 * through a union is the union of what each constituent declares for
@@ -4266,10 +4494,14 @@ export class TypesWalker {
 				return TYPE_NONE;
 			}
 
-			return this.#memberType(
-				builder.declaredType(target - 1),
-				name,
-				depth - 1,
+			return this.#applied(
+				type,
+				target - 1,
+				this.#memberType(
+					builder.declaredType(target - 1),
+					name,
+					depth - 1,
+				),
 			);
 		}
 
@@ -4327,9 +4559,26 @@ export class TypesWalker {
 				const count = builder.poolCount(pool);
 
 				for (let i = 0; i < count; i++) {
-					const base = this.#constructors.get(
-						builder.poolItem(pool, i),
-					);
+					let extended = builder.poolItem(pool, i);
+
+					// A base written with type arguments is a reference.
+					if (
+						(builder.typeField(extended, TY_SHAPE) &
+							TYS_REFERENCE) !==
+						0
+					) {
+						const target = builder.symbolField(
+							builder.typeField(extended, TY_SYMBOL) - 1,
+							SY_TARGET,
+						);
+
+						extended =
+							target === 0
+								? TYPE_NONE
+								: builder.declaredType(target - 1);
+					}
+
+					const base = this.#constructors.get(extended);
 
 					if (base !== undefined) {
 						const found = this.#namedMember(base, name, depth - 1);
@@ -4431,10 +4680,14 @@ export class TypesWalker {
 
 			return target === 0
 				? TYPE_NONE
-				: this.#indexType(
-						builder.declaredType(target - 1),
-						numeric,
-						depth - 1,
+				: this.#applied(
+						type,
+						target - 1,
+						this.#indexType(
+							builder.declaredType(target - 1),
+							numeric,
+							depth - 1,
+						),
 					);
 		}
 
@@ -4881,17 +5134,6 @@ export class TypesWalker {
 		const builder = this.#builder;
 		const object = this.#convert(reader.field(node, NODE_A));
 		const index = this.#convert(reader.field(node, NODE_B));
-		const shape = builder.typeField(object, TY_SHAPE);
-
-		// Type arguments are not substituted into what a member holds.
-		if (
-			(shape & TYS_REFERENCE) !== 0 &&
-			(shape & TYS_ARRAY) === 0 &&
-			builder.typeField(object, TY_DATA0) !== 0
-		) {
-			return TYPE_NONE;
-		}
-
 		const key = this.#aliasedType(index);
 		const flags = builder.typeField(key, TY_FLAGS);
 
@@ -6903,8 +7145,9 @@ export class TypesWalker {
 
 		/*
 		 * The `extends` base, when it names a class this file declares —
-		 * its instance type — or one the standard library does: a
-		 * reference with the type arguments written for it.
+		 * its instance type, or a reference to it when the clause writes
+		 * type arguments — or one the standard library does: a reference
+		 * with the type arguments written for it.
 		 */
 		const superClass = reader.field(node, NODE_B);
 		let heritage = 0;
@@ -6916,7 +7159,13 @@ export class TypesWalker {
 				const base = builder.declaredType(baseSymbol);
 
 				if (base !== TYPE_NONE) {
-					heritage = builder.poolList([base]);
+					const argsNode = reader.field(node, NODE_E);
+
+					heritage = builder.poolList([
+						argsNode === 0
+							? base
+							: this.#heritageReference(superClass, argsNode),
+					]);
 				}
 			} else if (isWellKnownLibType(this.#ast.name(superClass))) {
 				heritage = builder.poolList([
@@ -9880,7 +10129,11 @@ export class TypesWalker {
 			const shape = this.#builder.typeField(callee, TY_SHAPE);
 
 			if ((shape & TYS_CONSTRUCTOR) !== 0) {
-				type = this.#builder.typeField(callee, TY_DATA1);
+				type = this.#constructed(
+					this.#builder.typeField(callee, TY_DATA1),
+					reader.field(node, NODE_C),
+					node,
+				);
 			}
 		}
 
@@ -9941,6 +10194,55 @@ export class TypesWalker {
 		this.#record(node, type);
 
 		return type;
+	}
+
+	/**
+	 * What `new` makes of a class written with type arguments: a reference
+	 * to the class that carries them, so that a member read through it
+	 * takes them — `new Box<string>().value` is a `string`.
+	 * @param instance The type a constructor produces, or `TYPE_NONE`.
+	 * @param argsNode The `TSTypeParameterInstantiation` node, or `0`.
+	 * @param node The `NewExpression` node's index.
+	 * @returns The reference's type ID, or `instance` when no arguments
+	 *      are written or the instance is not a declared class's.
+	 */
+	#constructed(instance: number, argsNode: number, node: number): number {
+		if (argsNode === 0 || instance === TYPE_NONE) {
+			return instance;
+		}
+
+		const builder = this.#builder;
+		const symbol = builder.typeField(instance, TY_SYMBOL);
+
+		if (
+			(builder.typeField(instance, TY_SHAPE) & TYS_CLASS) === 0 ||
+			symbol === 0
+		) {
+			return instance;
+		}
+
+		const target = builder.symbolField(symbol - 1, SY_TARGET);
+
+		if (target === 0 || builder.declaredType(target - 1) !== instance) {
+			return instance;
+		}
+
+		const args = this.#typeArguments(argsNode);
+
+		if (args.length === 0) {
+			return instance;
+		}
+
+		return builder.addType(
+			TYF_OBJECT,
+			TYS_REFERENCE,
+			symbol,
+			builder.poolList(args),
+			0,
+			0,
+			0,
+			this.#handle(node),
+		);
 	}
 
 	/**

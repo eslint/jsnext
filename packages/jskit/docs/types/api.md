@@ -88,7 +88,10 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       `Foo` records a _reference_ to `Foo`, not the interface; this follows
       a reference to the record its local declaration wrote, and an alias to
       its target. A name declared in another file or the standard library
-      stays a reference, and written type arguments are not applied.
+      stays a reference, and written type arguments are not applied to the
+      record this returns: it is the declaration's own, with its type
+      parameters in it. The type recorded for a member _read_ through such
+      a reference, `box.value`, does have them applied.
     - `isNullish(node)` / `mayBeNullish(node)` — definitely nullish versus
       cannot-rule-it-out (`any` and `unknown` count as "may").
     - `isTypeOf(node, name)` — whether `typeof` definitely produces `name`;

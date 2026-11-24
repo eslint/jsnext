@@ -158,8 +158,9 @@ the declared-types array when they need the structure. Three things fall out:
 
 An interface's `extends` bases are pooled references too, each with the
 type arguments its clause writes. A class's `TY_DATA0` pools its one base:
-the instance type of a class this file declares, or a reference, with its
-type arguments, to one the standard library does. A base named any
+the instance type of a class this file declares — a reference to it when
+the clause writes type arguments, `extends Base<string>` — or a reference,
+with its type arguments, to one the standard library does. A base named any
 other way — `extends React.FC<P>` — becomes a deferred record rather than
 being dropped, so an inherited member or call signature the analysis cannot
 see reads as _unknown_ rather than _absent_. That is what lets `Types`
@@ -517,9 +518,25 @@ template whose every placeholder is a literal type, `boolean`, or a
   so does `keyof` a class, since no record says which of its members are
   private. `T[K]` reads the key off the object
   type exactly as a computed read does, for a key that is one literal
-  type, a union of them, `string`, or `number`, and not through type
-  arguments, which are not substituted. `unique symbol` is a symbol type
+  type, a union of them, `string`, or `number`. `unique symbol` is a symbol type
   of its declaration's own.
+- **A member read through a reference with type arguments** takes them.
+  The type the declaration states for the member is rewritten with each
+  of the declaration's type parameters replaced by the argument written
+  for it, or by the parameter's default — which may name an earlier
+  parameter — where none is written: with `interface Box<T> { value: T;
+list: T[] }`, `Box<string>`'s `value` is `string` and its `list` is
+  `string[]`. The rewrite reaches into unions, intersections, the
+  arguments of a reference, a tuple's elements, and the members of an
+  object type, and writes a new record only for what it changed; a
+  function type is left as declared. A parameter with neither an argument
+  nor a default leaves a member that mentions it untyped. The same holds
+  for a generic alias of an object type, for an index signature, for a
+  base a class or an interface extends with arguments — `class D extends
+C<string>` — and for `new C<string>()`, which is recorded as the
+  reference `C<string>` rather than as the class's instance type. An
+  interface declared twice declares its parameters twice, and each list
+  takes the same arguments.
 - **A call through a union of functions** returns the union of what each
   constituent returns, when every one of them is a single signature with a
   return type; an overloaded constituent, or one with none, leaves the
@@ -713,9 +730,11 @@ working as designed.
    one body that is a single expression: an arrow function's. A block
    body's `return` statements, generator types, and assignments to
    unannotated uninitialized variables record nothing.
-3. **Generics are not instantiated.** `Foo<string>` keeps its written
-   arguments, but member lookups through it see the declared, uninstantiated
-   member types; a type parameter reference answers with the parameter
+3. **Generics are instantiated only where a member is read.**
+   `Foo<string>` keeps its written arguments and stays a reference to the
+   one declaration; nothing is instantiated ahead of a read. A type
+   argument is never inferred, so a function's own type parameter, or a
+   class's when `new` writes no arguments, answers with the parameter
    record itself (its constraint is stored, not substituted).
 4. **Member lists can be inexact.** Spreads, computed keys, and call
    signatures mark a type `TYS_INEXACT` or are skipped; a missing member on an inexact type proves nothing, and lookups

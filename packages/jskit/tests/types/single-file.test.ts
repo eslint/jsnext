@@ -1300,9 +1300,6 @@ describe("type operators", () => {
 
 	it("defers an indexed access it cannot settle", () => {
 		expect(written('A["missing"]', A)).toBe('A["missing"]');
-		expect(
-			written('Box<string>["value"]', "interface Box<T> { value: T } "),
-		).toBe('Box<string>["value"]');
 		expect(written("A[Elsewhere]", A)).toBe("A[Elsewhere]");
 		expect(
 			statementTypes(
@@ -2256,6 +2253,102 @@ declare const d: { get w(): number; set w(v: number | string) }; d;`);
 			b: "{ sg: string; a: 1 }",
 			c: "{ a: number; readonly g: number; s: number; p: string }",
 			d: "{ w: number }",
+		});
+	});
+});
+
+describe("a member read through type arguments", () => {
+	it("takes the argument written for its parameter", () => {
+		const types =
+			statementTypes(`interface Box<T> { value: T; arr: T[]; opt?: T; nested: Box<T>; u: T | null }
+declare const b: Box<string>;
+b.value; b.arr; b.opt; b.nested; b.nested.value; b.u;
+declare const bb: Box<Box<number>>; bb.value.value;
+declare const un: Box<string> | Box<number>; un.value;`);
+
+		expect(types).toEqual({
+			"b.value": "string",
+			"b.arr": "string[]",
+			"b.opt": "string | undefined",
+			"b.nested": "Box<string>",
+			"b.nested.value": "string",
+			"b.u": "string | null",
+			"bb.value.value": "number",
+			"un.value": "string | number",
+		});
+	});
+
+	it("takes a parameter's default, and nothing without one", () => {
+		const types = statementTypes(`class C<T, U = number> { a!: T; b!: U }
+declare const c: C<boolean>; c.a; c.b;
+type Dflt<T, U = T[]> = { u: U }; declare const df: Dflt<string>; df.u;
+interface NoArg<T> { v: T; n: number } declare const na: NoArg; na.n; na.v;`);
+
+		expect(types).toEqual({
+			"c.a": "boolean",
+			"c.b": "number",
+			"df.u": "string[]",
+			"na.n": "number",
+			"na.v": "unknown",
+		});
+	});
+
+	it("reaches into an alias, an object type, and an index signature", () => {
+		const types =
+			statementTypes(`type Deep<T> = { inner: { k: T; t: [T, T] }; rec: Record<string, T>; idx: { [k: string]: T } };
+declare const dp: Deep<1>; dp.inner; dp.inner.k; dp.inner.t; dp.rec; dp.idx.foo; dp.idx["x"];
+interface Dict<T> { [k: string]: T } declare const di: Dict<bigint>; di.x;
+declare const v: Deep<string>["inner"]["k"]; v;
+declare const w: Dict<Dict<number>>[string][string]; w;`);
+
+		expect(types).toEqual({
+			"dp.inner": "{ k: 1; t: [1, 1] }",
+			"dp.inner.k": "1",
+			"dp.inner.t": "[1, 1]",
+			"dp.rec": "Record<string, 1>",
+			"dp.idx.foo": "1",
+			'dp.idx["x"]': "1",
+			"di.x": "bigint",
+			v: "string",
+			w: "number",
+		});
+	});
+
+	it("goes through heritage and a second declaration", () => {
+		const types = statementTypes(`interface Box<T> { value: T; arr: T[] }
+interface P<T> extends Box<T[]> { own: T }
+declare const p: P<number>; p.value; p.own; p.arr;
+interface M<T> { a: T } interface M<T> { b: T[] }
+declare const m: M<string>; m.a; m.b;
+class C<T, U = number> { a!: T; b!: U; static make(): number { return 1; } }
+class D extends C<string> {} declare const d: D; d.a; d.b; D.make();`);
+
+		expect(types).toEqual({
+			"p.value": "number[]",
+			"p.own": "number",
+			"p.arr": "number[][]",
+			"m.a": "string",
+			"m.b": "string[]",
+			"d.a": "string",
+			"d.b": "number",
+			"D.make()": "number",
+		});
+	});
+
+	it("is what new makes of a class written with them", () => {
+		const types = statementTypes(`class C<T, U = number> { a!: T; b!: U }
+const n = new C<string, bigint>(); n; n.a; n.b;
+function outer<T>() { class K<U> { t!: T; u!: U } const k = new K<string>(); k.u; k.t; }
+const { a, b: second } = n; a; second;`);
+
+		expect(types).toEqual({
+			n: "C<string, bigint>",
+			"n.a": "string",
+			"n.b": "bigint",
+			"k.u": "string",
+			"k.t": "T",
+			a: "string",
+			second: "bigint",
 		});
 	});
 });

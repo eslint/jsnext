@@ -576,6 +576,10 @@ pub struct TypesWalker<'a, 'b> {
     /// pattern written twice is one type.
     templates: HashMap<(Vec<u32>, Vec<u32>), u32>,
 
+    /// What each type read through a reference to a generic declaration
+    /// became, keyed by the reference and the type.
+    applied_memo: HashMap<(u32, u32), u32>,
+
     /// The parameters written with a default and no annotation — each
     /// `AssignmentPattern` node — whose default has yet to be typed, and
     /// whether the parameter is a parameter property.
@@ -688,6 +692,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             unknown_enum_members: HashSet::new(),
             enum_member_values: HashMap::new(),
             templates: HashMap::new(),
+            applied_memo: HashMap::new(),
             defaulted: HashMap::new(),
             free_function: 0,
             tagged_quasi: 0,
@@ -3230,6 +3235,191 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         false
     }
 
+    /// What a type read out of a generic declaration is when it is read
+    /// through a reference to it: each of the declaration's type parameters
+    /// replaced by the argument the reference writes for it, or by the
+    /// parameter's default where it writes none. An interface declared
+    /// twice declares its parameters twice, and each list takes the same
+    /// arguments. `TYPE_NONE` when the type mentions a parameter that has
+    /// neither an argument nor a default, or cannot be rewritten.
+    fn applied(&mut self, reference: u32, symbol: u32, found: u32) -> u32 {
+        if found < TYPE_INTRINSIC_COUNT {
+            return found;
+        }
+
+        if let Some(&known) = self.applied_memo.get(&(reference, found)) {
+            return known;
+        }
+
+        let ast = self.ast;
+        let args = self.builder.type_field(reference, TY_DATA0);
+        let given = if args == 0 {
+            0
+        } else {
+            self.builder.pool_count(args)
+        };
+        let defs_pool = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
+        let count = scope_list_count(self.scope_words, defs_pool);
+        let mut from: Vec<u32> = Vec::new();
+        let mut to: Vec<u32> = Vec::new();
+
+        for i in 0..count {
+            let def = scope_list_item(self.scope_words, defs_pool, i);
+            let node = self.node_at(scope_definition_field(self.scope_words, def, D_NODE));
+            let kind = ast.kind(node);
+
+            if kind != N_CLASS_DECLARATION
+                && kind != N_TS_INTERFACE_DECLARATION
+                && kind != N_TS_TYPE_ALIAS_DECLARATION
+            {
+                continue;
+            }
+
+            let parameters = self.parameter_types(self.type_parameters(node));
+
+            for (j, &parameter) in parameters.iter().enumerate() {
+                let mut value = TYPE_NONE;
+
+                if (j as u32) < given {
+                    value = self.builder.pool_item(args, j as u32);
+                } else if parameter != TYPE_NONE {
+                    // A default may name a parameter before it: `U = T`.
+                    let fallback = self.builder.type_field(parameter, TY_DATA1);
+
+                    value = self.instantiate(fallback, &from, &to, MEMBER_LOOKUP_DEPTH);
+                }
+
+                from.push(parameter);
+                to.push(value);
+            }
+        }
+
+        let type_id = if from.is_empty() {
+            found
+        } else {
+            self.instantiate(found, &from, &to, MEMBER_LOOKUP_DEPTH)
+        };
+
+        self.applied_memo.insert((reference, found), type_id);
+
+        type_id
+    }
+
+    /// A type with some type parameters replaced, wherever it holds them: in
+    /// a union or an intersection, in the arguments of a reference — an
+    /// array's element among them — in a tuple's elements, and in the
+    /// members of an object type. A type that holds none of them is
+    /// returned as it is, and so is one that is not read into. `TYPE_NONE`
+    /// when the type holds a parameter nothing stands in for, or is nested
+    /// too deep to read.
+    fn instantiate(&mut self, type_id: u32, from: &[u32], to: &[u32], depth: u32) -> u32 {
+        if type_id < TYPE_INTRINSIC_COUNT {
+            return type_id;
+        }
+
+        if let Some(at) = from.iter().position(|&id| id == type_id) {
+            return to[at];
+        }
+
+        if depth == 0 {
+            return TYPE_NONE;
+        }
+
+        let flags = self.builder.type_field(type_id, TY_FLAGS);
+        let shape = self.builder.type_field(type_id, TY_SHAPE);
+        let pool = self.builder.type_field(type_id, TY_DATA0);
+
+        if (flags & (TYF_UNION | TYF_INTERSECTION)) != 0
+            || (shape & (TYS_REFERENCE | TYS_TUPLE)) != 0
+        {
+            let count = if pool == 0 {
+                0
+            } else {
+                self.builder.pool_count(pool)
+            };
+            let mut parts: Vec<u32> = Vec::new();
+            let mut changed = false;
+
+            for i in 0..count {
+                let part = self.builder.pool_item(pool, i);
+                let next = self.instantiate(part, from, to, depth - 1);
+
+                if next == TYPE_NONE && part != TYPE_NONE {
+                    return TYPE_NONE;
+                }
+
+                changed |= next != part;
+                parts.push(next);
+            }
+
+            if !changed {
+                return type_id;
+            }
+
+            if (flags & TYF_UNION) != 0 {
+                return self.union(&parts, 0);
+            }
+
+            if (flags & TYF_INTERSECTION) != 0 {
+                return self.intersection(&parts, 0, false);
+            }
+
+            let symbol = self.builder.type_field(type_id, TY_SYMBOL);
+            let data1 = self.builder.type_field(type_id, TY_DATA1);
+            let handle = self.builder.type_field(type_id, TY_NODE);
+            let list = self.builder.pool_list(&parts);
+
+            return self
+                .builder
+                .add_type(flags, shape, symbol, list, data1, 0, 0, handle);
+        }
+
+        if (shape & TYS_ANONYMOUS) == 0 || (flags & TYF_OBJECT) == 0 {
+            return type_id;
+        }
+
+        let first = self.builder.type_field(type_id, TY_MEMBER_FIRST);
+        let count = self.builder.type_field(type_id, TY_MEMBER_COUNT);
+        let mut types: Vec<u32> = Vec::new();
+        let mut changed = false;
+
+        for i in 0..count {
+            let member = self.builder.member_field(first + i, TM_TYPE);
+            let next = self.instantiate(member, from, to, depth - 1);
+
+            if next == TYPE_NONE && member != TYPE_NONE {
+                return TYPE_NONE;
+            }
+
+            changed |= next != member;
+            types.push(next);
+        }
+
+        if !changed {
+            return type_id;
+        }
+
+        // Written after every member's own type, so the run is contiguous.
+        let mut run = 0u32;
+
+        for i in 0..count {
+            let name = self.builder.member_field(first + i, TM_NAME);
+            let member_flags = self.builder.member_field(first + i, TM_FLAGS);
+            let member = self.builder.add_member(name, types[i as usize], member_flags);
+
+            if i == 0 {
+                run = member;
+            }
+        }
+
+        let symbol = self.builder.type_field(type_id, TY_SYMBOL);
+        let data1 = self.builder.type_field(type_id, TY_DATA1);
+        let handle = self.builder.type_field(type_id, TY_NODE);
+
+        self.builder
+            .add_type(flags, shape, symbol, pool, data1, run, count, handle)
+    }
+
     /// The type of a member on a type, following references and heritage.
     fn member_type(&mut self, type_id: u32, name: &[u16], depth: u32) -> u32 {
         if type_id == TYPE_NONE || depth == 0 {
@@ -3342,8 +3532,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             let declared = self.builder.declared_type(target - 1);
+            let found = self.member_type(declared, name, depth - 1);
 
-            return self.member_type(declared, name, depth - 1);
+            return self.applied(type_id, target - 1, found);
         }
 
         if (shape & TYS_TUPLE) != 0 {
@@ -3396,7 +3587,21 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let count = self.builder.pool_count(pool);
 
                 for i in 0..count {
-                    let base = self.builder.pool_item(pool, i);
+                    let mut base = self.builder.pool_item(pool, i);
+
+                    // A base written with type arguments is a reference.
+                    if (self.builder.type_field(base, TY_SHAPE) & TYS_REFERENCE) != 0 {
+                        let target = self.builder.symbol_field(
+                            self.builder.type_field(base, TY_SYMBOL) - 1,
+                            SY_TARGET,
+                        );
+
+                        base = if target == 0 {
+                            TYPE_NONE
+                        } else {
+                            self.builder.declared_type(target - 1)
+                        };
+                    }
 
                     if let Some(&constructor) = self.constructors.get(&base) {
                         let found = self.named_member(constructor, name, depth - 1);
@@ -3492,8 +3697,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             let declared = self.builder.declared_type(target - 1);
+            let found = self.index_type(declared, numeric, depth - 1);
 
-            return self.index_type(declared, numeric, depth - 1);
+            return self.applied(type_id, target - 1, found);
         }
 
         let first = self.builder.type_field(type_id, TY_MEMBER_FIRST);
@@ -3903,14 +4109,6 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let object = self.convert(self.ast.field(node, NODE_A));
         let index = self.convert(self.ast.field(node, NODE_B));
         let shape = self.builder.type_field(object, TY_SHAPE);
-
-        // Type arguments are not substituted into what a member holds.
-        if (shape & TYS_REFERENCE) != 0
-            && (shape & TYS_ARRAY) == 0
-            && self.builder.type_field(object, TY_DATA0) != 0
-        {
-            return TYPE_NONE;
-        }
 
         let key = self.aliased_type(index);
         let flags = self.builder.type_field(key, TY_FLAGS);
@@ -5638,8 +5836,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.declare_type_parameters(ast.field(node, NODE_D));
 
         // The `extends` base, when it names a class this file declares —
-        // its instance type — or one the standard library does: a
-        // reference with the type arguments written for it.
+        // its instance type, or a reference to it when the clause writes
+        // type arguments — or one the standard library does: a reference
+        // with the type arguments written for it.
         let super_class = ast.field(node, NODE_B);
         let mut heritage = 0u32;
 
@@ -5650,6 +5849,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let base = self.builder.declared_type(base_symbol as u32);
 
                 if base != TYPE_NONE {
+                    let args_node = ast.field(node, NODE_E);
+                    let base = if args_node == 0 {
+                        base
+                    } else {
+                        self.heritage_reference(super_class, args_node)
+                    };
+
                     heritage = self.builder.pool_list(&[base]);
                 }
             } else if is_well_known_lib_type(&ast.name(super_class)) {
@@ -8280,7 +8486,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let shape = self.builder.type_field(callee, TY_SHAPE);
 
             if (shape & TYS_CONSTRUCTOR) != 0 {
-                type_id = self.builder.type_field(callee, TY_DATA1);
+                let instance = self.builder.type_field(callee, TY_DATA1);
+
+                type_id = self.constructed(instance, ast.field(node, NODE_C), node);
             }
         }
 
@@ -8336,6 +8544,40 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.record(node, type_id);
 
         type_id
+    }
+
+    /// What `new` makes of a class written with type arguments: a reference
+    /// to the class that carries them, so that a member read through it
+    /// takes them. `instance` when no arguments are written or the
+    /// instance is not a declared class's.
+    fn constructed(&mut self, instance: u32, args_node: u32, node: u32) -> u32 {
+        if args_node == 0 || instance == TYPE_NONE {
+            return instance;
+        }
+
+        let symbol = self.builder.type_field(instance, TY_SYMBOL);
+
+        if (self.builder.type_field(instance, TY_SHAPE) & TYS_CLASS) == 0 || symbol == 0 {
+            return instance;
+        }
+
+        let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
+
+        if target == 0 || self.builder.declared_type(target - 1) != instance {
+            return instance;
+        }
+
+        let args = self.type_arguments(args_node);
+
+        if args.is_empty() {
+            return instance;
+        }
+
+        let pool = self.builder.pool_list(&args);
+        let handle = self.handle(node);
+
+        self.builder
+            .add_type(TYF_OBJECT, TYS_REFERENCE, symbol, pool, 0, 0, 0, handle)
     }
 
     /// Types a member access.
