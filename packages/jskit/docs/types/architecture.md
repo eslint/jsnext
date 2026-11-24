@@ -356,12 +356,20 @@ working as designed.
    it cannot take the call, it certainly does, or it might. The call is
    typed by the first signature that certainly takes it when none before it
    might, or by the only one left when every other cannot; anything else
-   records nothing. The number of arguments is what decides: too many for
-   the parameters, or too few when a parameter left without an argument
-   could never be `void`, rules a signature out, and a call with no
-   arguments is certain to fit a signature that requires none. A spread
-   argument, explicit type arguments, or a `this` parameter leaves the
-   call to the checker. An implementation that follows its overload
+   records nothing. Two things decide. The number of arguments: too many
+   for the parameters, or too few when a parameter left without an
+   argument could never be `void`, rules a signature out. And the
+   arguments that are plain primitives — a string, number, bigint, or
+   boolean, literal or not: one certainly fits a parameter of its own
+   keyword type, `any`, or `unknown`, alone or inside a union, and
+   certainly does not fit a parameter made only of other primitives.
+   Everything else is a "might": an argument of any other type or of none,
+   a parameter that is an object, a type parameter, an enum, or a literal
+   of the argument's own kind, and whatever a rest parameter collects.
+   Assignability between those is the checker's to judge, which is why
+   `o(1)` against `o(x: {})` records nothing. A spread argument, explicit
+   type arguments, or a `this` parameter leaves the call to the checker
+   too. An implementation that follows its overload
    signatures is not one of them: callers never see it. This is the one
    place a later declaration changes a symbol's value type instead of losing
    to the first. An interface declared more than once counts the same way:

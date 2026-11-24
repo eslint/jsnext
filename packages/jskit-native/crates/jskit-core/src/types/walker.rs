@@ -55,6 +55,30 @@ const TYF_NEVER_VOID: u32 = TYF_ANY
     | TYF_UNDEFINED
     | TYF_NULL;
 
+/// The flags of the types whose values are primitives and nothing else. A
+/// type made only of these never takes a primitive of another kind.
+const TYF_PRIMITIVE: u32 = TYF_STRING_LIKE
+    | TYF_NUMBER
+    | TYF_NUMBER_LITERAL
+    | TYF_BIGINT_LIKE
+    | TYF_BOOLEAN_LIKE
+    | TYF_SYMBOL
+    | TYF_UNIQUE_SYMBOL
+    | TYF_VOID
+    | TYF_UNDEFINED
+    | TYF_NULL
+    | TYF_NEVER;
+
+/// The four kinds of primitive an argument is compared by, as pairs: the
+/// flags a type of the kind may carry, then the flags of the kind's own
+/// keyword.
+const PRIMITIVE_KINDS: [(u32, u32); 4] = [
+    (TYF_STRING_LIKE, TYF_STRING),
+    (TYF_NUMBER | TYF_NUMBER_LITERAL, TYF_NUMBER),
+    (TYF_BIGINT_LIKE, TYF_BIGINT),
+    (TYF_BOOLEAN_LIKE, TYF_BOOLEAN),
+];
+
 /// A member entry collected before its run is written contiguously.
 #[derive(Clone, Copy)]
 struct MemberEntry {
@@ -2116,8 +2140,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// the call states leaves no doubt: the first signature, in the order the
     /// checker tries them, that certainly takes the call, provided none
     /// before it might — or the one signature left when the rest cannot.
+    /// `args` is the type ID of each argument, `TYPE_NONE` where unknown.
     /// Returns `TYPE_NONE` when the choice is not certain.
-    fn resolve_overload(&self, callee: u32, call: u32) -> u32 {
+    fn resolve_overload(&self, callee: u32, call: u32, args: &[u32]) -> u32 {
         let ast = self.ast;
 
         // Explicit type arguments rule signatures out by their arity.
@@ -2125,11 +2150,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return TYPE_NONE;
         }
 
-        let args = ast.field(call, NODE_B);
-        let size = ast.raw_list_size(args);
+        let list = ast.field(call, NODE_B);
 
-        for i in 0..size {
-            if ast.kind(ast.raw_list_item(args, i)) == N_SPREAD_ELEMENT {
+        for i in 0..args.len() as u32 {
+            if ast.kind(ast.raw_list_item(list, i)) == N_SPREAD_ELEMENT {
                 return TYPE_NONE;
             }
         }
@@ -2147,7 +2171,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 Some(list) => list[i as usize],
                 None => self.builder.pool_item(pool, i),
             };
-            let fit = self.signature_fit(signature, size);
+            let fit = self.signature_fit(signature, args);
 
             if fit == FIT_NO {
                 continue;
@@ -2168,9 +2192,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         pending
     }
 
-    /// Whether a signature can take a call with `count` arguments:
-    /// `FIT_NO`, `FIT_MAYBE`, or `FIT_YES`.
-    fn signature_fit(&self, signature: u32, count: u32) -> u32 {
+    /// Whether a signature can take a call's arguments, by how many there are
+    /// and by what each one is: `FIT_NO`, `FIT_MAYBE`, or `FIT_YES`.
+    /// `args` is the type ID of each argument, `TYPE_NONE` where unknown.
+    fn signature_fit(&self, signature: u32, args: &[u32]) -> u32 {
+        let count = args.len() as u32;
         let ast = self.ast;
         let params = self.signature_parameters(signature);
         let size = ast.raw_list_size(params);
@@ -2217,14 +2243,93 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
-        if count < required {
+        // The receiver a `this` parameter constrains is never looked at.
+        let mut fit = if start == 0 && count >= required {
+            FIT_YES
+        } else {
+            FIT_MAYBE
+        };
+        let plain = size - start - u32::from(rest);
+
+        for i in 0..count {
+            // What a rest parameter collects is not compared.
+            let one = if i < plain {
+                self.argument_fit(args[i as usize], self.builder.pool_item(pool, start + i))
+            } else {
+                FIT_MAYBE
+            };
+
+            if one == FIT_NO {
+                return FIT_NO;
+            }
+
+            if one == FIT_MAYBE {
+                fit = FIT_MAYBE;
+            }
+        }
+
+        fit
+    }
+
+    /// Whether a parameter takes an argument. Only an argument that is a
+    /// string, number, bigint, or boolean is judged: it certainly fits a
+    /// parameter of its own keyword, `any`, or `unknown`, and certainly
+    /// does not fit one made only of other primitives. Everything else —
+    /// an object, a type parameter, a literal of the same kind — is left
+    /// to the checker.
+    fn argument_fit(&self, arg: u32, parameter: u32) -> u32 {
+        if arg == TYPE_NONE {
             return FIT_MAYBE;
         }
 
-        // With no arguments there is nothing left that could fail to fit,
-        // apart from the receiver a `this` parameter constrains.
-        if count == 0 && start == 0 {
-            FIT_YES
+        let flags = self.builder.type_field(arg, TY_FLAGS);
+
+        for (kind, keyword) in PRIMITIVE_KINDS {
+            if flags != 0 && (flags & !kind) == 0 {
+                return self.parameter_fit(parameter, kind, keyword);
+            }
+        }
+
+        FIT_MAYBE
+    }
+
+    /// Whether a parameter type takes a primitive of one kind: `kind` is
+    /// the flags a type of the argument's kind may carry, `keyword` the
+    /// flags of that kind's keyword type.
+    fn parameter_fit(&self, parameter: u32, kind: u32, keyword: u32) -> u32 {
+        if parameter == TYPE_NONE {
+            return FIT_MAYBE;
+        }
+
+        let flags = self.builder.type_field(parameter, TY_FLAGS);
+
+        // A union takes what any constituent takes; they are never unions.
+        if (flags & TYF_UNION) != 0 {
+            let pool = self.builder.type_field(parameter, TY_DATA0);
+            let count = self.builder.pool_count(pool);
+            let mut fit = FIT_NO;
+
+            for i in 0..count {
+                let one = self.parameter_fit(self.builder.pool_item(pool, i), kind, keyword);
+
+                if one == FIT_YES {
+                    return FIT_YES;
+                }
+
+                if one == FIT_MAYBE {
+                    fit = FIT_MAYBE;
+                }
+            }
+
+            return fit;
+        }
+
+        if (flags & (TYF_ANY | TYF_UNKNOWN)) != 0 || flags == keyword {
+            return FIT_YES;
+        }
+
+        if flags != 0 && (flags & !TYF_PRIMITIVE) == 0 && (flags & kind) == 0 {
+            FIT_NO
         } else {
             FIT_MAYBE
         }
@@ -3324,12 +3429,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let callee = self.express(ast.field(node, NODE_A));
         let args = ast.field(node, NODE_B);
         let size = ast.raw_list_size(args);
-
-        for i in 0..size {
-            self.express(ast.raw_list_item(args, i));
-        }
-
         let mut type_id = TYPE_NONE;
+        let mut resolving = false;
 
         if callee != TYPE_NONE {
             let shape = self.builder.type_field(callee, TY_SHAPE);
@@ -3338,14 +3439,27 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 type_id = self.builder.type_field(callee, TY_DATA1);
 
                 // Overloads that return different types leave the answer
-                // to which one the call selects.
-                if type_id == TYPE_NONE && (shape & TYS_OVERLOADED) != 0 {
-                    let signature = self.resolve_overload(callee, node);
+                // to which one the call selects, and the arguments' types
+                // are what that turns on.
+                resolving = type_id == TYPE_NONE && (shape & TYS_OVERLOADED) != 0;
+            }
+        }
 
-                    if signature != TYPE_NONE {
-                        type_id = self.builder.type_field(signature, TY_DATA1);
-                    }
-                }
+        let mut types: Vec<u32> = Vec::new();
+
+        for i in 0..size {
+            let arg = self.express(ast.raw_list_item(args, i));
+
+            if resolving {
+                types.push(arg);
+            }
+        }
+
+        if resolving {
+            let signature = self.resolve_overload(callee, node, &types);
+
+            if signature != TYPE_NONE {
+                type_id = self.builder.type_field(signature, TY_DATA1);
             }
         }
 

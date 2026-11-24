@@ -608,7 +608,7 @@ o(1, "a");
 p();
 p(1, 2);
 p(1);`),
-		).toEqual(["string", "number", "string", "number", "number", null]);
+		).toEqual(["string", "number", "string", "number", "number", "number"]);
 	});
 
 	it("takes the first signature a call with no arguments fits", () => {
@@ -706,12 +706,156 @@ q(...r);`),
 	});
 });
 
+describe("overloaded calls resolved by argument type", () => {
+	/**
+	 * The recorded type of each call in a program, as text.
+	 * @param code The program.
+	 * @returns One entry per `CallExpression`, `null` where none is recorded.
+	 */
+	function callTypes(code: string): (string | null)[] {
+		const fixture = typesOf(code);
+		const calls: (string | null)[] = [];
+
+		for (let i = 0; ; i++) {
+			let call;
+
+			try {
+				call = nodeOf(fixture, "CallExpression", i);
+			} catch {
+				return calls;
+			}
+
+			calls.push(
+				fixture.queries.getTypeId(call) === TYPE_NONE
+					? null
+					: fixture.queries.typeToString(call),
+			);
+		}
+	}
+
+	it("picks the signature whose parameter is the argument's primitive", () => {
+		expect(
+			callTypes(`function o(x: string): string;
+function o(x: number): number;
+function o(x: any): any { return x; }
+o(1);
+o("s");
+o(\`t\${1}\`);`),
+		).toEqual(["number", "string", "string"]);
+	});
+
+	it("does the same for class and interface methods, merged or not", () => {
+		expect(
+			callTypes(`class C {
+	m(x: string): string;
+	m(x: number): number;
+	m(x: any): any { return x; }
+}
+interface I { m(x: string): string; m(x: number): number }
+interface A { m(x: string): string }
+interface A { m(x: number): number }
+declare const i: I;
+declare const a: A;
+new C().m(1);
+i.m("s");
+a.m(1);`),
+		).toEqual(["number", "string", "number"]);
+	});
+
+	it("compares every argument", () => {
+		expect(
+			callTypes(`declare function o(x: string, y: number): 1;
+declare function o(x: number, y: string): 2;
+declare function o(x: number, y: number): 3;
+declare const s: string;
+declare const n: number;
+o(s, n);
+o(n, s);
+o(n, n);`),
+		).toEqual(["1", "2", "3"]);
+	});
+
+	it("takes the first signature that fits, in the checker's order", () => {
+		expect(
+			callTypes(`declare function o(x: any): 1;
+declare function o(x: string): 2;
+declare function p(x: string): 1;
+declare function p(x: unknown): 2;
+interface A { m(x: string): 1 }
+interface A { m(x: any): 2 }
+declare const a: A;
+o("s");
+p("s");
+p(1);
+a.m("s");`),
+		).toEqual(["1", "1", "2", "2"]);
+	});
+
+	it("looks inside a union or optional parameter", () => {
+		expect(
+			callTypes(`declare function o(x: string | null): 1;
+declare function o(x?: number): 2;
+declare function p(x: string | number, y: string): 1;
+declare function p(x: number, y: number): 2;
+o(1);
+o("s");
+p(1, 2);
+p(1, "s");`),
+		).toEqual(["2", "1", "2", "1"]);
+	});
+
+	it("claims nothing when an earlier signature might take the argument", () => {
+		expect(
+			callTypes(`enum E { A }
+declare function o(x: {}): 1;
+declare function o(x: number): 2;
+declare function p<T>(x: T): 1;
+declare function p(x: number): 2;
+declare function q(x: E): 1;
+declare function q(x: number): 2;
+declare function r(x: 1): 1;
+declare function r(x: number): 2;
+o(1);
+p(1);
+q(1);
+r(1);`),
+		).toEqual([null, null, null, null]);
+	});
+
+	it("claims nothing for an argument that is not a plain primitive", () => {
+		expect(
+			callTypes(`declare function o(x: string): 1;
+declare function o(x: number): 2;
+declare const u: string | number;
+declare const y: any;
+let z: string | number = 1;
+o(u);
+o(y);
+o(z);
+o(null);`),
+		).toEqual([null, null, null, null]);
+	});
+
+	it("does not compare what a rest or object parameter takes", () => {
+		expect(
+			callTypes(`declare function o(x: string, ...r: number[]): 1;
+declare function o(x: string, y: string): 2;
+declare function p(cb: () => void): 1;
+declare function p(x: number): 2;
+o("a", 1);
+o("a", "b");
+p(1);`),
+		).toEqual(["1", null, null]);
+	});
+});
+
 describe("overloaded functions", () => {
 	it("claims no result when the signatures return different types", () => {
 		const code = `function o(x: string): string;
 function o(x: number): number;
 function o(x: any): any { return x; }
-o(1);`;
+declare const u: any;
+o(u);`;
 		const fixture = typesOf(code);
 		const call = nodeOf(fixture, "CallExpression");
 
@@ -734,7 +878,8 @@ o(1);`;
 		const code = `declare function o(x: string): boolean;
 declare function o(x: number): boolean;
 declare function o(x: bigint): string;
-o(1n);`;
+declare const u: any;
+o(u);`;
 		const fixture = typesOf(code);
 		const call = nodeOf(fixture, "CallExpression");
 
@@ -768,29 +913,35 @@ o("a");`;
 	it("claims no result for an overloaded interface method", () => {
 		const code = `interface I { m(x: string): string; p: number; m(x: number): Promise<number>; }
 declare const i: I;
-i.m(1);`;
+declare const u: any;
+i.m(u);`;
 		const fixture = typesOf(code);
 		const call = nodeOf(fixture, "CallExpression");
 
 		expect(fixture.queries.getTypeId(call)).toBe(TYPE_NONE);
 		expect(
-			fixture.queries.isTypeOf(identAt(code, "i.m(1)"), "object"),
+			fixture.queries.isTypeOf(identAt(code, "i.m(u)"), "object"),
 		).toBe(true);
 		expect(
-			fixture.queries.getPropertyTypeId(identAt(code, "i.m(1)"), "p"),
+			fixture.queries.getPropertyTypeId(identAt(code, "i.m(u)"), "p"),
 		).not.toBe(TYPE_NONE);
 	});
 
-	it("claims no result for a method overloaded across interface declarations", () => {
+	it("reads a method overloaded across interface declarations as one", () => {
 		const code = `interface A { m(x: string): string }
 interface A { m(x: number): number }
 declare const a: A;
-a.m(1);`;
+declare const u: any;
+a.m(1);
+a.m(u);`;
 		const fixture = typesOf(code);
 		const call = nodeOf(fixture, "CallExpression");
 
-		expect(fixture.queries.getTypeId(call)).toBe(TYPE_NONE);
+		expect(fixture.queries.isTypeOf(call, "number")).toBe(true);
 		expect(fixture.queries.isTypeOf(call, "string")).toBe(false);
+		expect(
+			fixture.queries.getTypeId(nodeOf(fixture, "CallExpression", 1)),
+		).toBe(TYPE_NONE);
 		expect(
 			fixture.queries.typeToStringById(
 				fixture.queries.getPropertyTypeId(identAt(code, "a.m(1)"), "m"),
@@ -829,7 +980,8 @@ a.n();`;
 	n(): boolean { return true; }
 }
 const c = new C();
-c.m(1);
+declare const u: any;
+c.m(u);
 c.n();`;
 		const fixture = typesOf(code);
 
@@ -862,7 +1014,8 @@ new C().m("a");`;
 	abstract m(x: number): number;
 }
 declare const c: C;
-c.m(1);`;
+declare const u: any;
+c.m(u);`;
 		const fixture = typesOf(code);
 		const call = nodeOf(fixture, "CallExpression");
 

@@ -217,17 +217,21 @@ import {
 	TMF_READONLY,
 	TMF_SETTER,
 	TYF_ANY,
+	TYF_BIGINT,
 	TYF_BIGINT_LIKE,
 	TYF_BIGINT_LITERAL,
+	TYF_BOOLEAN,
 	TYF_BOOLEAN_LIKE,
 	TYF_ENUM,
 	TYF_ENUM_LITERAL,
 	TYF_INTERSECTION,
+	TYF_NEVER,
 	TYF_NULL,
 	TYF_NULLISH,
 	TYF_NUMBER,
 	TYF_NUMBER_LITERAL,
 	TYF_OBJECT,
+	TYF_STRING,
 	TYF_STRING_LIKE,
 	TYF_STRING_LITERAL,
 	TYF_SYMBOL_LIKE,
@@ -236,6 +240,7 @@ import {
 	TYF_UNDEFINED,
 	TYF_UNION,
 	TYF_UNKNOWN,
+	TYF_VOID,
 	TYO_FILE,
 	TYO_GLOBAL,
 	TYO_LIB,
@@ -321,6 +326,38 @@ const TYF_NEVER_VOID =
 	TYF_SYMBOL_LIKE |
 	TYF_UNDEFINED |
 	TYF_NULL;
+
+/**
+ * The flags of the types whose values are primitives and nothing else. A
+ * type made only of these never takes a primitive of another kind.
+ */
+const TYF_PRIMITIVE =
+	TYF_STRING_LIKE |
+	TYF_NUMBER |
+	TYF_NUMBER_LITERAL |
+	TYF_BIGINT_LIKE |
+	TYF_BOOLEAN_LIKE |
+	TYF_SYMBOL_LIKE |
+	TYF_VOID |
+	TYF_UNDEFINED |
+	TYF_NULL |
+	TYF_NEVER;
+
+/**
+ * The four kinds of primitive an argument is compared by, as pairs: the
+ * flags a type of the kind may carry, then the flags of the kind's own
+ * keyword.
+ */
+const PRIMITIVE_KINDS = [
+	TYF_STRING_LIKE,
+	TYF_STRING,
+	TYF_NUMBER | TYF_NUMBER_LITERAL,
+	TYF_NUMBER,
+	TYF_BIGINT_LIKE,
+	TYF_BIGINT,
+	TYF_BOOLEAN_LIKE,
+	TYF_BOOLEAN,
+];
 
 /** An interface's declarations so far, for merging the ones that follow. */
 interface InterfaceMerge {
@@ -2722,10 +2759,11 @@ export class TypesWalker {
 	 * before it might — or the one signature left when the rest cannot.
 	 * @param callee The overloaded record's type ID.
 	 * @param call The `CallExpression` node's index.
+	 * @param args The type ID of each argument, `TYPE_NONE` where unknown.
 	 * @returns The signature's function type ID, `TYPE_NONE` when the choice
 	 *      is not certain.
 	 */
-	#resolveOverload(callee: number, call: number): number {
+	#resolveOverload(callee: number, call: number, args: number[]): number {
 		const reader = this.#reader;
 		const builder = this.#builder;
 
@@ -2734,11 +2772,10 @@ export class TypesWalker {
 			return TYPE_NONE;
 		}
 
-		const args = reader.field(call, NODE_B);
-		const size = reader.listSize(args);
+		const list = reader.field(call, NODE_B);
 
-		for (let i = 0; i < size; i++) {
-			if (reader.kind(reader.listItem(args, i)) === N_SpreadElement) {
+		for (let i = 0; i < args.length; i++) {
+			if (reader.kind(reader.listItem(list, i)) === N_SpreadElement) {
 				return TYPE_NONE;
 			}
 		}
@@ -2752,7 +2789,7 @@ export class TypesWalker {
 		for (let i = 0; i < count; i++) {
 			const signature =
 				ordered === undefined ? builder.poolItem(pool, i) : ordered[i];
-			const fit = this.#signatureFit(signature, size);
+			const fit = this.#signatureFit(signature, args);
 
 			if (fit === FIT_NO) {
 				continue;
@@ -2774,12 +2811,14 @@ export class TypesWalker {
 	}
 
 	/**
-	 * Whether a signature can take a call with a number of arguments.
+	 * Whether a signature can take a call's arguments, by how many there are
+	 * and by what each one is.
 	 * @param signature The signature's function type ID.
-	 * @param count How many arguments the call passes.
+	 * @param args The type ID of each argument, `TYPE_NONE` where unknown.
 	 * @returns `FIT_NO`, `FIT_MAYBE`, or `FIT_YES`.
 	 */
-	#signatureFit(signature: number, count: number): number {
+	#signatureFit(signature: number, args: number[]): number {
+		const count = args.length;
 		const reader = this.#reader;
 		const builder = this.#builder;
 		const params = this.#signatureParameters(signature);
@@ -2835,13 +2874,112 @@ export class TypesWalker {
 			}
 		}
 
-		if (count < required) {
+		// The receiver a `this` parameter constrains is never looked at.
+		let fit = start === 0 && count >= required ? FIT_YES : FIT_MAYBE;
+		const plain = size - start - (rest ? 1 : 0);
+
+		for (let i = 0; i < count; i++) {
+			// What a rest parameter collects is not compared.
+			const one =
+				i < plain
+					? this.#argumentFit(
+							args[i],
+							builder.poolItem(pool, start + i),
+						)
+					: FIT_MAYBE;
+
+			if (one === FIT_NO) {
+				return FIT_NO;
+			}
+
+			if (one === FIT_MAYBE) {
+				fit = FIT_MAYBE;
+			}
+		}
+
+		return fit;
+	}
+
+	/**
+	 * Whether a parameter takes an argument. Only an argument that is a
+	 * string, number, bigint, or boolean is judged: it certainly fits a
+	 * parameter of its own keyword, `any`, or `unknown`, and certainly
+	 * does not fit one made only of other primitives. Everything else —
+	 * an object, a type parameter, a literal of the same kind — is left
+	 * to the checker.
+	 * @param arg The argument's type ID, `TYPE_NONE` when unknown.
+	 * @param parameter The parameter's type ID.
+	 * @returns `FIT_NO`, `FIT_MAYBE`, or `FIT_YES`.
+	 */
+	#argumentFit(arg: number, parameter: number): number {
+		if (arg === TYPE_NONE) {
 			return FIT_MAYBE;
 		}
 
-		// With no arguments there is nothing left that could fail to fit,
-		// apart from the receiver a `this` parameter constrains.
-		return count === 0 && start === 0 ? FIT_YES : FIT_MAYBE;
+		const flags = this.#builder.typeField(arg, TY_FLAGS);
+
+		for (let i = 0; i < PRIMITIVE_KINDS.length; i += 2) {
+			if (flags !== 0 && (flags & ~PRIMITIVE_KINDS[i]) === 0) {
+				return this.#parameterFit(
+					parameter,
+					PRIMITIVE_KINDS[i],
+					PRIMITIVE_KINDS[i + 1],
+				);
+			}
+		}
+
+		return FIT_MAYBE;
+	}
+
+	/**
+	 * Whether a parameter type takes a primitive of one kind.
+	 * @param parameter The parameter's type ID.
+	 * @param kind The flags a type of the argument's kind may carry.
+	 * @param keyword The flags of that kind's keyword type.
+	 * @returns `FIT_NO`, `FIT_MAYBE`, or `FIT_YES`.
+	 */
+	#parameterFit(parameter: number, kind: number, keyword: number): number {
+		if (parameter === TYPE_NONE) {
+			return FIT_MAYBE;
+		}
+
+		const builder = this.#builder;
+		const flags = builder.typeField(parameter, TY_FLAGS);
+
+		// A union takes what any constituent takes; they are never unions.
+		if ((flags & TYF_UNION) !== 0) {
+			const pool = builder.typeField(parameter, TY_DATA0);
+			const count = builder.poolCount(pool);
+			let fit = FIT_NO;
+
+			for (let i = 0; i < count; i++) {
+				const one = this.#parameterFit(
+					builder.poolItem(pool, i),
+					kind,
+					keyword,
+				);
+
+				if (one === FIT_YES) {
+					return FIT_YES;
+				}
+
+				if (one === FIT_MAYBE) {
+					fit = FIT_MAYBE;
+				}
+			}
+
+			return fit;
+		}
+
+		if ((flags & (TYF_ANY | TYF_UNKNOWN)) !== 0 || flags === keyword) {
+			return FIT_YES;
+		}
+
+		return flags !== 0 &&
+			(flags & ~TYF_PRIMITIVE) === 0 &&
+			(flags & kind) === 0
+			? FIT_NO
+			: FIT_MAYBE;
 	}
 
 	/**
@@ -4060,12 +4198,8 @@ export class TypesWalker {
 		const callee = this.#express(reader.field(node, NODE_A));
 		const args = reader.field(node, NODE_B);
 		const size = reader.listSize(args);
-
-		for (let i = 0; i < size; i++) {
-			this.#express(reader.listItem(args, i));
-		}
-
 		let type = TYPE_NONE;
+		let types: number[] | null = null;
 
 		if (callee !== TYPE_NONE) {
 			const shape = this.#builder.typeField(callee, TY_SHAPE);
@@ -4078,15 +4212,28 @@ export class TypesWalker {
 
 				/*
 				 * Overloads that return different types leave the answer
-				 * to which one the call selects.
+				 * to which one the call selects, and the arguments' types
+				 * are what that turns on.
 				 */
 				if (type === TYPE_NONE && (shape & TYS_OVERLOADED) !== 0) {
-					const signature = this.#resolveOverload(callee, node);
-
-					if (signature !== TYPE_NONE) {
-						type = this.#builder.typeField(signature, TY_DATA1);
-					}
+					types = [];
 				}
+			}
+		}
+
+		for (let i = 0; i < size; i++) {
+			const arg = this.#express(reader.listItem(args, i));
+
+			if (types !== null) {
+				types.push(arg);
+			}
+		}
+
+		if (types !== null) {
+			const signature = this.#resolveOverload(callee, node, types);
+
+			if (signature !== TYPE_NONE) {
+				type = this.#builder.typeField(signature, TY_DATA1);
 			}
 		}
 
