@@ -384,9 +384,26 @@ The rules are fixed and conservative. The ones worth knowing:
   does — an optional member comes with `undefined` — and a nested
   pattern destructures what its position reads. Nothing is widened: a
   member's type is one the program stated, which the checker keeps on a
-  `let` too. A default takes the place of `undefined`, so a name with
-  one is bound only when its position can never be `undefined`; a rest
-  element and a computed key bind nothing.
+  `let` too. An array pattern reads a tuple position by position and
+  gives every position of anything else the one type iterating it yields
+  — an array's element, a `Map`'s `[K, V]`, a string's characters —
+  which is the checker's answer without `noUncheckedIndexedAccess`. What
+  a rest element collects from a mutable array is that array's type. A
+  default takes the place of `undefined`, so a name with one is bound
+  only when its position can never be `undefined`; an object pattern's
+  rest element, a tuple's, and a computed key bind nothing.
+
+    One reading is the checker's alone: an array literal under an array
+    pattern is a tuple to it, wherever in the initializer the literal sits,
+    while the literal's own record is an array of the union of its
+    elements. So the expression a pattern destructures is followed beside
+    its type. An array literal destructured directly is read position by
+    position, each element widened on its own unless an assertion produced
+    it; an array pattern over a literal deeper in — a property's value, an
+    element of the outer literal — or over an expression that hands the
+    pattern's context on to one (`?:`, `||`, a comma, `satisfies`, `!`)
+    binds nothing.
+
 - **Parameter properties** are instance members: `constructor(readonly
 x: string)` adds `x` to the class's member run where the constructor
   stands, typed by the parameter's annotation, optional when the parameter

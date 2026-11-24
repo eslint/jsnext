@@ -429,3 +429,136 @@ rest; computed; missing; a;`);
 		});
 	});
 });
+
+describe("array destructuring", () => {
+	it("reads a tuple position by position", () => {
+		const types =
+			statementTypes(`declare const t: [number, string, boolean?];
+type Pair = [bigint, { a: string }];
+declare const p: Pair;
+const [x, y, z, past] = t;
+const [b, { a }] = p;
+x; y; z; past; b; a;`);
+
+		expect(types).toEqual({
+			x: "number",
+			y: "string",
+			z: "boolean | undefined",
+			past: "unknown",
+			b: "bigint",
+			a: "string",
+		});
+	});
+
+	it("gives every position of an array its element", () => {
+		const types = statementTypes(`declare const arr: string[];
+declare const ro: readonly number[];
+const [h, , t, ...others] = arr;
+const [r, ...rest] = ro;
+h; t; others; r; rest;`);
+
+		expect(types).toEqual({
+			h: "string",
+			t: "string",
+			others: "string[]",
+			r: "number",
+			rest: "unknown",
+		});
+	});
+
+	it("reads what any other iterable yields", () => {
+		const types = statementTypes(`declare const set: Set<number>;
+declare const map: Map<string, boolean>;
+const [c] = "text";
+const [m] = set;
+const [[k, v]] = map;
+for (const [key, value] of map) { key; value; }
+c; m; k; v;`);
+
+		expect(types).toEqual({
+			c: "string",
+			m: "number",
+			k: "string",
+			v: "boolean",
+			key: "string",
+			value: "boolean",
+		});
+	});
+
+	it("reads a tuple with a rest element", () => {
+		const types = statementTypes(`declare const t: [number, ...string[]];
+const [n, s, ...tail] = t;
+n; s; tail;`);
+
+		expect(types).toEqual({ n: "number", s: "string", tail: "unknown" });
+	});
+
+	it("binds a destructured parameter from its annotation", () => {
+		const types = statementTypes(
+			`function f([a, b]: [string, number], [c]: boolean[]) { a; b; c; }`,
+		);
+
+		expect(types).toEqual({ a: "string", b: "number", c: "boolean" });
+	});
+
+	it("reads an array literal it destructures directly as a tuple", () => {
+		const types =
+			statementTypes(`const [a, b, c] = [1, "x" as const, { k: true }];
+let [d, e] = [1n, [2, 3]];
+const [f, , g, ...h] = [null, 2, undefined, 4];
+declare const arr: string[];
+const [i, j] = [...arr, 1];
+a; b; c; d; e; f; g; h; i; j;`);
+
+		expect(types).toEqual({
+			a: "number",
+			b: '"x"',
+			c: "{ k: boolean }",
+			d: "bigint",
+			e: "number[]",
+			f: "null",
+			g: "unknown",
+			h: "unknown",
+			i: "unknown",
+			j: "unknown",
+		});
+	});
+
+	it("binds nothing from a literal the checker reads as a tuple deeper in", () => {
+		const types = statementTypes(`declare const cond: boolean;
+const [[a, b], c] = [[1, "x"], true];
+const [d] = cond ? [1, "x"] : [2];
+const { p: [e], q: { r: [f] }, s } = { p: [1, "x"], q: { r: [true, 1] }, s: [1, "x"] };
+const { p: [g] } = cond ? { p: [1, "x"] } : { p: [2, "y"] };
+const { p: [h] } = { ...{ p: [1, "x"] } };
+a; b; c; d; e; f; s; g; h;`);
+
+		expect(types).toEqual({
+			a: "unknown",
+			b: "unknown",
+			c: "boolean",
+			d: "unknown",
+			e: "unknown",
+			f: "unknown",
+			s: "(number | string)[]",
+			g: "unknown",
+			h: "unknown",
+		});
+	});
+
+	it("still reads a literal's property through a name", () => {
+		const types = statementTypes(`const o = { p: [1, "x"] };
+const { p: [a] } = o;
+a;`);
+
+		expect(types).toEqual({ a: "number | string" });
+	});
+
+	it("binds a name with a default only where undefined cannot reach it", () => {
+		const types = statementTypes(`declare const t: [string, number?];
+const [a = "d", b = 5] = t;
+a; b;`);
+
+		expect(types).toEqual({ a: "string", b: "unknown" });
+	});
+});

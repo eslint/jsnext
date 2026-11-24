@@ -6918,7 +6918,7 @@ export class TypesWalker {
 				return this.#expressIdentifier(node);
 
 			case N_ArrayExpression:
-				return this.#expressArray(node);
+				return this.#expressArray(node, null);
 
 			case N_ObjectExpression:
 				return this.#expressObject(node);
@@ -7288,6 +7288,7 @@ export class TypesWalker {
 				this.#bindPattern(
 					parameter,
 					this.#annotated(reader.field(parameter, NODE_B)),
+					0,
 				);
 			}
 		}
@@ -7680,10 +7681,18 @@ export class TypesWalker {
 	 * union as soon as one element is a bare literal, though, so
 	 * `["x" as const, "y"]` is `string[]` — asserted elements stay as
 	 * written only when widening changes none of the others.
+	 *
+	 * An array pattern that destructures the literal directly reads it as
+	 * a tuple, the way the checker does: each position has its own
+	 * element's type, widened on its own unless an assertion produced it.
+	 * Those are collected for the pattern as the literal is typed.
 	 * @param node The `ArrayExpression` node's index.
+	 * @param positions Where to collect each position's type for a pattern
+	 *      — `TYPE_NONE` for a hole, for an element of unknown type, and
+	 *      from a spread on — or `null` when no pattern asks.
 	 * @returns The type ID.
 	 */
-	#expressArray(node: number): number {
+	#expressArray(node: number, positions: number[] | null): number {
 		const reader = this.#reader;
 		const list = reader.field(node, NODE_A);
 		const size = reader.listSize(list);
@@ -7693,15 +7702,26 @@ export class TypesWalker {
 		const asserted: number[] = [];
 		let widens = false;
 		let unknown = size === 0;
+		let spreads = false;
 
 		for (let i = 0; i < size; i++) {
 			const element = reader.listItem(list, i);
 
 			if (element === 0) {
+				if (positions !== null) {
+					positions.push(TYPE_NONE);
+				}
+
 				continue;
 			}
 
 			if (reader.kind(element) === N_SpreadElement) {
+				spreads = true;
+
+				if (positions !== null) {
+					positions.push(TYPE_NONE);
+				}
+
 				// Whatever iterating the spread value yields, as written.
 				const spread = this.#elementType(
 					this.#express(reader.field(element, NODE_A)),
@@ -7717,12 +7737,14 @@ export class TypesWalker {
 			}
 
 			const type = this.#express(element);
+			let position = TYPE_NONE;
 
 			if (type === TYPE_NONE) {
 				unknown = true;
 			} else if (this.#isAssertion(element)) {
 				asserted.push(parts.length);
 				parts.push(type);
+				position = type;
 			} else {
 				const widened = this.#widen(type);
 
@@ -7731,6 +7753,11 @@ export class TypesWalker {
 				}
 
 				parts.push(widened);
+				position = widened;
+			}
+
+			if (positions !== null) {
+				positions.push(spreads ? TYPE_NONE : position);
 			}
 		}
 
@@ -8233,21 +8260,43 @@ export class TypesWalker {
 	/**
 	 * Binds the names a destructuring pattern declares, each to the type
 	 * the pattern reads it from: a property of an object pattern to the
-	 * member of that name. Nothing is widened — a member's type is one the
-	 * program stated, which the checker keeps on a mutable binding too.
+	 * member of that name, an element of an array pattern to what its
+	 * position holds. Nothing is widened — a member's or an element's type
+	 * is one the program stated, which the checker keeps on a mutable
+	 * binding too.
+	 *
+	 * The checker reads an array literal under an array pattern as a tuple,
+	 * wherever in the initializer the literal sits, and the type recorded
+	 * for the literal is an array of the union of its elements. So the
+	 * expression a pattern destructures is followed beside its type, and an
+	 * array pattern over anything that may be such a literal binds nothing.
 	 * @param pattern The pattern node's index.
 	 * @param type The type being destructured, `TYPE_NONE` when unknown.
+	 * @param source The expression whose value is destructured, `0` when
+	 *      the type did not come from one: an annotation, a loop.
 	 * @returns Nothing.
 	 */
-	#bindPattern(pattern: number, type: number): void {
+	#bindPattern(pattern: number, type: number, source: number): void {
 		const reader = this.#reader;
-
-		if (reader.kind(pattern) !== N_ObjectPattern) {
-			return;
-		}
-
 		const list = reader.field(pattern, NODE_A);
 		const size = reader.listSize(list);
+		const sourceKind = source === 0 ? 0 : reader.kind(source);
+		const forwards =
+			source !== 0 &&
+			(sourceKind === N_ConditionalExpression ||
+				sourceKind === N_LogicalExpression ||
+				sourceKind === N_SequenceExpression ||
+				sourceKind === N_TSSatisfiesExpression ||
+				sourceKind === N_TSNonNullExpression);
+
+		if (reader.kind(pattern) !== N_ObjectPattern) {
+			this.#bindElements(
+				list,
+				size,
+				forwards || sourceKind === N_ArrayExpression ? TYPE_NONE : type,
+			);
+			return;
+		}
 
 		for (let i = 0; i < size; i++) {
 			const property = reader.listItem(list, i);
@@ -8263,14 +8312,152 @@ export class TypesWalker {
 				continue;
 			}
 
+			const name = this.#keyName(reader.field(property, NODE_A));
+
+			/*
+			 * What the property destructures: the value written for it in
+			 * an object literal, and anything else that hands the pattern's
+			 * context on is passed down whole.
+			 */
+			let from = 0;
+
+			if (forwards) {
+				from = source;
+			} else if (sourceKind === N_ObjectExpression) {
+				from = this.#literalProperty(source, name);
+			}
+
 			this.#bindTarget(
 				reader.field(property, NODE_B),
-				this.#memberType(
-					type,
-					this.#keyName(reader.field(property, NODE_A)),
-					MEMBER_LOOKUP_DEPTH,
-				),
+				this.#memberType(type, name, MEMBER_LOOKUP_DEPTH),
+				from,
 			);
+		}
+	}
+
+	/**
+	 * The value an object literal writes for a property.
+	 * @param literal The `ObjectExpression` node's index.
+	 * @param name The property's name.
+	 * @returns The value's node index. When the literal does not spell the
+	 *      property out — a spread or a computed key may supply it — the
+	 *      literal itself, which no array pattern binds from.
+	 */
+	#literalProperty(literal: number, name: string): number {
+		const reader = this.#reader;
+		const list = reader.field(literal, NODE_A);
+		const size = reader.listSize(list);
+		let found = literal;
+
+		for (let i = 0; i < size; i++) {
+			const property = reader.listItem(list, i);
+
+			if (
+				reader.kind(property) !== N_Property ||
+				(reader.flags(property) & NF_COMPUTED) !== 0
+			) {
+				return literal;
+			}
+
+			if (this.#keyName(reader.field(property, NODE_A)) === name) {
+				found = reader.field(property, NODE_B);
+			}
+		}
+
+		return found;
+	}
+
+	/**
+	 * Binds the elements of an array pattern. A tuple is read position by
+	 * position; anything else that can be iterated gives every position the
+	 * one type iterating it yields, as the checker does without
+	 * `noUncheckedIndexedAccess`.
+	 * @param list The pattern's element list.
+	 * @param size How many elements it has, holes included.
+	 * @param type The type being destructured, `TYPE_NONE` when unknown.
+	 * @returns Nothing.
+	 */
+	#bindElements(list: number, size: number, type: number): void {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const source = type === TYPE_NONE ? TYPE_NONE : this.#aliasedType(type);
+		const shape =
+			source === TYPE_NONE ? 0 : builder.typeField(source, TY_SHAPE);
+		const isTuple = (shape & TYS_TUPLE) !== 0;
+		const element = isTuple ? TYPE_NONE : this.#elementType(type);
+
+		for (let i = 0; i < size; i++) {
+			const target = reader.listItem(list, i);
+
+			// A hole binds nothing.
+			if (target === 0) {
+				continue;
+			}
+
+			/*
+			 * What is left of an array is an array of the same elements —
+			 * a mutable one, so a readonly source is not it — and what is
+			 * left of a tuple is a tuple no record holds.
+			 */
+			if (reader.kind(target) === N_RestElement) {
+				this.#bindTarget(
+					reader.field(target, NODE_A),
+					(shape & (TYS_ARRAY | TYS_READONLY)) === TYS_ARRAY
+						? source
+						: TYPE_NONE,
+					0,
+				);
+				continue;
+			}
+
+			this.#bindTarget(
+				target,
+				isTuple ? this.#tupleIndexType(source, i) : element,
+				0,
+			);
+		}
+	}
+
+	/**
+	 * Binds the elements of an array pattern that destructures an array
+	 * literal, each from the literal's element at its position.
+	 * @param pattern The `ArrayPattern` node's index.
+	 * @param literal The `ArrayExpression` node's index.
+	 * @param positions The literal's types, position by position.
+	 * @returns Nothing.
+	 */
+	#bindPositions(
+		pattern: number,
+		literal: number,
+		positions: number[],
+	): void {
+		const reader = this.#reader;
+		const list = reader.field(pattern, NODE_A);
+		const size = reader.listSize(list);
+		const elements = reader.field(literal, NODE_A);
+
+		for (let i = 0; i < size; i++) {
+			const target = reader.listItem(list, i);
+
+			if (target === 0) {
+				continue;
+			}
+
+			// What is left of the literal is a tuple no record holds.
+			if (reader.kind(target) === N_RestElement) {
+				this.#bindTarget(reader.field(target, NODE_A), TYPE_NONE, 0);
+				continue;
+			}
+
+			if (i < positions.length) {
+				this.#bindTarget(
+					target,
+					positions[i],
+					reader.listItem(elements, i),
+				);
+			} else {
+				this.#bindTarget(target, TYPE_NONE, 0);
+			}
 		}
 	}
 
@@ -8279,9 +8466,10 @@ export class TypesWalker {
 	 * default, or a pattern of its own.
 	 * @param target The node at that position.
 	 * @param type The type the position reads, `TYPE_NONE` when unknown.
+	 * @param source The expression the position reads, `0` for none.
 	 * @returns Nothing.
 	 */
-	#bindTarget(target: number, type: number): void {
+	#bindTarget(target: number, type: number, source: number): void {
 		const reader = this.#reader;
 
 		switch (reader.kind(target)) {
@@ -8315,12 +8503,13 @@ export class TypesWalker {
 					this.#neverUndefined(type, MEMBER_LOOKUP_DEPTH)
 						? type
 						: TYPE_NONE,
+					source,
 				);
 				return;
 
 			case N_ObjectPattern:
 			case N_ArrayPattern:
-				this.#bindPattern(target, type);
+				this.#bindPattern(target, type, source);
 				return;
 
 			default:
@@ -8518,7 +8707,25 @@ export class TypesWalker {
 
 			const id = reader.field(declarator, NODE_A);
 			const init = reader.field(declarator, NODE_B);
-			const expressed = init === 0 ? TYPE_NONE : this.#express(init);
+
+			/*
+			 * An array literal under an array pattern is read position by
+			 * position, so its positions are collected as it is typed.
+			 */
+			const positions: number[] | null =
+				init !== 0 &&
+				!loop &&
+				reader.kind(id) === N_ArrayPattern &&
+				reader.kind(init) === N_ArrayExpression &&
+				reader.field(id, NODE_B) === 0
+					? []
+					: null;
+			const expressed =
+				init === 0
+					? TYPE_NONE
+					: positions === null
+						? this.#express(init)
+						: this.#expressArray(init, positions);
 
 			/*
 			 * A loop head's own initializer — `for (var k = 0 in o)`, which
@@ -8533,10 +8740,16 @@ export class TypesWalker {
 
 				const annotation = this.#annotated(reader.field(id, NODE_B));
 
-				this.#bindPattern(
-					id,
-					annotation === TYPE_NONE ? initType : annotation,
-				);
+				if (positions === null) {
+					this.#bindPattern(
+						id,
+						annotation === TYPE_NONE ? initType : annotation,
+						annotation === TYPE_NONE && !loop ? init : 0,
+					);
+				} else {
+					this.#bindPositions(id, init, positions);
+				}
+
 				continue;
 			}
 

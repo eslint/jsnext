@@ -387,11 +387,11 @@ describe("expressions on the edge", () => {
 		expect(fixture.queries.getElementTypeId(aUse)).toBe(TYPE_NUMBER);
 	});
 
-	it("walks destructuring declarations without claiming their bindings", () => {
+	it("binds an array pattern from the tuple it destructures", () => {
 		const code = `declare const src: [number]; const [first] = src; first;`;
 		const fixture = typesOf(code);
 
-		expect(atUse(fixture, code, "first")).toBe(TYPE_NONE);
+		expect(atUse(fixture, code, "first")).toBe(TYPE_NUMBER);
 	});
 
 	it("classifies void-typed values as typeof undefined", () => {

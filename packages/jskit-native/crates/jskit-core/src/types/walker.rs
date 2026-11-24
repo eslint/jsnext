@@ -5678,7 +5678,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             N_IDENTIFIER => self.express_identifier(node),
 
-            N_ARRAY_EXPRESSION => self.express_array(node),
+            N_ARRAY_EXPRESSION => self.express_array(node, None),
 
             N_OBJECT_EXPRESSION => self.express_object(node, false),
 
@@ -6020,7 +6020,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             if kind == N_OBJECT_PATTERN || kind == N_ARRAY_PATTERN {
                 let annotation = self.annotated(ast.field(parameter, NODE_B));
 
-                self.bind_pattern(parameter, annotation);
+                self.bind_pattern(parameter, annotation, 0);
             }
         }
 
@@ -6343,7 +6343,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// element an assertion produced stays as written, as the checker keeps
     /// it — but only when widening changes none of the other elements, since
     /// one bare literal makes the checker widen the whole union.
-    fn express_array(&mut self, node: u32) -> u32 {
+    ///
+    /// An array pattern that destructures the literal directly reads it as
+    /// a tuple, the way the checker does: each position has its own
+    /// element's type, widened on its own unless an assertion produced it.
+    /// Those are collected into `positions` when a pattern asks —
+    /// `TYPE_NONE` for a hole, for an element of unknown type, and from a
+    /// spread on.
+    fn express_array(&mut self, node: u32, mut positions: Option<&mut Vec<u32>>) -> u32 {
         let ast = self.ast;
         let list = ast.field(node, NODE_A);
         let size = ast.raw_list_size(list);
@@ -6353,15 +6360,26 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut asserted: Vec<usize> = Vec::new();
         let mut widens = false;
         let mut unknown = size == 0;
+        let mut spreads = false;
 
         for i in 0..size {
             let element = ast.raw_list_item(list, i);
 
             if element == 0 {
+                if let Some(positions) = positions.as_deref_mut() {
+                    positions.push(TYPE_NONE);
+                }
+
                 continue;
             }
 
             if ast.kind(element) == N_SPREAD_ELEMENT {
+                spreads = true;
+
+                if let Some(positions) = positions.as_deref_mut() {
+                    positions.push(TYPE_NONE);
+                }
+
                 // Whatever iterating the spread value yields, as written.
                 let spread = self.express(ast.field(element, NODE_A));
                 let spread = self.element_type(spread);
@@ -6376,12 +6394,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             let type_id = self.express(element);
+            let mut position = TYPE_NONE;
 
             if type_id == TYPE_NONE {
                 unknown = true;
             } else if self.is_assertion(element) {
                 asserted.push(parts.len());
                 parts.push(type_id);
+                position = type_id;
             } else {
                 let widened = self.widen(type_id);
 
@@ -6390,6 +6410,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 }
 
                 parts.push(widened);
+                position = widened;
+            }
+
+            if let Some(positions) = positions.as_deref_mut() {
+                positions.push(if spreads { TYPE_NONE } else { position });
             }
         }
 
@@ -6903,8 +6928,23 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             let id = ast.field(declarator, NODE_A);
             let init = ast.field(declarator, NODE_B);
+
+            // An array literal under an array pattern is read position by
+            // position, so its positions are collected as it is typed.
+            let mut positions: Option<Vec<u32>> = if init != 0
+                && !loop_head
+                && ast.kind(id) == N_ARRAY_PATTERN
+                && ast.kind(init) == N_ARRAY_EXPRESSION
+                && ast.field(id, NODE_B) == 0
+            {
+                Some(Vec::new())
+            } else {
+                None
+            };
             let expressed = if init == 0 {
                 TYPE_NONE
+            } else if positions.is_some() {
+                self.express_array(init, positions.as_mut())
             } else {
                 self.express(init)
             };
@@ -6920,14 +6960,23 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 let annotation = self.annotated(ast.field(id, NODE_B));
 
-                self.bind_pattern(
-                    id,
-                    if annotation == TYPE_NONE {
-                        init_type
-                    } else {
-                        annotation
-                    },
-                );
+                match &positions {
+                    Some(positions) => self.bind_positions(id, init, positions),
+                    None => self.bind_pattern(
+                        id,
+                        if annotation == TYPE_NONE {
+                            init_type
+                        } else {
+                            annotation
+                        },
+                        if annotation == TYPE_NONE && !loop_head {
+                            init
+                        } else {
+                            0
+                        },
+                    ),
+                }
+
                 continue;
             }
 
@@ -6970,17 +7019,39 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// Binds the names a destructuring pattern declares, each to the type
     /// the pattern reads it from: a property of an object pattern to the
-    /// member of that name. Nothing is widened — a member's type is one the
-    /// program stated, which the checker keeps on a mutable binding too.
-    fn bind_pattern(&mut self, pattern: u32, type_id: u32) {
+    /// member of that name, an element of an array pattern to what its
+    /// position holds. Nothing is widened — a member's or an element's type
+    /// is one the program stated, which the checker keeps on a mutable
+    /// binding too.
+    ///
+    /// The checker reads an array literal under an array pattern as a tuple,
+    /// wherever in the initializer the literal sits, and the type recorded
+    /// for the literal is an array of the union of its elements. So the
+    /// expression a pattern destructures is followed beside its type —
+    /// `source`, `0` when the type did not come from one — and an array
+    /// pattern over anything that may be such a literal binds nothing.
+    fn bind_pattern(&mut self, pattern: u32, type_id: u32, source: u32) {
         let ast = self.ast;
-
-        if ast.kind(pattern) != N_OBJECT_PATTERN {
-            return;
-        }
-
         let list = ast.field(pattern, NODE_A);
         let size = ast.raw_list_size(list);
+        let source_kind = if source == 0 { 0 } else { ast.kind(source) };
+        let forwards = source != 0
+            && (source_kind == N_CONDITIONAL_EXPRESSION
+                || source_kind == N_LOGICAL_EXPRESSION
+                || source_kind == N_SEQUENCE_EXPRESSION
+                || source_kind == N_TS_SATISFIES_EXPRESSION
+                || source_kind == N_TS_NON_NULL_EXPRESSION);
+
+        if ast.kind(pattern) != N_OBJECT_PATTERN {
+            let read = if forwards || (source != 0 && source_kind == N_ARRAY_EXPRESSION) {
+                TYPE_NONE
+            } else {
+                type_id
+            };
+
+            self.bind_elements(list, size, read);
+            return;
+        }
 
         for i in 0..size {
             let property = ast.raw_list_item(list, i);
@@ -6992,15 +7063,133 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             let name = self.key_name(ast.field(property, NODE_A));
+
+            // What the property destructures: the value written for it in
+            // an object literal, and anything else that hands the pattern's
+            // context on is passed down whole.
+            let from = if forwards {
+                source
+            } else if source != 0 && source_kind == N_OBJECT_EXPRESSION {
+                self.literal_property(source, &name)
+            } else {
+                0
+            };
             let member = self.member_type(type_id, &name, MEMBER_LOOKUP_DEPTH);
 
-            self.bind_target(ast.field(property, NODE_B), member);
+            self.bind_target(ast.field(property, NODE_B), member, from);
+        }
+    }
+
+    /// The value an object literal writes for a property. When the literal
+    /// does not spell the property out — a spread or a computed key may
+    /// supply it — the literal itself, which no array pattern binds from.
+    fn literal_property(&self, literal: u32, name: &[u16]) -> u32 {
+        let ast = self.ast;
+        let list = ast.field(literal, NODE_A);
+        let size = ast.raw_list_size(list);
+        let mut found = literal;
+
+        for i in 0..size {
+            let property = ast.raw_list_item(list, i);
+
+            if ast.kind(property) != N_PROPERTY || (ast.flags(property) & NF_COMPUTED) != 0 {
+                return literal;
+            }
+
+            if self.key_name(ast.field(property, NODE_A)) == name {
+                found = ast.field(property, NODE_B);
+            }
+        }
+
+        found
+    }
+
+    /// Binds the elements of an array pattern. A tuple is read position by
+    /// position; anything else that can be iterated gives every position the
+    /// one type iterating it yields, as the checker does without
+    /// `noUncheckedIndexedAccess`.
+    fn bind_elements(&mut self, list: u32, size: u32, type_id: u32) {
+        let ast = self.ast;
+        let source = if type_id == TYPE_NONE {
+            TYPE_NONE
+        } else {
+            self.aliased_type(type_id)
+        };
+        let shape = if source == TYPE_NONE {
+            0
+        } else {
+            self.builder.type_field(source, TY_SHAPE)
+        };
+        let is_tuple = (shape & TYS_TUPLE) != 0;
+        let element = if is_tuple {
+            TYPE_NONE
+        } else {
+            self.element_type(type_id)
+        };
+
+        for i in 0..size {
+            let target = ast.raw_list_item(list, i);
+
+            // A hole binds nothing.
+            if target == 0 {
+                continue;
+            }
+
+            // What is left of an array is an array of the same elements —
+            // a mutable one, so a readonly source is not it — and what is
+            // left of a tuple is a tuple no record holds.
+            if ast.kind(target) == N_REST_ELEMENT {
+                let rest = if (shape & (TYS_ARRAY | TYS_READONLY)) == TYS_ARRAY {
+                    source
+                } else {
+                    TYPE_NONE
+                };
+
+                self.bind_target(ast.field(target, NODE_A), rest, 0);
+                continue;
+            }
+
+            let slot = if is_tuple {
+                self.tuple_index_type(source, i)
+            } else {
+                element
+            };
+
+            self.bind_target(target, slot, 0);
+        }
+    }
+
+    /// Binds the elements of an array pattern that destructures an array
+    /// literal, each from the literal's element at its position.
+    fn bind_positions(&mut self, pattern: u32, literal: u32, positions: &[u32]) {
+        let ast = self.ast;
+        let list = ast.field(pattern, NODE_A);
+        let size = ast.raw_list_size(list);
+        let elements = ast.field(literal, NODE_A);
+
+        for i in 0..size {
+            let target = ast.raw_list_item(list, i);
+
+            if target == 0 {
+                continue;
+            }
+
+            // What is left of the literal is a tuple no record holds.
+            if ast.kind(target) == N_REST_ELEMENT {
+                self.bind_target(ast.field(target, NODE_A), TYPE_NONE, 0);
+                continue;
+            }
+
+            match positions.get(i as usize) {
+                Some(&slot) => self.bind_target(target, slot, ast.raw_list_item(elements, i)),
+                None => self.bind_target(target, TYPE_NONE, 0),
+            }
         }
     }
 
     /// Binds what one position of a pattern holds: a name, a name with a
     /// default, or a pattern of its own.
-    fn bind_target(&mut self, target: u32, type_id: u32) {
+    fn bind_target(&mut self, target: u32, type_id: u32, source: u32) {
         let ast = self.ast;
 
         match ast.kind(target) {
@@ -7031,10 +7220,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     TYPE_NONE
                 };
 
-                self.bind_target(ast.field(target, NODE_A), kept);
+                self.bind_target(ast.field(target, NODE_A), kept, source);
             }
 
-            N_OBJECT_PATTERN | N_ARRAY_PATTERN => self.bind_pattern(target, type_id),
+            N_OBJECT_PATTERN | N_ARRAY_PATTERN => self.bind_pattern(target, type_id, source),
 
             _ => {}
         }
