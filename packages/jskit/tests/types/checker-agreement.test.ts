@@ -436,9 +436,32 @@ const a = [0, ...o, 9] as const; const b = [...o, ...o] as const; const c = [...
 		);
 	});
 
+	it("spreads a string or a library iterable as a rest element", () => {
+		const code = `declare const s: Set<number>; declare const r: ReadonlySet<string>; declare const i: Iterable<boolean>; declare const t: string; declare const n: any;
+const a = [...s] as const; const b = [1, ...r] as const; const c = [...i, 2] as const; const d = [...t] as const; const e = [...n] as const; a; b; c; d; e;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.isArray(use(code, "a;"))).toBe(true);
+		expect(fixture.queries.typeToString(use(code, "a;"))).toBe(
+			"readonly number[]",
+		);
+		expect(fixture.queries.typeToString(use(code, "b;"))).toBe(
+			"readonly [1, ...string[]]",
+		);
+		expect(fixture.queries.typeToString(use(code, "c;"))).toBe(
+			"readonly [...boolean[], 2]",
+		);
+		expect(fixture.queries.typeToString(use(code, "d;"))).toBe(
+			"readonly string[]",
+		);
+		expect(fixture.queries.typeToString(use(code, "e;"))).toBe(
+			"readonly any[]",
+		);
+	});
+
 	it("claims nothing for a tuple it cannot spell", () => {
-		const code = `declare const s: Set<number>; declare function f(): any;
-const c = [f().x] as const; const d = [...f()] as const; const e = [...s] as const; c; d; e;`;
+		const code = `declare const m: Map<string, number>; declare function f(): any; class Own { *[Symbol.iterator]() {} } declare const o: Own;
+const c = [f().x] as const; const d = [...m] as const; const e = [...o] as const; c; d; e;`;
 		const fixture = typesOf(code);
 
 		expect(fixture.queries.getTypeId(use(code, "c;"))).toBe(TYPE_NONE);

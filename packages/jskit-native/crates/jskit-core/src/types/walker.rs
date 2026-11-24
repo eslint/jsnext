@@ -112,6 +112,16 @@ struct InterfaceMerge {
     extended: bool,
 }
 
+/// The standard-library types whose first type argument is what iterating
+/// them yields. `Map` is not one: it yields pairs.
+const LIB_ITERABLES: [&str; 5] = [
+    "Set",
+    "ReadonlySet",
+    "Iterable",
+    "IterableIterator",
+    "Generator",
+];
+
 /// The most alternatives an intersection is distributed into. Past it the
 /// intersection is recorded as written.
 const INTERSECTION_ALTERNATIVES: usize = 16;
@@ -1575,7 +1585,36 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.tuple_element_type(type_id);
         }
 
-        TYPE_NONE
+        if self.is_lib_iterable(type_id) && self.builder.pool_count(pool) > 0 {
+            self.builder.pool_item(pool, 0)
+        } else {
+            TYPE_NONE
+        }
+    }
+
+    /// Whether a type is a reference to one of the standard library's
+    /// iterables whose first type argument is what iterating it yields.
+    /// Provenance-checked, as "is a promise" is: a program's own `Set`
+    /// resolves locally and is not one.
+    fn is_lib_iterable(&self, type_id: u32) -> bool {
+        let builder = &self.builder;
+
+        if (builder.type_field(type_id, TY_SHAPE) & TYS_REFERENCE) == 0 {
+            return false;
+        }
+
+        // Every reference this walk writes carries a symbol.
+        let symbol = builder.type_field(type_id, TY_SYMBOL);
+
+        if builder.symbol_field(symbol - 1, SY_ORIGIN) != TYO_LIB {
+            return false;
+        }
+
+        let name = i64::from(builder.symbol_field(symbol - 1, SY_NAME));
+
+        LIB_ITERABLES
+            .iter()
+            .any(|iterable| name == builder.string_id_ascii(iterable))
     }
 
     /// The union of what iterating a tuple produces: every element, a rest
@@ -4542,7 +4581,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         if (shape & TYS_TUPLE) == 0 {
-            return false;
+            // A string, or an iterable: whatever iterating it yields.
+            let element = self.element_type(type_id);
+
+            if element == TYPE_NONE {
+                return false;
+            }
+
+            let rest = self.array_type(element, node, false);
+
+            elements.push(rest);
+            markers.push(TUPLE_ELEMENT_REST);
+
+            return true;
         }
 
         let pool = self.builder.type_field(type_id, TY_DATA0);

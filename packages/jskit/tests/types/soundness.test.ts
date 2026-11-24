@@ -257,13 +257,41 @@ describe("loop variables", () => {
 		).toBe("string | number");
 	});
 
-	it("claims nothing for iterables it does not model", () => {
+	it("binds what a standard-library iterable yields", () => {
 		expect(
 			bodyType(`declare const s: Set<number>; for (const v of s) v;`),
+		).toBe("number");
+		expect(
+			bodyType(
+				`declare const u: string[] | ReadonlySet<number>; for (const v of u) v;`,
+			),
+		).toBe("string | number");
+		expect(
+			bodyType(
+				`declare const i: Iterable<boolean>; for (const v of i) v;`,
+			),
+		).toBe("boolean");
+		expect(
+			bodyType(
+				`declare function g(): Generator<"g", void, unknown>; for (const v of g()) v;`,
+			),
+		).toBe('"g"');
+	});
+
+	it("claims nothing for iterables it does not model", () => {
+		expect(
+			bodyType(
+				`declare const m: Map<string, number>; for (const v of m) v;`,
+			),
 		).toBe("unknown");
 		expect(
 			bodyType(
-				`declare const u: number[] | Set<number>; for (const v of u) v;`,
+				`class Set<T> { x!: T } declare const s: Set<number>; for (const v of s) v;`,
+			),
+		).toBe("unknown");
+		expect(
+			bodyType(
+				`declare const u: number[] | Map<string, number>; for (const v of u) v;`,
 			),
 		).toBe("unknown");
 		expect(bodyType(`for (const v of unknownThing) v;`)).toBe("unknown");

@@ -280,11 +280,14 @@ The rules are fixed and conservative. The ones worth knowing:
 - **Loop variables** bind from what the loop iterates, which is typed
   first. A `for…of` declaration binds an array's element type, the union of
   what a tuple's positions hold (below), `string` for a string, `any` for
-  `any`, and each constituent's answer for a union; `for await` awaits it.
+  `any`, the first type argument of a standard-library `Set`,
+  `ReadonlySet`, `Iterable`, `IterableIterator`, or `Generator`, and each
+  constituent's answer for a union; `for await` awaits it. A spread in a
+  const array literal reads the same answer for its rest element.
   A `for…in` declaration binds `string`. Neither widens, since the checker
   widens initializers and never iterated values. Each declines where the
-  checker's answer is out of reach: an iterable it does not model (`Set`,
-  `Map`, a generator), and a `for…in` over a value whose type is unknown or
+  checker's answer is out of reach: an iterable it does not model (a
+  `Map`, whose elements are pairs, or a class with its own iterator), and a `for…in` over a value whose type is unknown or
   might be generic, which the checker types as `Extract<keyof T, string>`.
 - **Tuple positions** are read from the tuple's own syntax beside its
   record, which keeps one type per element with the rest and optional

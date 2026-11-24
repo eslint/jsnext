@@ -547,6 +547,18 @@ function bigintLiteralValue(text: string): bigint | null {
 }
 
 /**
+ * The standard-library types whose first type argument is what iterating
+ * them yields. `Map` is not one: it yields pairs.
+ */
+const LIB_ITERABLES: readonly string[] = [
+	"Set",
+	"ReadonlySet",
+	"Iterable",
+	"IterableIterator",
+	"Generator",
+];
+
+/**
  * The most alternatives an intersection is distributed into. Past it the
  * intersection is recorded as written.
  */
@@ -2240,10 +2252,13 @@ export class TypesWalker {
 	}
 
 	/**
-	 * The type a `for…of` loop binds from an iterated type: an array's
-	 * element, the union of a tuple's elements, `string` for a string, and
-	 * `any` for `any`. Everything else iterates by a protocol this analysis
-	 * does not model — a `Set`, a `Map`, a generator — and claims nothing.
+	 * The type a `for…of` loop binds from an iterated type, and a spread
+	 * spreads: an array's element, the union of a tuple's elements,
+	 * `string` for a string, `any` for `any`, and the first type argument
+	 * of a standard-library iterable that yields it — a `Set`, an
+	 * `Iterable`, a `Generator`. Everything else iterates by a protocol
+	 * this analysis does not model — a `Map`, whose elements are pairs, or
+	 * a class with its own iterator — and claims nothing.
 	 * @param type The iterated expression's type ID.
 	 * @returns The element type ID, `TYPE_NONE` when unknown.
 	 */
@@ -2299,7 +2314,42 @@ export class TypesWalker {
 			return this.#tupleElementType(type);
 		}
 
-		return TYPE_NONE;
+		return this.#isLibIterable(type) && builder.poolCount(pool) > 0
+			? builder.poolItem(pool, 0)
+			: TYPE_NONE;
+	}
+
+	/**
+	 * Whether a type is a reference to one of the standard library's
+	 * iterables whose first type argument is what iterating it yields.
+	 * Provenance-checked, as "is a promise" is: a program's own `Set`
+	 * resolves locally and is not one.
+	 * @param type The type ID.
+	 * @returns `true` for such a library reference.
+	 */
+	#isLibIterable(type: number): boolean {
+		const builder = this.#builder;
+
+		if ((builder.typeField(type, TY_SHAPE) & TYS_REFERENCE) === 0) {
+			return false;
+		}
+
+		// Every reference this walk writes carries a symbol.
+		const symbol = builder.typeField(type, TY_SYMBOL);
+
+		if (builder.symbolField(symbol - 1, SY_ORIGIN) !== TYO_LIB) {
+			return false;
+		}
+
+		const name = builder.symbolField(symbol - 1, SY_NAME);
+
+		for (let i = 0; i < LIB_ITERABLES.length; i++) {
+			if (name === builder.stringId(LIB_ITERABLES[i])) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -5582,8 +5632,8 @@ export class TypesWalker {
 	 * A literal with a spread no longer has one element per written
 	 * position, so its record carries the rest markers itself, in
 	 * `TY_DATA1`, where a tuple type's are read off its syntax. A spread of
-	 * anything else, or an element nothing is known about, leaves the
-	 * literal untyped.
+	 * something whose iteration is not modeled, or an element nothing is
+	 * known about, leaves the literal untyped.
 	 * @param node The `ArrayExpression` node's index.
 	 * @returns The type ID, `TYPE_NONE` when nothing can be said.
 	 */
@@ -5669,7 +5719,9 @@ export class TypesWalker {
 
 	/**
 	 * Adds what a spread contributes to a const array literal's elements: an
-	 * array as the rest element, a tuple as its own elements in place.
+	 * array as the rest element, a tuple as its own elements in place, and
+	 * anything else that can be iterated as a rest element of what it
+	 * yields.
 	 * @param type The spread expression's type ID.
 	 * @param node The `SpreadElement` node's index.
 	 * @param elements The element type IDs so far, added to.
@@ -5703,7 +5755,17 @@ export class TypesWalker {
 		}
 
 		if ((shape & TYS_TUPLE) === 0) {
-			return false;
+			// A string, or an iterable: whatever iterating it yields.
+			const element = this.#elementType(type);
+
+			if (element === TYPE_NONE) {
+				return false;
+			}
+
+			elements.push(this.#arrayType(element, node));
+			markers.push(TUPLE_ELEMENT_REST);
+
+			return true;
 		}
 
 		const pool = builder.typeField(type, TY_DATA0);
