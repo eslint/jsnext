@@ -3972,21 +3972,32 @@ export class TypesWalker {
 	 * Declares an enum: one type for the enum, one literal type per member.
 	 * A member is a string literal when its initializer states a string and
 	 * a number literal otherwise, which is what a computed one has to be.
-	 * @param node The `TSEnumDeclaration` node's index.
+	 *
+	 * An enum declared more than once is one enum with every declaration's
+	 * members, so the first declaration reached declares them all: one
+	 * record, whose node is the first declaration, over one member run.
+	 * @param declaration One of the enum's `TSEnumDeclaration` nodes.
 	 * @returns Nothing.
 	 */
-	#enumType(node: number): void {
-		// A use ahead of the declaration may have declared it already.
-		if (this.#declaredEnums.has(node)) {
+	#enumType(declaration: number): void {
+		// A use ahead of the declaration, or a merged one, got here first.
+		if (this.#declaredEnums.has(declaration)) {
 			return;
 		}
 
-		this.#declaredEnums.add(node);
-
 		const reader = this.#reader;
 		const builder = this.#builder;
+		const scopeSymbol = this.#declaredSymbol(
+			reader.field(declaration, NODE_A),
+		);
+		const declarations = this.#enumDeclarations(scopeSymbol, declaration);
+
+		for (let i = 0; i < declarations.length; i++) {
+			this.#declaredEnums.add(declarations[i]);
+		}
+
+		const node = declarations[0];
 		const id = reader.field(node, NODE_A);
-		const scopeSymbol = this.#declaredSymbol(id);
 		const symbol =
 			scopeSymbol === -1
 				? builder.internSymbol(
@@ -4007,62 +4018,65 @@ export class TypesWalker {
 			0,
 			this.#handle(node),
 		);
-		const body = reader.field(node, NODE_B);
-		const list = reader.field(body, NODE_A);
-		const size = reader.listSize(list);
 		const entries: MemberEntry[] = [];
 		const enumName = this.#ast.name(id);
 
 		// Member name ID to what its value is, for a later member naming it.
 		const values = new Map<number, number>();
-		let previous = ENUM_VALUE_NUMBER;
 
-		for (let i = 0; i < size; i++) {
-			const member = reader.listItem(list, i);
+		for (let d = 0; d < declarations.length; d++) {
+			const body = reader.field(declarations[d], NODE_B);
+			const list = reader.field(body, NODE_A);
+			const size = reader.listSize(list);
+			let previous = ENUM_VALUE_NUMBER;
 
-			if (reader.kind(member) !== N_TSEnumMember) {
-				continue;
-			}
+			for (let i = 0; i < size; i++) {
+				const member = reader.listItem(list, i);
 
-			const memberId = reader.field(member, NODE_A);
-			const nameId = this.#memberName(memberId);
-			const initializer = reader.field(member, NODE_B);
-			let value: number;
+				if (reader.kind(member) !== N_TSEnumMember) {
+					continue;
+				}
 
-			if (initializer !== 0) {
-				value = this.#enumValue(initializer, values, enumName);
-			} else {
-				// One more than the member before, when that is a number.
-				value =
-					previous === ENUM_VALUE_NUMBER
-						? ENUM_VALUE_NUMBER
-						: ENUM_VALUE_COMPUTED;
-			}
+				const memberId = reader.field(member, NODE_A);
+				const nameId = this.#memberName(memberId);
+				const initializer = reader.field(member, NODE_B);
+				let value: number;
 
-			previous = value;
-			values.set(nameId, value);
+				if (initializer !== 0) {
+					value = this.#enumValue(initializer, values, enumName);
+				} else {
+					// One more than the member before, when that is a number.
+					value =
+						previous === ENUM_VALUE_NUMBER
+							? ENUM_VALUE_NUMBER
+							: ENUM_VALUE_COMPUTED;
+				}
 
-			const memberType = builder.internType(
-				(value === ENUM_VALUE_STRING
-					? TYF_STRING_LITERAL
-					: TYF_NUMBER_LITERAL) | TYF_ENUM_LITERAL,
-				0,
-				symbol + 1,
-				nameId,
-				enumType,
-			);
+				previous = value;
+				values.set(nameId, value);
 
-			if (value === ENUM_VALUE_COMPUTED) {
-				this.#computedEnumMembers.add(memberType);
-			}
+				const memberType = builder.internType(
+					(value === ENUM_VALUE_STRING
+						? TYF_STRING_LITERAL
+						: TYF_NUMBER_LITERAL) | TYF_ENUM_LITERAL,
+					0,
+					symbol + 1,
+					nameId,
+					enumType,
+				);
 
-			entries.push({ name: nameId, type: memberType, flags: 0 });
-			this.#record(member, memberType);
+				if (value === ENUM_VALUE_COMPUTED) {
+					this.#computedEnumMembers.add(memberType);
+				}
 
-			const memberSymbol = this.#declaredSymbol(memberId);
+				entries.push({ name: nameId, type: memberType, flags: 0 });
+				this.#record(member, memberType);
 
-			if (memberSymbol !== -1) {
-				builder.setSymbolType(memberSymbol, memberType);
+				const memberSymbol = this.#declaredSymbol(memberId);
+
+				if (memberSymbol !== -1) {
+					builder.setSymbolType(memberSymbol, memberType);
+				}
 			}
 		}
 
@@ -4095,8 +4109,39 @@ export class TypesWalker {
 			builder.setDeclaredType(scopeSymbol, enumType);
 		}
 
-		this.#record(node, enumObject);
-		this.#record(id, enumObject);
+		for (let d = 0; d < declarations.length; d++) {
+			this.#record(declarations[d], enumObject);
+			this.#record(reader.field(declarations[d], NODE_A), enumObject);
+		}
+	}
+
+	/**
+	 * Every declaration of the enum a symbol names, in source order.
+	 * @param symbol The scope symbol ID, `-1` for a name with none.
+	 * @param declaration The declaration that asked.
+	 * @returns The `TSEnumDeclaration` node indexes; the asking one alone
+	 *      when the symbol does not list it.
+	 */
+	#enumDeclarations(symbol: number, declaration: number): number[] {
+		if (symbol === -1) {
+			return [declaration];
+		}
+
+		const scope = this.#scope;
+		const defs = scope.listItems(scope.symbolField(symbol, V_DEFINITIONS));
+		const declarations: number[] = [];
+
+		for (let i = 0; i < defs.length; i++) {
+			if (scope.definitionField(defs[i], D_TYPE) === this.#enumCode) {
+				declarations.push(
+					this.#nodeAt(scope.definitionField(defs[i], D_NODE)),
+				);
+			}
+		}
+
+		return declarations.indexOf(declaration) === -1
+			? [declaration]
+			: declarations;
 	}
 
 	/**

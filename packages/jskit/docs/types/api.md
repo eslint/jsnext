@@ -118,8 +118,8 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       `ts.TypeChecker` would: `boolean` is expanded to `false` and `true`,
       alone or inside a union, so `boolean | string` has three
       constituents, and an enum type is expanded to its members' types,
-      whether a member's value is stated or computed. An enum declared
-      more than once stays a single constituent. A type that is neither a union nor an
+      whether a member's value is stated or computed, and every
+      declaration's members for an enum declared more than once. A type that is neither a union nor an
       intersection comes back alone.
 
 - **`TypesBufferReader`** — direct queries against the words: counts,

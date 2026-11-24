@@ -220,7 +220,9 @@ The rules are fixed and conservative. The ones worth knowing:
   as the checker keeps it, and an enum mixing strings and numbers is kept
   whole where the checker would list the members left over. An enum is
   complete from its own syntax, so one used ahead of its declaration is
-  declared on the spot, and `E.A` in type position is the member's own
+  declared on the spot; one declared more than once is a single record,
+  whose `TY_NODE` is its first declaration, over one member run holding
+  every declaration's members; and `E.A` in type position is the member's own
   type rather than a deferred qualified name. Number and bigint literals are
   deduplicated by value, not by spelling — `0x10 | 16` is the one literal
   `0x10` and `0x10n | 16n` the one literal `0x10n`, each kept as first

@@ -139,9 +139,6 @@ export class Types<TNode extends number = number> {
 	/** Whether reading the source text has already failed once. */
 	#sourceMissing = false;
 
-	/** Symbols of enums declared more than once, built on first use. */
-	#mergedEnums: Set<number> | null = null;
-
 	/**
 	 * Creates the query interface over a program's buffers.
 	 * @param types The type buffer returned by `inferTypes()`.
@@ -480,14 +477,15 @@ export class Types<TNode extends number = number> {
 	 * them — every enum, since a member whose value is computed is a type of
 	 * its own there too.
 	 * @param type The enum type's ID.
-	 * @returns The members' type IDs in declaration order, or `null` for an
-	 *      enum with no members or declared more than once.
+	 * @returns The members' type IDs in declaration order — every
+	 *      declaration's, for an enum declared more than once — or `null`
+	 *      for an enum with no members.
 	 */
 	#enumMembers(type: number): number[] | null {
 		const buffer = this.#buffer;
 		const count = buffer.typeField(type, TY_MEMBER_COUNT);
 
-		if (count === 0 || this.#isMergedEnum(type)) {
+		if (count === 0) {
 			return null;
 		}
 
@@ -499,41 +497,6 @@ export class Types<TNode extends number = number> {
 		}
 
 		return members;
-	}
-
-	/**
-	 * Whether an enum is declared more than once. Each declaration writes a
-	 * record of its own under the one symbol, and a name resolves to the
-	 * first, whose member run is then only part of the enum.
-	 * @param type The enum type's ID.
-	 * @returns `true` when another enum record shares the symbol.
-	 */
-	#isMergedEnum(type: number): boolean {
-		let merged = this.#mergedEnums;
-
-		if (merged === null) {
-			const seen = new Set<number>();
-
-			merged = new Set();
-
-			for (let id = 0; id < this.#buffer.typeCount; id++) {
-				if ((this.#buffer.typeField(id, TY_FLAGS) & TYF_ENUM) === 0) {
-					continue;
-				}
-
-				const symbol = this.#buffer.typeField(id, TY_SYMBOL);
-
-				if (seen.has(symbol)) {
-					merged.add(symbol);
-				} else {
-					seen.add(symbol);
-				}
-			}
-
-			this.#mergedEnums = merged;
-		}
-
-		return merged.has(this.#buffer.typeField(type, TY_SYMBOL));
 	}
 
 	//-------------------------------------------------------------------------

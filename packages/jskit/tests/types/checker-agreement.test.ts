@@ -959,8 +959,27 @@ describe("an enum as a union of its members", () => {
 		).toEqual(["E.A", "E.B", "number"]);
 	});
 
-	it("leaves an enum declared twice, or with no members, whole", () => {
-		expect(members("enum E { A } enum E { B = 1 }", "E")).toEqual(["E"]);
+	it("expands an enum declared twice to every declaration's members", () => {
+		expect(members("enum E { A } enum E { B = 1 }", "E")).toEqual([
+			"E.A",
+			"E.B",
+		]);
+		expect(
+			members(
+				'enum E { A = "a" } enum E { B = "b" } enum E { C = A }',
+				"E",
+			),
+		).toEqual(["E.A", "E.B", "E.C"]);
+
+		const code = `enum E { A } declare const x: E; declare const y: E.B | number; enum E { B = 1 } const b = E.B; x; y; b;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.typeToString(use(code, "b;"))).toBe("E.B");
+		expect(fixture.queries.typeToString(use(code, "y;"))).toBe("number");
+		expect(fixture.queries.isTypeOf(use(code, "x;"), "number")).toBe(true);
+	});
+
+	it("leaves an enum with no members whole", () => {
 		expect(members("enum E {}", "E")).toEqual(["E"]);
 	});
 

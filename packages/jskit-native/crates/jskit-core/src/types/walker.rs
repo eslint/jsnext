@@ -3117,15 +3117,26 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// Declares an enum: one type for the enum, one literal per member. A
     /// member is a string literal when its initializer states a string and a
     /// number literal otherwise, which is what a computed one has to be.
-    fn enum_type(&mut self, node: u32) {
-        // A use ahead of the declaration may have declared it already.
-        if !self.declared_enums.insert(node) {
+    ///
+    /// An enum declared more than once is one enum with every declaration's
+    /// members, so the first declaration reached declares them all: one
+    /// record, whose node is the first declaration, over one member run.
+    fn enum_type(&mut self, declaration: u32) {
+        // A use ahead of the declaration, or a merged one, got here first.
+        if self.declared_enums.contains(&declaration) {
             return;
         }
 
         let ast = self.ast;
+        let scope_symbol = self.declared_symbol(ast.field(declaration, NODE_A));
+        let declarations = self.enum_declarations(scope_symbol, declaration);
+
+        for &each in &declarations {
+            self.declared_enums.insert(each);
+        }
+
+        let node = declarations[0];
         let id = ast.field(node, NODE_A);
-        let scope_symbol = self.declared_symbol(id);
         let symbol = if scope_symbol == -1 {
             let name_units = ast.name(id);
             let name = self.builder.intern(&name_units);
@@ -3139,65 +3150,68 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let enum_type = self
             .builder
             .add_type(TYF_OBJECT | TYF_ENUM, 0, symbol + 1, 0, 0, 0, 0, handle);
-        let body = ast.field(node, NODE_B);
-        let list = ast.field(body, NODE_A);
-        let size = ast.raw_list_size(list);
         let mut entries: Vec<MemberEntry> = Vec::new();
         let enum_name = ast.name(id).to_vec();
 
         // Member name ID to what its value is, for a later member naming it.
         let mut values: HashMap<u32, u8> = HashMap::new();
-        let mut previous = ENUM_VALUE_NUMBER;
 
-        for i in 0..size {
-            let member = ast.raw_list_item(list, i);
+        for &each in &declarations {
+            let body = ast.field(each, NODE_B);
+            let list = ast.field(body, NODE_A);
+            let size = ast.raw_list_size(list);
+            let mut previous = ENUM_VALUE_NUMBER;
 
-            if ast.kind(member) != N_TS_ENUM_MEMBER {
-                continue;
-            }
+            for i in 0..size {
+                let member = ast.raw_list_item(list, i);
 
-            let member_id = ast.field(member, NODE_A);
-            let name_id = self.member_name(member_id);
-            let initializer = ast.field(member, NODE_B);
-            let value = if initializer != 0 {
-                self.enum_value(initializer, &values, &enum_name)
-            } else if previous == ENUM_VALUE_NUMBER {
-                // One more than the member before, when that is a number.
-                ENUM_VALUE_NUMBER
-            } else {
-                ENUM_VALUE_COMPUTED
-            };
+                if ast.kind(member) != N_TS_ENUM_MEMBER {
+                    continue;
+                }
 
-            previous = value;
-            values.insert(name_id, value);
-
-            let member_type = self.builder.intern_type(
-                (if value == ENUM_VALUE_STRING {
-                    TYF_STRING_LITERAL
+                let member_id = ast.field(member, NODE_A);
+                let name_id = self.member_name(member_id);
+                let initializer = ast.field(member, NODE_B);
+                let value = if initializer != 0 {
+                    self.enum_value(initializer, &values, &enum_name)
+                } else if previous == ENUM_VALUE_NUMBER {
+                    // One more than the member before, when that is a number.
+                    ENUM_VALUE_NUMBER
                 } else {
-                    TYF_NUMBER_LITERAL
-                }) | TYF_ENUM_LITERAL,
-                0,
-                symbol + 1,
-                name_id,
-                enum_type,
-            );
+                    ENUM_VALUE_COMPUTED
+                };
 
-            if value == ENUM_VALUE_COMPUTED {
-                self.computed_enum_members.insert(member_type);
-            }
+                previous = value;
+                values.insert(name_id, value);
 
-            entries.push(MemberEntry {
-                name: name_id,
-                type_id: member_type,
-                flags: 0,
-            });
-            self.record(member, member_type);
+                let member_type = self.builder.intern_type(
+                    (if value == ENUM_VALUE_STRING {
+                        TYF_STRING_LITERAL
+                    } else {
+                        TYF_NUMBER_LITERAL
+                    }) | TYF_ENUM_LITERAL,
+                    0,
+                    symbol + 1,
+                    name_id,
+                    enum_type,
+                );
 
-            let member_symbol = self.declared_symbol(member_id);
+                if value == ENUM_VALUE_COMPUTED {
+                    self.computed_enum_members.insert(member_type);
+                }
 
-            if member_symbol != -1 {
-                self.builder.set_symbol_type(member_symbol as u32, member_type);
+                entries.push(MemberEntry {
+                    name: name_id,
+                    type_id: member_type,
+                    flags: 0,
+                });
+                self.record(member, member_type);
+
+                let member_symbol = self.declared_symbol(member_id);
+
+                if member_symbol != -1 {
+                    self.builder.set_symbol_type(member_symbol as u32, member_type);
+                }
             }
         }
 
@@ -3229,8 +3243,37 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.builder.set_declared_type(scope_symbol as u32, enum_type);
         }
 
-        self.record(node, enum_object);
-        self.record(id, enum_object);
+        for &each in &declarations {
+            self.record(each, enum_object);
+            self.record(ast.field(each, NODE_A), enum_object);
+        }
+    }
+
+    /// Every declaration of the enum a symbol names, in source order; the
+    /// asking one alone when the symbol does not list it.
+    fn enum_declarations(&self, symbol: i64, declaration: u32) -> Vec<u32> {
+        if symbol == -1 {
+            return vec![declaration];
+        }
+
+        let defs_pool = scope_symbol_field(self.scope_words, symbol as u32, V_DEFINITIONS);
+        let count = scope_list_count(self.scope_words, defs_pool);
+        let mut declarations: Vec<u32> = Vec::new();
+
+        for i in 0..count {
+            let def = scope_list_item(self.scope_words, defs_pool, i);
+
+            if scope_definition_field(self.scope_words, def, D_TYPE) == DEF_CODE_ENUM {
+                declarations
+                    .push(self.node_at(scope_definition_field(self.scope_words, def, D_NODE)));
+            }
+        }
+
+        if declarations.contains(&declaration) {
+            declarations
+        } else {
+            vec![declaration]
+        }
     }
 
     /// Declares every binding of an import declaration as a foreign type.
