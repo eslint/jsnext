@@ -2242,3 +2242,20 @@ declare const d: K; d.x; K.y;`);
 		expect(tree).toContain('"readonly"');
 	});
 });
+
+describe("accessors in a rendered object type", () => {
+	it("are one property a pair, readonly with no setter", () => {
+		const types =
+			statementTypes(`declare const a: { get g(): number; set s(v: number); get gs(): number; set gs(v: number); f(): void }; a;
+declare const b: { set sg(v: string); get sg(): string; a: 1 }; b;
+const c = { a: 1, get g(): number { return 1; }, set s(v: number) {}, get p(): string { return ""; }, set p(v: string) {} }; c;
+declare const d: { get w(): number; set w(v: number | string) }; d;`);
+
+		expect(types).toEqual({
+			a: "{ readonly g: number; s: number; gs: number; f: () => void }",
+			b: "{ sg: string; a: 1 }",
+			c: "{ a: number; readonly g: number; s: number; p: string }",
+			d: "{ w: number }",
+		});
+	});
+});

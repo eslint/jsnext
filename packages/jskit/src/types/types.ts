@@ -37,10 +37,12 @@ import {
 	TM_TYPE,
 	TUPLE_ELEMENT_OPTIONAL,
 	TUPLE_ELEMENT_REST,
+	TMF_GETTER,
 	TMF_INDEX_NUMBER,
 	TMF_INDEX_STRING,
 	TMF_OPTIONAL,
 	TMF_READONLY,
+	TMF_SETTER,
 	TYF_ANY,
 	TYF_BIGINT_LIKE,
 	TYF_BIGINT_LITERAL,
@@ -1605,13 +1607,55 @@ export class Types<TNode extends number = number> {
 					? "[index]"
 					: buffer.string(nameId);
 
+			let shown = first + i;
+			let isReadonly = (flags & TMF_READONLY) !== 0;
+
+			/*
+			 * A getter and a setter of one name are two members and one
+			 * property: it is written once, where the first of them is,
+			 * with the getter's type, and is readonly with no setter.
+			 */
+			if ((flags & (TMF_GETTER | TMF_SETTER)) !== 0) {
+				let earliest = -1;
+				let getter = -1;
+				let hasSetter = false;
+
+				for (let j = 0; j < count; j++) {
+					const other = buffer.memberField(first + j, TM_FLAGS);
+
+					if (
+						(other & (TMF_GETTER | TMF_SETTER)) === 0 ||
+						buffer.memberField(first + j, TM_NAME) !== nameId
+					) {
+						continue;
+					}
+
+					if (earliest === -1) {
+						earliest = j;
+					}
+
+					if ((other & TMF_GETTER) !== 0 && getter === -1) {
+						getter = j;
+					}
+
+					hasSetter = hasSetter || (other & TMF_SETTER) !== 0;
+				}
+
+				if (earliest !== i) {
+					continue;
+				}
+
+				shown = first + (getter === -1 ? i : getter);
+				isReadonly = !hasSetter;
+			}
+
 			// The modifiers the member was written with, where it was written.
-			const readonly = (flags & TMF_READONLY) !== 0 ? "readonly " : "";
+			const readonly = isReadonly ? "readonly " : "";
 			const optional = (flags & TMF_OPTIONAL) !== 0 ? "?" : "";
 
 			parts.push(
 				`${readonly}${name}${optional}: ${this.#render(
-					buffer.memberField(first + i, TM_TYPE),
+					buffer.memberField(shown, TM_TYPE),
 					depth - 1,
 				)}`,
 			);
