@@ -455,6 +455,16 @@ The rules are fixed and conservative. The ones worth knowing:
   `void`; nothing narrows by the predicate, which is the narrowing pass's
   to use. A predicate about a name that is no parameter of its signature
   is left as the bare value.
+- **A template literal type** keeps its pattern: the text parts around
+  its placeholders, escapes resolved, and the placeholders' types. One
+  with no placeholder is the string literal it spells, and one pattern
+  written twice is one record. A string literal is matched against a
+  pattern whose placeholders are all `string` the way the checker matches
+  one — it has to begin with the first part, end with the last, and hold
+  the parts between in order — so `\`a${string}\` & "ab"` is `"ab"`,
+  `\`a${string}\` & "xy"`is`never`, and a union drops a literal its
+  template already covers. A placeholder of any other type leaves the
+  pattern undecided, and the intersection as written.
 - **Parameter properties** are instance members: `constructor(readonly
 x: string)` adds `x` to the class's member run where the constructor
   stands, typed by the parameter's annotation, optional when the parameter

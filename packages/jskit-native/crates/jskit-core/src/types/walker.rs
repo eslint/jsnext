@@ -401,6 +401,19 @@ fn number_text(value: f64) -> String {
     text
 }
 
+/// Where a run of units first occurs in a text at or after a position.
+fn find_units(text: &[u16], part: &[u16], from: usize) -> Option<usize> {
+    if part.is_empty() {
+        return if from <= text.len() { Some(from) } else { None };
+    }
+
+    if from >= text.len() || part.len() > text.len() - from {
+        return None;
+    }
+
+    (from..=text.len() - part.len()).find(|&at| &text[at..at + part.len()] == part)
+}
+
 /// The value of a template with no substitution: its text with the escapes
 /// resolved, and a carriage return read as the line feed it stands for.
 fn template_text(raw: &[u16]) -> Vec<u16> {
@@ -544,6 +557,11 @@ pub struct TypesWalker<'a, 'b> {
     /// so two valued members with different IDs differ in value.
     enum_member_values: HashMap<u32, EnumFold>,
 
+    /// The template literal types written so far, each keyed by its text
+    /// parts' string IDs then its placeholders' type IDs, so that one
+    /// pattern written twice is one type.
+    templates: HashMap<(Vec<u32>, Vec<u32>), u32>,
+
     /// What `this` is where the expression pass stands: the instance inside
     /// a class's own methods and field initializers, the constructor inside
     /// its static ones, and nothing anywhere a function of its own rebinds
@@ -627,6 +645,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             constructors: HashMap::new(),
             unknown_enum_members: HashSet::new(),
             enum_member_values: HashMap::new(),
+            templates: HashMap::new(),
             this_type: TYPE_NONE,
             chain_short: false,
             chain_end: 0,
@@ -1023,6 +1042,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // `unknown` absorbs everything but `any`.
         if unknown {
             return TYPE_UNKNOWN;
+        }
+
+        if !self.templates.is_empty() {
+            self.drop_matched(&mut distinct);
         }
 
         // The checker's literal reduction: a plain literal is dropped when
@@ -1828,6 +1851,41 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             kept.push(id);
             kinds.push(kind);
+        }
+
+        // A string literal beside a template literal type is the literal
+        // when the template matches it, and nothing when it does not.
+        if base == IB_STRING && !self.templates.is_empty() {
+            for i in 0..kept.len() {
+                let literal = self.aliased_type(kept[i]);
+
+                if (kinds[i] & IK_MASK) != IK_UNIT
+                    || self.builder.type_field(literal, TY_FLAGS) != TYF_STRING_LITERAL
+                {
+                    continue;
+                }
+
+                let text = self
+                    .builder
+                    .string_at(self.builder.type_field(literal, TY_DATA0))
+                    .to_vec();
+
+                for j in 0..kept.len() {
+                    let template = self.aliased_type(kept[j]);
+
+                    if (kinds[j] & IK_MASK) != IK_NARROW
+                        || self.builder.type_field(template, TY_FLAGS) != TYF_TEMPLATE_LITERAL
+                    {
+                        continue;
+                    }
+
+                    match self.template_match(template, &text) {
+                        UNIT_DIFFERENT => return None,
+                        UNIT_SAME => kinds[j] = IK_DROPPED,
+                        _ => {}
+                    }
+                }
+            }
         }
 
         if base != 0 {
@@ -3369,9 +3427,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 self.literal_type(literal)
             }
 
-            N_TS_TEMPLATE_LITERAL_TYPE => {
-                self.builder.intern_type(TYF_TEMPLATE_LITERAL, 0, 0, 0, 0)
-            }
+            N_TS_TEMPLATE_LITERAL_TYPE => self.template_type(node),
 
             N_TS_UNION_TYPE => {
                 let list = ast.field(node, NODE_A);
@@ -3482,6 +3538,140 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
     }
 
+    /// The type a template literal type denotes. One with no placeholder is
+    /// the string literal it spells. Any other is a record of its pattern:
+    /// the text parts around the placeholders, escapes resolved, and the
+    /// placeholders' types.
+    fn template_type(&mut self, node: u32) -> u32 {
+        let ast = self.ast;
+        let quasis = ast.field(node, NODE_A);
+        let types = ast.field(node, NODE_B);
+        let holes = ast.raw_list_size(types);
+        let mut type_ids: Vec<u32> = Vec::with_capacity(holes as usize);
+        let mut text_ids: Vec<u32> = Vec::new();
+
+        for i in 0..holes {
+            type_ids.push(self.convert(ast.raw_list_item(types, i)));
+        }
+
+        for i in 0..ast.raw_list_size(quasis) {
+            let quasi = ast.raw_list_item(quasis, i);
+            let raw =
+                &ast.source[ast.field(quasi, NODE_A) as usize..ast.field(quasi, NODE_B) as usize];
+
+            text_ids.push(self.builder.intern(&template_text(raw)));
+        }
+
+        if holes == 0 && text_ids.len() == 1 {
+            return self
+                .builder
+                .intern_type(TYF_STRING_LITERAL, 0, 0, text_ids[0], 0);
+        }
+
+        // A pattern always has one more text part than it has placeholders.
+        if text_ids.len() != holes as usize + 1 {
+            return self.builder.intern_type(TYF_TEMPLATE_LITERAL, 0, 0, 0, 0);
+        }
+
+        let key = (text_ids, type_ids);
+
+        if let Some(&type_id) = self.templates.get(&key) {
+            return type_id;
+        }
+
+        let parts = self.builder.pool_list(&key.0);
+        let placeholders = self.builder.pool_list(&key.1);
+        let handle = self.handle(node);
+        let type_id = self.builder.add_type(
+            TYF_TEMPLATE_LITERAL,
+            0,
+            0,
+            parts,
+            placeholders,
+            0,
+            0,
+            handle,
+        );
+
+        self.templates.insert(key, type_id);
+
+        type_id
+    }
+
+    /// Whether a string is one a template literal type matches. Only a
+    /// pattern whose placeholders are all `string` is decided: the text has
+    /// to begin with the first part, end with the last, and hold the parts
+    /// between in order, each found at its first chance — which is how the
+    /// checker matches one. `UNIT_SAME` for a match, `UNIT_DIFFERENT` for
+    /// none, and `UNIT_UNKNOWN` for a pattern this does not decide.
+    fn template_match(&self, template: u32, text: &[u16]) -> u32 {
+        let builder = &self.builder;
+        let parts = builder.type_field(template, TY_DATA0);
+        let types = builder.type_field(template, TY_DATA1);
+        let holes = builder.pool_count(types);
+
+        if parts == 0 {
+            return UNIT_UNKNOWN;
+        }
+
+        if (0..holes).any(|i| builder.pool_item(types, i) != TYPE_STRING) {
+            return UNIT_UNKNOWN;
+        }
+
+        let first = builder.string_at(builder.pool_item(parts, 0));
+        let last = builder.string_at(builder.pool_item(parts, holes));
+
+        if text.len() < first.len() + last.len()
+            || !text.starts_with(first)
+            || !text.ends_with(last)
+        {
+            return UNIT_DIFFERENT;
+        }
+
+        let end = text.len() - last.len();
+        let mut at = first.len();
+
+        for i in 1..holes {
+            let part = builder.string_at(builder.pool_item(parts, i));
+
+            match find_units(text, part, at) {
+                Some(found) if found + part.len() <= end => at = found + part.len(),
+                _ => return UNIT_DIFFERENT,
+            }
+        }
+
+        UNIT_SAME
+    }
+
+    /// Drops from a union's constituents the string literals a template
+    /// literal type beside them already matches.
+    fn drop_matched(&self, ids: &mut Vec<u32>) {
+        let builder = &self.builder;
+        let templates: Vec<u32> = ids
+            .iter()
+            .map(|&id| self.aliased_type(id))
+            .filter(|&type_id| builder.type_field(type_id, TY_FLAGS) == TYF_TEMPLATE_LITERAL)
+            .collect();
+
+        if templates.is_empty() {
+            return;
+        }
+
+        ids.retain(|&id| {
+            let type_id = self.aliased_type(id);
+
+            if builder.type_field(type_id, TY_FLAGS) != TYF_STRING_LITERAL {
+                return true;
+            }
+
+            let text = builder.string_at(builder.type_field(type_id, TY_DATA0));
+
+            !templates
+                .iter()
+                .any(|&template| self.template_match(template, text) == UNIT_SAME)
+        });
+    }
+
     /// The literal type a `TSLiteralType` wraps.
     fn literal_type(&mut self, literal: u32) -> u32 {
         let kind = self.ast.kind(literal);
@@ -3491,7 +3681,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         if kind == N_TEMPLATE_LITERAL {
-            return self.builder.intern_type(TYF_TEMPLATE_LITERAL, 0, 0, 0, 0);
+            return self.template_type(literal);
         }
 
         if kind == N_UNARY_EXPRESSION {

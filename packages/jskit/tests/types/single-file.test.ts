@@ -1123,3 +1123,82 @@ isS; isS(1); must; must(1n); opt?.(1);`);
 		expect(tree).toContain("predicate");
 	});
 });
+
+describe("template literal types", () => {
+	/**
+	 * The type an annotation denotes, as text.
+	 * @param type The type as written.
+	 * @param prelude Declarations it needs.
+	 * @returns What `typeToString()` answers for a variable annotated so.
+	 */
+	function written(type: string, prelude = ""): string {
+		return statementTypes(`${prelude}declare const v: ${type}; v;`).v;
+	}
+
+	const TM = "type Tm = `a${string}`; ";
+
+	it("keeps the pattern, and is a string literal when it has no placeholder", () => {
+		expect(written("`a${string}`")).toBe("`a${string}`");
+		expect(written("`${string}-${number}`")).toBe("`${string}-${number}`");
+		expect(written("`abc`")).toBe('"abc"');
+		expect(written("`a${string}` | `b${string}`")).toBe(
+			"`a${string}` | `b${string}`",
+		);
+		expect(written("`a${string}` | `a${string}`")).toBe("`a${string}`");
+	});
+
+	it("narrows to a literal the pattern matches", () => {
+		expect(written('Tm & "ab"', TM)).toBe('"ab"');
+		expect(written('Tm & "a"', TM)).toBe('"a"');
+		expect(written('`${string}` & "anything"')).toBe('"anything"');
+		expect(written('`a\\n${string}` & "a\\nb"')).toBe('"a\nb"');
+	});
+
+	it("is never beside a literal the pattern does not match", () => {
+		expect(written('Tm & "xy"', TM)).toBe("never");
+		expect(written('Tm & ""', TM)).toBe("never");
+		expect(written('`ab${string}ba` & "aba"')).toBe("never");
+	});
+
+	it("matches the parts between in order", () => {
+		expect(written('`${string}-${string}` & ("a-b" | "ab" | "-")')).toBe(
+			'"a-b" | "-"',
+		);
+		expect(
+			written(
+				'`a${string}b${string}c` & ("abc" | "axbyc" | "ac" | "abxc" | "abcbc")',
+			),
+		).toBe('"abc" | "axbyc" | "abxc" | "abcbc"');
+		expect(
+			written('`${string}.ts` & ("a.ts" | ".ts" | "ts" | "a.tsx")'),
+		).toBe('"a.ts" | ".ts"');
+	});
+
+	it("drops from a union a literal its template covers", () => {
+		expect(written('Tm | "ab"', TM)).toBe("Tm");
+		expect(written('Tm | "xy"', TM)).toBe('Tm | "xy"');
+		expect(written('"ab" | "b" | `a${string}`')).toBe('"b" | `a${string}`');
+	});
+
+	it("leaves a pattern with any other placeholder undecided", () => {
+		expect(written('`v${number}` & "v1"')).toBe('`v${number}` & "v1"');
+		expect(written('`v${number}` | "v1"')).toBe('`v${number}` | "v1"');
+		expect(written("`a${string}` & `${string}b`")).toBe(
+			"`a${string}` & `${string}b`",
+		);
+	});
+
+	it("still reads as a string", () => {
+		const parsed = parse("declare const v: `a${string}`; v;", {
+			source: true,
+		});
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" })),
+			parsed,
+		);
+		const body = toAST(parsed).body;
+		const use = (body[1] as unknown as { expression: never }).expression;
+
+		expect(queries.isTypeOf(use, "string")).toBe(true);
+	});
+});

@@ -135,6 +135,10 @@ export const TY_NODE = 7; // node handle the type was read from, 0 for none
  *   `TY_DATA1` is the enum type's ID.
  * - type parameters: `TY_DATA0` is the constraint type ID and `TY_DATA1` the
  *   default type ID, `TYPE_NONE` for absent.
+ * - template literal types: `TY_DATA0` is the pool handle of the string IDs
+ *   of the text parts around the placeholders, escapes resolved, and
+ *   `TY_DATA1` the pool handle of the placeholders' type IDs — one fewer.
+ *   One pattern written twice is one record.
  * - type predicates (`TYS_PREDICATE`): `TY_DATA0` is the one-based position
  *   of the parameter tested, `0` for `this`, and `TY_DATA1` the asserted
  *   type ID, `TYPE_NONE` for a bare `asserts x`.

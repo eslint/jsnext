@@ -1380,7 +1380,27 @@ export class Types<TNode extends number = number> {
 		}
 
 		if ((flags & TYF_TEMPLATE_LITERAL) !== 0) {
-			return "string";
+			const parts = buffer.typeField(type, TY_DATA0);
+			const types = buffer.typeField(type, TY_DATA1);
+
+			// A template whose pattern was not recorded is some string.
+			if (parts === 0) {
+				return "string";
+			}
+
+			let text = "`";
+
+			for (let i = 0; i < buffer.listCount(parts); i++) {
+				if (i > 0) {
+					text += `\${${this.#render(buffer.listItem(types, i - 1), depth - 1)}}`;
+				}
+
+				text += buffer
+					.string(buffer.listItem(parts, i))
+					.replace(/[\\`]|\$(?=\{)/gu, "\\$&");
+			}
+
+			return `${text}\``;
 		}
 
 		if ((flags & TYF_TYPE_PARAMETER) !== 0) {

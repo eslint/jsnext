@@ -622,7 +622,9 @@ describe("an intersection with a union constituent", () => {
 		expect(distributed("(boolean | string) & true")[0]).toBe("true");
 		expect(distributed("(1n | 1) & bigint")[0]).toBe("1n");
 		expect(distributed("(symbol | 1) & symbol")[0]).toBe("symbol");
-		expect(distributed("(`a${string}` | 1) & string")[0]).toBe("string");
+		expect(distributed("(`a${string}` | 1) & string")[0]).toBe(
+			"`a${string}`",
+		);
 	});
 
 	it("compares number and bigint literals by value", () => {
@@ -1061,7 +1063,9 @@ describe("an intersection with no union constituent", () => {
 		expect(plain("A & B", NAMES)).toBe("A & B");
 		expect(plain("A & object", NAMES)).toBe("A & object");
 		expect(plain("void & {}")).toBe("void & {}");
-		expect(plain('Tm & "ab"', NAMES)).toBe('Tm & "ab"');
+		expect(plain('Tn & "v1"', "type Tn = `v${number}`; ")).toBe(
+			'Tn & "v1"',
+		);
 		expect(plain("keyof A & string", NAMES)).toBe("keyof A & string");
 	});
 

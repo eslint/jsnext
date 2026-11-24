@@ -994,6 +994,13 @@ export class TypesWalker {
 	/** The constructor type of the class whose body is being expressed. */
 	#classConstructor = TYPE_NONE;
 
+	/**
+	 * The template literal types written so far, each keyed by its text
+	 * parts' string IDs and its placeholders' type IDs, so that one pattern
+	 * written twice is one type.
+	 */
+	readonly #templates = new Map<string, number>();
+
 	/** The definition type code of an import binding. */
 	readonly #importCode = codeOfDefinitionType(DEF_IMPORT_BINDING);
 
@@ -1583,6 +1590,10 @@ export class TypesWalker {
 		// `unknown` absorbs everything but `any`.
 		if (unknown) {
 			return TYPE_UNKNOWN;
+		}
+
+		if (this.#templates.size > 0) {
+			this.#dropMatched(distinct);
 		}
 
 		let unique = distinct;
@@ -2514,6 +2525,49 @@ export class TypesWalker {
 
 			kept.push(id);
 			kinds.push(kind);
+		}
+
+		/*
+		 * A string literal beside a template literal type is the literal
+		 * when the template matches it, and nothing when it does not.
+		 */
+		if (base === IB_STRING && this.#templates.size > 0) {
+			for (let i = 0; i < kept.length; i++) {
+				const literal = this.#aliasedType(kept[i]);
+
+				if (
+					(kinds[i] & IK_MASK) !== IK_UNIT ||
+					builder.typeField(literal, TY_FLAGS) !== TYF_STRING_LITERAL
+				) {
+					continue;
+				}
+
+				const text = builder.stringAt(
+					builder.typeField(literal, TY_DATA0),
+				);
+
+				for (let j = 0; j < kept.length; j++) {
+					const template = this.#aliasedType(kept[j]);
+
+					if (
+						(kinds[j] & IK_MASK) !== IK_NARROW ||
+						builder.typeField(template, TY_FLAGS) !==
+							TYF_TEMPLATE_LITERAL
+					) {
+						continue;
+					}
+
+					const match = this.#templateMatch(template, text);
+
+					if (match === UNIT_DIFFERENT) {
+						return null;
+					}
+
+					if (match === UNIT_SAME) {
+						kinds[j] = IK_DROPPED;
+					}
+				}
+			}
 		}
 
 		if (base !== 0) {
@@ -4295,13 +4349,7 @@ export class TypesWalker {
 				return this.#literalType(reader.field(node, NODE_A));
 
 			case N_TSTemplateLiteralType:
-				return this.#builder.internType(
-					TYF_TEMPLATE_LITERAL,
-					0,
-					0,
-					0,
-					0,
-				);
+				return this.#templateType(node);
 
 			case N_TSUnionType: {
 				const list = reader.field(node, NODE_A);
@@ -4414,6 +4462,168 @@ export class TypesWalker {
 	}
 
 	/**
+	 * The type a template literal type denotes. One with no placeholder is
+	 * the string literal it spells. Any other is a record of its pattern:
+	 * the text parts around the placeholders, escapes resolved, and the
+	 * placeholders' types.
+	 * @param node The `TSTemplateLiteralType` or `TemplateLiteral` node.
+	 * @returns The type ID.
+	 */
+	#templateType(node: number): number {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const quasis = reader.field(node, NODE_A);
+		const types = reader.field(node, NODE_B);
+		const holes = reader.listSize(types);
+		const typeIds: number[] = [];
+		const textIds: number[] = [];
+
+		for (let i = 0; i < holes; i++) {
+			typeIds.push(this.#convert(reader.listItem(types, i)));
+		}
+
+		for (let i = 0; i < reader.listSize(quasis); i++) {
+			const quasi = reader.listItem(quasis, i);
+
+			textIds.push(
+				builder.intern(
+					decodeEscapes(
+						reader.source.slice(
+							reader.field(quasi, NODE_A),
+							reader.field(quasi, NODE_B),
+						),
+						true,
+					),
+				),
+			);
+		}
+
+		if (holes === 0 && textIds.length === 1) {
+			return builder.internType(TYF_STRING_LITERAL, 0, 0, textIds[0], 0);
+		}
+
+		// A pattern always has one more text part than it has placeholders.
+		if (textIds.length !== holes + 1) {
+			return builder.internType(TYF_TEMPLATE_LITERAL, 0, 0, 0, 0);
+		}
+
+		const key = `${textIds.join(",")};${typeIds.join(",")}`;
+		let type = this.#templates.get(key);
+
+		if (type === undefined) {
+			type = builder.addType(
+				TYF_TEMPLATE_LITERAL,
+				0,
+				0,
+				builder.poolList(textIds),
+				builder.poolList(typeIds),
+				0,
+				0,
+				this.#handle(node),
+			);
+			this.#templates.set(key, type);
+		}
+
+		return type;
+	}
+
+	/**
+	 * Whether a string is one a template literal type matches. Only a
+	 * pattern whose placeholders are all `string` is decided: the text has
+	 * to begin with the first part, end with the last, and hold the parts
+	 * between in order, each found at its first chance — which is how the
+	 * checker matches one.
+	 * @param template The template literal type's ID.
+	 * @param text The string.
+	 * @returns `UNIT_SAME` for a match, `UNIT_DIFFERENT` for none, and
+	 *      `UNIT_UNKNOWN` for a pattern this does not decide.
+	 */
+	#templateMatch(template: number, text: string): number {
+		const builder = this.#builder;
+		const parts = builder.typeField(template, TY_DATA0);
+		const types = builder.typeField(template, TY_DATA1);
+		const holes = builder.poolCount(types);
+
+		if (parts === 0) {
+			return UNIT_UNKNOWN;
+		}
+
+		for (let i = 0; i < holes; i++) {
+			if (builder.poolItem(types, i) !== TYPE_STRING) {
+				return UNIT_UNKNOWN;
+			}
+		}
+
+		const first = builder.stringAt(builder.poolItem(parts, 0));
+		const last = builder.stringAt(builder.poolItem(parts, holes));
+		const end = text.length - last.length;
+
+		if (
+			end < first.length ||
+			!text.startsWith(first) ||
+			!text.endsWith(last)
+		) {
+			return UNIT_DIFFERENT;
+		}
+
+		let at = first.length;
+
+		for (let i = 1; i < holes; i++) {
+			const part = builder.stringAt(builder.poolItem(parts, i));
+			const found = text.indexOf(part, at);
+
+			if (found === -1 || found + part.length > end) {
+				return UNIT_DIFFERENT;
+			}
+
+			at = found + part.length;
+		}
+
+		return UNIT_SAME;
+	}
+
+	/**
+	 * Drops from a union's constituents the string literals a template
+	 * literal type beside them already matches: `\`a${string}\` | "ab"` is
+	 * the template alone.
+	 * @param ids The constituent type IDs, changed in place.
+	 * @returns Nothing.
+	 */
+	#dropMatched(ids: number[]): void {
+		const builder = this.#builder;
+		const templates: number[] = [];
+
+		for (let i = 0; i < ids.length; i++) {
+			const type = this.#aliasedType(ids[i]);
+
+			if (builder.typeField(type, TY_FLAGS) === TYF_TEMPLATE_LITERAL) {
+				templates.push(type);
+			}
+		}
+
+		if (templates.length === 0) {
+			return;
+		}
+
+		for (let i = ids.length - 1; i >= 0; i--) {
+			const type = this.#aliasedType(ids[i]);
+
+			if (builder.typeField(type, TY_FLAGS) !== TYF_STRING_LITERAL) {
+				continue;
+			}
+
+			const text = builder.stringAt(builder.typeField(type, TY_DATA0));
+
+			for (let j = 0; j < templates.length; j++) {
+				if (this.#templateMatch(templates[j], text) === UNIT_SAME) {
+					ids.splice(i, 1);
+					break;
+				}
+			}
+		}
+	}
+
+	/**
 	 * The literal type a `TSLiteralType` wraps.
 	 * @param literal The wrapped node's index.
 	 * @returns The type ID.
@@ -4427,7 +4637,7 @@ export class TypesWalker {
 		}
 
 		if (kind === N_TemplateLiteral) {
-			return this.#builder.internType(TYF_TEMPLATE_LITERAL, 0, 0, 0, 0);
+			return this.#templateType(literal);
 		}
 
 		if (kind === N_UnaryExpression) {
