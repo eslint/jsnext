@@ -2876,3 +2876,86 @@ const f2 = <T,>(x: T) => x; f2(s);`);
 		});
 	});
 });
+
+describe("type arguments inferred at new", () => {
+	it("come from the constructor's arguments", () => {
+		const types =
+			statementTypes(`class G<T> { v!: T; constructor(x?: T) {} m(): T { return this.v; } }
+declare const s: string; declare const n: number;
+new G(1); new G(1).v; new G("a").m(); new G(s); new G(s).v;
+class P<A, B = A[]> { constructor(public a: A, public b?: B) {} } new P(s); new P(s).a; new P(s).b; new P(s, n);
+class W<T> { constructor(xs: T[], f: () => T) {} v!: T } new W([s], () => s).v; new W([1], () => 2);
+const g = new G(n); g.v; g.m();`);
+
+		expect(types).toEqual({
+			"new G(1)": "G<number>",
+			"new G(1).v": "number",
+			'new G("a").m()': "string",
+			"new G(s)": "G<string>",
+			"new G(s).v": "string",
+			"new P(s)": "P<string, string[]>",
+			"new P(s).a": "string",
+			"new P(s).b": "string[] | undefined",
+			"new P(s, n)": "P<string, number>",
+			"new W([s], () => s).v": "string",
+			"new W([1], () => 2)": "W<number>",
+			"g.v": "number",
+			"g.m()": "number",
+		});
+	});
+
+	it("fall back to a default, a constraint, and unknown", () => {
+		const types =
+			statementTypes(`class G<T> { v!: T; constructor(x?: T) {} }
+class N<T> { v!: T; n = 1 } class D<T = string, U extends number = number> { t!: T; u!: U }
+new G(); new G().v; new N(); new N().v; new N().n; new D(); new D().t; new D().u;
+class NG { x = 1 } new NG(); new NG().x;`);
+
+		expect(types).toEqual({
+			"new G()": "G<unknown>",
+			"new G().v": "unknown",
+			"new N()": "N<unknown>",
+			"new N().v": "unknown",
+			"new N().n": "number",
+			"new D()": "D<string, number>",
+			"new D().t": "string",
+			"new D().u": "number",
+			"new NG()": "NG",
+			"new NG().x": "number",
+		});
+	});
+
+	it("leave a member untyped where the arguments do not say", () => {
+		const code = `class G<T> { v!: T; n = 1; constructor(x?: T) {} m(): T { return this.v; } }
+declare const s: string; declare const n: number; declare const lit: "a";
+class H<T> extends G<T[]> {}
+class O<T> { constructor(x: T); constructor(x: T, y: T); constructor(x: T, y?: T) {} v!: T; k = "" }
+class W<T> { constructor(xs: T[], f: () => T) {} v!: T }
+new G(lit).v; new G(lit).n; new H(s).v; new H(s).n; new O(s).v; new O(s).k; new W([s], () => n).v;`;
+		const types = statementTypes(code);
+
+		expect(types).toEqual({
+			"new G(lit).v": "unknown",
+			"new G(lit).n": "number",
+			"new H(s).v": "unknown",
+			"new H(s).n": "number",
+			"new O(s).v": "unknown",
+			"new O(s).k": "string",
+			"new W([s], () => n).v": "unknown",
+		});
+
+		const parsed = parse(code, { source: true });
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" })),
+			parsed,
+		);
+		const body = toAST(parsed).body as unknown as {
+			expression: { object: never };
+		}[];
+		const made = body[7].expression.object;
+
+		// `new G(lit)` is an object whose one type argument is unknown.
+		expect(queries.isTypeOf(made, "object")).toBe(true);
+		expect(queries.getPropertyTypeId(made, "v")).not.toBe(0);
+	});
+});

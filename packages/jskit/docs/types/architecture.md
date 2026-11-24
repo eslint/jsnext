@@ -541,7 +541,17 @@ list: T[] }`, `Box<string>`'s `value` is `string` and its `list` is
   for a generic alias of an object type, for an index signature, for a
   base a class or an interface extends with arguments — `class D extends
 C<string>` — and for `new C<string>()`, which is recorded as the
-  reference `C<string>` rather than as the class's instance type. An
+  reference `C<string>` rather than as the class's instance type.
+  `new` of a generic class that writes no type arguments is a reference
+  too, with the arguments its constructor's arguments say: `new G(1)` is
+  `G<number>` for `constructor(x?: T)`, and `new G()` is `G<unknown>`.
+  They are inferred as a call's are, with a literal always widened or
+  left unknown, since the class's type parameter is never the whole of
+  what `new` produces. An argument that could not be inferred is
+  `TYPE_NONE` in the reference's argument pool, and a member that
+  mentions it is untyped. A class with several constructor signatures,
+  or with none of its own and a base whose constructor would have to be
+  read, has every argument unknown. An
   interface declared twice declares its parameters twice, and each list
   takes the same arguments.
 - **`await`, `?.` and `!` read through an alias.** With
@@ -811,9 +821,10 @@ working as designed.
 3. **Generics are instantiated only where a member is read.**
    `Foo<string>` keeps its written arguments and stays a reference to the
    one declaration; nothing is instantiated ahead of a read. A type
-   argument is inferred for a call from its arguments, by matching types
-   part for part and no further; a class's type parameter, when `new`
-   writes no arguments, answers with the parameter record itself. Its constraint is stored on the record, not put in its
+   argument is inferred for a call, and for `new`, from its arguments, by
+   matching types part for part and no further; a generic class
+   constructed through an expression that is no declared class's name
+   still answers with its type parameter's own record. Its constraint is stored on the record, not put in its
    place: `Types`' `constrainedTypeIdById()` is the query that follows
    it.
 4. **Member lists can be inexact.** Spreads, computed keys, and call

@@ -1109,6 +1109,12 @@ export class TypesWalker {
 	 */
 	readonly #appliedAliases = new Map<string, number>();
 
+	/**
+	 * The signature of each class's constructor, keyed by the class's
+	 * instance type: `TYPE_NONE` for a class that declares more than one.
+	 */
+	readonly #constructSignatures = new Map<number, number>();
+
 	/** How many generic aliases are being applied, one inside another. */
 	#applying = 0;
 
@@ -7544,7 +7550,14 @@ export class TypesWalker {
 
 				if (methodKind === MKIND_CONSTRUCTOR) {
 					// The signature still binds its annotated parameters.
-					this.#functionType(value);
+					const signature = this.#functionType(value);
+
+					this.#constructSignatures.set(
+						instance,
+						this.#constructSignatures.has(instance)
+							? TYPE_NONE
+							: signature,
+					);
 
 					if (!this.#parameterProperties(value, instanceEntries)) {
 						inexact = true;
@@ -10690,6 +10703,46 @@ export class TypesWalker {
 			return returns;
 		}
 
+		const none: number[] = [];
+
+		for (let i = 0; i < from.length; i++) {
+			none.push(TYPE_NONE);
+		}
+
+		// A return type that mentions none of them is what it is.
+		if (
+			this.#instantiate(returns, from, none, MEMBER_LOOKUP_DEPTH) !==
+			TYPE_NONE
+		) {
+			return returns;
+		}
+
+		const to = this.#inferValues(from, signature, call, args, returns);
+
+		return to === null
+			? TYPE_NONE
+			: this.#instantiate(returns, from, to, MEMBER_LOOKUP_DEPTH);
+	}
+
+	/**
+	 * What the arguments of a call say each of some type parameters is.
+	 * @param from The type parameters' type IDs.
+	 * @param signature The signature the call goes through, `TYPE_NONE`
+	 *      for one that takes no argument.
+	 * @param call The `CallExpression` or `NewExpression` node's index.
+	 * @param args The arguments' type IDs, in order.
+	 * @param returns The signature's return type ID, `TYPE_NONE` for a
+	 *      constructor.
+	 * @returns One type ID for each parameter, `TYPE_NONE` for one left
+	 *      unknown; `null` when the arguments cannot be matched at all.
+	 */
+	#inferValues(
+		from: number[],
+		signature: number,
+		call: number,
+		args: number[],
+		returns: number,
+	): number[] | null {
 		const state: Inference = {
 			from,
 			none: [],
@@ -10705,20 +10758,17 @@ export class TypesWalker {
 			state.fresh.push(true);
 		}
 
-		if (!this.#mentions(returns, state)) {
-			return returns;
-		}
-
 		const reader = this.#reader;
 		const builder = this.#builder;
-		const params = this.#parameterList(signature);
+		const params =
+			signature === TYPE_NONE ? 0 : this.#parameterList(signature);
 
 		if (params === -1) {
-			return TYPE_NONE;
+			return null;
 		}
 
 		const list = reader.field(call, NODE_B);
-		const size = reader.listSize(params);
+		const size = signature === TYPE_NONE ? 0 : reader.listSize(params);
 		const pool = builder.typeField(signature, TY_DATA0);
 		let start = 0;
 
@@ -10743,7 +10793,7 @@ export class TypesWalker {
 			const kind = reader.kind(arg);
 
 			if (kind === N_SpreadElement) {
-				return TYPE_NONE;
+				return null;
 			}
 
 			const fresh =
@@ -10755,7 +10805,7 @@ export class TypesWalker {
 
 			if (!collecting) {
 				if (start + i >= size) {
-					return TYPE_NONE;
+					return null;
 				}
 
 				let written = reader.listItem(params, start + i);
@@ -10784,7 +10834,7 @@ export class TypesWalker {
 							0,
 						);
 					} else if (this.#mentions(parameter, state)) {
-						return TYPE_NONE;
+						return null;
 					}
 				}
 			}
@@ -10798,7 +10848,7 @@ export class TypesWalker {
 					fresh,
 				)
 			) {
-				return TYPE_NONE;
+				return null;
 			}
 		}
 
@@ -10864,7 +10914,7 @@ export class TypesWalker {
 			to.push(value);
 		}
 
-		return this.#instantiate(returns, from, to, MEMBER_LOOKUP_DEPTH);
+		return to;
 	}
 
 	/**
@@ -10895,6 +10945,10 @@ export class TypesWalker {
 	#returnsDirectly(returns: number, parameter: number): boolean {
 		if (returns === parameter) {
 			return true;
+		}
+
+		if (returns === TYPE_NONE) {
+			return false;
 		}
 
 		const builder = this.#builder;
@@ -11258,9 +11312,10 @@ export class TypesWalker {
 		const callee = this.#calleeType(this.#express(calleeNode));
 		const args = reader.field(node, NODE_B);
 		const size = reader.listSize(args);
+		const types: number[] = [];
 
 		for (let i = 0; i < size; i++) {
-			this.#express(reader.listItem(args, i));
+			types.push(this.#express(reader.listItem(args, i)));
 		}
 
 		let type = TYPE_NONE;
@@ -11273,6 +11328,7 @@ export class TypesWalker {
 					this.#builder.typeField(callee, TY_DATA1),
 					reader.field(node, NODE_C),
 					node,
+					types,
 				);
 			}
 		}
@@ -11337,17 +11393,25 @@ export class TypesWalker {
 	}
 
 	/**
-	 * What `new` makes of a class written with type arguments: a reference
-	 * to the class that carries them, so that a member read through it
-	 * takes them — `new Box<string>().value` is a `string`.
+	 * What `new` makes of a generic class: a reference to the class that
+	 * carries its type arguments, so that a member read through it takes
+	 * them — `new Box<string>().value` is a `string`. The arguments are
+	 * the ones written, or failing that the ones the constructor's
+	 * arguments say, each left `TYPE_NONE` where they do not say.
 	 * @param instance The type a constructor produces, or `TYPE_NONE`.
 	 * @param argsNode The `TSTypeParameterInstantiation` node, or `0`.
 	 * @param node The `NewExpression` node's index.
-	 * @returns The reference's type ID, or `instance` when no arguments
-	 *      are written or the instance is not a declared class's.
+	 * @param types The arguments' type IDs, in order.
+	 * @returns The reference's type ID, or `instance` when the class is
+	 *      not generic or the instance is not a declared class's.
 	 */
-	#constructed(instance: number, argsNode: number, node: number): number {
-		if (argsNode === 0 || instance === TYPE_NONE) {
+	#constructed(
+		instance: number,
+		argsNode: number,
+		node: number,
+		types: number[],
+	): number {
+		if (instance === TYPE_NONE) {
 			return instance;
 		}
 
@@ -11367,7 +11431,10 @@ export class TypesWalker {
 			return instance;
 		}
 
-		const args = this.#typeArguments(argsNode);
+		const args =
+			argsNode === 0
+				? this.#inferredClass(instance, node, types)
+				: this.#typeArguments(argsNode);
 
 		if (args.length === 0) {
 			return instance;
@@ -11383,6 +11450,51 @@ export class TypesWalker {
 			0,
 			this.#handle(node),
 		);
+	}
+
+	/**
+	 * The type arguments `new` gives a generic class when it writes none:
+	 * what the constructor's arguments say each of the class's type
+	 * parameters is. A class with no constructor of its own takes no
+	 * argument, unless it extends another, whose constructor is not read.
+	 * @param instance The class's instance type ID.
+	 * @param node The `NewExpression` node's index.
+	 * @param types The arguments' type IDs, in order.
+	 * @returns One type ID for each type parameter, `TYPE_NONE` for one
+	 *      left unknown; empty when the class is not generic.
+	 */
+	#inferredClass(instance: number, node: number, types: number[]): number[] {
+		const builder = this.#builder;
+		const from = this.#parameterTypes(
+			this.#typeParameters(
+				this.#nodeAt(builder.typeField(instance, TY_NODE)),
+			),
+		);
+
+		if (from.length === 0) {
+			return from;
+		}
+
+		const signature = this.#constructSignatures.get(instance);
+		let to: number[] | null = null;
+
+		if (signature === undefined) {
+			if (builder.typeField(instance, TY_DATA0) === 0) {
+				to = this.#inferValues(from, TYPE_NONE, node, types, TYPE_NONE);
+			}
+		} else if (signature !== TYPE_NONE) {
+			to = this.#inferValues(from, signature, node, types, TYPE_NONE);
+		}
+
+		if (to === null) {
+			to = [];
+
+			for (let i = 0; i < from.length; i++) {
+				to.push(TYPE_NONE);
+			}
+		}
+
+		return to;
 	}
 
 	/**

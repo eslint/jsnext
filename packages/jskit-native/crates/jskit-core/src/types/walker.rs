@@ -612,6 +612,10 @@ pub struct TypesWalker<'a, 'b> {
     /// How many generic aliases are being applied, one inside another.
     applying: u32,
 
+    /// The signature of each class's constructor, keyed by the class's
+    /// instance type: `TYPE_NONE` for a class that declares more than one.
+    construct_signatures: HashMap<u32, u32>,
+
     /// Every polymorphic `this` type written so far, one a declaration.
     this_types: Vec<u32>,
 
@@ -741,6 +745,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             applied_memo: HashMap::new(),
             applied_aliases: HashMap::new(),
             applying: 0,
+            construct_signatures: HashMap::new(),
             this_types: Vec::new(),
             received_memo: HashMap::new(),
             this_record: TYPE_NONE,
@@ -6197,7 +6202,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 if method_kind == MKIND_CONSTRUCTOR {
                     // The signature still binds its annotated parameters.
-                    self.function_type(value);
+                    let signature = self.function_type(value);
+                    let noted = if self.construct_signatures.contains_key(&instance) {
+                        TYPE_NONE
+                    } else {
+                        signature
+                    };
+
+                    self.construct_signatures.insert(instance, noted);
 
                     if !self.parameter_properties(value, &mut instance_entries) {
                         inexact = true;
@@ -8834,9 +8846,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let callee = self.callee_type(callee);
         let args = ast.field(node, NODE_B);
         let size = ast.raw_list_size(args);
+        let mut types: Vec<u32> = Vec::new();
 
         for i in 0..size {
-            self.express(ast.raw_list_item(args, i));
+            let arg = self.express(ast.raw_list_item(args, i));
+
+            types.push(arg);
         }
 
         let mut type_id = TYPE_NONE;
@@ -8847,7 +8862,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             if (shape & TYS_CONSTRUCTOR) != 0 {
                 let instance = self.builder.type_field(callee, TY_DATA1);
 
-                type_id = self.constructed(instance, ast.field(node, NODE_C), node);
+                type_id = self.constructed(instance, ast.field(node, NODE_C), node, &types);
             }
         }
 
@@ -9002,6 +9017,32 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return returns;
         }
 
+        let none = vec![TYPE_NONE; from.len()];
+
+        // A return type that mentions none of them is what it is.
+        if self.instantiate(returns, &from, &none, MEMBER_LOOKUP_DEPTH) != TYPE_NONE {
+            return returns;
+        }
+
+        match self.infer_values(from.clone(), signature, call, args, returns) {
+            Some(to) => self.instantiate(returns, &from, &to, MEMBER_LOOKUP_DEPTH),
+            None => TYPE_NONE,
+        }
+    }
+
+    /// What the arguments of a call say each of some type parameters is:
+    /// one type ID for each, `TYPE_NONE` for one left unknown, and `None`
+    /// when the arguments cannot be matched at all. `signature` is
+    /// `TYPE_NONE` for a call that takes no argument, and `returns` for a
+    /// constructor.
+    fn infer_values(
+        &mut self,
+        from: Vec<u32>,
+        signature: u32,
+        call: u32,
+        args: &[u32],
+        returns: u32,
+    ) -> Option<Vec<u32>> {
         let size_of = from.len();
         let mut state = Inference {
             from,
@@ -9011,17 +9052,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             fresh: vec![true; size_of],
         };
 
-        if !self.mentions(returns, &state) {
-            return returns;
-        }
-
         let ast = self.ast;
-        let params = match self.parameter_list(signature) {
-            Some(params) => params,
-            None => return TYPE_NONE,
+        let params = if signature == TYPE_NONE {
+            0
+        } else {
+            self.parameter_list(signature)?
         };
         let list = ast.field(call, NODE_B);
-        let size = ast.raw_list_size(params);
+        let size = if signature == TYPE_NONE {
+            0
+        } else {
+            ast.raw_list_size(params)
+        };
         let pool = self.builder.type_field(signature, TY_DATA0);
         let mut start = 0u32;
 
@@ -9043,7 +9085,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let kind = ast.kind(arg);
 
             if kind == N_SPREAD_ELEMENT {
-                return TYPE_NONE;
+                return None;
             }
 
             let fresh = kind == N_LITERAL
@@ -9053,7 +9095,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             if !collecting {
                 if start + i >= size {
-                    return TYPE_NONE;
+                    return None;
                 }
 
                 let mut written = ast.raw_list_item(params, start + i);
@@ -9080,7 +9122,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                             .builder
                             .pool_item(self.builder.type_field(collected, TY_DATA0), 0);
                     } else if self.mentions(parameter, &state) {
-                        return TYPE_NONE;
+                        return None;
                     }
                 }
             }
@@ -9088,7 +9130,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let against = if collecting { rest } else { parameter };
 
             if !self.infer(against, args[i as usize], &mut state, true, fresh) {
-                return TYPE_NONE;
+                return None;
             }
         }
 
@@ -9166,9 +9208,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             to.push(value);
         }
 
-        let from = state.from;
-
-        self.instantiate(returns, &from, &to, MEMBER_LOOKUP_DEPTH)
+        Some(to)
     }
 
     /// Whether a type holds any of the type parameters being inferred, or
@@ -9184,6 +9224,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     fn returns_directly(&self, returns: u32, parameter: u32) -> bool {
         if returns == parameter {
             return true;
+        }
+
+        if returns == TYPE_NONE {
+            return false;
         }
 
         if (self.builder.type_field(returns, TY_FLAGS) & TYF_UNION) == 0 {
@@ -9465,12 +9509,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         true
     }
 
-    /// What `new` makes of a class written with type arguments: a reference
-    /// to the class that carries them, so that a member read through it
-    /// takes them. `instance` when no arguments are written or the
+    /// What `new` makes of a generic class: a reference to the class that
+    /// carries its type arguments, so that a member read through it takes
+    /// them. The arguments are the ones written, or failing that the ones
+    /// the constructor's arguments say, each left `TYPE_NONE` where they
+    /// do not say. `instance` when the class is not generic or the
     /// instance is not a declared class's.
-    fn constructed(&mut self, instance: u32, args_node: u32, node: u32) -> u32 {
-        if args_node == 0 || instance == TYPE_NONE {
+    fn constructed(&mut self, instance: u32, args_node: u32, node: u32, types: &[u32]) -> u32 {
+        if instance == TYPE_NONE {
             return instance;
         }
 
@@ -9486,7 +9532,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return instance;
         }
 
-        let args = self.type_arguments(args_node);
+        let args = if args_node == 0 {
+            self.inferred_class(instance, node, types)
+        } else {
+            self.type_arguments(args_node)
+        };
 
         if args.is_empty() {
             return instance;
@@ -9497,6 +9547,36 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         self.builder
             .add_type(TYF_OBJECT, TYS_REFERENCE, symbol, pool, 0, 0, 0, handle)
+    }
+
+    /// The type arguments `new` gives a generic class when it writes none:
+    /// what the constructor's arguments say each of the class's type
+    /// parameters is, `TYPE_NONE` for one left unknown. A class with no
+    /// constructor of its own takes no argument, unless it extends
+    /// another, whose constructor is not read. Empty when the class is not
+    /// generic.
+    fn inferred_class(&mut self, instance: u32, node: u32, types: &[u32]) -> Vec<u32> {
+        let declaration = self.node_at(self.builder.type_field(instance, TY_NODE));
+        let from = self.parameter_types(self.type_parameters(declaration));
+
+        if from.is_empty() {
+            return from;
+        }
+
+        let size = from.len();
+        let to = match self.construct_signatures.get(&instance).copied() {
+            None => {
+                if self.builder.type_field(instance, TY_DATA0) == 0 {
+                    self.infer_values(from, TYPE_NONE, node, types, TYPE_NONE)
+                } else {
+                    None
+                }
+            }
+            Some(TYPE_NONE) => None,
+            Some(signature) => self.infer_values(from, signature, node, types, TYPE_NONE),
+        };
+
+        to.unwrap_or_else(|| vec![TYPE_NONE; size])
     }
 
     /// Types a member access.
