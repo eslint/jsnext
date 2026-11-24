@@ -1360,3 +1360,46 @@ a; b; c; d; e;`);
 		});
 	});
 });
+
+describe("a call through a named function type", () => {
+	it("returns what the type the name stands for returns", () => {
+		const types = statementTypes(`type Fn = (n: number) => string;
+type Again = Fn;
+type Guard = (v: unknown) => v is Date;
+type Make = new () => { made: true };
+declare const f: Fn; declare const a: Again; declare const g: Guard; declare const m: Make;
+declare const o: { run: Fn; maybe?: Fn };
+f(1); a(1); g(1); new m(); new m().made; o.run(1); o.maybe?.(1);`);
+
+		expect(types).toEqual({
+			"f(1)": "string",
+			"a(1)": "string",
+			"g(1)": "boolean",
+			"new m()": "{ made: true }",
+			"new m().made": "true",
+			"o.run(1)": "string",
+			"o.maybe?.(1)": "string | undefined",
+		});
+	});
+
+	it("resolves overloads a named type does not hide", () => {
+		const types = statementTypes(`declare function over(x: string): string;
+declare function over(x: number): number;
+type Fn = () => bigint;
+declare const f: Fn | undefined;
+over("a"); f?.();`);
+
+		expect(types).toEqual({
+			'over("a")': "string",
+			"f?.()": "bigint | undefined",
+		});
+	});
+
+	it("does not follow a name with type arguments, or one from elsewhere", () => {
+		const types = statementTypes(`type Gen<T> = () => T;
+declare const g: Gen<string>; declare const e: Elsewhere;
+g(); e();`);
+
+		expect(types).toEqual({ "g()": "unknown", "e()": "unknown" });
+	});
+});

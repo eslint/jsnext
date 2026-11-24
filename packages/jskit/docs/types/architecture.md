@@ -479,6 +479,10 @@ The rules are fixed and conservative. The ones worth knowing:
   type, a union of them, `string`, or `number`, and not through type
   arguments, which are not substituted. `unique symbol` is a symbol type
   of its declaration's own.
+- **A call through a named function type** is typed as a call through
+  the type the name stands for: with `type Fn = () => string`, a callee
+  typed `Fn` returns `string`. `new` follows a name for a constructor
+  type the same way. A name with type arguments is not followed.
 - **Parameter properties** are instance members: `constructor(readonly
 x: string)` adds `x` to the class's member run where the constructor
   stands, typed by the parameter's annotation, optional when the parameter

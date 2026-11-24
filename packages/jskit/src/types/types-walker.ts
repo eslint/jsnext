@@ -8337,6 +8337,17 @@ export class TypesWalker {
 	}
 
 	/**
+	 * The signature behind a callee: a callee typed by a name for a
+	 * function type — `type Fn = () => string` — is called through the
+	 * type the name stands for.
+	 * @param type The callee's type ID, `TYPE_NONE` when unknown.
+	 * @returns The type ID to call.
+	 */
+	#calleeType(type: number): number {
+		return type === TYPE_NONE ? TYPE_NONE : this.#aliasedType(type);
+	}
+
+	/**
 	 * Types an identifier read through its resolved symbol.
 	 * @param node The identifier node's index.
 	 * @returns The type ID.
@@ -9078,9 +9089,11 @@ export class TypesWalker {
 	 */
 	#expressCall(node: number): number {
 		const reader = this.#reader;
-		const callee = this.#chainLink(
-			this.#express(reader.field(node, NODE_A)),
-			(reader.flags(node) & NF_OPTIONAL) !== 0,
+		const callee = this.#calleeType(
+			this.#chainLink(
+				this.#express(reader.field(node, NODE_A)),
+				(reader.flags(node) & NF_OPTIONAL) !== 0,
+			),
 		);
 		const args = reader.field(node, NODE_B);
 		const size = reader.listSize(args);
@@ -9154,7 +9167,7 @@ export class TypesWalker {
 	#expressNew(node: number): number {
 		const reader = this.#reader;
 		const calleeNode = reader.field(node, NODE_A);
-		const callee = this.#express(calleeNode);
+		const callee = this.#calleeType(this.#express(calleeNode));
 		const args = reader.field(node, NODE_B);
 		const size = reader.listSize(args);
 

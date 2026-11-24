@@ -6975,6 +6975,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
     }
 
+    /// The signature behind a callee: a callee typed by a name for a
+    /// function type — `type Fn = () => string` — is called through the
+    /// type the name stands for.
+    fn callee_type(&self, type_id: u32) -> u32 {
+        if type_id == TYPE_NONE {
+            TYPE_NONE
+        } else {
+            self.aliased_type(type_id)
+        }
+    }
+
     /// Types an identifier read through its resolved symbol.
     fn express_identifier(&mut self, node: u32) -> u32 {
         let symbol = self.resolved_symbol(node, RF_VALUE);
@@ -7596,6 +7607,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let ast = self.ast;
         let callee = self.express(ast.field(node, NODE_A));
         let callee = self.chain_link(callee, (ast.flags(node) & NF_OPTIONAL) != 0);
+        let callee = self.callee_type(callee);
         let args = ast.field(node, NODE_B);
         let size = ast.raw_list_size(args);
         let mut type_id = TYPE_NONE;
@@ -7658,6 +7670,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let ast = self.ast;
         let callee_node = ast.field(node, NODE_A);
         let callee = self.express(callee_node);
+        let callee = self.callee_type(callee);
         let args = ast.field(node, NODE_B);
         let size = ast.raw_list_size(args);
 
