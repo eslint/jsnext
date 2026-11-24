@@ -13,6 +13,7 @@ use crate::parse::token_kinds::{
     T_GT_EQ, T_IN, T_INSTANCEOF, T_MINUS, T_NOT, T_PERCENT, T_PIPE, T_PLUS, T_READONLY, T_SAR,
     T_SHL, T_SHR, T_SLASH, T_STAR, T_STARSTAR, T_TILDE, T_TYPEOF, T_VOID,
 };
+use crate::parse::values::decode_escapes;
 use crate::scope::binary_ast::BinaryAst;
 use crate::scope::buffer::{
     DEF_CODE_CLASS, DEF_CODE_ENUM, DEF_CODE_ENUM_MEMBER, DEF_CODE_FUNCTION, DEF_CODE_IMPORT,
@@ -303,21 +304,91 @@ fn is_integer(value: f64) -> bool {
     value.is_finite() && value.fract() == 0.0
 }
 
-/// The text a folded value adds to a string it is joined into. A number is
-/// spelled only when it is a whole number an integer holds exactly, which
-/// every engine spells with the same digits.
+/// The text a folded value adds to a string it is joined into: a number is
+/// spelled the way the language spells one. `None` when the value is not
+/// known.
 fn fold_text(value: FoldValue) -> Option<Vec<u16>> {
     match value {
         FoldValue::None => None,
         FoldValue::Text(text) => Some(text),
-        FoldValue::Number(number) => {
-            if is_integer(number) && number.abs() <= MAX_EXACT_INTEGER {
-                Some((number as i64).to_string().encode_utf16().collect())
-            } else {
-                None
-            }
-        }
+        FoldValue::Number(number) => Some(number_text(number).encode_utf16().collect()),
     }
+}
+
+/// A number as the language's `Number::toString` spells it: the shortest
+/// digits that read back as the same number, laid out plainly between
+/// `1e-7` and `1e21` and with an exponent outside them.
+fn number_text(value: f64) -> String {
+    if value == 0.0 {
+        return String::from("0");
+    }
+
+    if value.is_infinite() {
+        return String::from(if value < 0.0 { "-Infinity" } else { "Infinity" });
+    }
+
+    // `{:e}` writes those same shortest digits, as `d.ddde±x`.
+    let scientific = format!("{:e}", value.abs());
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let digits: String = mantissa.chars().filter(|&unit| unit != '.').collect();
+    let count = digits.len() as i32;
+
+    // Where the decimal point falls, counted in digits from the left.
+    let point = exponent.parse::<i32>().unwrap_or(0) + 1;
+    let mut text = String::from(if value < 0.0 { "-" } else { "" });
+
+    if count <= point && point <= 21 {
+        text.push_str(&digits);
+        text.push_str(&"0".repeat((point - count) as usize));
+    } else if 0 < point && point <= 21 {
+        text.push_str(&digits[..point as usize]);
+        text.push('.');
+        text.push_str(&digits[point as usize..]);
+    } else if -6 < point && point <= 0 {
+        text.push_str("0.");
+        text.push_str(&"0".repeat((-point) as usize));
+        text.push_str(&digits);
+    } else {
+        text.push_str(&digits[..1]);
+
+        if count > 1 {
+            text.push('.');
+            text.push_str(&digits[1..]);
+        }
+
+        text.push('e');
+        text.push(if point > 0 { '+' } else { '-' });
+        text.push_str(&(point - 1).abs().to_string());
+    }
+
+    text
+}
+
+/// The value of a template with no substitution: its text with the escapes
+/// resolved, and a carriage return read as the line feed it stands for.
+fn template_text(raw: &[u16]) -> Vec<u16> {
+    if raw.contains(&0x5c) {
+        return decode_escapes(raw);
+    }
+
+    let mut text: Vec<u16> = Vec::with_capacity(raw.len());
+    let mut at = 0;
+
+    while at < raw.len() {
+        if raw[at] == 0x0d {
+            text.push(0x0a);
+
+            if raw.get(at + 1) == Some(&0x0a) {
+                at += 1;
+            }
+        } else {
+            text.push(raw[at]);
+        }
+
+        at += 1;
+    }
+
+    text
 }
 
 /// Folds `**` over two whole numbers by multiplying, which is exact while
@@ -4847,9 +4918,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     ///
     /// The value itself is folded too where that takes no more than
     /// arithmetic — it is what tells two members of one value apart from two
-    /// of different values. A number that is no whole number, joined into a
-    /// string or raised to a power, and a template with an escape or a
-    /// substitution are known for a string or a number and no further.
+    /// of different values. A power that multiplying whole numbers does not
+    /// reach exactly, and a template with a substitution, are known for a
+    /// number or a string and no further.
     fn enum_value(
         &mut self,
         node: u32,
@@ -4883,14 +4954,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let raw = &ast.source
                     [ast.field(quasi, NODE_A) as usize..ast.field(quasi, NODE_B) as usize];
 
-                // An escape or a carriage return is not its own value.
-                if raw.iter().any(|&unit| unit == 0x5c || unit == 0x0d) {
-                    EnumFold::of(ENUM_VALUE_STRING)
-                } else {
-                    EnumFold {
-                        kind: ENUM_VALUE_STRING,
-                        value: FoldValue::Text(raw.to_vec()),
-                    }
+                EnumFold {
+                    kind: ENUM_VALUE_STRING,
+                    value: FoldValue::Text(template_text(raw)),
                 }
             }
 

@@ -1912,17 +1912,41 @@ enum Ar { A = 1 << 4, B = 16, C = 0x10, D = 2 ** 4, E = 32 >> 1, F = -16 >>> 28,
 		]);
 	});
 
-	it("keeps apart members whose value it does not fold", () => {
+	it("spells a number joined into a string the way the language does", () => {
 		const prelude =
-			'enum St { A = "n" + 1.5, B = "n1.5", C = `a\\n`, D = "a\\n" } enum Big { A = 2 ** 60, B = 1152921504606846976 } ';
+			'enum St { A = "n" + 1.5, B = "n1.5", C = "v" + (0.1 + 0.2), D = "v0.30000000000000004", E = "v" + 1e21, F = "v1e+21", G = "v" + 1e-7, H = "v1e-7", I = "v" + 123456789012345680000, J = "v123456789012345680000", K = "v" + 0.000001, L = "v0.000001", M = "v" + -0, N = "v0", O = "v" + 2 / 0, P = "vInfinity", Q = "v" + -2.5e-10, R = "v-2.5e-10" } ';
 
 		expect(unit("St", prelude).slice(1)).toEqual([
 			"St.A",
-			"St.B",
 			"St.C",
-			"St.D",
+			"St.E",
+			"St.G",
+			"St.I",
+			"St.K",
+			"St.M",
+			"St.O",
+			"St.Q",
 		]);
-		expect(unit("Big", prelude).slice(1)).toEqual(["Big.A", "Big.B"]);
+	});
+
+	it("reads the escapes in a template with no substitution", () => {
+		const prelude =
+			'enum Tp { A = `a\\nb`, B = "a\\nb", C = `q\\u0041`, D = "qA", E = `two\nlines`, F = "two\\nlines" } ';
+
+		expect(unit("Tp", prelude).slice(1)).toEqual(["Tp.A", "Tp.C", "Tp.E"]);
+	});
+
+	it("keeps apart members whose value it does not fold", () => {
+		const prelude =
+			'const s = "s"; enum St { A = `x${s}`, B = "xs" } enum Big { A = 2 ** 60, B = 1152921504606846976, C = 2 ** 0.5, D = 1.4142135623730951 } ';
+
+		expect(unit("St", prelude).slice(1)).toEqual(["St.A", "St.B"]);
+		expect(unit("Big", prelude).slice(1)).toEqual([
+			"Big.A",
+			"Big.B",
+			"Big.C",
+			"Big.D",
+		]);
 
 		// Neither is known to differ, so neither is ruled out.
 		expect(unit("St.A & St.B", prelude)[0]).toBe("St.A & St.B");

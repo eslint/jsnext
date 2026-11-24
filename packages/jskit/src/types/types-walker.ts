@@ -187,6 +187,7 @@ import {
 	T_readonly,
 	T_typeof,
 	T_void,
+	decodeEscapes,
 } from "../parse/index.js";
 import {
 	BinaryAst,
@@ -744,20 +745,13 @@ function numberFold(value: number): EnumFold {
 }
 
 /**
- * The text a folded value adds to a string it is joined into. A number is
- * spelled only when it is a whole number an integer holds exactly, which
- * every engine spells with the same digits.
+ * The text a folded value adds to a string it is joined into: a number is
+ * spelled the way the language spells one.
  * @param value The folded value.
- * @returns The text, `null` when it is not known.
+ * @returns The text, `null` when the value is not known.
  */
 function foldText(value: number | string | null): string | null {
-	if (typeof value !== "number") {
-		return value;
-	}
-
-	return Number.isInteger(value) && Math.abs(value) <= MAX_EXACT_INTEGER
-		? String(value)
-		: null;
+	return typeof value === "number" ? String(value) : value;
 }
 
 /**
@@ -6350,9 +6344,9 @@ export class TypesWalker {
 	 *
 	 * The value itself is folded too where that takes no more than
 	 * arithmetic — it is what tells two members of one value apart from two
-	 * of different values. A number that is no whole number, joined into a
-	 * string or raised to a power, and a template with an escape or a
-	 * substitution are known for a string or a number and no further.
+	 * of different values. A power that multiplying whole numbers does not
+	 * reach exactly, and a template with a substitution, are known for a
+	 * number or a string and no further.
 	 * @param node The initializer expression's node index.
 	 * @param values Member name ID to what each member so far folds to.
 	 * @param enumName The enum's own name, `""` outside an enum's body.
@@ -6395,15 +6389,17 @@ export class TypesWalker {
 				}
 
 				const quasi = reader.listItem(quasis, 0);
-				const raw = reader.source.slice(
-					reader.field(quasi, NODE_A),
-					reader.field(quasi, NODE_B),
-				);
 
-				// An escape or a carriage return is not its own value.
-				return raw.indexOf("\\") === -1 && raw.indexOf("\r") === -1
-					? { kind: ENUM_VALUE_STRING, value: raw }
-					: FOLD_STRING;
+				return {
+					kind: ENUM_VALUE_STRING,
+					value: decodeEscapes(
+						reader.source.slice(
+							reader.field(quasi, NODE_A),
+							reader.field(quasi, NODE_B),
+						),
+						true,
+					),
+				};
 			}
 
 			case N_UnaryExpression: {

@@ -248,10 +248,12 @@ The rules are fixed and conservative. The ones worth knowing:
   because a member's type is its enum and its value: with
   `enum D { A = 1, B = 1 }`, `D.B` is the type `D.A` under another name,
   one record that two member entries point at, and `D` has one
-  constituent. A value that is not folded — a number that is no whole
-  number joined into a string or raised to a power, a template with an
-  escape — still tells a string from a number, and its member keeps a
-  type of its own. An enum is
+  constituent. A number joined into a string is spelled as the language spells it, and
+  a template with no substitution is read with its escapes resolved. A
+  value that is not folded — a power that multiplying whole numbers does
+  not reach exactly, whose last digit is the engine's own, or a template
+  with a substitution — still tells a string from a number, and its
+  member keeps a type of its own. An enum is
   complete from its own syntax, so one used ahead of its declaration is
   declared on the spot; one declared more than once is a single record,
   whose `TY_NODE` is its first declaration, over one member run holding
