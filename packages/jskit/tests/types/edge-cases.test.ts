@@ -610,6 +610,19 @@ declare const x: R1; declare const y: Q; declare const z: P1; x; y; z;`;
 		expect(fixture.queries.typeToString(at("x;"))).toBe("T");
 	});
 
+	it("keeps a reference to an alias of its own parameter a reference", () => {
+		const code = `type Id<T> = T; declare const a: Id<string>; declare const b: Id<null>; a; b;`;
+		const fixture = typesOf(code);
+		const at = (snippet: string): { type: string; start: number } => ({
+			type: "Identifier",
+			start: code.lastIndexOf(snippet),
+		});
+
+		expect(fixture.queries.typeToString(at("a;"))).toBe("Id<string>");
+		expect(fixture.queries.getTypeName(at("a;"))).toBe("Id");
+		expect(fixture.queries.typeToString(at("b;"))).toBe("Id<null>");
+	});
+
 	it("scales to many declarations in one program", () => {
 		const parts: string[] = [];
 

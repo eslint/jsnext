@@ -2344,6 +2344,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 if declared != TYPE_NONE
                     && self.builder.type_field(declared, TY_FLAGS) == TYF_TYPE_PARAMETER
+                    && self.builder.type_field(declared, TY_SYMBOL) == symbol + 1
                 {
                     return declared;
                 }

@@ -3261,13 +3261,17 @@ export class TypesWalker {
 				 * A type parameter's reference is the parameter itself, not a
 				 * reference record: the declared type already is the answer.
 				 * The whole word is compared — an alias of a union that holds
-				 * a parameter carries the bit too, and is still an alias.
+				 * a parameter carries the bit too, and is still an alias. So
+				 * is an alias of a parameter alone, `type Id<T> = T`, which
+				 * the parameter's own symbol tells apart.
 				 */
 				const declared = builder.declaredType(resolved);
 
 				if (
 					declared !== TYPE_NONE &&
-					builder.typeField(declared, TY_FLAGS) === TYF_TYPE_PARAMETER
+					builder.typeField(declared, TY_FLAGS) ===
+						TYF_TYPE_PARAMETER &&
+					builder.typeField(declared, TY_SYMBOL) === symbol + 1
 				) {
 					return declared;
 				}
