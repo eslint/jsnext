@@ -92,6 +92,14 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       record this returns: it is the declaration's own, with its type
       parameters in it. The type recorded for a member _read_ through such
       a reference, `box.value`, does have them applied.
+    - `getConstrainedTypeId(node)` / `constrainedTypeIdById(typeId)` — a
+      value typed `T` records the type parameter, which every predicate
+      answers `false` for; this follows the parameter to its constraint,
+      so `T extends string` answers with `string`, and through a
+      constraint that is a parameter itself. A parameter with no constraint,
+      and any type that is no type parameter, comes back as it is — which
+      makes it `getConstrainedTypeAtLocation()` for a rule ported from
+      `typescript-eslint`.
     - `isNullish(node)` / `mayBeNullish(node)` — definitely nullish versus
       cannot-rule-it-out (`any` and `unknown` count as "may").
     - `isTypeOf(node, name)` — whether `typeof` definitely produces `name`;

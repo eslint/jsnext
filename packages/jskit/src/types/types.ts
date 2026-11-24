@@ -403,6 +403,56 @@ export class Types<TNode extends number = number> {
 		return type;
 	}
 
+	/**
+	 * The type a node's value is known to be assignable to:
+	 * `getTypeId()`, then `constrainedTypeIdById()`.
+	 * @param node The node index or reference.
+	 * @returns The constrained type ID, `TYPE_NONE` when the analysis
+	 *      recorded nothing.
+	 */
+	getConstrainedTypeId(node: TNode | NodeRef): number {
+		return this.constrainedTypeIdById(this.getTypeId(node));
+	}
+
+	/**
+	 * A type parameter followed to its constraint, to a fixed depth.
+	 *
+	 * A value typed `T` records the type parameter, which answers no
+	 * question about what the value is. Where the parameter is declared
+	 * `T extends string`, this is the `string` — the type every argument
+	 * for `T` has to fit — and a constraint that is a type parameter
+	 * itself is followed in turn: with `U extends T`, `U` is constrained
+	 * to `string` too. It is what a `ts.TypeChecker`'s
+	 * `getBaseConstraintOfType()` answers, falling back to the type
+	 * itself: a parameter with no constraint is returned as it is, and so
+	 * is any type that is no type parameter.
+	 *
+	 * Only a type parameter on its own is followed. `T | null` and `T[]`
+	 * are returned as they are, as the checker returns them.
+	 * @param type The type ID.
+	 * @returns The constrained type ID.
+	 */
+	constrainedTypeIdById(type: number): number {
+		for (let hop = 0; hop < LOOKUP_DEPTH; hop++) {
+			if (
+				type === TYPE_NONE ||
+				this.#buffer.typeField(type, TY_FLAGS) !== TYF_TYPE_PARAMETER
+			) {
+				return type;
+			}
+
+			const constraint = this.#buffer.typeField(type, TY_DATA0);
+
+			if (constraint === TYPE_NONE) {
+				return type;
+			}
+
+			type = constraint;
+		}
+
+		return type;
+	}
+
 	//-------------------------------------------------------------------------
 	// Flags
 	//-------------------------------------------------------------------------

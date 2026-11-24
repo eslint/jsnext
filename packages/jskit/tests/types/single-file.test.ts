@@ -2429,3 +2429,52 @@ declare const arr: Array<C<bigint>>; arr[0].m();`);
 		});
 	});
 });
+
+describe("the constraint of a type parameter", () => {
+	const code = `function f<T extends string, U, V extends T, X extends T | number, Y extends { a: 1 }>(t: T, u: U, v: V, x: X, y: Y, n: number, tn: T | null, ta: T[]) { t; u; v; x; y; n; tn; ta; }`;
+	const parsed = parse(code, { source: true });
+	const queries = new Types(
+		inferTypes(parsed, analyze(parsed, { sourceType: "module" })),
+		parsed,
+	);
+	const statements = (
+		toAST(parsed).body[0] as unknown as {
+			body: { body: { expression: never }[] };
+		}
+	).body.body;
+
+	/**
+	 * What a statement's expression is constrained to, as text.
+	 * @param index The statement's position in the function's body.
+	 * @returns The rendered type.
+	 */
+	function constrained(index: number): string {
+		return queries.typeToStringById(
+			queries.getConstrainedTypeId(statements[index].expression),
+		);
+	}
+
+	it("is what the parameter extends, through another parameter", () => {
+		expect(constrained(0)).toBe("string");
+		expect(constrained(2)).toBe("string");
+		expect(constrained(3)).toBe("T | number");
+		expect(constrained(4)).toBe("{ a: 1 }");
+		expect(
+			queries.isTypeOfById(
+				queries.getConstrainedTypeId(statements[0].expression),
+				"string",
+			),
+		).toBe(true);
+		expect(queries.isTypeOf(statements[0].expression, "string")).toBe(
+			false,
+		);
+	});
+
+	it("is the type itself with no constraint, or no parameter", () => {
+		expect(constrained(1)).toBe("U");
+		expect(constrained(5)).toBe("number");
+		expect(constrained(6)).toBe("T | null");
+		expect(constrained(7)).toBe("T[]");
+		expect(queries.constrainedTypeIdById(0)).toBe(0);
+	});
+});

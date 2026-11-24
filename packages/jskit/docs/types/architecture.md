@@ -740,7 +740,9 @@ working as designed.
    one declaration; nothing is instantiated ahead of a read. A type
    argument is never inferred, so a function's own type parameter, or a
    class's when `new` writes no arguments, answers with the parameter
-   record itself (its constraint is stored, not substituted).
+   record itself. Its constraint is stored on the record, not put in its
+   place: `Types`' `constrainedTypeIdById()` is the query that follows
+   it.
 4. **Member lists can be inexact.** Spreads, computed keys, and call
    signatures mark a type `TYS_INEXACT` or are skipped; a missing member on an inexact type proves nothing, and lookups
    return `TYPE_NONE` rather than "not present". A call or construct
