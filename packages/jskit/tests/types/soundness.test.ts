@@ -337,6 +337,148 @@ describe("loop variables", () => {
 		).toBe("unknown");
 	});
 
+	it("iterates a class by the iterator it declares", () => {
+		expect(
+			bodyType(
+				`class Own { [Symbol.iterator](): Iterator<number> { return null!; } } declare const o: Own; for (const v of o) v;`,
+			),
+		).toBe("number");
+		expect(
+			bodyType(
+				`class Gen { *[Symbol.iterator](): Generator<string> {} } for (const v of new Gen()) v;`,
+			),
+		).toBe("string");
+		expect(
+			bodyType(
+				`class Own { [Symbol.iterator](): Iterator<number> { return null!; } } class Sub extends Own {} declare const s: Sub; for (const v of s) v;`,
+			),
+		).toBe("number");
+	});
+
+	it("iterates an interface by the iterator it declares or inherits", () => {
+		expect(
+			bodyType(
+				`interface I { [Symbol.iterator](): IterableIterator<"q">; } interface J extends I { j: 1 } declare const j: J; for (const v of j) v;`,
+			),
+		).toBe('"q"');
+		expect(
+			bodyType(
+				`interface E extends Iterable<boolean> {} declare const e: E; for (const v of e) v;`,
+			),
+		).toBe("boolean");
+		expect(
+			bodyType(
+				`interface A { a: 1 } interface A { [Symbol.iterator](): Iterator<bigint>; } declare const a: A; for (const v of a) v;`,
+			),
+		).toBe("bigint");
+	});
+
+	it("iterates a class through the library class it extends", () => {
+		expect(
+			bodyType(
+				`class Sub extends Set<bigint> {} declare const s: Sub; for (const v of s) v;`,
+			),
+		).toBe("bigint");
+		expect(
+			bodyType(
+				`class Stack extends Array<number> {} declare const s: Stack; for (const v of s) v;`,
+			),
+		).toBe("number");
+		expect(
+			bodyType(
+				`class Table extends Map<string, number> {} declare const t: Table; for (const v of t) v;`,
+			),
+		).toBe("[string, number]");
+	});
+
+	it("iterates an alias as what it is an alias of", () => {
+		expect(
+			bodyType(
+				`type L = number[]; declare const l: L; for (const v of l) v;`,
+			),
+		).toBe("number");
+		expect(
+			bodyType(
+				`type S = Set<string>; type SS = S; declare const s: SS; for (const v of s) v;`,
+			),
+		).toBe("string");
+	});
+
+	it("puts a type argument in the place of a class's own parameter", () => {
+		expect(
+			bodyType(
+				`class Coll<T> { [Symbol.iterator](): Iterator<T> { return null!; } } declare const c: Coll<string>; for (const v of c) v;`,
+			),
+		).toBe("string");
+		expect(
+			bodyType(
+				`interface G<T> extends Iterable<T> {} declare const g: G<null>; for (const v of g) v;`,
+			),
+		).toBe("null");
+		expect(
+			bodyType(
+				`class Fixed<T> { t!: T; [Symbol.iterator](): Iterator<number> { return null!; } } declare const f: Fixed<string>; for (const v of f) v;`,
+			),
+		).toBe("number");
+	});
+
+	it("claims nothing where a type argument would have to be substituted", () => {
+		expect(
+			bodyType(
+				`class Pairs<K, V> { [Symbol.iterator](): Iterator<[K, V]> { return null!; } } declare const p: Pairs<string, number>; for (const v of p) v;`,
+			),
+		).toBe("unknown");
+		expect(
+			bodyType(
+				`class Coll<T> { [Symbol.iterator](): Iterator<T> { return null!; } } declare const c: Coll; for (const v of c) v;`,
+			),
+		).toBe("unknown");
+		expect(
+			bodyType(
+				`type LG<T> = T[]; declare const l: LG<string>; for (const v of l) v;`,
+			),
+		).toBe("unknown");
+	});
+
+	it("claims nothing for an iterator it cannot read", () => {
+		expect(
+			bodyType(
+				`class Bare { *[Symbol.iterator]() { yield 1; } } declare const b: Bare; for (const v of b) v;`,
+			),
+		).toBe("unknown");
+		expect(
+			bodyType(
+				`const Symbol = { iterator: "i" } as const; class Own { [Symbol.iterator](): Iterator<number> { return null!; } } declare const o: Own; for (const v of o) v;`,
+			),
+		).toBe("unknown");
+		expect(
+			bodyType(
+				`class Other { [Symbol.hasInstance](): Iterator<number> { return null!; } } declare const o: Other; for (const v of o) v;`,
+			),
+		).toBe("unknown");
+		expect(
+			bodyType(
+				`interface I extends I {} declare const i: I; for (const v of i) v;`,
+			),
+		).toBe("unknown");
+	});
+
+	it("draws from an async iterator only in for await", () => {
+		const prelude = `class A { [Symbol.asyncIterator](): AsyncIterator<symbol> { return null!; } } declare const a: A; `;
+
+		expect(
+			bodyType(
+				`${prelude}async function f() { for await (const v of a) v; }`,
+			),
+		).toBe("symbol");
+		expect(bodyType(`${prelude}for (const v of a) v;`)).toBe("unknown");
+		expect(
+			bodyType(
+				`interface AI extends AsyncIterable<number> {} declare const i: AI; async function f() { for await (const v of i) v; }`,
+			),
+		).toBe("number");
+	});
+
 	it("claims nothing for iterables it does not model", () => {
 		expect(
 			bodyType(`declare const m: Map<string>; for (const v of m) v;`),

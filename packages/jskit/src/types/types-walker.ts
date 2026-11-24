@@ -553,6 +553,8 @@ function bigintLiteralValue(text: string): bigint | null {
  * them yields.
  */
 const LIB_ITERABLES: readonly string[] = [
+	"Array",
+	"ReadonlyArray",
 	"Set",
 	"ReadonlySet",
 	"Iterable",
@@ -565,6 +567,15 @@ const LIB_ITERABLES: readonly string[] = [
 	"StringIterator",
 	"RegExpStringIterator",
 ];
+
+/** No iterator method. */
+const ITERATOR_NONE = 0;
+
+/** A `[Symbol.iterator]()` method. */
+const ITERATOR_SYNC = 1;
+
+/** A `[Symbol.asyncIterator]()` method. */
+const ITERATOR_ASYNC = 2;
 
 /** The standard-library types that yield a pair of their two type arguments. */
 const LIB_PAIR_ITERABLES: readonly string[] = ["Map", "ReadonlyMap"];
@@ -734,6 +745,17 @@ export class TypesWalker {
 	 * the rest of them is not even known for a number.
 	 */
 	readonly #unknownEnumMembers = new Set<number>();
+
+	/**
+	 * Class instance or interface type ID to what iterating it yields: the
+	 * first type argument of the iterator its `[Symbol.iterator]()` method
+	 * is annotated to return. A computed key has no member record, so the
+	 * answer is kept here.
+	 */
+	readonly #iterators = new Map<number, number>();
+
+	/** The same for `[Symbol.asyncIterator]()`, which `for await` reads. */
+	readonly #asyncIterators = new Map<number, number>();
 
 	/** The definition type code of an import binding. */
 	readonly #importCode = codeOfDefinitionType(DEF_IMPORT_BINDING);
@@ -1752,7 +1774,6 @@ export class TypesWalker {
 		const scope = this.#scope;
 		const reader = this.#reader;
 		const defs = scope.listItems(scope.symbolField(symbol, V_DEFINITIONS));
-		const parameters: number[] = [];
 
 		for (let i = 0; i < defs.length; i++) {
 			if (scope.definitionField(defs[i], D_TYPE) !== this.#typeCode) {
@@ -1765,36 +1786,10 @@ export class TypesWalker {
 				continue;
 			}
 
-			const declaration = reader.field(node, NODE_C);
-
-			if (declaration === 0) {
-				continue;
-			}
-
-			const list = reader.field(declaration, NODE_A);
-			const size = reader.listSize(list);
-
-			for (let j = 0; j < size; j++) {
-				const parameter = reader.listItem(list, j);
-
-				if (reader.kind(parameter) !== N_TSTypeParameter) {
-					continue;
-				}
-
-				const name = this.#declaredSymbol(
-					reader.field(parameter, NODE_A),
-				);
-
-				// A parameter with no symbol matches no constituent.
-				parameters.push(
-					name === -1 ? TYPE_NONE : this.#builder.declaredType(name),
-				);
-			}
-
-			break;
+			return this.#parameterTypes(reader.field(node, NODE_C));
 		}
 
-		return parameters;
+		return [];
 	}
 
 	/**
@@ -2548,13 +2543,23 @@ export class TypesWalker {
 	 * The type a `for…of` loop binds from an iterated type, and a spread
 	 * spreads: an array's element, the union of a tuple's elements,
 	 * `string` for a string, `any` for `any`, and what a standard-library
-	 * iterable yields (`#libElementType()`). Everything else iterates by a
-	 * protocol this analysis does not model — a class with its own iterator
-	 * — and claims nothing.
+	 * iterable yields (`#libElementType()`). A name is iterated as what it
+	 * declares (`#declaredElementType()`): an alias as its target, and a
+	 * class or an interface by the iterator it declares or inherits.
 	 * @param type The iterated expression's type ID.
 	 * @returns The element type ID, `TYPE_NONE` when unknown.
 	 */
 	#elementType(type: number): number {
+		return this.#elementTypeAt(type, MEMBER_LOOKUP_DEPTH);
+	}
+
+	/**
+	 * `#elementType()`, to a fixed depth of names followed.
+	 * @param type The iterated type's ID.
+	 * @param depth How many names remain to follow.
+	 * @returns The element type ID, `TYPE_NONE` when unknown.
+	 */
+	#elementTypeAt(type: number, depth: number): number {
 		if (type === TYPE_NONE) {
 			return TYPE_NONE;
 		}
@@ -2569,7 +2574,10 @@ export class TypesWalker {
 			const parts: number[] = [];
 
 			for (let i = 0; i < count; i++) {
-				const part = this.#elementType(builder.poolItem(pool, i));
+				const part = this.#elementTypeAt(
+					builder.poolItem(pool, i),
+					depth,
+				);
 
 				if (part === TYPE_NONE) {
 					return TYPE_NONE;
@@ -2606,7 +2614,259 @@ export class TypesWalker {
 			return this.#tupleElementType(type);
 		}
 
-		return this.#libElementType(type);
+		const element = this.#libElementType(type);
+
+		return element !== TYPE_NONE || depth === 0
+			? element
+			: this.#declaredElementType(type, depth, ITERATOR_SYNC);
+	}
+
+	/**
+	 * What iterating a value of a declared type yields. A reference to a
+	 * local alias is iterated as the alias's target. A class or an
+	 * interface yields what its own `[Symbol.iterator]()` method is
+	 * annotated to produce, or failing that what its first iterable base
+	 * yields.
+	 *
+	 * Type arguments are not substituted, so a generic class or interface
+	 * answers only when the element is free of type parameters, or is one
+	 * of its own parameters with an argument written for it —
+	 * `Coll<string>` over `Iterator<T>` yields `string`. A generic alias
+	 * does not answer.
+	 * @param type The type ID: a reference, a class instance, an interface.
+	 * @param depth How many names remain to follow, at least one.
+	 * @param iterator `ITERATOR_SYNC`, or `ITERATOR_ASYNC` for what
+	 *      `for await` draws.
+	 * @returns The element type ID, `TYPE_NONE` when unknown.
+	 */
+	#declaredElementType(
+		type: number,
+		depth: number,
+		iterator: number,
+	): number {
+		const builder = this.#builder;
+		let declared = type;
+		let args = 0;
+
+		if ((builder.typeField(type, TY_SHAPE) & TYS_REFERENCE) !== 0) {
+			// Every reference this walk writes carries a symbol.
+			const target = builder.symbolField(
+				builder.typeField(type, TY_SYMBOL) - 1,
+				SY_TARGET,
+			);
+
+			if (target === 0) {
+				return TYPE_NONE;
+			}
+
+			declared = builder.declaredType(target - 1);
+			args = builder.typeField(type, TY_DATA0);
+
+			if (declared === TYPE_NONE) {
+				return TYPE_NONE;
+			}
+
+			if (
+				(builder.typeField(declared, TY_SHAPE) &
+					(TYS_CLASS | TYS_INTERFACE)) ===
+				0
+			) {
+				// An alias, or a type parameter's own reference.
+				return this.#aliasParameters(target - 1).length > 0 ||
+					(builder.typeField(declared, TY_FLAGS) &
+						TYF_TYPE_PARAMETER) !==
+						0
+					? TYPE_NONE
+					: this.#iteratedType(declared, depth - 1, iterator);
+			}
+		} else if (
+			(builder.typeField(type, TY_SHAPE) &
+				(TYS_CLASS | TYS_INTERFACE)) ===
+			0
+		) {
+			return TYPE_NONE;
+		}
+
+		let element =
+			(iterator === ITERATOR_ASYNC
+				? this.#asyncIterators
+				: this.#iterators
+			).get(declared) ?? TYPE_NONE;
+
+		if (element === TYPE_NONE) {
+			const bases = builder.typeField(declared, TY_DATA0);
+			const count = builder.poolCount(bases);
+
+			for (let i = 0; i < count && element === TYPE_NONE; i++) {
+				element = this.#iteratedType(
+					builder.poolItem(bases, i),
+					depth - 1,
+					iterator,
+				);
+			}
+		}
+
+		if (element === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		const parameters = this.#parameterTypes(
+			this.#typeParameters(
+				this.#nodeAt(builder.typeField(declared, TY_NODE)),
+			),
+		);
+
+		if (parameters.length === 0) {
+			return element;
+		}
+
+		const at = parameters.indexOf(element);
+
+		if (at !== -1) {
+			return args !== 0 && at < builder.poolCount(args)
+				? builder.poolItem(args, at)
+				: TYPE_NONE;
+		}
+
+		return this.#isClosedType(element) ? element : TYPE_NONE;
+	}
+
+	/**
+	 * What a loop of one kind draws from a type: `#elementTypeAt()` for
+	 * `for…of`, `#asyncElementType()` for what only `for await` reads.
+	 * @param type The type ID.
+	 * @param depth How many names remain to follow.
+	 * @param iterator `ITERATOR_SYNC` or `ITERATOR_ASYNC`.
+	 * @returns The element type ID, `TYPE_NONE` when unknown.
+	 */
+	#iteratedType(type: number, depth: number, iterator: number): number {
+		return iterator === ITERATOR_ASYNC
+			? this.#asyncElementType(type, depth)
+			: this.#elementTypeAt(type, depth);
+	}
+
+	/**
+	 * The type parameter list a declaration carries.
+	 * @param node The declaration's node index.
+	 * @returns The `TSTypeParameterDeclaration` node, `0` for none or for
+	 *      a node that is no class, interface, or alias.
+	 */
+	#typeParameters(node: number): number {
+		const reader = this.#reader;
+
+		switch (reader.kind(node)) {
+			case N_ClassDeclaration:
+			case N_ClassExpression:
+				return reader.field(node, NODE_D);
+			case N_TSInterfaceDeclaration:
+			case N_TSTypeAliasDeclaration:
+				return reader.field(node, NODE_C);
+			default:
+				return 0;
+		}
+	}
+
+	/**
+	 * The types a type parameter list declared, in order.
+	 * @param declaration The `TSTypeParameterDeclaration` node, or `0`.
+	 * @returns The parameters' type IDs.
+	 */
+	#parameterTypes(declaration: number): number[] {
+		const parameters: number[] = [];
+
+		if (declaration === 0) {
+			return parameters;
+		}
+
+		const reader = this.#reader;
+		const list = reader.field(declaration, NODE_A);
+		const size = reader.listSize(list);
+
+		for (let i = 0; i < size; i++) {
+			const parameter = reader.listItem(list, i);
+
+			if (reader.kind(parameter) !== N_TSTypeParameter) {
+				continue;
+			}
+
+			const name = this.#declaredSymbol(reader.field(parameter, NODE_A));
+
+			// A parameter with no symbol matches no type.
+			parameters.push(
+				name === -1 ? TYPE_NONE : this.#builder.declaredType(name),
+			);
+		}
+
+		return parameters;
+	}
+
+	/**
+	 * Which iterator method a member's computed key names:
+	 * `[Symbol.iterator]` or `[Symbol.asyncIterator]`, with `Symbol` the
+	 * global and not a name the program declares.
+	 * @param key The key expression's node index.
+	 * @returns One of the `ITERATOR_*` kinds.
+	 */
+	#iteratorKey(key: number): number {
+		const reader = this.#reader;
+
+		if (
+			reader.kind(key) !== N_MemberExpression ||
+			(reader.flags(key) & NF_COMPUTED) !== 0
+		) {
+			return ITERATOR_NONE;
+		}
+
+		const object = reader.field(key, NODE_A);
+		const property = reader.field(key, NODE_B);
+
+		if (
+			reader.kind(object) !== N_Identifier ||
+			reader.kind(property) !== N_Identifier ||
+			this.#ast.name(object) !== "Symbol" ||
+			this.#resolvedSymbol(object, RF_VALUE) !== -1
+		) {
+			return ITERATOR_NONE;
+		}
+
+		const name = this.#ast.name(property);
+
+		if (name === "iterator") {
+			return ITERATOR_SYNC;
+		}
+
+		return name === "asyncIterator" ? ITERATOR_ASYNC : ITERATOR_NONE;
+	}
+
+	/**
+	 * What an iterator method yields, read off the type it is annotated to
+	 * return: the first type argument of the library's `Iterator`, or of
+	 * an iterable that is its own iterator — `IterableIterator`,
+	 * `Generator` — and their async counterparts.
+	 * @param iterator `ITERATOR_SYNC` or `ITERATOR_ASYNC`.
+	 * @param returns The method's return type ID.
+	 * @returns The element type ID, `TYPE_NONE` when unknown.
+	 */
+	#iteratorElement(iterator: number, returns: number): number {
+		if (returns === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		const name = this.#libTypeName(returns);
+		const known =
+			iterator === ITERATOR_ASYNC
+				? name === "AsyncIterator" || LIB_ASYNC_ITERABLES.includes(name)
+				: name === "Iterator" || LIB_ITERABLES.includes(name);
+
+		if (!known) {
+			return TYPE_NONE;
+		}
+
+		const pool = this.#builder.typeField(returns, TY_DATA0);
+
+		return this.#builder.poolCount(pool) > 0
+			? this.#builder.poolItem(pool, 0)
+			: TYPE_NONE;
 	}
 
 	/**
@@ -2668,16 +2928,21 @@ export class TypesWalker {
 	/**
 	 * What a `for await` loop draws from an async iterable, before it is
 	 * awaited: the first type argument of an `AsyncIterable` or an
-	 * `AsyncGenerator`.
+	 * `AsyncGenerator`, and what a name that declares an async iterator
+	 * yields.
 	 * @param type The iterated expression's type ID.
+	 * @param depth How many names remain to follow.
 	 * @returns The element type ID, `TYPE_NONE` when unknown.
 	 */
-	#asyncElementType(type: number): number {
-		if (
-			type === TYPE_NONE ||
-			!LIB_ASYNC_ITERABLES.includes(this.#libTypeName(type))
-		) {
+	#asyncElementType(type: number, depth: number): number {
+		if (type === TYPE_NONE) {
 			return TYPE_NONE;
+		}
+
+		if (!LIB_ASYNC_ITERABLES.includes(this.#libTypeName(type))) {
+			return depth === 0
+				? TYPE_NONE
+				: this.#declaredElementType(type, depth, ITERATOR_ASYNC);
 		}
 
 		const pool = this.#builder.typeField(type, TY_DATA0);
@@ -3863,7 +4128,7 @@ export class TypesWalker {
 	 */
 	#signatureMembers(list: number): [number, number, number] {
 		const entries: MemberEntry[] = [];
-		const shape = this.#signatureEntries(list, entries);
+		const shape = this.#signatureEntries(list, entries, null);
 
 		this.#mergeOverloads(entries, null);
 
@@ -3877,9 +4142,16 @@ export class TypesWalker {
 	 * still unfolded.
 	 * @param list The member list handle.
 	 * @param entries The list to add the members to, in source order.
+	 * @param iterators Where to note what the list's own iterator methods
+	 *      yield — the sync one first, the async one second — or `null`
+	 *      for a list nobody iterates by name.
 	 * @returns The extra `TYS_*` shape bits the list earned.
 	 */
-	#signatureEntries(list: number, entries: MemberEntry[]): number {
+	#signatureEntries(
+		list: number,
+		entries: MemberEntry[],
+		iterators: number[] | null,
+	): number {
 		const reader = this.#reader;
 		const size = reader.listSize(list);
 		let shape = 0;
@@ -3908,6 +4180,23 @@ export class TypesWalker {
 			if (kind === N_TSMethodSignature) {
 				if ((flags & NF_COMPUTED) !== 0) {
 					shape |= TYS_INEXACT;
+
+					const iterator =
+						iterators === null
+							? ITERATOR_NONE
+							: this.#iteratorKey(reader.field(member, NODE_A));
+
+					if (
+						iterators !== null &&
+						iterator !== ITERATOR_NONE &&
+						iterators[iterator - 1] === TYPE_NONE
+					) {
+						iterators[iterator - 1] = this.#iteratorElement(
+							iterator,
+							this.#annotated(reader.field(member, NODE_C)),
+						);
+					}
+
 					continue;
 				}
 
@@ -4825,7 +5114,11 @@ export class TypesWalker {
 
 		this.#declareTypeParameters(reader.field(node, NODE_D));
 
-		// The `extends` base, when it names a class this file declares.
+		/*
+		 * The `extends` base, when it names a class this file declares —
+		 * its instance type — or one the standard library does: a
+		 * reference with the type arguments written for it.
+		 */
 		const superClass = reader.field(node, NODE_B);
 		let heritage = 0;
 
@@ -4838,6 +5131,13 @@ export class TypesWalker {
 				if (base !== TYPE_NONE) {
 					heritage = builder.poolList([base]);
 				}
+			} else if (isWellKnownLibType(this.#ast.name(superClass))) {
+				heritage = builder.poolList([
+					this.#heritageReference(
+						superClass,
+						reader.field(node, NODE_E),
+					),
+				]);
 			}
 		}
 
@@ -4853,6 +5153,7 @@ export class TypesWalker {
 		);
 		const [first, count, inexact] = this.#classMembers(
 			reader.field(node, NODE_C),
+			instance,
 		);
 
 		builder.patchType(instance, TY_MEMBER_FIRST, first);
@@ -4887,13 +5188,16 @@ export class TypesWalker {
 	/**
 	 * The instance member run of a class body.
 	 * @param body The `ClassBody` node's index.
+	 * @param instance The instance type's ID, which the class's own
+	 *      iterator methods are noted against.
 	 * @returns The run's first member ID, its count, and inexactness.
 	 */
-	#classMembers(body: number): [number, number, boolean] {
+	#classMembers(body: number, instance: number): [number, number, boolean] {
 		const reader = this.#reader;
 		const list = reader.field(body, NODE_A);
 		const size = reader.listSize(list);
 		const entries: MemberEntry[] = [];
+		const iterators = [TYPE_NONE, TYPE_NONE];
 		let inexact = false;
 
 		for (let i = 0; i < size; i++) {
@@ -4923,7 +5227,21 @@ export class TypesWalker {
 				}
 
 				if ((flags & NF_COMPUTED) !== 0) {
-					this.#functionType(value);
+					const signature = this.#functionType(value);
+					const iterator = this.#iteratorKey(
+						reader.field(member, NODE_A),
+					);
+
+					if (
+						iterator !== ITERATOR_NONE &&
+						iterators[iterator - 1] === TYPE_NONE
+					) {
+						iterators[iterator - 1] = this.#iteratorElement(
+							iterator,
+							this.#builder.typeField(signature, TY_DATA1),
+						);
+					}
+
 					inexact = true;
 					continue;
 				}
@@ -4974,6 +5292,7 @@ export class TypesWalker {
 		}
 
 		this.#mergeOverloads(entries, null);
+		this.#noteIterators(instance, iterators);
 
 		const [first, count] = this.#writeMembers(entries);
 
@@ -5035,11 +5354,15 @@ export class TypesWalker {
 			const known = merge.bases.length;
 
 			merge.bounds.push(merge.entries.length);
+			const iterators = [TYPE_NONE, TYPE_NONE];
+
 			this.#interfaceBases(node, merge.bases);
 			merge.shape |= this.#signatureEntries(
 				reader.field(body, NODE_A),
 				merge.entries,
+				iterators,
 			);
+			this.#noteIterators(merge.type, iterators);
 			merge.merged = true;
 			merge.extended ||= merge.bases.length !== known;
 			this.#record(node, merge.type);
@@ -5054,9 +5377,11 @@ export class TypesWalker {
 		const heritagePool = builder.poolList(bases);
 		const body = reader.field(node, NODE_B);
 		const entries: MemberEntry[] = [];
+		const iterators = [TYPE_NONE, TYPE_NONE];
 		const extra = this.#signatureEntries(
 			reader.field(body, NODE_A),
 			entries,
+			iterators,
 		);
 		const written = entries.slice();
 
@@ -5073,6 +5398,8 @@ export class TypesWalker {
 			count,
 			this.#handle(node),
 		);
+
+		this.#noteIterators(type, iterators);
 
 		if (scopeSymbol !== -1) {
 			builder.setDeclaredType(scopeSymbol, type);
@@ -5125,7 +5452,10 @@ export class TypesWalker {
 			 */
 			bases.push(
 				reader.kind(expression) === N_Identifier
-					? this.#heritageReference(expression)
+					? this.#heritageReference(
+							expression,
+							reader.field(heritage, NODE_B),
+						)
 					: this.#deferred(expression),
 			);
 		}
@@ -5134,9 +5464,10 @@ export class TypesWalker {
 	/**
 	 * A reference type for one `extends` clause name.
 	 * @param expression The name's identifier node.
+	 * @param argsNode The clause's `TSTypeParameterInstantiation`, or `0`.
 	 * @returns The type ID.
 	 */
-	#heritageReference(expression: number): number {
+	#heritageReference(expression: number, argsNode: number): number {
 		const builder = this.#builder;
 		const name = this.#ast.name(expression);
 		const resolved = this.#resolvedSymbol(expression, RF_TYPE);
@@ -5158,7 +5489,63 @@ export class TypesWalker {
 			shape |= TYS_UNRESOLVED;
 		}
 
-		return builder.internType(TYF_OBJECT, shape, symbol + 1, 0, 0);
+		const args = this.#typeArguments(argsNode);
+
+		if (args.length === 0) {
+			return builder.internType(TYF_OBJECT, shape, symbol + 1, 0, 0);
+		}
+
+		return builder.addType(
+			TYF_OBJECT,
+			shape,
+			symbol + 1,
+			builder.poolList(args),
+			0,
+			0,
+			0,
+			this.#handle(expression),
+		);
+	}
+
+	/**
+	 * The types a type argument list writes.
+	 * @param argsNode The `TSTypeParameterInstantiation` node, or `0`.
+	 * @returns The arguments' type IDs, in order.
+	 */
+	#typeArguments(argsNode: number): number[] {
+		const reader = this.#reader;
+		const args: number[] = [];
+
+		if (
+			argsNode !== 0 &&
+			reader.kind(argsNode) === N_TSTypeParameterInstantiation
+		) {
+			const list = reader.field(argsNode, NODE_A);
+			const size = reader.listSize(list);
+
+			for (let i = 0; i < size; i++) {
+				args.push(this.#convert(reader.listItem(list, i)));
+			}
+		}
+
+		return args;
+	}
+
+	/**
+	 * Records what a class's or an interface's own iterator methods yield.
+	 * The first declaration to state one keeps it.
+	 * @param type The class instance or interface type's ID.
+	 * @param iterators What the sync and the async method yield.
+	 * @returns Nothing.
+	 */
+	#noteIterators(type: number, iterators: number[]): void {
+		if (iterators[0] !== TYPE_NONE && !this.#iterators.has(type)) {
+			this.#iterators.set(type, iterators[0]);
+		}
+
+		if (iterators[1] !== TYPE_NONE && !this.#asyncIterators.has(type)) {
+			this.#asyncIterators.set(type, iterators[1]);
+		}
 	}
 
 	/**
@@ -7045,7 +7432,10 @@ export class TypesWalker {
 				// `for await` binds what awaiting each element produces.
 				if ((reader.flags(node) & NF_ASYNC) !== 0) {
 					if (bound === TYPE_NONE) {
-						bound = this.#asyncElementType(iterated);
+						bound = this.#asyncElementType(
+							iterated,
+							MEMBER_LOOKUP_DEPTH,
+						);
 					}
 
 					bound = this.#awaited(bound, node);

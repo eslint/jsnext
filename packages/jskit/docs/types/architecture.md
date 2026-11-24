@@ -153,7 +153,10 @@ the declared-types array when they need the structure. Three things fall out:
 - one interface is one record no matter how many times it is named;
 - an alias chain is resolved by the reader (depth-capped), not baked in.
 
-An interface's `extends` bases are pooled references too; a base named any
+An interface's `extends` bases are pooled references too, each with the
+type arguments its clause writes. A class's `TY_DATA0` pools its one base:
+the instance type of a class this file declares, or a reference, with its
+type arguments, to one the standard library does. A base named any
 other way — `extends React.FC<P>` — becomes a deferred record rather than
 being dropped, so an inherited member or call signature the analysis cannot
 see reads as _unknown_ rather than _absent_. That is what lets `Types`
@@ -300,13 +303,22 @@ The rules are fixed and conservative. The ones worth knowing:
   its own whose `TY_NODE` is the reference it was read from; and `number`
   or `bigint` for a typed array. `for await` awaits what it binds, and
   alone draws from an `AsyncIterable`, `AsyncIterableIterator`, or
-  `AsyncGenerator`. A spread in an
+  `AsyncGenerator`. A name is iterated as what it declares: an alias
+  as its target, and a class or an interface by the iterator it states —
+  the first type argument of what its `[Symbol.iterator]()` method is
+  annotated to return, kept beside the walk since a computed key has no
+  member record — or failing that by its first iterable base. A generic
+  class or interface answers only when that element is free of type
+  parameters or is one of its own with an argument written for it, so
+  `Coll<string>` over `Iterator<T>` yields `string`. A spread in an
   array literal reads the same answer: for the rest element of a const
   one, and for what an ordinary one adds to its element type, unwidened.
   A `for…in` declaration binds `string`. Neither widens, since the checker
   widens initializers and never iterated values. Each declines where the
-  checker's answer is out of reach: an iterable it does not model (a
-  class with its own iterator, or a library type not listed above), and a `for…in` over a value whose type is unknown or
+  checker's answer is out of reach: an iterable it does not model (an
+  iterator method with no return annotation, an element a type argument
+  would have to be substituted into, or a library type not listed above),
+  and a `for…in` over a value whose type is unknown or
   might be generic, which the checker types as `Extract<keyof T, string>`.
 - **Tuple positions** are read from the tuple's own syntax beside its
   record, which keeps one type per element with the rest and optional

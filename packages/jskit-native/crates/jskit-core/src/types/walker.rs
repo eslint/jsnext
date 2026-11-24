@@ -114,7 +114,9 @@ struct InterfaceMerge {
 
 /// The standard-library types whose first type argument is what iterating
 /// them yields.
-const LIB_ITERABLES: [&str; 11] = [
+const LIB_ITERABLES: [&str; 13] = [
+    "Array",
+    "ReadonlyArray",
     "Set",
     "ReadonlySet",
     "Iterable",
@@ -127,6 +129,15 @@ const LIB_ITERABLES: [&str; 11] = [
     "StringIterator",
     "RegExpStringIterator",
 ];
+
+/// No iterator method.
+const ITERATOR_NONE: usize = 0;
+
+/// A `[Symbol.iterator]()` method.
+const ITERATOR_SYNC: usize = 1;
+
+/// A `[Symbol.asyncIterator]()` method.
+const ITERATOR_ASYNC: usize = 2;
 
 /// The standard-library types that yield a pair of their two type arguments.
 const LIB_PAIR_ITERABLES: [&str; 2] = ["Map", "ReadonlyMap"];
@@ -263,6 +274,15 @@ pub struct TypesWalker<'a, 'b> {
     /// than states. The checker does not reduce such a member against
     /// `number`.
     computed_enum_members: HashSet<u32>,
+
+    /// Class instance or interface type ID to what iterating it yields: the
+    /// first type argument of the iterator its `[Symbol.iterator]()` method
+    /// is annotated to return. A computed key has no member record, so the
+    /// answer is kept here.
+    iterators: HashMap<u32, u32>,
+
+    /// The same for `[Symbol.asyncIterator]()`, which `for await` reads.
+    async_iterators: HashMap<u32, u32>,
     unknown_enum_members: HashSet<u32>,
 }
 
@@ -302,6 +322,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             declared_enums: HashSet::new(),
             declared_aliases: HashSet::new(),
             computed_enum_members: HashSet::new(),
+            iterators: HashMap::new(),
+            async_iterators: HashMap::new(),
             unknown_enum_members: HashSet::new(),
         }
     }
@@ -1064,7 +1086,6 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let ast = self.ast;
         let defs_pool = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
         let count = scope_list_count(self.scope_words, defs_pool);
-        let mut parameters: Vec<u32> = Vec::new();
 
         for i in 0..count {
             let def = scope_list_item(self.scope_words, defs_pool, i);
@@ -1079,36 +1100,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 continue;
             }
 
-            let declaration = ast.field(node, NODE_C);
-
-            if declaration == 0 {
-                continue;
-            }
-
-            let list = ast.field(declaration, NODE_A);
-            let size = ast.raw_list_size(list);
-
-            for j in 0..size {
-                let parameter = ast.raw_list_item(list, j);
-
-                if ast.kind(parameter) != N_TS_TYPE_PARAMETER {
-                    continue;
-                }
-
-                let name = self.declared_symbol(ast.field(parameter, NODE_A));
-
-                // A parameter with no symbol matches no constituent.
-                parameters.push(if name == -1 {
-                    TYPE_NONE
-                } else {
-                    self.builder.declared_type(name as u32)
-                });
-            }
-
-            break;
+            return self.parameter_types(ast.field(node, NODE_C));
         }
 
-        parameters
+        Vec::new()
     }
 
     /// Whether a type plainly mentions no type parameter: a keyword, a
@@ -1773,11 +1768,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         type_id
     }
 
-    /// The type a `for…of` loop binds from an iterated type: an array's
-    /// element, the union of a tuple's elements, `string` for a string, and
-    /// `any` for `any`. Everything else iterates by a protocol this analysis
-    /// does not model and claims nothing.
+    /// The type a `for…of` loop binds from an iterated type, and a spread
+    /// spreads: an array's element, the union of a tuple's elements,
+    /// `string` for a string, `any` for `any`, and what a standard-library
+    /// iterable yields. A name is iterated as what it declares: an alias as
+    /// its target, and a class or an interface by the iterator it declares
+    /// or inherits.
     fn element_type(&mut self, type_id: u32) -> u32 {
+        self.element_type_at(type_id, MEMBER_LOOKUP_DEPTH)
+    }
+
+    /// `element_type()`, to a fixed depth of names followed.
+    fn element_type_at(&mut self, type_id: u32, depth: u32) -> u32 {
         if type_id == TYPE_NONE {
             return TYPE_NONE;
         }
@@ -1792,7 +1794,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             for i in 0..count {
                 let item = self.builder.pool_item(pool, i);
-                let part = self.element_type(item);
+                let part = self.element_type_at(item, depth);
 
                 if part == TYPE_NONE {
                     return TYPE_NONE;
@@ -1831,7 +1833,252 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.tuple_element_type(type_id);
         }
 
-        self.lib_element_type(type_id)
+        let element = self.lib_element_type(type_id);
+
+        if element != TYPE_NONE || depth == 0 {
+            element
+        } else {
+            self.declared_element_type(type_id, depth, ITERATOR_SYNC)
+        }
+    }
+
+    /// What iterating a value of a declared type yields. A reference to a
+    /// local alias is iterated as the alias's target. A class or an
+    /// interface yields what its own `[Symbol.iterator]()` method is
+    /// annotated to produce, or failing that what its first iterable base
+    /// yields.
+    ///
+    /// Type arguments are not substituted, so a generic class or interface
+    /// answers only when the element is free of type parameters, or is one
+    /// of its own parameters with an argument written for it —
+    /// `Coll<string>` over `Iterator<T>` yields `string`. A generic alias
+    /// does not answer. `depth` is at least one.
+    fn declared_element_type(&mut self, type_id: u32, depth: u32, iterator: usize) -> u32 {
+        let mut declared = type_id;
+        let mut args = 0u32;
+
+        if (self.builder.type_field(type_id, TY_SHAPE) & TYS_REFERENCE) != 0 {
+            // Every reference this walk writes carries a symbol.
+            let symbol = self.builder.type_field(type_id, TY_SYMBOL);
+            let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
+
+            if target == 0 {
+                return TYPE_NONE;
+            }
+
+            declared = self.builder.declared_type(target - 1);
+            args = self.builder.type_field(type_id, TY_DATA0);
+
+            if declared == TYPE_NONE {
+                return TYPE_NONE;
+            }
+
+            if (self.builder.type_field(declared, TY_SHAPE) & (TYS_CLASS | TYS_INTERFACE)) == 0 {
+                // An alias, or a type parameter's own reference.
+                return if !self.alias_parameters(target - 1).is_empty()
+                    || (self.builder.type_field(declared, TY_FLAGS) & TYF_TYPE_PARAMETER) != 0
+                {
+                    TYPE_NONE
+                } else {
+                    self.iterated_type(declared, depth - 1, iterator)
+                };
+            }
+        } else if (self.builder.type_field(type_id, TY_SHAPE) & (TYS_CLASS | TYS_INTERFACE)) == 0 {
+            return TYPE_NONE;
+        }
+
+        let own = if iterator == ITERATOR_ASYNC {
+            self.async_iterators.get(&declared)
+        } else {
+            self.iterators.get(&declared)
+        };
+        let mut element = own.copied().unwrap_or(TYPE_NONE);
+
+        if element == TYPE_NONE {
+            let bases = self.builder.type_field(declared, TY_DATA0);
+            let count = self.builder.pool_count(bases);
+
+            for i in 0..count {
+                let base = self.builder.pool_item(bases, i);
+
+                element = self.iterated_type(base, depth - 1, iterator);
+
+                if element != TYPE_NONE {
+                    break;
+                }
+            }
+        }
+
+        if element == TYPE_NONE {
+            return TYPE_NONE;
+        }
+
+        let node = self.node_at(self.builder.type_field(declared, TY_NODE));
+        let parameters = self.parameter_types(self.type_parameters(node));
+
+        if parameters.is_empty() {
+            return element;
+        }
+
+        if let Some(at) = parameters.iter().position(|&p| p == element) {
+            return if args != 0 && (at as u32) < self.builder.pool_count(args) {
+                self.builder.pool_item(args, at as u32)
+            } else {
+                TYPE_NONE
+            };
+        }
+
+        if self.is_closed_type(element) {
+            element
+        } else {
+            TYPE_NONE
+        }
+    }
+
+    /// What a loop of one kind draws from a type: `element_type_at()` for
+    /// `for…of`, `async_element_type()` for what only `for await` reads.
+    fn iterated_type(&mut self, type_id: u32, depth: u32, iterator: usize) -> u32 {
+        if iterator == ITERATOR_ASYNC {
+            self.async_element_type(type_id, depth)
+        } else {
+            self.element_type_at(type_id, depth)
+        }
+    }
+
+    /// The type parameter list a declaration carries: `0` for none, or for
+    /// a node that is no class, interface, or alias.
+    fn type_parameters(&self, node: u32) -> u32 {
+        match self.ast.kind(node) {
+            N_CLASS_DECLARATION | N_CLASS_EXPRESSION => self.ast.field(node, NODE_D),
+            N_TS_INTERFACE_DECLARATION | N_TS_TYPE_ALIAS_DECLARATION => {
+                self.ast.field(node, NODE_C)
+            }
+            _ => 0,
+        }
+    }
+
+    /// The types a type parameter list declared, in order.
+    fn parameter_types(&self, declaration: u32) -> Vec<u32> {
+        let mut parameters: Vec<u32> = Vec::new();
+
+        if declaration == 0 {
+            return parameters;
+        }
+
+        let ast = self.ast;
+        let list = ast.field(declaration, NODE_A);
+        let size = ast.raw_list_size(list);
+
+        for i in 0..size {
+            let parameter = ast.raw_list_item(list, i);
+
+            if ast.kind(parameter) != N_TS_TYPE_PARAMETER {
+                continue;
+            }
+
+            let name = self.declared_symbol(ast.field(parameter, NODE_A));
+
+            // A parameter with no symbol matches no type.
+            parameters.push(if name == -1 {
+                TYPE_NONE
+            } else {
+                self.builder.declared_type(name as u32)
+            });
+        }
+
+        parameters
+    }
+
+    /// Which iterator method a member's computed key names:
+    /// `[Symbol.iterator]` or `[Symbol.asyncIterator]`, with `Symbol` the
+    /// global and not a name the program declares.
+    fn iterator_key(&self, key: u32) -> usize {
+        let ast = self.ast;
+
+        if ast.kind(key) != N_MEMBER_EXPRESSION || (ast.flags(key) & NF_COMPUTED) != 0 {
+            return ITERATOR_NONE;
+        }
+
+        let object = ast.field(key, NODE_A);
+        let property = ast.field(key, NODE_B);
+
+        if ast.kind(object) != N_IDENTIFIER
+            || ast.kind(property) != N_IDENTIFIER
+            || !is_ascii_name(&ast.name(object), "Symbol")
+            || self.resolved_symbol(object, RF_VALUE) != -1
+        {
+            return ITERATOR_NONE;
+        }
+
+        let name = ast.name(property);
+
+        if is_ascii_name(&name, "iterator") {
+            ITERATOR_SYNC
+        } else if is_ascii_name(&name, "asyncIterator") {
+            ITERATOR_ASYNC
+        } else {
+            ITERATOR_NONE
+        }
+    }
+
+    /// What an iterator method yields, read off the type it is annotated to
+    /// return: the first type argument of the library's `Iterator`, or of
+    /// an iterable that is its own iterator — `IterableIterator`,
+    /// `Generator` — and their async counterparts.
+    fn iterator_element(&self, iterator: usize, returns: u32) -> u32 {
+        if returns == TYPE_NONE {
+            return TYPE_NONE;
+        }
+
+        let known = if iterator == ITERATOR_ASYNC {
+            self.is_lib_type(returns, &["AsyncIterator"])
+                || self.is_lib_type(returns, &LIB_ASYNC_ITERABLES)
+        } else {
+            self.is_lib_type(returns, &["Iterator"]) || self.is_lib_type(returns, &LIB_ITERABLES)
+        };
+
+        if !known {
+            return TYPE_NONE;
+        }
+
+        let pool = self.builder.type_field(returns, TY_DATA0);
+
+        if self.builder.pool_count(pool) > 0 {
+            self.builder.pool_item(pool, 0)
+        } else {
+            TYPE_NONE
+        }
+    }
+
+    /// Records what a class's or an interface's own iterator methods yield.
+    /// The first declaration to state one keeps it.
+    fn note_iterators(&mut self, type_id: u32, iterators: &[u32; 2]) {
+        if iterators[0] != TYPE_NONE {
+            self.iterators.entry(type_id).or_insert(iterators[0]);
+        }
+
+        if iterators[1] != TYPE_NONE {
+            self.async_iterators.entry(type_id).or_insert(iterators[1]);
+        }
+    }
+
+    /// The types a type argument list writes, in order.
+    fn type_arguments(&mut self, args_node: u32) -> Vec<u32> {
+        let ast = self.ast;
+        let mut args: Vec<u32> = Vec::new();
+
+        if args_node != 0 && ast.kind(args_node) == N_TS_TYPE_PARAMETER_INSTANTIATION {
+            let list = ast.field(args_node, NODE_A);
+            let size = ast.raw_list_size(list);
+
+            for i in 0..size {
+                let item = ast.raw_list_item(list, i);
+
+                args.push(self.convert(item));
+            }
+        }
+
+        args
     }
 
     /// What iterating one of the standard library's iterables yields: the
@@ -1882,10 +2129,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// What a `for await` loop draws from an async iterable, before it is
     /// awaited: the first type argument of an `AsyncIterable` or an
-    /// `AsyncGenerator`.
-    fn async_element_type(&self, type_id: u32) -> u32 {
-        if type_id == TYPE_NONE || !self.is_lib_type(type_id, &LIB_ASYNC_ITERABLES) {
+    /// `AsyncGenerator`, and what a name that declares an async iterator
+    /// yields.
+    fn async_element_type(&mut self, type_id: u32, depth: u32) -> u32 {
+        if type_id == TYPE_NONE {
             return TYPE_NONE;
+        }
+
+        if !self.is_lib_type(type_id, &LIB_ASYNC_ITERABLES) {
+            return if depth == 0 {
+                TYPE_NONE
+            } else {
+                self.declared_element_type(type_id, depth, ITERATOR_ASYNC)
+            };
         }
 
         let pool = self.builder.type_field(type_id, TY_DATA0);
@@ -2833,7 +3089,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// `TYS_CALLABLE`, or both.
     fn signature_members(&mut self, list: u32) -> (u32, u32, u32) {
         let mut entries: Vec<MemberEntry> = Vec::new();
-        let shape = self.signature_entries(list, &mut entries);
+        let shape = self.signature_entries(list, &mut entries, None);
 
         self.merge_overloads(&mut entries, None);
 
@@ -2844,8 +3100,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// Reads the members of an interface body or type literal onto
     /// `entries`, overloads still unfolded, returning the extra `TYS_*`
-    /// shape bits the list earned.
-    fn signature_entries(&mut self, list: u32, entries: &mut Vec<MemberEntry>) -> u32 {
+    /// shape bits the list earned. `iterators` is where to note what the
+    /// list's own iterator methods yield — the sync one first, the async
+    /// one second — or `None` for a list nobody iterates by name.
+    fn signature_entries(
+        &mut self,
+        list: u32,
+        entries: &mut Vec<MemberEntry>,
+        mut iterators: Option<&mut [u32; 2]>,
+    ) -> u32 {
         let ast = self.ast;
         let size = ast.raw_list_size(list);
         let mut shape = 0;
@@ -2876,6 +3139,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             if kind == N_TS_METHOD_SIGNATURE {
                 if (flags & NF_COMPUTED) != 0 {
                     shape |= TYS_INEXACT;
+
+                    if let Some(found) = iterators.as_deref_mut() {
+                        let iterator = self.iterator_key(ast.field(member, NODE_A));
+
+                        if iterator != ITERATOR_NONE && found[iterator - 1] == TYPE_NONE {
+                            let returns = self.annotated(ast.field(member, NODE_C));
+
+                            found[iterator - 1] = self.iterator_element(iterator, returns);
+                        }
+                    }
+
                     continue;
                 }
 
@@ -3694,7 +3968,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         self.declare_type_parameters(ast.field(node, NODE_D));
 
-        // The `extends` base, when it names a class this file declares.
+        // The `extends` base, when it names a class this file declares —
+        // its instance type — or one the standard library does: a
+        // reference with the type arguments written for it.
         let super_class = ast.field(node, NODE_B);
         let mut heritage = 0u32;
 
@@ -3707,6 +3983,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 if base != TYPE_NONE {
                     heritage = self.builder.pool_list(&[base]);
                 }
+            } else if is_well_known_lib_type(&ast.name(super_class)) {
+                let base = self.heritage_reference(super_class, ast.field(node, NODE_E));
+
+                heritage = self.builder.pool_list(&[base]);
             }
         }
 
@@ -3721,7 +4001,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             0,
             handle,
         );
-        let (first, count, inexact) = self.class_members(ast.field(node, NODE_C));
+        let (first, count, inexact) = self.class_members(ast.field(node, NODE_C), instance);
 
         self.builder.patch_type(instance, TY_MEMBER_FIRST, first);
         self.builder.patch_type(instance, TY_MEMBER_COUNT, count);
@@ -3753,12 +4033,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         constructor
     }
 
-    /// The instance member run of a class body.
-    fn class_members(&mut self, body: u32) -> (u32, u32, bool) {
+    /// The instance member run of a class body. The class's own iterator
+    /// methods are noted against `instance`.
+    fn class_members(&mut self, body: u32, instance: u32) -> (u32, u32, bool) {
         let ast = self.ast;
         let list = ast.field(body, NODE_A);
         let size = ast.raw_list_size(list);
         let mut entries: Vec<MemberEntry> = Vec::new();
+        let mut iterators = [TYPE_NONE, TYPE_NONE];
         let mut inexact = false;
 
         for i in 0..size {
@@ -3785,7 +4067,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 }
 
                 if (flags & NF_COMPUTED) != 0 {
-                    self.function_type(value);
+                    let signature = self.function_type(value);
+                    let iterator = self.iterator_key(ast.field(member, NODE_A));
+
+                    if iterator != ITERATOR_NONE && iterators[iterator - 1] == TYPE_NONE {
+                        iterators[iterator - 1] = self.iterator_element(
+                            iterator,
+                            self.builder.type_field(signature, TY_DATA1),
+                        );
+                    }
+
                     inexact = true;
                     continue;
                 }
@@ -3833,6 +4124,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         self.merge_overloads(&mut entries, None);
+        self.note_iterators(instance, &iterators);
 
         let (first, count) = self.write_members(&entries);
 
@@ -3887,7 +4179,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.interfaces[index].bounds.push(entries.len());
             self.interface_bases(node, &mut bases);
 
-            let shape = self.signature_entries(ast.field(body, NODE_A), &mut entries);
+            let mut iterators = [TYPE_NONE, TYPE_NONE];
+            let shape =
+                self.signature_entries(ast.field(body, NODE_A), &mut entries, Some(&mut iterators));
+            let merged_type = self.interfaces[index].type_id;
+
+            self.note_iterators(merged_type, &iterators);
+
             let merge = &mut self.interfaces[index];
 
             merge.shape |= shape;
@@ -3910,7 +4208,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let heritage_pool = self.builder.pool_list(&bases);
         let body = ast.field(node, NODE_B);
         let mut entries: Vec<MemberEntry> = Vec::new();
-        let extra = self.signature_entries(ast.field(body, NODE_A), &mut entries);
+        let mut iterators = [TYPE_NONE, TYPE_NONE];
+        let extra =
+            self.signature_entries(ast.field(body, NODE_A), &mut entries, Some(&mut iterators));
         let mut written = entries.clone();
 
         self.merge_overloads(&mut written, None);
@@ -3927,6 +4227,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             count,
             handle,
         );
+
+        self.note_iterators(type_id, &iterators);
 
         if scope_symbol != -1 {
             self.builder.set_declared_type(scope_symbol as u32, type_id);
@@ -3973,7 +4275,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             // would seem ruled out. A deferred base keeps the unknown on
             // the record.
             let base = if ast.kind(expression) == N_IDENTIFIER {
-                self.heritage_reference(expression)
+                self.heritage_reference(expression, ast.field(heritage, NODE_B))
             } else {
                 self.deferred(expression)
             };
@@ -3982,8 +4284,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
     }
 
-    /// A reference type for one `extends` clause name.
-    fn heritage_reference(&mut self, expression: u32) -> u32 {
+    /// A reference type for one `extends` clause name, with the type
+    /// arguments the clause writes for it.
+    fn heritage_reference(&mut self, expression: u32, args_node: u32) -> u32 {
         let name_units = self.ast.name(expression);
         let resolved = self.resolved_symbol(expression, RF_TYPE);
         let symbol: u32;
@@ -4002,8 +4305,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             shape |= TYS_UNRESOLVED;
         }
 
+        let args = self.type_arguments(args_node);
+
+        if args.is_empty() {
+            return self
+                .builder
+                .intern_type(TYF_OBJECT, shape, symbol + 1, 0, 0);
+        }
+
+        let pool = self.builder.pool_list(&args);
+        let handle = self.handle(expression);
+
         self.builder
-            .intern_type(TYF_OBJECT, shape, symbol + 1, 0, 0)
+            .add_type(TYF_OBJECT, shape, symbol + 1, pool, 0, 0, 0, handle)
     }
 
     /// Declares a type alias: its name's declared type is the type it is an
@@ -5683,7 +5997,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 // `for await` binds what awaiting each element produces.
                 if (ast.flags(node) & NF_ASYNC) != 0 {
                     let element = if element == TYPE_NONE {
-                        self.async_element_type(iterated)
+                        self.async_element_type(iterated, MEMBER_LOOKUP_DEPTH)
                     } else {
                         element
                     };
