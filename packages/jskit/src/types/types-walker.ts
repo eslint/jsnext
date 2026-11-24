@@ -917,6 +917,13 @@ export class TypesWalker {
 	readonly #asyncIterators = new Map<number, number>();
 
 	/**
+	 * Class instance type ID to the constructor type that makes it, which is
+	 * where the class's static members are. A static member is inherited
+	 * through the base *constructor*, and heritage names the base instance.
+	 */
+	readonly #constructors = new Map<number, number>();
+
+	/**
 	 * What `this` is where the expression pass stands: the instance inside
 	 * a class's own methods and field initializers, and nothing anywhere a
 	 * function of its own rebinds it.
@@ -3823,6 +3830,35 @@ export class TypesWalker {
 			}
 		}
 
+		/*
+		 * A class's constructor inherits the static members of the classes
+		 * its instance extends.
+		 */
+		if ((shape & TYS_CONSTRUCTOR) !== 0) {
+			const instance = builder.typeField(type, TY_DATA1);
+
+			if (this.#constructors.get(instance) === type) {
+				const pool = builder.typeField(instance, TY_DATA0);
+				const count = builder.poolCount(pool);
+
+				for (let i = 0; i < count; i++) {
+					const base = this.#constructors.get(
+						builder.poolItem(pool, i),
+					);
+
+					if (base !== undefined) {
+						const found = this.#memberType(base, name, depth - 1);
+
+						if (found !== TYPE_NONE) {
+							return found;
+						}
+					}
+				}
+			}
+
+			return TYPE_NONE;
+		}
+
 		// Heritage: `extends` bases of classes and interfaces.
 		if ((shape & (TYS_CLASS | TYS_INTERFACE)) !== 0) {
 			const pool = builder.typeField(type, TY_DATA0);
@@ -5590,10 +5626,10 @@ export class TypesWalker {
 	}
 
 	/**
-	 * Declares a class: its constructor type, its instance type, and its
-	 * instance members. Static members and parameter properties are not
-	 * modeled; a constructor with parameter properties marks the instance
-	 * inexact.
+	 * Declares a class: its instance type with the instance members, and
+	 * its constructor type with the static ones. Parameter properties are
+	 * not modeled; a constructor with parameter properties marks the
+	 * instance inexact.
 	 * @param node The class node's index.
 	 * @returns The constructor type's ID.
 	 */
@@ -5658,10 +5694,8 @@ export class TypesWalker {
 			0,
 			this.#handle(node),
 		);
-		const [first, count, inexact] = this.#classMembers(
-			reader.field(node, NODE_C),
-			instance,
-		);
+		const [first, count, inexact, staticFirst, staticCount] =
+			this.#classMembers(reader.field(node, NODE_C), instance);
 
 		builder.patchType(instance, TY_MEMBER_FIRST, first);
 		builder.patchType(instance, TY_MEMBER_COUNT, count);
@@ -5676,10 +5710,12 @@ export class TypesWalker {
 			symbol + 1,
 			0,
 			instance,
-			0,
-			0,
+			staticCount === 0 ? 0 : staticFirst,
+			staticCount,
 			this.#handle(node),
 		);
+
+		this.#constructors.set(instance, constructor);
 
 		if (scopeSymbol !== -1) {
 			builder.setSymbolType(scopeSymbol, constructor);
@@ -5693,17 +5729,23 @@ export class TypesWalker {
 	}
 
 	/**
-	 * The instance member run of a class body.
+	 * The two member runs of a class body: the instance members, and the
+	 * static ones, which belong to the constructor.
 	 * @param body The `ClassBody` node's index.
 	 * @param instance The instance type's ID, which the class's own
 	 *      iterator methods are noted against.
-	 * @returns The run's first member ID, its count, and inexactness.
+	 * @returns The instance run's first member ID, its count, and
+	 *      inexactness, then the static run's first member ID and count.
 	 */
-	#classMembers(body: number, instance: number): [number, number, boolean] {
+	#classMembers(
+		body: number,
+		instance: number,
+	): [number, number, boolean, number, number] {
 		const reader = this.#reader;
 		const list = reader.field(body, NODE_A);
 		const size = reader.listSize(list);
-		const entries: MemberEntry[] = [];
+		const instanceEntries: MemberEntry[] = [];
+		const staticEntries: MemberEntry[] = [];
 		const iterators = [TYPE_NONE, TYPE_NONE];
 		let inexact = false;
 
@@ -5711,10 +5753,8 @@ export class TypesWalker {
 			const member = reader.listItem(list, i);
 			const kind = reader.kind(member);
 			const flags = reader.flags(member);
-
-			if ((flags & NF_STATIC) !== 0) {
-				continue;
-			}
+			const isStatic = (flags & NF_STATIC) !== 0;
+			const entries = isStatic ? staticEntries : instanceEntries;
 
 			if (
 				kind === N_MethodDefinition ||
@@ -5735,6 +5775,12 @@ export class TypesWalker {
 
 				if ((flags & NF_COMPUTED) !== 0) {
 					const signature = this.#functionType(value);
+
+					// A computed key has no member record on either side.
+					if (isStatic) {
+						continue;
+					}
+
 					const iterator = this.#iteratorKey(
 						reader.field(member, NODE_A),
 					);
@@ -5784,7 +5830,7 @@ export class TypesWalker {
 				kind === N_TSAbstractAccessorProperty
 			) {
 				if ((flags & NF_COMPUTED) !== 0) {
-					inexact = true;
+					inexact = inexact || !isStatic;
 					continue;
 				}
 
@@ -5798,12 +5844,14 @@ export class TypesWalker {
 			}
 		}
 
-		this.#mergeOverloads(entries, null);
+		this.#mergeOverloads(instanceEntries, null);
+		this.#mergeOverloads(staticEntries, null);
 		this.#noteIterators(instance, iterators);
 
-		const [first, count] = this.#writeMembers(entries);
+		const [first, count] = this.#writeMembers(instanceEntries);
+		const [staticFirst, staticCount] = this.#writeMembers(staticEntries);
 
-		return [first, count, inexact];
+		return [first, count, inexact, staticFirst, staticCount];
 	}
 
 	/**

@@ -151,3 +151,95 @@ declare const outer: A;`);
 		expect(types).toEqual({ "[inner, outer]": "A[]" });
 	});
 });
+
+describe("static members", () => {
+	it("reads an annotated static member off the class", () => {
+		const types = statementTypes(`class A {
+	static n: number = 1;
+	static readonly tag?: string;
+	static make(): A { return new A(); }
+	static get g(): string { return ""; }
+}
+A.n; A.tag; A.make(); A.g; A.make;`);
+
+		expect(types).toEqual({
+			"A.n": "number",
+			"A.tag": "string | undefined",
+			"A.make()": "A",
+			"A.g": "string",
+			"A.make": "() => A",
+		});
+	});
+
+	it("resolves a call through overloaded static methods", () => {
+		const types = statementTypes(`class A {
+	static over(x: string): string;
+	static over(x: number): number;
+	static over(x: any): any { return x; }
+}
+A.over("a"); A.over(1);`);
+
+		expect(types).toEqual({
+			'A.over("a")': "string",
+			"A.over(1)": "number",
+		});
+	});
+
+	it("inherits through the base class's constructor", () => {
+		const types =
+			statementTypes(`class A { static n: number = 1; static make(): A { return new A(); } }
+class B extends A { static own: string = ""; }
+class D extends B { static make(): D { return new D(); } }
+B.n; B.make(); B.own; D.make(); D.n;`);
+
+		expect(types).toEqual({
+			"B.n": "number",
+			"B.make()": "A",
+			"B.own": "string",
+			"D.make()": "D",
+			"D.n": "number",
+		});
+	});
+
+	it("keeps static and instance members apart", () => {
+		const types =
+			statementTypes(`class A { static s: number = 1; i: string = ""; }
+declare const a: A;
+A.i; a.s; A.s; a.i;`);
+
+		expect(types).toEqual({
+			"A.i": "unknown",
+			"a.s": "unknown",
+			"A.s": "number",
+			"a.i": "string",
+		});
+	});
+
+	it("reads them inside the class, and off a class expression", () => {
+		const types =
+			statementTypes(`class A { static n: number = 1; static #p: bigint = 1n; m() { A.n; A.#p; } }
+const E = class { static z: number = 1; };
+E.z;`);
+
+		expect(types).toEqual({
+			"A.n": "number",
+			"A.#p": "bigint",
+			"E.z": "number",
+		});
+	});
+
+	it("claims nothing the class does not declare", () => {
+		const types =
+			statementTypes(`class A { static ["k"]: number = 1; static u = 1; }
+declare const ctor: new () => A;
+A.k; A.u; A.name; A.prototype; ctor.n;`);
+
+		expect(types).toEqual({
+			"A.k": "unknown",
+			"A.u": "unknown",
+			"A.name": "unknown",
+			"A.prototype": "unknown",
+			"ctor.n": "unknown",
+		});
+	});
+});

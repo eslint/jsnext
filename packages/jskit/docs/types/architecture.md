@@ -375,6 +375,12 @@ The rules are fixed and conservative. The ones worth knowing:
   first type argument, distributes over unions, passes `any`/`unknown` and
   non-thenables through.
 - **Optional chaining** unions `undefined` into a known member or call type.
+- **Static members** are the member run of the class's constructor type,
+  read exactly as an instance member is: `A.make()` is the return type
+  `make` is annotated with. A static member is inherited through the base
+  class's _constructor_, which the walk finds from the base instance type
+  heritage records. A computed static key has no record, and nothing the
+  class does not declare is claimed — not `name`, not `prototype`.
 - **`this`** is the instance type of the class around it — the record
   itself, where the checker has a `this` type constrained to it — inside
   the value of an instance member: a method, an accessor, the constructor,
@@ -524,8 +530,7 @@ working as designed.
    member types; a type parameter reference answers with the parameter
    record itself (its constraint is stored, not substituted).
 4. **Member lists can be inexact.** Spreads, computed keys, call signatures,
-   parameter properties, and static members mark a type `TYS_INEXACT` or are
-   skipped; a missing member on an inexact type proves nothing, and lookups
+   and parameter properties mark a type `TYS_INEXACT` or are skipped; a missing member on an inexact type proves nothing, and lookups
    return `TYPE_NONE` rather than "not present". A call or construct
    signature additionally marks the type `TYS_CALLABLE` — its structure is
    not recorded, but callability is, because it decides `typeof`.

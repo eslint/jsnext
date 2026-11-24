@@ -118,7 +118,8 @@ export const TY_NODE = 7; // node handle the type was read from, 0 for none
  *   type IDs (`0` in a slot for an unannotated parameter is impossible — the
  *   pool stores type IDs, and an unannotated parameter stores `TYPE_NONE`),
  *   and `TY_DATA1` is the return type ID, `TYPE_NONE` for unannotated. A
- *   constructor's `TY_DATA1` is the instance type it constructs.
+ *   constructor's `TY_DATA1` is the instance type it constructs, and a
+ *   class's constructor has a member run: the class's static members.
  * - overloaded function (`TYS_OVERLOADED`): `TY_DATA0` is the pool handle of
  *   the signatures' function type IDs, and `TY_DATA1` is the return type ID
  *   they all share, `TYPE_NONE` when they differ.

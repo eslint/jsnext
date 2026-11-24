@@ -495,6 +495,11 @@ pub struct TypesWalker<'a, 'b> {
 
     /// The same for `[Symbol.asyncIterator]()`, which `for await` reads.
     async_iterators: HashMap<u32, u32>,
+
+    /// Class instance type ID to the constructor type that makes it, which
+    /// is where the class's static members are. A static member is inherited
+    /// through the base *constructor*, and heritage names the base instance.
+    constructors: HashMap<u32, u32>,
     unknown_enum_members: HashSet<u32>,
 
     /// Enum member type ID to the value it folds to, for the members whose
@@ -569,6 +574,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             computed_enum_members: HashSet::new(),
             iterators: HashMap::new(),
             async_iterators: HashMap::new(),
+            constructors: HashMap::new(),
             unknown_enum_members: HashSet::new(),
             enum_member_values: HashMap::new(),
             this_type: TYPE_NONE,
@@ -2956,6 +2962,31 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
+        // A class's constructor inherits the static members of the classes
+        // its instance extends.
+        if (shape & TYS_CONSTRUCTOR) != 0 {
+            let instance = self.builder.type_field(type_id, TY_DATA1);
+
+            if self.constructors.get(&instance) == Some(&type_id) {
+                let pool = self.builder.type_field(instance, TY_DATA0);
+                let count = self.builder.pool_count(pool);
+
+                for i in 0..count {
+                    let base = self.builder.pool_item(pool, i);
+
+                    if let Some(&constructor) = self.constructors.get(&base) {
+                        let found = self.member_type(constructor, name, depth - 1);
+
+                        if found != TYPE_NONE {
+                            return found;
+                        }
+                    }
+                }
+            }
+
+            return TYPE_NONE;
+        }
+
         // Heritage: `extends` bases of classes and interfaces.
         if (shape & (TYS_CLASS | TYS_INTERFACE)) != 0 {
             let pool = self.builder.type_field(type_id, TY_DATA0);
@@ -4524,7 +4555,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             0,
             handle,
         );
-        let (first, count, inexact) = self.class_members(ast.field(node, NODE_C), instance);
+        let (first, count, inexact, static_first, static_count) =
+            self.class_members(ast.field(node, NODE_C), instance);
 
         self.builder.patch_type(instance, TY_MEMBER_FIRST, first);
         self.builder.patch_type(instance, TY_MEMBER_COUNT, count);
@@ -4540,10 +4572,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             symbol + 1,
             0,
             instance,
-            0,
-            0,
+            if static_count == 0 { 0 } else { static_first },
+            static_count,
             handle,
         );
+
+        self.constructors.insert(instance, constructor);
 
         if scope_symbol != -1 {
             self.builder.set_symbol_type(scope_symbol as u32, constructor);
@@ -4556,13 +4590,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         constructor
     }
 
-    /// The instance member run of a class body. The class's own iterator
-    /// methods are noted against `instance`.
-    fn class_members(&mut self, body: u32, instance: u32) -> (u32, u32, bool) {
+    /// The two member runs of a class body: the instance members, then the
+    /// static ones, which belong to the constructor. The class's own
+    /// iterator methods are noted against `instance`. Returns the instance
+    /// run's first member ID, its count, and inexactness, then the static
+    /// run's first member ID and count.
+    fn class_members(&mut self, body: u32, instance: u32) -> (u32, u32, bool, u32, u32) {
         let ast = self.ast;
         let list = ast.field(body, NODE_A);
         let size = ast.raw_list_size(list);
-        let mut entries: Vec<MemberEntry> = Vec::new();
+        let mut instance_entries: Vec<MemberEntry> = Vec::new();
+        let mut static_entries: Vec<MemberEntry> = Vec::new();
         let mut iterators = [TYPE_NONE, TYPE_NONE];
         let mut inexact = false;
 
@@ -4570,10 +4608,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let member = ast.raw_list_item(list, i);
             let kind = ast.kind(member);
             let flags = ast.flags(member);
-
-            if (flags & NF_STATIC) != 0 {
-                continue;
-            }
+            let is_static = (flags & NF_STATIC) != 0;
+            let entries = if is_static {
+                &mut static_entries
+            } else {
+                &mut instance_entries
+            };
 
             if kind == N_METHOD_DEFINITION || kind == N_TS_ABSTRACT_METHOD_DEFINITION {
                 let method_kind = (flags & MKIND_MASK) >> MKIND_SHIFT;
@@ -4591,6 +4631,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 if (flags & NF_COMPUTED) != 0 {
                     let signature = self.function_type(value);
+
+                    // A computed key has no member record on either side.
+                    if is_static {
+                        continue;
+                    }
+
                     let iterator = self.iterator_key(ast.field(member, NODE_A));
 
                     if iterator != ITERATOR_NONE && iterators[iterator - 1] == TYPE_NONE {
@@ -4630,7 +4676,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 || kind == N_TS_ABSTRACT_ACCESSOR_PROPERTY
             {
                 if (flags & NF_COMPUTED) != 0 {
-                    inexact = true;
+                    inexact = inexact || !is_static;
                     continue;
                 }
 
@@ -4646,12 +4692,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
-        self.merge_overloads(&mut entries, None);
+        self.merge_overloads(&mut instance_entries, None);
+        self.merge_overloads(&mut static_entries, None);
         self.note_iterators(instance, &iterators);
 
-        let (first, count) = self.write_members(&entries);
+        let (first, count) = self.write_members(&instance_entries);
+        let (static_first, static_count) = self.write_members(&static_entries);
 
-        (first, count, inexact)
+        (first, count, inexact, static_first, static_count)
     }
 
     /// Whether a constructor declares parameter properties.
