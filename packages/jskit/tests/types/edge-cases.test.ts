@@ -337,12 +337,20 @@ describe("expressions on the edge", () => {
 	});
 
 	it("unions undefined into an optional call's type", () => {
-		const code = `let f: () => string; (f?.());`;
+		const code = `let f: (() => string) | undefined; (f?.());`;
 		const fixture = typesOf(code);
 		const call = nodeOf(fixture, "CallExpression");
 
 		expect(fixture.queries.mayBeNullish(call)).toBe(true);
 		expect(fixture.queries.isTypeOf(call, "string")).toBe(false);
+	});
+
+	it("adds nothing to an optional call through a callee that is there", () => {
+		const code = `let f: () => string; (f?.());`;
+		const fixture = typesOf(code);
+		const call = nodeOf(fixture, "CallExpression");
+
+		expect(fixture.queries.isTypeOf(call, "string")).toBe(true);
 	});
 
 	it("spreads untyped values into array literals conservatively", () => {

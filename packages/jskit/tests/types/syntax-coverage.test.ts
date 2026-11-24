@@ -488,15 +488,17 @@ describe("expression rules", () => {
 		const fixture = typesOf(code);
 		const chain = nodeOf(fixture, "ChainExpression");
 
-		// The union object is unclaimed, so the chain claims nothing.
-		expect(fixture.queries.getTypeId(chain)).toBe(TYPE_NONE);
+		// The member is read off what the object is when it is there.
+		expect(fixture.queries.mayBeNullish(chain)).toBe(true);
+		expect(fixture.queries.isTypeOf(chain, "string")).toBe(false);
 
 		const known = `let o: { p: string }; (o?.p);`;
 		const knownFixture = typesOf(known);
 		const knownChain = nodeOf(knownFixture, "ChainExpression");
 
-		expect(knownFixture.queries.mayBeNullish(knownChain)).toBe(true);
-		expect(knownFixture.queries.isTypeOf(knownChain, "string")).toBe(false);
+		// An object that is always there never stops the chain short.
+		expect(knownFixture.queries.mayBeNullish(knownChain)).toBe(false);
+		expect(knownFixture.queries.isTypeOf(knownChain, "string")).toBe(true);
 	});
 
 	it("types await over any, unknown, unions, and plain values", () => {

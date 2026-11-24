@@ -550,6 +550,15 @@ pub struct TypesWalker<'a, 'b> {
     /// it.
     this_type: u32,
 
+    /// Whether the optional chain being expressed may stop short: a link
+    /// written `?.` has been passed whose object may be `null` or
+    /// `undefined`. Every link after it produces `undefined` as readily as
+    /// its own type, whether or not it is written `?.` itself.
+    chain_short: bool,
+
+    /// The last link of the optional chain being expressed, `0` for none.
+    chain_end: u32,
+
     /// The instance type of the class whose body is being expressed.
     class_instance: u32,
 
@@ -619,6 +628,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             unknown_enum_members: HashSet::new(),
             enum_member_values: HashMap::new(),
             this_type: TYPE_NONE,
+            chain_short: false,
+            chain_end: 0,
             class_instance: TYPE_NONE,
             class_constructor: TYPE_NONE,
         }
@@ -6121,8 +6132,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             N_MEMBER_EXPRESSION => self.express_member(node),
 
+            // One chain's stopping short is no business of the one around it.
             N_CHAIN_EXPRESSION => {
-                let type_id = self.express(ast.field(node, NODE_A));
+                let outer = self.chain_end;
+
+                self.chain_end = ast.field(node, NODE_A);
+
+                let type_id = self.express_apart(self.chain_end);
+
+                self.chain_end = outer;
 
                 self.record(node, type_id);
 
@@ -6182,9 +6200,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 type_id
             }
 
+            // Inside a chain that may stop short, `!` asserts what the link
+            // before it holds, not that the chain got that far — unless it
+            // ends the chain, where it asserts the whole of it.
             N_TS_NON_NULL_EXPRESSION => {
                 let inner = self.express(ast.field(node, NODE_A));
-                let type_id = self.non_nullable(inner);
+                let mut type_id = self.non_nullable(inner);
+
+                if type_id != TYPE_NONE && self.chain_short && node != self.chain_end {
+                    type_id = self.union(&[type_id, TYPE_UNDEFINED], node);
+                }
 
                 self.record(node, type_id);
 
@@ -6375,6 +6400,45 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         self.this_type = outer;
+    }
+
+    /// Types an expression that is no link of the optional chain around it —
+    /// an argument, a computed key, a chain of its own — so that the chain's
+    /// stopping short adds no `undefined` to it.
+    fn express_apart(&mut self, node: u32) -> u32 {
+        let outer = self.chain_short;
+
+        self.chain_short = false;
+
+        let type_id = self.express(node);
+
+        self.chain_short = outer;
+
+        type_id
+    }
+
+    /// What a member read or a call acts on, from the type of the expression
+    /// before it. `null` and `undefined` are taken out: `?.` skips the link
+    /// for them, a link after one that was skipped never runs, and a plain
+    /// read off a value that may be either is one the checker rejects unless
+    /// the value was narrowed first — and answers with the same type when it
+    /// does reject it.
+    fn chain_link(&mut self, type_id: u32, optional: bool) -> u32 {
+        if optional && !self.never_undefined(type_id, MEMBER_LOOKUP_DEPTH, true) {
+            self.chain_short = true;
+        }
+
+        if type_id == TYPE_NONE {
+            return TYPE_NONE;
+        }
+
+        let flags = self.builder.type_field(type_id, TY_FLAGS);
+
+        if (flags & TYF_UNION) != 0 && (flags & TYF_NULLISH) != 0 {
+            self.non_nullable(type_id)
+        } else {
+            type_id
+        }
     }
 
     /// Types an identifier read through its resolved symbol.
@@ -6997,6 +7061,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     fn express_call(&mut self, node: u32) -> u32 {
         let ast = self.ast;
         let callee = self.express(ast.field(node, NODE_A));
+        let callee = self.chain_link(callee, (ast.flags(node) & NF_OPTIONAL) != 0);
         let args = ast.field(node, NODE_B);
         let size = ast.raw_list_size(args);
         let mut type_id = TYPE_NONE;
@@ -7018,7 +7083,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut types: Vec<u32> = Vec::new();
 
         for i in 0..size {
-            let arg = self.express(ast.raw_list_item(args, i));
+            let arg = self.express_apart(ast.raw_list_item(args, i));
 
             if resolving {
                 types.push(arg);
@@ -7033,7 +7098,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
-        if type_id != TYPE_NONE && (ast.flags(node) & NF_OPTIONAL) != 0 {
+        if type_id != TYPE_NONE && self.chain_short {
             type_id = self.union(&[type_id, TYPE_UNDEFINED], node);
         }
 
@@ -7121,13 +7186,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// Types a member access.
     fn express_member(&mut self, node: u32) -> u32 {
         let ast = self.ast;
-        let object = self.express(ast.field(node, NODE_A));
-        let property = ast.field(node, NODE_B);
         let flags = ast.flags(node);
+        let object = self.express(ast.field(node, NODE_A));
+        let object = self.chain_link(object, (flags & NF_OPTIONAL) != 0);
+        let property = ast.field(node, NODE_B);
         let mut type_id = TYPE_NONE;
 
         if (flags & NF_COMPUTED) != 0 {
-            let index = self.express(property);
+            let index = self.express_apart(property);
 
             if object != TYPE_NONE {
                 type_id = self.keyed_member(object, index);
@@ -7138,7 +7204,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             type_id = self.member_type(object, &name, MEMBER_LOOKUP_DEPTH);
         }
 
-        if type_id != TYPE_NONE && (flags & NF_OPTIONAL) != 0 {
+        if type_id != TYPE_NONE && self.chain_short {
             type_id = self.union(&[type_id, TYPE_UNDEFINED], node);
         }
 
@@ -7527,7 +7593,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             // anything else mixes in the default's type, which is the
             // checker's to work out.
             N_ASSIGNMENT_PATTERN => {
-                let kept = if self.never_undefined(type_id, MEMBER_LOOKUP_DEPTH) {
+                let kept = if self.never_undefined(type_id, MEMBER_LOOKUP_DEPTH, false) {
                     type_id
                 } else {
                     TYPE_NONE
@@ -7555,19 +7621,22 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.ast.name(key)
     }
 
-    /// Whether no value of a type is `undefined`: `true` only when that is
-    /// certain.
-    fn never_undefined(&self, type_id: u32, depth: u32) -> bool {
+    /// Whether no value of a type is `undefined` — nor `null`, when
+    /// `or_null` — which is `true` only when that is certain.
+    fn never_undefined(&self, type_id: u32, depth: u32, or_null: bool) -> bool {
         if type_id == TYPE_NONE || depth == 0 {
             return false;
         }
 
         let flags = self.builder.type_field(type_id, TY_FLAGS);
+        let ruled_out = TYF_ANY
+            | TYF_UNKNOWN
+            | TYF_UNDEFINED
+            | TYF_VOID
+            | TYF_TYPE_PARAMETER
+            | (if or_null { TYF_NULL } else { 0 });
 
-        if flags == 0
-            || (flags & (TYF_ANY | TYF_UNKNOWN | TYF_UNDEFINED | TYF_VOID | TYF_TYPE_PARAMETER))
-                != 0
-        {
+        if flags == 0 || (flags & ruled_out) != 0 {
             return false;
         }
 
@@ -7576,8 +7645,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let pool = self.builder.type_field(type_id, TY_DATA0);
             let count = self.builder.pool_count(pool);
 
-            return (0..count)
-                .all(|i| self.never_undefined(self.builder.pool_item(pool, i), depth - 1));
+            return (0..count).all(|i| {
+                self.never_undefined(self.builder.pool_item(pool, i), depth - 1, or_null)
+            });
         }
 
         let shape = self.builder.type_field(type_id, TY_SHAPE);
@@ -7598,7 +7668,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.builder.symbol_field(symbol - 1, SY_TARGET)
         };
 
-        target != 0 && self.never_undefined(self.builder.declared_type(target - 1), depth - 1)
+        target != 0
+            && self.never_undefined(self.builder.declared_type(target - 1), depth - 1, or_null)
     }
 }
 

@@ -374,7 +374,19 @@ The rules are fixed and conservative. The ones worth knowing:
 - **`await`** unwraps a library `Promise`/`PromiseLike` reference to its
   first type argument, distributes over unions, passes `any`/`unknown` and
   non-thenables through.
-- **Optional chaining** unions `undefined` into a known member or call type.
+- **Optional chaining** is followed along the chain. A link written `?.`
+  whose object may be `null` or `undefined` — or is of unknown type —
+  marks the chain as one that may stop short, and from there every link
+  to the chain's end produces `undefined` beside its own type, written
+  `?.` or not: `a?.b.c` ends in `undefined` as surely as `a?.b` does.
+  A `?.` on an object that can be neither adds nothing. An argument, a
+  computed key and a chain in parentheses are not links of the chain
+  around them.
+- **A read or a call on a value that may be `null` or `undefined`** acts
+  on the rest of its type, so `o.a?.b` reads `b` off what `a` is when it
+  is there. Without a `?.` the checker rejects such a read unless the
+  value was narrowed first, and answers with this same type when it does
+  reject it, so the plain form is read the same way.
 - **Destructuring** binds each name a pattern declares to the type the
   pattern reads it from. The type destructured is the pattern's own
   annotation, else the initializer's, else what a `for…of` head iterates;
@@ -407,7 +419,7 @@ The rules are fixed and conservative. The ones worth knowing:
 - **A member read through a union** is the union of what each
   constituent declares for the name — an optional member with
   `undefined` — and nothing as soon as one constituent declares nothing
-  for it, a `null` or `undefined` constituent included.
+  for it.
 - **A member read through an intersection** is the intersection of what
   its constituents declare for the name, reduced as a written one is, from
   as many of them as declare anything: `({ k: string } & { j: number }).k`

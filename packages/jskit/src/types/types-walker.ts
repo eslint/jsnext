@@ -975,6 +975,17 @@ export class TypesWalker {
 	 */
 	#thisType = TYPE_NONE;
 
+	/**
+	 * Whether the optional chain being expressed may stop short: a link
+	 * written `?.` has been passed whose object may be `null` or
+	 * `undefined`. Every link after it produces `undefined` as readily as
+	 * its own type, whether or not it is written `?.` itself.
+	 */
+	#chainShort = false;
+
+	/** The last link of the optional chain being expressed, `0` for none. */
+	#chainEnd = 0;
+
 	/** The instance type of the class whose body is being expressed. */
 	#classInstance = TYPE_NONE;
 
@@ -7395,8 +7406,15 @@ export class TypesWalker {
 			case N_MemberExpression:
 				return this.#expressMember(node);
 
+			// One chain's stopping short is no business of the one around it.
 			case N_ChainExpression: {
-				const type = this.#express(reader.field(node, NODE_A));
+				const outer = this.#chainEnd;
+
+				this.#chainEnd = reader.field(node, NODE_A);
+
+				const type = this.#expressApart(this.#chainEnd);
+
+				this.#chainEnd = outer;
 
 				this.#record(node, type);
 
@@ -7457,9 +7475,22 @@ export class TypesWalker {
 				return type;
 			}
 
+			/*
+			 * Inside a chain that may stop short, `!` asserts what the link
+			 * before it holds, not that the chain got that far — unless it
+			 * ends the chain, where it asserts the whole of it.
+			 */
 			case N_TSNonNullExpression: {
 				const inner = this.#express(reader.field(node, NODE_A));
-				const type = this.#nonNullable(inner);
+				let type = this.#nonNullable(inner);
+
+				if (
+					type !== TYPE_NONE &&
+					this.#chainShort &&
+					node !== this.#chainEnd
+				) {
+					type = this.#union([type, TYPE_UNDEFINED], node);
+				}
 
 				this.#record(node, type);
 
@@ -7677,6 +7708,55 @@ export class TypesWalker {
 		}
 
 		this.#thisType = outer;
+	}
+
+	/**
+	 * Types an expression that is no link of the optional chain around it —
+	 * an argument, a computed key, a chain of its own — so that the chain's
+	 * stopping short adds no `undefined` to it.
+	 * @param node The expression's node index.
+	 * @returns The type ID.
+	 */
+	#expressApart(node: number): number {
+		const outer = this.#chainShort;
+
+		this.#chainShort = false;
+
+		const type = this.#express(node);
+
+		this.#chainShort = outer;
+
+		return type;
+	}
+
+	/**
+	 * What a member read or a call acts on, from the type of the expression
+	 * before it. `null` and `undefined` are taken out: `?.` skips the link
+	 * for them, a link after one that was skipped never runs, and a plain
+	 * read off a value that may be either is one the checker rejects unless
+	 * the value was narrowed first — and answers with the same type when it
+	 * does reject it.
+	 * @param type The type ID of the object or callee.
+	 * @param optional Whether the link is written `?.`.
+	 * @returns The type ID to read from.
+	 */
+	#chainLink(type: number, optional: boolean): number {
+		if (
+			optional &&
+			!this.#neverUndefined(type, MEMBER_LOOKUP_DEPTH, true)
+		) {
+			this.#chainShort = true;
+		}
+
+		if (type === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		const flags = this.#builder.typeField(type, TY_FLAGS);
+
+		return (flags & TYF_UNION) !== 0 && (flags & TYF_NULLISH) !== 0
+			? this.#nonNullable(type)
+			: type;
 	}
 
 	/**
@@ -8421,7 +8501,10 @@ export class TypesWalker {
 	 */
 	#expressCall(node: number): number {
 		const reader = this.#reader;
-		const callee = this.#express(reader.field(node, NODE_A));
+		const callee = this.#chainLink(
+			this.#express(reader.field(node, NODE_A)),
+			(reader.flags(node) & NF_OPTIONAL) !== 0,
+		);
 		const args = reader.field(node, NODE_B);
 		const size = reader.listSize(args);
 		let type = TYPE_NONE;
@@ -8448,7 +8531,7 @@ export class TypesWalker {
 		}
 
 		for (let i = 0; i < size; i++) {
-			const arg = this.#express(reader.listItem(args, i));
+			const arg = this.#expressApart(reader.listItem(args, i));
 
 			if (types !== null) {
 				types.push(arg);
@@ -8463,7 +8546,7 @@ export class TypesWalker {
 			}
 		}
 
-		if (type !== TYPE_NONE && (reader.flags(node) & NF_OPTIONAL) !== 0) {
+		if (type !== TYPE_NONE && this.#chainShort) {
 			type = this.#union([type, TYPE_UNDEFINED], node);
 		}
 
@@ -8565,13 +8648,16 @@ export class TypesWalker {
 	 */
 	#expressMember(node: number): number {
 		const reader = this.#reader;
-		const object = this.#express(reader.field(node, NODE_A));
-		const property = reader.field(node, NODE_B);
 		const flags = reader.flags(node);
+		const object = this.#chainLink(
+			this.#express(reader.field(node, NODE_A)),
+			(flags & NF_OPTIONAL) !== 0,
+		);
+		const property = reader.field(node, NODE_B);
 		let type = TYPE_NONE;
 
 		if ((flags & NF_COMPUTED) !== 0) {
-			const index = this.#express(property);
+			const index = this.#expressApart(property);
 
 			if (object !== TYPE_NONE) {
 				type = this.#keyedMember(object, index);
@@ -8584,7 +8670,7 @@ export class TypesWalker {
 			);
 		}
 
-		if (type !== TYPE_NONE && (flags & NF_OPTIONAL) !== 0) {
+		if (type !== TYPE_NONE && this.#chainShort) {
 			type = this.#union([type, TYPE_UNDEFINED], node);
 		}
 
@@ -8836,7 +8922,7 @@ export class TypesWalker {
 			case N_AssignmentPattern:
 				this.#bindTarget(
 					reader.field(target, NODE_A),
-					this.#neverUndefined(type, MEMBER_LOOKUP_DEPTH)
+					this.#neverUndefined(type, MEMBER_LOOKUP_DEPTH, false)
 						? type
 						: TYPE_NONE,
 					source,
@@ -8873,9 +8959,10 @@ export class TypesWalker {
 	 * Whether no value of a type is `undefined`.
 	 * @param type The type ID.
 	 * @param depth How many references and constituents remain to follow.
+	 * @param orNull Whether `null` is ruled out too.
 	 * @returns `true` only when that is certain.
 	 */
-	#neverUndefined(type: number, depth: number): boolean {
+	#neverUndefined(type: number, depth: number, orNull: boolean): boolean {
 		if (type === TYPE_NONE || depth === 0) {
 			return false;
 		}
@@ -8890,7 +8977,8 @@ export class TypesWalker {
 					TYF_UNKNOWN |
 					TYF_UNDEFINED |
 					TYF_VOID |
-					TYF_TYPE_PARAMETER)) !==
+					TYF_TYPE_PARAMETER |
+					(orNull ? TYF_NULL : 0))) !==
 				0
 		) {
 			return false;
@@ -8903,7 +8991,11 @@ export class TypesWalker {
 
 			for (let i = 0; i < count; i++) {
 				if (
-					!this.#neverUndefined(builder.poolItem(pool, i), depth - 1)
+					!this.#neverUndefined(
+						builder.poolItem(pool, i),
+						depth - 1,
+						orNull,
+					)
 				) {
 					return false;
 				}
@@ -8929,7 +9021,11 @@ export class TypesWalker {
 
 		return (
 			target !== 0 &&
-			this.#neverUndefined(builder.declaredType(target - 1), depth - 1)
+			this.#neverUndefined(
+				builder.declaredType(target - 1),
+				depth - 1,
+				orNull,
+			)
 		);
 	}
 

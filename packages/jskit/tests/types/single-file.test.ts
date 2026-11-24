@@ -594,7 +594,7 @@ u.k; u.same; u.opt;`);
 		});
 	});
 
-	it("is nothing when a constituent declares nothing for the name", () => {
+	it("is nothing when a constituent that is there declares nothing for the name", () => {
 		const types =
 			statementTypes(`declare const u: { k: string } | { j: number };
 declare const n: { k: string } | undefined;
@@ -603,7 +603,7 @@ u.k; n.k; f.k;`);
 
 		expect(types).toEqual({
 			"u.k": "unknown",
-			"n.k": "unknown",
+			"n.k": "string",
 			"f.k": "unknown",
 		});
 	});
@@ -828,6 +828,112 @@ t["0"]; t[n]; t["length"]; p[1]; arr["0"];`);
 			't["length"]': "number",
 			"p[1]": "bigint",
 			'arr["0"]': "string",
+		});
+	});
+});
+
+describe("optional chains", () => {
+	const prelude = `interface In { b: string; deep: { c: number }; m(): boolean; opt?: { z: bigint }; list: string[]; self?: In }
+declare const o: { a?: In; req: In; nul: In | null };
+declare const x: In;
+declare const y: In | undefined;
+declare const f: ((n: number) => string) | undefined;
+declare const g: (n: number) => string;
+`;
+
+	it("reads a member off an optional one, with undefined", () => {
+		const types = statementTypes(
+			`${prelude}o.a?.b; o.nul?.b; y?.b; y?.["b"]; x.opt?.z; o.a?.m; o.a?.m();`,
+		);
+
+		expect(types).toEqual({
+			"o.a?.b": "string | undefined",
+			"o.nul?.b": "string | undefined",
+			"y?.b": "string | undefined",
+			'y?.["b"]': "string | undefined",
+			"x.opt?.z": "bigint | undefined",
+			"o.a?.m": "() => boolean | undefined",
+			"o.a?.m()": "boolean | undefined",
+		});
+	});
+
+	it("carries undefined to the end of a chain that may stop short", () => {
+		const types = statementTypes(
+			`${prelude}o.a?.deep.c; o.a?.list[0]; o.a?.list.length; o.a?.self?.self?.b; y?.deep!.c;`,
+		);
+
+		expect(types).toEqual({
+			"o.a?.deep.c": "number | undefined",
+			"o.a?.list[0]": "string | undefined",
+			"o.a?.list.length": "number | undefined",
+			"o.a?.self?.self?.b": "string | undefined",
+			"y?.deep!.c": "number | undefined",
+		});
+	});
+
+	it("adds nothing where the object can be neither null nor undefined", () => {
+		const types = statementTypes(
+			`${prelude}x?.b; x?.deep.c; x?.m(); o?.req.b; o.req?.b; g?.(1); x.m?.();`,
+		);
+
+		expect(types).toEqual({
+			"x?.b": "string",
+			"x?.deep.c": "number",
+			"x?.m()": "boolean",
+			"o?.req.b": "string",
+			"o.req?.b": "string",
+			"g?.(1)": "string",
+			"x.m?.()": "boolean",
+		});
+	});
+
+	it("adds undefined where the object's type is unknown", () => {
+		const types =
+			statementTypes(`declare const e: Elsewhere; declare const n: { k: number };
+[e?.k, n]; e?.[n.k];`);
+
+		expect(types).toEqual({
+			"[e?.k, n]": "unknown[]",
+			"e?.[n.k]": "unknown",
+		});
+	});
+
+	it("calls through an optional callee", () => {
+		const types = statementTypes(
+			`${prelude}f?.(1); f?.(y?.deep.c ?? 0); g(x?.deep.c);`,
+		);
+
+		expect(types).toEqual({
+			"f?.(1)": "string | undefined",
+			"f?.(y?.deep.c ?? 0)": "string | undefined",
+			"g(x?.deep.c)": "string",
+		});
+	});
+
+	it("keeps an argument, a key and a parenthesized chain apart", () => {
+		const types =
+			statementTypes(`${prelude}y?.list[x.deep.c]; (y?.deep).c; y?.b!;
+function take(n: number) { n; }
+y?.m.call(x.deep.c);`);
+
+		expect(types).toEqual({
+			"y?.list[x.deep.c]": "string | undefined",
+			"(y?.deep).c": "number",
+			"y?.b!": "string",
+			n: "number",
+			"y?.m.call(x.deep.c)": "unknown",
+		});
+	});
+
+	it("reads a plain member off a value that may be undefined", () => {
+		const types = statementTypes(`${prelude}if (y) { y.b; y.deep.c; y.m(); }
+if (f) { f(1); }`);
+
+		expect(types).toEqual({
+			"y.b": "string",
+			"y.deep.c": "number",
+			"y.m()": "boolean",
+			"f(1)": "string",
 		});
 	});
 });
