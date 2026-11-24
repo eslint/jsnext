@@ -347,6 +347,12 @@ the same word for widening, overload resolution, and `x!`.
 What it costs is that a test for one flag cannot tell `string` from
 `string | null`. So:
 
+- An intersection's word never carries `TYF_UNION`, whatever its
+  constituents are: `(A | B) & C` is `TYF_INTERSECTION` with the bits of
+  `A`, `B`, and `C`. So `TYF_UNION` always means "walk the pool as
+  alternatives". The reverse does not hold — a union of intersections
+  carries `TYF_INTERSECTION` like any other constituent bit — which is
+  the other reason `TYF_UNION` is the bit to test first.
 - Test `TYF_UNION` (or `TYF_INTERSECTION`) **first** when the question is
   "is this type exactly a …". The walker and `Types` both do, and each
   place that would otherwise misread a union says so in a comment.

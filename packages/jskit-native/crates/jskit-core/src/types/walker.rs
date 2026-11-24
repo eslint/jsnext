@@ -764,6 +764,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.union(&widened, 0);
         }
 
+        // An intersection carries its constituents' literal bits as well,
+        // and is no literal: `"a" & Brand` is what the program wrote.
+        if (flags & TYF_INTERSECTION) != 0 {
+            return type_id;
+        }
+
         if (flags & TYF_ENUM_LITERAL) != 0 {
             return self.builder.type_field(type_id, TY_DATA1);
         }
@@ -1258,12 +1264,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let mut parts: Vec<u32> = Vec::new();
                 let mut flags = TYF_INTERSECTION;
 
+                // The flags are the OR of the constituents', but never
+                // `TYF_UNION`, which a union constituent carries: `(A | B) & C`
+                // is an intersection, and a reader that tests the union bit
+                // first would walk its two parts as alternatives.
                 for i in 0..size {
                     let item = ast.raw_list_item(list, i);
                     let part = self.convert(item);
 
                     parts.push(part);
-                    flags |= self.builder.type_field(part, TY_FLAGS);
+                    flags |= self.builder.type_field(part, TY_FLAGS) & !TYF_UNION;
                 }
 
                 let pool = self.builder.pool_list(&parts);

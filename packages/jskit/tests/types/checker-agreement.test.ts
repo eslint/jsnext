@@ -368,6 +368,65 @@ const a = [...r, ...r] as const; const b = [1, ...t] as const; const c = [f().x]
 	});
 });
 
+describe("an intersection with a union constituent", () => {
+	it("is an intersection, not a union", () => {
+		const code = `type A = { a: 1 }; type B = { b: 1 }; type C = { c: 1 }; declare const x: (A | B) & C; x;`;
+		const fixture = typesOf(code);
+		const type = fixture.queries.getTypeId(use(code, "x;"));
+		const flags = fixture.queries.getTypeFlags(use(code, "x;"));
+
+		expect(flags & TYF_INTERSECTION).toBe(TYF_INTERSECTION);
+		expect(flags & TYF_UNION).toBe(0);
+		expect(fixture.queries.typeToString(use(code, "x;"))).toBe(
+			"(A | B) & C",
+		);
+		expect(
+			fixture.queries
+				.constituentTypeIds(type)
+				.map(id => fixture.queries.typeToStringById(id)),
+		).toEqual(["A | B", "C"]);
+	});
+
+	it("renders primitives and literals the same way", () => {
+		const code = `declare const n: (string | null) & {}; declare const s: ("a" | 1) & string; declare const u: string | ({ a: 1 } & { b: 1 }); n; s; u;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.typeToString(use(code, "n;"))).toBe(
+			"(string | null) & {}",
+		);
+		expect(fixture.queries.typeToString(use(code, "s;"))).toBe(
+			'("a" | 1) & string',
+		);
+		expect(fixture.queries.typeToString(use(code, "u;"))).toBe(
+			"string | ({ a: 1 } & { b: 1 })",
+		);
+		expect(fixture.queries.getTypeFlags(use(code, "u;")) & TYF_UNION).toBe(
+			TYF_UNION,
+		);
+	});
+
+	it("is not flattened into a union that holds it", () => {
+		const code = `type A = { a: 1 }; type B = { b: 1 }; type C = { c: 1 }; declare const x: string | ((A | B) & C); x;`;
+		const fixture = typesOf(code);
+		const type = fixture.queries.getTypeId(use(code, "x;"));
+
+		expect(fixture.queries.constituentTypeIds(type)).toHaveLength(2);
+		expect(fixture.queries.typeToString(use(code, "x;"))).toBe(
+			"string | ((A | B) & C)",
+		);
+	});
+
+	it("is not widened as a union or as a literal", () => {
+		const code = `type B = { b: 1 }; declare const v: ("a" | "b") & B; declare const w: "a" & B; let x = v; let y = w; x; y;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.typeToString(use(code, "x;"))).toBe(
+			'("a" | "b") & B',
+		);
+		expect(fixture.queries.typeToString(use(code, "y;"))).toBe('"a" & B');
+	});
+});
+
 describe("an enum's two records", () => {
 	it("flags the enum type as an enum and nothing else", () => {
 		const code = `enum E { A, B } enum S { X = "x" } declare const e: E; declare const s: S; declare const n: E | null; e; s; n;`;

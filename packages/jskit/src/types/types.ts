@@ -1483,9 +1483,23 @@ export class Types<TNode extends number = number> {
 	#renderList(type: number, separator: string, depth: number): string {
 		const parts = this.#recordedParts(type);
 		const rendered: string[] = [];
+		const intersection = separator === " & ";
 
 		for (let i = 0; i < parts.length; i++) {
-			rendered.push(this.#render(parts[i], depth - 1));
+			const text = this.#render(parts[i], depth - 1);
+			const flags = this.#buffer.typeField(parts[i], TY_FLAGS);
+
+			/*
+			 * A union inside an intersection needs its brackets, since `&`
+			 * binds tighter than `|`. An intersection inside a union does
+			 * not, and gets them anyway, as the checker prints it. A union's
+			 * constituents are never unions.
+			 */
+			rendered.push(
+				(flags & (intersection ? TYF_UNION : TYF_INTERSECTION)) !== 0
+					? `(${text})`
+					: text,
+			);
 		}
 
 		return rendered.join(separator);

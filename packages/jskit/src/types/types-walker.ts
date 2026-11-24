@@ -1369,6 +1369,14 @@ export class TypesWalker {
 			return this.#union(widened, 0);
 		}
 
+		/*
+		 * An intersection carries its constituents' literal bits as well,
+		 * and is no literal: `"a" & Brand` is what the program wrote.
+		 */
+		if ((flags & TYF_INTERSECTION) !== 0) {
+			return type;
+		}
+
 		if ((flags & TYF_ENUM_LITERAL) !== 0) {
 			return this.#builder.typeField(type, TY_DATA1);
 		}
@@ -1964,11 +1972,19 @@ export class TypesWalker {
 				const parts: number[] = [];
 				let flags = TYF_INTERSECTION;
 
+				/*
+				 * The flags are the OR of the constituents', as a union's
+				 * are — but never `TYF_UNION`, which a union constituent
+				 * carries: `(A | B) & C` is an intersection, and a reader
+				 * that tests the union bit first would walk its two parts
+				 * as alternatives.
+				 */
 				for (let i = 0; i < size; i++) {
 					const part = this.#convert(reader.listItem(list, i));
 
 					parts.push(part);
-					flags |= this.#builder.typeField(part, TY_FLAGS);
+					flags |=
+						this.#builder.typeField(part, TY_FLAGS) & ~TYF_UNION;
 				}
 
 				return this.#builder.addType(
