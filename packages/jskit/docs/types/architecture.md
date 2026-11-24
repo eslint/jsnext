@@ -413,6 +413,19 @@ The rules are fixed and conservative. The ones worth knowing:
   as many of them as declare anything: `({ k: string } & { j: number }).k`
   is `string`. A constituent that says nothing — a primitive behind a
   brand, an imported type — only fails to narrow the answer.
+- **An index signature** answers for a name no member has: `rec.foo` on
+  `{ [k: string]: number }` is `number`, with no `undefined` added —
+  the checker's answer without `noUncheckedIndexedAccess`. Named members
+  come first, the type's own and its bases', and the seven names every
+  object has from `Object.prototype` are never read this way. A name that
+  spells an index is covered by a number signature before a string one. A
+  signature is recorded only when its key is written `string` or
+  `number`; one in a class body counts as one in an interface does.
+- **A computed read** is typed from its key. A key of one string or number
+  literal type names a member, so `o["a"]` is `o.a` and `tuple["0"]` is
+  its first element; a key of type `string` or `number` is read through
+  an index signature; a tuple is read by position through a number
+  literal, and an array by element through anything that is not a string.
 - **Parameter properties** are instance members: `constructor(readonly
 x: string)` adds `x` to the class's member run where the constructor
   stands, typed by the parameter's annotation, optional when the parameter
@@ -582,8 +595,9 @@ working as designed.
    declared or initialized type at every mention; `x` inside
    `if (x !== null)` still reports the nullable union.
 6. **Standard-library structure is unknown.** `lib` references carry names
-   and provenance, not members: `map.get(...)` records nothing. The two
-   exceptions are `length` on arrays and tuples, which is `number`.
+   and provenance, not members: `map.get(...)` records nothing. The
+   exceptions are `length` on arrays and tuples, which is `number`, and
+   an index written as a name, which reads an element.
 7. **Merging and redeclaration keep the first answer.** A second interface
    declaration of the same name does not extend the first record, and
    merging across files is invisible by construction — the analysis reads

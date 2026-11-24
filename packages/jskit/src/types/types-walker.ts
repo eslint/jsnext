@@ -314,6 +314,50 @@ import { isWellKnownLibType } from "./well-known.js";
 /** How deep a member lookup follows references and heritage before giving up. */
 const MEMBER_LOOKUP_DEPTH = 8;
 
+/**
+ * The members every object has from `Object.prototype`. A read of one is
+ * that member, never what an index signature says of the name.
+ */
+const OBJECT_MEMBER_NAMES: readonly string[] = [
+	"constructor",
+	"toString",
+	"toLocaleString",
+	"valueOf",
+	"hasOwnProperty",
+	"isPrototypeOf",
+	"propertyIsEnumerable",
+];
+
+/**
+ * The array index a member name spells: decimal digits with no leading
+ * zero, which is how an index is written as a property name.
+ * @param name The member's name.
+ * @returns The index, or `-1` when the name is not a small one.
+ */
+function indexOfName(name: string): number {
+	let value = 0;
+
+	if (name.length === 0 || (name.length > 1 && name.charCodeAt(0) === 48)) {
+		return -1;
+	}
+
+	for (let i = 0; i < name.length; i++) {
+		const code = name.charCodeAt(i);
+
+		if (code < 48 || code > 57) {
+			return -1;
+		}
+
+		value = value * 10 + (code - 48);
+
+		if (value > 0xffff) {
+			return -1;
+		}
+	}
+
+	return value;
+}
+
 /** A member entry collected before its run is written contiguously. */
 interface MemberEntry {
 	/** The name's string ID, `0` for an index signature. */
@@ -3770,7 +3814,9 @@ export class TypesWalker {
 	 * through a union is the union of what each constituent declares for
 	 * it, and nothing when any of them declares nothing. One read through
 	 * an intersection is the intersection of what its constituents declare
-	 * for it, from as many of them as declare anything.
+	 * for it, from as many of them as declare anything. A name no member
+	 * has is read through an index signature, when the type declares one
+	 * that covers it.
 	 * @param type The object's type ID.
 	 * @param name The member's name.
 	 * @param depth How many hops remain.
@@ -3830,12 +3876,52 @@ export class TypesWalker {
 			return this.#intersection(parts, 0, false);
 		}
 
+		const found = this.#namedMember(type, name, depth);
+
+		/*
+		 * A reference was asked through its target, index signatures and
+		 * all; a callable has `Function`'s members, which no record holds.
+		 */
+		if (
+			found !== TYPE_NONE ||
+			(builder.typeField(type, TY_SHAPE) &
+				(TYS_REFERENCE | TYS_FUNCTION | TYS_CALLABLE)) !==
+				0 ||
+			OBJECT_MEMBER_NAMES.includes(name)
+		) {
+			return found;
+		}
+
+		return this.#indexType(type, indexOfName(name) !== -1, depth);
+	}
+
+	/**
+	 * The type of a member a type declares by name, itself or through its
+	 * heritage.
+	 * @param type The object's type ID, no union and no intersection.
+	 * @param name The member's name.
+	 * @param depth How many hops remain.
+	 * @returns The member's type ID, `TYPE_NONE` when unknown.
+	 */
+	#namedMember(type: number, name: string, depth: number): number {
+		if (type === TYPE_NONE || depth === 0) {
+			return TYPE_NONE;
+		}
+
+		const builder = this.#builder;
 		const shape = builder.typeField(type, TY_SHAPE);
 
 		// A reference is asked through the symbol it names.
 		if ((shape & TYS_REFERENCE) !== 0) {
-			if ((shape & TYS_ARRAY) !== 0 && name === "length") {
-				return TYPE_NUMBER;
+			if ((shape & TYS_ARRAY) !== 0) {
+				if (name === "length") {
+					return TYPE_NUMBER;
+				}
+
+				// An index written as a name reads an element.
+				if (indexOfName(name) !== -1) {
+					return this.#elementType(type);
+				}
 			}
 
 			// Every reference this walk writes carries a symbol.
@@ -3853,8 +3939,16 @@ export class TypesWalker {
 			);
 		}
 
-		if ((shape & TYS_TUPLE) !== 0 && name === "length") {
-			return TYPE_NUMBER;
+		if ((shape & TYS_TUPLE) !== 0) {
+			if (name === "length") {
+				return TYPE_NUMBER;
+			}
+
+			const at = indexOfName(name);
+
+			if (at !== -1) {
+				return this.#tupleIndexType(type, at);
+			}
 		}
 
 		const nameId = builder.stringId(name);
@@ -3904,7 +3998,7 @@ export class TypesWalker {
 					);
 
 					if (base !== undefined) {
-						const found = this.#memberType(base, name, depth - 1);
+						const found = this.#namedMember(base, name, depth - 1);
 
 						if (found !== TYPE_NONE) {
 							return found;
@@ -3922,7 +4016,7 @@ export class TypesWalker {
 			const count = builder.poolCount(pool);
 
 			for (let i = 0; i < count; i++) {
-				const found = this.#memberType(
+				const found = this.#namedMember(
 					builder.poolItem(pool, i),
 					name,
 					depth - 1,
@@ -3932,6 +4026,183 @@ export class TypesWalker {
 					return found;
 				}
 			}
+		}
+
+		return TYPE_NONE;
+	}
+
+	/**
+	 * What a type's index signature says a key holds: the signature's own
+	 * type, with no `undefined` added, which is the checker's answer
+	 * without `noUncheckedIndexedAccess`. A number key is covered by a
+	 * number signature first and a string one after; any other key by a
+	 * string signature alone. An array and a tuple answer a number key with
+	 * what iterating them yields.
+	 * @param type The object's type ID.
+	 * @param numeric Whether the key is a number.
+	 * @param depth How many hops remain.
+	 * @returns The type ID, `TYPE_NONE` when no signature covers the key.
+	 */
+	#indexType(type: number, numeric: boolean, depth: number): number {
+		if (type === TYPE_NONE || depth === 0) {
+			return TYPE_NONE;
+		}
+
+		const builder = this.#builder;
+		const flags = builder.typeField(type, TY_FLAGS);
+		const shape = builder.typeField(type, TY_SHAPE);
+		const pool = builder.typeField(type, TY_DATA0);
+
+		// A union first, for the reason `#widen()` gives.
+		if ((flags & (TYF_UNION | TYF_INTERSECTION)) !== 0) {
+			const every = (flags & TYF_UNION) !== 0;
+			const count = builder.poolCount(pool);
+			const parts: number[] = [];
+
+			for (let i = 0; i < count; i++) {
+				const found = this.#indexType(
+					builder.poolItem(pool, i),
+					numeric,
+					depth - 1,
+				);
+
+				if (found === TYPE_NONE) {
+					if (every) {
+						return TYPE_NONE;
+					}
+				} else if (parts.indexOf(found) === -1) {
+					parts.push(found);
+				}
+			}
+
+			if (parts.length < 2) {
+				return parts.length === 0 ? TYPE_NONE : parts[0];
+			}
+
+			return every
+				? this.#union(parts, 0)
+				: this.#intersection(parts, 0, false);
+		}
+
+		if ((shape & (TYS_ARRAY | TYS_TUPLE)) !== 0) {
+			return numeric ? this.#elementType(type) : TYPE_NONE;
+		}
+
+		if ((shape & TYS_REFERENCE) !== 0) {
+			// Every reference this walk writes carries a symbol.
+			const target = builder.symbolField(
+				builder.typeField(type, TY_SYMBOL) - 1,
+				SY_TARGET,
+			);
+
+			return target === 0
+				? TYPE_NONE
+				: this.#indexType(
+						builder.declaredType(target - 1),
+						numeric,
+						depth - 1,
+					);
+		}
+
+		const first = builder.typeField(type, TY_MEMBER_FIRST);
+		const count = builder.typeField(type, TY_MEMBER_COUNT);
+		let string = TYPE_NONE;
+
+		for (let i = 0; i < count; i++) {
+			const memberFlags = builder.memberField(first + i, TM_FLAGS);
+
+			if (numeric && (memberFlags & TMF_INDEX_NUMBER) !== 0) {
+				return builder.memberField(first + i, TM_TYPE);
+			}
+
+			if (
+				string === TYPE_NONE &&
+				(memberFlags & TMF_INDEX_STRING) !== 0
+			) {
+				string = builder.memberField(first + i, TM_TYPE);
+			}
+		}
+
+		if (string !== TYPE_NONE) {
+			return string;
+		}
+
+		// Heritage: `extends` bases of classes and interfaces.
+		if ((shape & (TYS_CLASS | TYS_INTERFACE)) !== 0) {
+			const bases = builder.poolCount(pool);
+
+			for (let i = 0; i < bases; i++) {
+				const found = this.#indexType(
+					builder.poolItem(pool, i),
+					numeric,
+					depth - 1,
+				);
+
+				if (found !== TYPE_NONE) {
+					return found;
+				}
+			}
+		}
+
+		return TYPE_NONE;
+	}
+
+	/**
+	 * The type a computed read produces, from the object's type and the
+	 * key's. A key of one literal type names a member; a `string` or a
+	 * `number` key is read through an index signature; a tuple is read by
+	 * position and an array by element.
+	 * @param object The object's type ID.
+	 * @param index The key's type ID, `TYPE_NONE` when unknown.
+	 * @returns The type ID, `TYPE_NONE` when unknown.
+	 */
+	#keyedMember(object: number, index: number): number {
+		const builder = this.#builder;
+		const target = this.#aliasedType(object);
+		const shape = builder.typeField(target, TY_SHAPE);
+		const flags =
+			index === TYPE_NONE ? 0 : builder.typeField(index, TY_FLAGS);
+
+		if ((shape & TYS_TUPLE) !== 0 && (flags & TYF_NUMBER_LITERAL) !== 0) {
+			const at = this.#numericLiteralValue(index);
+
+			return at >= 0 ? this.#tupleIndexType(target, at) : TYPE_NONE;
+		}
+
+		/*
+		 * A string key names a member — `arr["length"]` is a number — and
+		 * only an index reads an element.
+		 */
+		if ((shape & TYS_ARRAY) !== 0 && (flags & TYF_STRING_LIKE) === 0) {
+			const pool = builder.typeField(target, TY_DATA0);
+
+			return builder.poolCount(pool) > 0
+				? builder.poolItem(pool, 0)
+				: TYPE_NONE;
+		}
+
+		if (flags === TYF_STRING_LITERAL) {
+			return this.#memberType(
+				object,
+				builder.stringAt(builder.typeField(index, TY_DATA0)),
+				MEMBER_LOOKUP_DEPTH,
+			);
+		}
+
+		if (flags === TYF_NUMBER_LITERAL) {
+			const at = this.#numericLiteralValue(index);
+
+			return at >= 0
+				? this.#memberType(object, String(at), MEMBER_LOOKUP_DEPTH)
+				: TYPE_NONE;
+		}
+
+		if (index === TYPE_STRING || index === TYPE_NUMBER) {
+			return this.#indexType(
+				object,
+				index === TYPE_NUMBER,
+				MEMBER_LOOKUP_DEPTH,
+			);
 		}
 
 		return TYPE_NONE;
@@ -5916,6 +6187,21 @@ export class TypesWalker {
 						((flags & NF_OPTIONAL) !== 0 ? TMF_OPTIONAL : 0) |
 						((flags & NF_READONLY) !== 0 ? TMF_READONLY : 0),
 				});
+				continue;
+			}
+
+			// An index signature, as in an interface body.
+			if (kind === N_TSIndexSignature) {
+				const type = this.#annotated(reader.field(member, NODE_B));
+				const indexKind = this.#indexKindOf(
+					reader.field(member, NODE_A),
+				);
+
+				if (indexKind !== 0) {
+					entries.push({ name: 0, type, flags: indexKind });
+				} else if (!isStatic) {
+					inexact = true;
+				}
 			}
 		}
 
@@ -8279,7 +8565,6 @@ export class TypesWalker {
 	 */
 	#expressMember(node: number): number {
 		const reader = this.#reader;
-		const builder = this.#builder;
 		const object = this.#express(reader.field(node, NODE_A));
 		const property = reader.field(node, NODE_B);
 		const flags = reader.flags(node);
@@ -8289,37 +8574,7 @@ export class TypesWalker {
 			const index = this.#express(property);
 
 			if (object !== TYPE_NONE) {
-				const shape = builder.typeField(object, TY_SHAPE);
-
-				if (
-					(shape & TYS_TUPLE) !== 0 &&
-					index !== TYPE_NONE &&
-					(builder.typeField(index, TY_FLAGS) &
-						TYF_NUMBER_LITERAL) !==
-						0
-				) {
-					const at = this.#numericLiteralValue(index);
-
-					if (at >= 0) {
-						type = this.#tupleIndexType(object, at);
-					}
-				} else if (
-					(shape & TYS_ARRAY) !== 0 &&
-					/*
-					 * A string key names a member — `arr["length"]` is a
-					 * number — and only an index reads an element.
-					 */
-					(index === TYPE_NONE ||
-						(builder.typeField(index, TY_FLAGS) &
-							TYF_STRING_LIKE) ===
-							0)
-				) {
-					const pool = builder.typeField(object, TY_DATA0);
-
-					if (builder.poolCount(pool) > 0) {
-						type = builder.poolItem(pool, 0);
-					}
-				}
+				type = this.#keyedMember(object, index);
 			}
 		} else if (object !== TYPE_NONE) {
 			type = this.#memberType(

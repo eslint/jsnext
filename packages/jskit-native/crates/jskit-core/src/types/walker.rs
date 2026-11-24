@@ -32,6 +32,43 @@ use super::well_known::is_well_known_lib_type;
 /// How deep a member lookup follows references and heritage before giving up.
 const MEMBER_LOOKUP_DEPTH: u32 = 8;
 
+/// The members every object has from `Object.prototype`. A read of one is
+/// that member, never what an index signature says of the name.
+const OBJECT_MEMBER_NAMES: [&str; 7] = [
+    "constructor",
+    "toString",
+    "toLocaleString",
+    "valueOf",
+    "hasOwnProperty",
+    "isPrototypeOf",
+    "propertyIsEnumerable",
+];
+
+/// The array index a member name spells: decimal digits with no leading
+/// zero, which is how an index is written as a property name. `-1` when the
+/// name is not a small one.
+fn index_of_name(name: &[u16]) -> i64 {
+    let mut value: i64 = 0;
+
+    if name.is_empty() || (name.len() > 1 && name[0] == 48) {
+        return -1;
+    }
+
+    for &unit in name {
+        if !(48..=57).contains(&unit) {
+            return -1;
+        }
+
+        value = value * 10 + i64::from(unit - 48);
+
+        if value > 0xffff {
+            return -1;
+        }
+    }
+
+    value
+}
+
 const MKIND_MASK: u32 = 7 << MKIND_SHIFT;
 const DECL_MASK: u32 = 7 << DECL_SHIFT;
 
@@ -2963,12 +3000,46 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.intersection(&parts, 0, false);
         }
 
+        let found = self.named_member(type_id, name, depth);
+
+        // A name no member has is read through an index signature, when
+        // the type declares one that covers it. A reference was asked
+        // through its target, index signatures and all; a callable has
+        // `Function`'s members, which no record holds.
+        if found != TYPE_NONE
+            || (self.builder.type_field(type_id, TY_SHAPE)
+                & (TYS_REFERENCE | TYS_FUNCTION | TYS_CALLABLE))
+                != 0
+            || OBJECT_MEMBER_NAMES
+                .iter()
+                .any(|known| is_ascii_name(name, known))
+        {
+            return found;
+        }
+
+        self.index_type(type_id, index_of_name(name) != -1, depth)
+    }
+
+    /// The type of a member a type declares by name, itself or through its
+    /// heritage. The type is no union and no intersection.
+    fn named_member(&mut self, type_id: u32, name: &[u16], depth: u32) -> u32 {
+        if type_id == TYPE_NONE || depth == 0 {
+            return TYPE_NONE;
+        }
+
         let shape = self.builder.type_field(type_id, TY_SHAPE);
 
         // A reference is asked through the symbol it names.
         if (shape & TYS_REFERENCE) != 0 {
-            if (shape & TYS_ARRAY) != 0 && is_ascii_name(name, "length") {
-                return TYPE_NUMBER;
+            if (shape & TYS_ARRAY) != 0 {
+                if is_ascii_name(name, "length") {
+                    return TYPE_NUMBER;
+                }
+
+                // An index written as a name reads an element.
+                if index_of_name(name) != -1 {
+                    return self.element_type(type_id);
+                }
             }
 
             // Every reference this walk writes carries a symbol.
@@ -2984,8 +3055,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.member_type(declared, name, depth - 1);
         }
 
-        if (shape & TYS_TUPLE) != 0 && is_ascii_name(name, "length") {
-            return TYPE_NUMBER;
+        if (shape & TYS_TUPLE) != 0 {
+            if is_ascii_name(name, "length") {
+                return TYPE_NUMBER;
+            }
+
+            let at = index_of_name(name);
+
+            if at != -1 {
+                return self.tuple_index_type(type_id, at as u32);
+            }
         }
 
         let name_id = self.builder.string_id(name);
@@ -3029,7 +3108,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     let base = self.builder.pool_item(pool, i);
 
                     if let Some(&constructor) = self.constructors.get(&base) {
-                        let found = self.member_type(constructor, name, depth - 1);
+                        let found = self.named_member(constructor, name, depth - 1);
 
                         if found != TYPE_NONE {
                             return found;
@@ -3048,12 +3127,179 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             for i in 0..count {
                 let base = self.builder.pool_item(pool, i);
-                let found = self.member_type(base, name, depth - 1);
+                let found = self.named_member(base, name, depth - 1);
 
                 if found != TYPE_NONE {
                     return found;
                 }
             }
+        }
+
+        TYPE_NONE
+    }
+
+    /// What a type's index signature says a key holds: the signature's own
+    /// type, with no `undefined` added, which is the checker's answer
+    /// without `noUncheckedIndexedAccess`. A number key is covered by a
+    /// number signature first and a string one after; any other key by a
+    /// string signature alone. An array and a tuple answer a number key with
+    /// what iterating them yields.
+    fn index_type(&mut self, type_id: u32, numeric: bool, depth: u32) -> u32 {
+        if type_id == TYPE_NONE || depth == 0 {
+            return TYPE_NONE;
+        }
+
+        let flags = self.builder.type_field(type_id, TY_FLAGS);
+        let shape = self.builder.type_field(type_id, TY_SHAPE);
+        let pool = self.builder.type_field(type_id, TY_DATA0);
+
+        // A union first, for the reason `widen()` gives.
+        if (flags & (TYF_UNION | TYF_INTERSECTION)) != 0 {
+            let every = (flags & TYF_UNION) != 0;
+            let count = self.builder.pool_count(pool);
+            let mut parts: Vec<u32> = Vec::new();
+
+            for i in 0..count {
+                let part = self.builder.pool_item(pool, i);
+                let found = self.index_type(part, numeric, depth - 1);
+
+                if found == TYPE_NONE {
+                    if every {
+                        return TYPE_NONE;
+                    }
+                } else if !parts.contains(&found) {
+                    parts.push(found);
+                }
+            }
+
+            if parts.len() < 2 {
+                return parts.first().copied().unwrap_or(TYPE_NONE);
+            }
+
+            return if every {
+                self.union(&parts, 0)
+            } else {
+                self.intersection(&parts, 0, false)
+            };
+        }
+
+        if (shape & (TYS_ARRAY | TYS_TUPLE)) != 0 {
+            return if numeric {
+                self.element_type(type_id)
+            } else {
+                TYPE_NONE
+            };
+        }
+
+        if (shape & TYS_REFERENCE) != 0 {
+            // Every reference this walk writes carries a symbol.
+            let symbol = self.builder.type_field(type_id, TY_SYMBOL);
+            let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
+
+            if target == 0 {
+                return TYPE_NONE;
+            }
+
+            let declared = self.builder.declared_type(target - 1);
+
+            return self.index_type(declared, numeric, depth - 1);
+        }
+
+        let first = self.builder.type_field(type_id, TY_MEMBER_FIRST);
+        let count = self.builder.type_field(type_id, TY_MEMBER_COUNT);
+        let mut string = TYPE_NONE;
+
+        for i in 0..count {
+            let member_flags = self.builder.member_field(first + i, TM_FLAGS);
+
+            if numeric && (member_flags & TMF_INDEX_NUMBER) != 0 {
+                return self.builder.member_field(first + i, TM_TYPE);
+            }
+
+            if string == TYPE_NONE && (member_flags & TMF_INDEX_STRING) != 0 {
+                string = self.builder.member_field(first + i, TM_TYPE);
+            }
+        }
+
+        if string != TYPE_NONE {
+            return string;
+        }
+
+        // Heritage: `extends` bases of classes and interfaces.
+        if (shape & (TYS_CLASS | TYS_INTERFACE)) != 0 {
+            let bases = self.builder.pool_count(pool);
+
+            for i in 0..bases {
+                let base = self.builder.pool_item(pool, i);
+                let found = self.index_type(base, numeric, depth - 1);
+
+                if found != TYPE_NONE {
+                    return found;
+                }
+            }
+        }
+
+        TYPE_NONE
+    }
+
+    /// The type a computed read produces, from the object's type and the
+    /// key's. A key of one literal type names a member; a `string` or a
+    /// `number` key is read through an index signature; a tuple is read by
+    /// position and an array by element.
+    fn keyed_member(&mut self, object: u32, index: u32) -> u32 {
+        let target = self.aliased_type(object);
+        let shape = self.builder.type_field(target, TY_SHAPE);
+        let flags = if index == TYPE_NONE {
+            0
+        } else {
+            self.builder.type_field(index, TY_FLAGS)
+        };
+
+        if (shape & TYS_TUPLE) != 0 && (flags & TYF_NUMBER_LITERAL) != 0 {
+            let at = self.numeric_literal_value(index);
+
+            return if at >= 0 {
+                self.tuple_index_type(target, at as u32)
+            } else {
+                TYPE_NONE
+            };
+        }
+
+        // A string key names a member — `arr["length"]` is a number — and
+        // only an index reads an element.
+        if (shape & TYS_ARRAY) != 0 && (flags & TYF_STRING_LIKE) == 0 {
+            let pool = self.builder.type_field(target, TY_DATA0);
+
+            return if self.builder.pool_count(pool) > 0 {
+                self.builder.pool_item(pool, 0)
+            } else {
+                TYPE_NONE
+            };
+        }
+
+        if flags == TYF_STRING_LITERAL {
+            let name = self
+                .builder
+                .string_at(self.builder.type_field(index, TY_DATA0))
+                .to_vec();
+
+            return self.member_type(object, &name, MEMBER_LOOKUP_DEPTH);
+        }
+
+        if flags == TYF_NUMBER_LITERAL {
+            let at = self.numeric_literal_value(index);
+
+            if at < 0 {
+                return TYPE_NONE;
+            }
+
+            let name: Vec<u16> = at.to_string().encode_utf16().collect();
+
+            return self.member_type(object, &name, MEMBER_LOOKUP_DEPTH);
+        }
+
+        if index == TYPE_STRING || index == TYPE_NUMBER {
+            return self.index_type(object, index == TYPE_NUMBER, MEMBER_LOOKUP_DEPTH);
         }
 
         TYPE_NONE
@@ -4762,6 +5008,23 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     flags: (if (flags & NF_OPTIONAL) != 0 { TMF_OPTIONAL } else { 0 })
                         | (if (flags & NF_READONLY) != 0 { TMF_READONLY } else { 0 }),
                 });
+                continue;
+            }
+
+            // An index signature, as in an interface body.
+            if kind == N_TS_INDEX_SIGNATURE {
+                let type_id = self.annotated(ast.field(member, NODE_B));
+                let index_kind = self.index_kind_of(ast.field(member, NODE_A));
+
+                if index_kind != 0 {
+                    entries.push(MemberEntry {
+                        name: 0,
+                        type_id,
+                        flags: index_kind,
+                    });
+                } else if !is_static {
+                    inexact = true;
+                }
             }
         }
 
@@ -6867,29 +7130,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let index = self.express(property);
 
             if object != TYPE_NONE {
-                let shape = self.builder.type_field(object, TY_SHAPE);
-
-                if (shape & TYS_TUPLE) != 0
-                    && index != TYPE_NONE
-                    && (self.builder.type_field(index, TY_FLAGS) & TYF_NUMBER_LITERAL) != 0
-                {
-                    let at = self.numeric_literal_value(index);
-
-                    if at >= 0 {
-                        type_id = self.tuple_index_type(object, at as u32);
-                    }
-                } else if (shape & TYS_ARRAY) != 0
-                    // A string key names a member — `arr["length"]` is a
-                    // number — and only an index reads an element.
-                    && (index == TYPE_NONE
-                        || (self.builder.type_field(index, TY_FLAGS) & TYF_STRING_LIKE) == 0)
-                {
-                    let pool = self.builder.type_field(object, TY_DATA0);
-
-                    if self.builder.pool_count(pool) > 0 {
-                        type_id = self.builder.pool_item(pool, 0);
-                    }
-                }
+                type_id = self.keyed_member(object, index);
             }
         } else if object != TYPE_NONE {
             let name = ast.name(property);

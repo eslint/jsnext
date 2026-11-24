@@ -564,7 +564,7 @@ a; b;`);
 });
 
 describe("a computed member read", () => {
-	it("reads an array's element only through an index", () => {
+	it("reads an array's element through an index and a member through a name", () => {
 		const types = statementTypes(`declare const arr: string[];
 declare const n: number;
 declare const key: "length";
@@ -573,8 +573,8 @@ arr[0]; arr[n]; arr["length"]; arr[key];`);
 		expect(types).toEqual({
 			"arr[0]": "string",
 			"arr[n]": "string",
-			'arr["length"]': "unknown",
-			"arr[key]": "unknown",
+			'arr["length"]': "number",
+			"arr[key]": "number",
 		});
 	});
 });
@@ -699,5 +699,135 @@ a.named;`);
 		expect(tree.match(/index-string/gu)).toHaveLength(1);
 		expect(tree.match(/index-number/gu)).toHaveLength(1);
 		expect(tree).toContain("inexact");
+	});
+});
+
+describe("a read through an index signature", () => {
+	const prelude = `declare const key: string;
+declare const n: number;
+`;
+
+	it("answers for a name no member has", () => {
+		const types =
+			statementTypes(`${prelude}declare const rec: { [k: string]: number; named: 1 };
+rec.foo; rec.named; rec["bar"]; rec[key]; rec[0]; rec[n];
+const { other } = rec;
+other;`);
+
+		expect(types).toEqual({
+			"rec.foo": "number",
+			"rec.named": "1",
+			'rec["bar"]': "number",
+			"rec[key]": "number",
+			"rec[0]": "number",
+			"rec[n]": "number",
+			other: "number",
+		});
+	});
+
+	it("never answers for a member every object has", () => {
+		const types =
+			statementTypes(`declare const rec: { [k: string]: number };
+rec.toString; rec.constructor; rec.hasOwnProperty;`);
+
+		expect(types).toEqual({
+			"rec.toString": "unknown",
+			"rec.constructor": "unknown",
+			"rec.hasOwnProperty": "unknown",
+		});
+	});
+
+	it("covers a number key by a number signature first", () => {
+		const types =
+			statementTypes(`${prelude}interface Both { [k: string]: string | number; [i: number]: string }
+interface OnlyNumber { [i: number]: boolean; length: number }
+declare const both: Both; declare const only: OnlyNumber;
+both[0]; both[n]; both.x; both[key]; only[1]; only["2"]; only.x; only[key];`);
+
+		expect(types).toEqual({
+			"both[0]": "string",
+			"both[n]": "string",
+			"both.x": "string | number",
+			"both[key]": "string | number",
+			"only[1]": "boolean",
+			'only["2"]': "boolean",
+			"only.x": "unknown",
+			"only[key]": "unknown",
+		});
+	});
+
+	it("reads one a base declares, and one a class does", () => {
+		const types = statementTypes(`interface Base { [k: string]: boolean }
+interface Derived extends Base { own: true }
+class Bag { [k: string]: bigint; fixed: bigint = 1n; m() { this.anything; } }
+declare const d: Derived; declare const bag: Bag;
+d.own; d.other; bag.x; bag.fixed;`);
+
+		expect(types).toEqual({
+			"this.anything": "bigint",
+			"d.own": "true",
+			"d.other": "boolean",
+			"bag.x": "bigint",
+			"bag.fixed": "bigint",
+		});
+	});
+
+	it("reads through a union and an intersection", () => {
+		const types =
+			statementTypes(`declare const u: { [k: string]: number } | { [k: string]: string };
+declare const mixed: { a: string } | { [k: string]: number };
+declare const i: { [k: string]: number } & { a: 1 };
+u.a; mixed.a; mixed.b; i.a; i.b;`);
+
+		expect(types).toEqual({
+			"u.a": "number | string",
+			"mixed.a": "string | number",
+			"mixed.b": "unknown",
+			"i.a": "1",
+			"i.b": "number",
+		});
+	});
+
+	it("claims nothing on a callable, where Function's members come first", () => {
+		const types =
+			statementTypes(`declare const fn: { (): void; [k: string]: number };
+fn.name; fn.x;`);
+
+		expect(types).toEqual({ "fn.name": "unknown", "fn.x": "unknown" });
+	});
+});
+
+describe("a computed read through a literal key", () => {
+	it("names the member the key spells", () => {
+		const types =
+			statementTypes(`declare const o: { a: string; "b-c": number; 0: boolean };
+const lit = "a"; declare const k: "b-c"; declare const either: "a" | "b-c"; declare const key: string;
+o["a"]; o["b-c"]; o[0]; o["0"]; o[lit]; o[k]; o[either]; o[key];`);
+
+		expect(types).toEqual({
+			'o["a"]': "string",
+			'o["b-c"]': "number",
+			"o[0]": "boolean",
+			'o["0"]': "boolean",
+			"o[lit]": "string",
+			"o[k]": "number",
+			"o[either]": "unknown",
+			"o[key]": "unknown",
+		});
+	});
+
+	it("reads a tuple and an array by an index written as a name", () => {
+		const types =
+			statementTypes(`declare const t: [number, string]; type Pair = [boolean, bigint];
+declare const p: Pair; declare const arr: string[]; declare const n: number;
+t["0"]; t[n]; t["length"]; p[1]; arr["0"];`);
+
+		expect(types).toEqual({
+			't["0"]': "number",
+			"t[n]": "number | string",
+			't["length"]': "number",
+			"p[1]": "bigint",
+			'arr["0"]': "string",
+		});
 	});
 });
