@@ -611,10 +611,82 @@ describe("literals a union's base type covers", () => {
 		);
 	});
 
-	it("keeps what is not a plain literal", () => {
-		expect(declared("number | E.A", "enum E { A, B } ")[0]).toBe(
-			"number | E.A",
+	it("drops an enum member beside the primitive its value belongs to", () => {
+		expect(declared("number | E.A", "enum E { A, B } ")).toEqual([
+			"number",
+			TYF_NUMBER,
+		]);
+		expect(declared("S.X | string", 'enum S { X = "x" } ')).toEqual([
+			"string",
+			TYF_STRING,
+		]);
+		expect(declared("E.A | string", "enum E { A, B } ")[0]).toBe(
+			"E.A | string",
 		);
+	});
+
+	it("reads an enum member's value off a constant initializer", () => {
+		const prelude =
+			'enum F { A = 1 << 2, B = A | 1, C = F.A + 1, D = -A, S = `s`, T = "a" + "b" } ';
+
+		expect(declared("F.B | number", prelude)[0]).toBe("number");
+		expect(declared("F.C | F.D | number", prelude)[0]).toBe("number");
+		expect(declared("F.S | F.T | string", prelude)[0]).toBe("string");
+		expect(declared("F.S | number", prelude)[0]).toBe("F.S | number");
+	});
+
+	it("keeps an enum member whose value is computed", () => {
+		const prelude =
+			"declare function g(): number; enum N { A = g(), B = 2 } ";
+
+		expect(declared("N.A | number", prelude)[0]).toBe("N.A | number");
+		expect(declared("N.B | number", prelude)[0]).toBe("number");
+		expect(declared("N | number", prelude)[0]).toBe("N | number");
+	});
+
+	it("drops an enum every member of which is covered", () => {
+		expect(declared("E | number", "enum E { A, B } ")).toEqual([
+			"number",
+			TYF_NUMBER,
+		]);
+		expect(declared("S | string", 'enum S { X = "x" } ')[0]).toBe("string");
+		expect(declared("M | number", 'enum M { A, B = "b" } ')[0]).toBe(
+			"M | number",
+		);
+		expect(declared("E | number", "enum E {} ")[0]).toBe("E | number");
+	});
+
+	it("reduces against an enum declared after its use", () => {
+		const code = `declare const x: E.A | number; declare const y: E | number; enum E { A, B } x; y;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.typeToString(use(code, "x;"))).toBe("number");
+		expect(fixture.queries.typeToString(use(code, "y;"))).toBe("number");
+	});
+
+	it("reduces an enum member a union an expression builds holds", () => {
+		const code = `enum E { A, B } enum S { X = "x" } declare const k: boolean; declare const n: number;
+const d = k ? E.A : n; let f = k ? S.X : "q"; d; f;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.typeToString(use(code, "d;"))).toBe("number");
+		expect(fixture.queries.typeToString(use(code, "f;"))).toBe("string");
+	});
+
+	it("types E.A in type position as the member", () => {
+		const code = `enum E { A, B } declare const x: E.A; declare const y: E.Missing; x; y;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.getTypeFlags(use(code, "x;"))).toBe(
+			TYF_NUMBER_LITERAL | TYF_ENUM_LITERAL,
+		);
+		expect(fixture.queries.isTypeOf(use(code, "x;"), "number")).toBe(true);
+		expect(fixture.queries.typeToString(use(code, "x;"))).toBe("E.A");
+		expect(fixture.queries.typeToString(use(code, "y;"))).toBe("E.Missing");
+		expect(fixture.queries.isTypeOf(use(code, "y;"), "number")).toBe(false);
+	});
+
+	it("keeps what is not a plain literal", () => {
 		expect(declared('string | ("a" & { b: 1 })')[1] & TYF_UNION).toBe(
 			TYF_UNION,
 		);

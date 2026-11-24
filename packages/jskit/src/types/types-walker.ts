@@ -496,6 +496,15 @@ function numericLiteralValue(text: string): number {
 	return negative ? -value : value;
 }
 
+/** An enum member whose value only running the program produces. */
+const ENUM_VALUE_COMPUTED = 0;
+
+/** An enum member whose initializer states a number. */
+const ENUM_VALUE_NUMBER = 1;
+
+/** An enum member whose initializer states a string. */
+const ENUM_VALUE_STRING = 2;
+
 /**
  * Reads types out of the parse and scope buffers and records them into a
  * `TypesBuilder`.
@@ -541,8 +550,20 @@ export class TypesWalker {
 	 */
 	readonly #candidates = new Map<number, number[]>();
 
+	/** The `TSEnumDeclaration` nodes already declared. */
+	readonly #declaredEnums = new Set<number>();
+
+	/**
+	 * The enum member types whose value the declaration computes rather than
+	 * states. The checker does not reduce such a member against `number`.
+	 */
+	readonly #computedEnumMembers = new Set<number>();
+
 	/** The definition type code of an import binding. */
 	readonly #importCode = codeOfDefinitionType(DEF_IMPORT_BINDING);
+
+	/** The definition type code of an enum's name. */
+	readonly #enumCode = codeOfDefinitionType(DEF_TS_ENUM_NAME);
 
 	/** The definition type codes of value declarations a namespace merges with. */
 	readonly #valueMergeCodes = [
@@ -1010,10 +1031,11 @@ export class TypesWalker {
 	 *
 	 * The reduction is the checker's literal reduction: a literal type is
 	 * dropped when the union also holds the primitive it belongs to, so
-	 * `string | "a"` is `string` and `boolean | true` is `boolean`. Only a
-	 * plain literal is dropped. An enum member stays beside `number`, since
-	 * what an enum member's value is cannot always be read off its
-	 * initializer, and a reference stays whatever it names.
+	 * `string | "a"` is `string` and `boolean | true` is `boolean`. An enum
+	 * member is a literal of its base too, so `E.A | number` is `number` —
+	 * unless its value is computed, which the checker keeps — and an enum
+	 * goes when every one of its members does. Any other reference stays
+	 * whatever it names.
 	 * @param ids The constituent type IDs, in source order.
 	 * @param node The node index the union came from, or `0`.
 	 * @returns The type ID.
@@ -1079,10 +1101,13 @@ export class TypesWalker {
 
 				/*
 				 * The flags word has to be one covered literal bit and
-				 * nothing else: an enum literal, or an intersection carrying
-				 * its constituents' bits, is not a plain literal.
+				 * nothing else: an intersection carrying its constituents'
+				 * bits is not a plain literal.
 				 */
-				if ((flags & covered) === 0 || (flags & ~covered) !== 0) {
+				if (
+					((flags & covered) === 0 || (flags & ~covered) !== 0) &&
+					!this.#isCoveredEnum(distinct[i], covered)
+				) {
 					unique.push(distinct[i]);
 				}
 			}
@@ -1114,6 +1139,109 @@ export class TypesWalker {
 			0,
 			node === 0 ? 0 : this.#handle(node),
 		);
+	}
+
+	/**
+	 * Whether a union constituent is an enum member, or a whole enum, that
+	 * the union's own `number` or `string` already covers.
+	 * @param id The constituent's type ID.
+	 * @param covered The literal flags the union's primitives cover.
+	 * @returns `true` when the constituent adds nothing to the union.
+	 */
+	#isCoveredEnum(id: number, covered: number): boolean {
+		const builder = this.#builder;
+		const flags = builder.typeField(id, TY_FLAGS);
+
+		if ((flags & TYF_ENUM_LITERAL) !== 0) {
+			return this.#isCoveredMember(id, covered);
+		}
+
+		let enumType = TYPE_NONE;
+
+		if ((flags & TYF_ENUM) !== 0) {
+			enumType = id;
+		} else if (
+			builder.typeField(id, TY_SHAPE) === TYS_REFERENCE &&
+			builder.typeField(id, TY_DATA0) === 0
+		) {
+			// A bare reference: every one this walk writes carries a symbol.
+			const target = builder.symbolField(
+				builder.typeField(id, TY_SYMBOL) - 1,
+				SY_TARGET,
+			);
+
+			if (target !== 0) {
+				enumType = this.#enumOf(target - 1);
+			}
+		}
+
+		if (enumType === TYPE_NONE) {
+			return false;
+		}
+
+		const first = builder.typeField(enumType, TY_MEMBER_FIRST);
+		const count = builder.typeField(enumType, TY_MEMBER_COUNT);
+
+		for (let i = 0; i < count; i++) {
+			if (
+				!this.#isCoveredMember(
+					builder.memberField(first + i, TM_TYPE),
+					covered,
+				)
+			) {
+				return false;
+			}
+		}
+
+		return count > 0;
+	}
+
+	/**
+	 * Whether an enum member type is a literal of a primitive a union holds.
+	 * @param id The enum member's type ID.
+	 * @param covered The literal flags the union's primitives cover.
+	 * @returns `true` for a member whose stated value the primitive covers.
+	 */
+	#isCoveredMember(id: number, covered: number): boolean {
+		return (
+			(this.#builder.typeField(id, TY_FLAGS) &
+				~TYF_ENUM_LITERAL &
+				covered) !==
+				0 && !this.#computedEnumMembers.has(id)
+		);
+	}
+
+	/**
+	 * The enum type a scope symbol declares, declaring it first when the
+	 * declaration pass has not reached it yet: an enum is complete from its
+	 * own syntax, so a use ahead of the declaration can still read it.
+	 * @param symbol The scope symbol ID.
+	 * @returns The enum type's ID, `TYPE_NONE` when the symbol is no enum.
+	 */
+	#enumOf(symbol: number): number {
+		const builder = this.#builder;
+
+		if (builder.declaredType(symbol) === TYPE_NONE) {
+			const scope = this.#scope;
+			const defs = scope.listItems(
+				scope.symbolField(symbol, V_DEFINITIONS),
+			);
+
+			for (let i = 0; i < defs.length; i++) {
+				if (scope.definitionField(defs[i], D_TYPE) === this.#enumCode) {
+					this.#enumType(
+						this.#nodeAt(scope.definitionField(defs[i], D_NODE)),
+					);
+				}
+			}
+		}
+
+		const declared = builder.declaredType(symbol);
+
+		return declared !== TYPE_NONE &&
+			(builder.typeField(declared, TY_FLAGS) & TYF_ENUM) !== 0
+			? declared
+			: TYPE_NONE;
 	}
 
 	/**
@@ -2131,6 +2259,22 @@ export class TypesWalker {
 			}
 
 			const rootSymbol = this.#resolvedSymbol(root, RF_TYPE);
+
+			/*
+			 * `E.A` on an enum is the one qualified name the program itself
+			 * settles: the member's own type, which already is the answer.
+			 */
+			if (rootSymbol !== -1 && reader.field(typeName, NODE_A) === root) {
+				const member = this.#enumMemberType(
+					rootSymbol,
+					reader.field(typeName, NODE_B),
+				);
+
+				if (member !== TYPE_NONE) {
+					return member;
+				}
+			}
+
 			const name = builder.intern(reader.text(typeName));
 
 			if (rootSymbol !== -1) {
@@ -2203,6 +2347,34 @@ export class TypesWalker {
 			0,
 			this.#handle(node),
 		);
+	}
+
+	/**
+	 * The type of a member named on an enum, for `E.A` in type position.
+	 * @param symbol The scope symbol the qualified name's root resolves to.
+	 * @param property The identifier naming the member.
+	 * @returns The member's type ID, `TYPE_NONE` when the symbol is no enum
+	 *      or declares no such member.
+	 */
+	#enumMemberType(symbol: number, property: number): number {
+		const builder = this.#builder;
+		const enumType = this.#enumOf(symbol);
+
+		if (enumType === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		const nameId = builder.stringId(this.#ast.name(property));
+		const first = builder.typeField(enumType, TY_MEMBER_FIRST);
+		const count = builder.typeField(enumType, TY_MEMBER_COUNT);
+
+		for (let i = 0; i < count; i++) {
+			if (builder.memberField(first + i, TM_NAME) === nameId) {
+				return builder.memberField(first + i, TM_TYPE);
+			}
+		}
+
+		return TYPE_NONE;
 	}
 
 	//-------------------------------------------------------------------------
@@ -3726,10 +3898,19 @@ export class TypesWalker {
 
 	/**
 	 * Declares an enum: one type for the enum, one literal type per member.
+	 * A member is a string literal when its initializer states a string and
+	 * a number literal otherwise, which is what a computed one has to be.
 	 * @param node The `TSEnumDeclaration` node's index.
 	 * @returns Nothing.
 	 */
 	#enumType(node: number): void {
+		// A use ahead of the declaration may have declared it already.
+		if (this.#declaredEnums.has(node)) {
+			return;
+		}
+
+		this.#declaredEnums.add(node);
+
 		const reader = this.#reader;
 		const builder = this.#builder;
 		const id = reader.field(node, NODE_A);
@@ -3758,6 +3939,11 @@ export class TypesWalker {
 		const list = reader.field(body, NODE_A);
 		const size = reader.listSize(list);
 		const entries: MemberEntry[] = [];
+		const enumName = this.#ast.name(id);
+
+		// Member name ID to what its value is, for a later member naming it.
+		const values = new Map<number, number>();
+		let previous = ENUM_VALUE_NUMBER;
 
 		for (let i = 0; i < size; i++) {
 			const member = reader.listItem(list, i);
@@ -3769,18 +3955,34 @@ export class TypesWalker {
 			const memberId = reader.field(member, NODE_A);
 			const nameId = this.#memberName(memberId);
 			const initializer = reader.field(member, NODE_B);
-			const isString =
-				initializer !== 0 &&
-				reader.kind(initializer) === N_Literal &&
-				reader.field(initializer, NODE_A) === LIT_STRING;
+			let value: number;
+
+			if (initializer !== 0) {
+				value = this.#enumValue(initializer, values, enumName);
+			} else {
+				// One more than the member before, when that is a number.
+				value =
+					previous === ENUM_VALUE_NUMBER
+						? ENUM_VALUE_NUMBER
+						: ENUM_VALUE_COMPUTED;
+			}
+
+			previous = value;
+			values.set(nameId, value);
+
 			const memberType = builder.internType(
-				(isString ? TYF_STRING_LITERAL : TYF_NUMBER_LITERAL) |
-					TYF_ENUM_LITERAL,
+				(value === ENUM_VALUE_STRING
+					? TYF_STRING_LITERAL
+					: TYF_NUMBER_LITERAL) | TYF_ENUM_LITERAL,
 				0,
 				symbol + 1,
 				nameId,
 				enumType,
 			);
+
+			if (value === ENUM_VALUE_COMPUTED) {
+				this.#computedEnumMembers.add(memberType);
+			}
 
 			entries.push({ name: nameId, type: memberType, flags: 0 });
 			this.#record(member, memberType);
@@ -3823,6 +4025,117 @@ export class TypesWalker {
 
 		this.#record(node, enumObject);
 		this.#record(id, enumObject);
+	}
+
+	/**
+	 * What an enum member's initializer evaluates to, read off its syntax
+	 * the way the checker folds a constant enum expression: literals, the
+	 * operators over them, and the members declared before it, named bare
+	 * or through the enum. Anything else — a call, a name from outside — is
+	 * a value only running the program produces.
+	 * @param node The initializer expression's node index.
+	 * @param values Member name ID to the value of each member so far.
+	 * @param enumName The enum's own name.
+	 * @returns One of the `ENUM_VALUE_*` kinds.
+	 */
+	#enumValue(
+		node: number,
+		values: Map<number, number>,
+		enumName: string,
+	): number {
+		const reader = this.#reader;
+
+		switch (reader.kind(node)) {
+			case N_Literal: {
+				const subtype = reader.field(node, NODE_A);
+
+				if (subtype === LIT_STRING) {
+					return ENUM_VALUE_STRING;
+				}
+
+				return subtype === LIT_NUMBER
+					? ENUM_VALUE_NUMBER
+					: ENUM_VALUE_COMPUTED;
+			}
+
+			// A template is only accepted here when it folds to a string.
+			case N_TemplateLiteral:
+				return ENUM_VALUE_STRING;
+
+			case N_UnaryExpression: {
+				const operator = reader.field(node, NODE_B);
+
+				return (operator === T_PLUS ||
+					operator === T_MINUS ||
+					operator === T_TILDE) &&
+					this.#enumValue(
+						reader.field(node, NODE_A),
+						values,
+						enumName,
+					) === ENUM_VALUE_NUMBER
+					? ENUM_VALUE_NUMBER
+					: ENUM_VALUE_COMPUTED;
+			}
+
+			case N_BinaryExpression: {
+				const left = this.#enumValue(
+					reader.field(node, NODE_A),
+					values,
+					enumName,
+				);
+				const right = this.#enumValue(
+					reader.field(node, NODE_B),
+					values,
+					enumName,
+				);
+
+				if (
+					left === ENUM_VALUE_COMPUTED ||
+					right === ENUM_VALUE_COMPUTED
+				) {
+					return ENUM_VALUE_COMPUTED;
+				}
+
+				if (left === ENUM_VALUE_NUMBER && right === ENUM_VALUE_NUMBER) {
+					return ENUM_VALUE_NUMBER;
+				}
+
+				// Only concatenation takes a string operand.
+				return reader.field(node, NODE_C) === T_PLUS
+					? ENUM_VALUE_STRING
+					: ENUM_VALUE_COMPUTED;
+			}
+
+			case N_Identifier:
+				return (
+					values.get(this.#builder.stringId(this.#ast.name(node))) ??
+					ENUM_VALUE_COMPUTED
+				);
+
+			case N_MemberExpression: {
+				const object = reader.field(node, NODE_A);
+				const property = reader.field(node, NODE_B);
+
+				if (
+					(reader.flags(node) & NF_COMPUTED) !== 0 ||
+					reader.kind(object) !== N_Identifier ||
+					reader.kind(property) !== N_Identifier ||
+					this.#ast.name(object) !== enumName ||
+					values.has(this.#builder.stringId(enumName))
+				) {
+					return ENUM_VALUE_COMPUTED;
+				}
+
+				return (
+					values.get(
+						this.#builder.stringId(this.#ast.name(property)),
+					) ?? ENUM_VALUE_COMPUTED
+				);
+			}
+
+			default:
+				return ENUM_VALUE_COMPUTED;
+		}
 	}
 
 	/**

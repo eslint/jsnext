@@ -210,8 +210,18 @@ The rules are fixed and conservative. The ones worth knowing:
   `string`, `number`, `bigint`, or `boolean` already covers — so
   `string | "a"` is `string`, with no `TYF_UNION` and no
   `TYF_STRING_LITERAL`. A template literal type counts as a string
-  literal. An enum member is kept beside `number`, where the checker drops
-  it: a wider union, never a wrong one. Number literals are deduplicated by
+  literal. An enum member is a literal of its base too: `E.A | number` is
+  `number` and `S.X | string` is `string`, and a whole enum goes when
+  every member does — `E | number` is `number`, read through the reference
+  that names it. What a member's value is comes off its initializer the
+  way the checker folds a constant enum expression: literals, the
+  operators over them, and earlier members named bare or as `E.A`. A
+  member whose value is computed — `A = f()` — is kept beside `number`,
+  as the checker keeps it, and an enum mixing strings and numbers is kept
+  whole where the checker would list the members left over. An enum is
+  complete from its own syntax, so one used ahead of its declaration is
+  declared on the spot, and `E.A` in type position is the member's own
+  type rather than a deferred qualified name. Number literals are deduplicated by
   value, not by spelling — `0x10 | 16` is the one literal `0x10`, kept as
   first written — though each spelling is still its own record outside a
   union. Bigint literals are compared by spelling only.

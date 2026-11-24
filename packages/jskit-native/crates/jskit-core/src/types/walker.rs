@@ -4,7 +4,7 @@
 //! Creation order is source order and internments are by exact key, so the
 //! buffer this produces is byte-identical to the TypeScript walk's.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::parse::node_kinds::*;
 use crate::parse::slots::{SLOT_COUNT, SLOT_LIST, SLOT_NODE, SLOT_TABLE};
@@ -111,6 +111,15 @@ struct InterfaceMerge {
     extended: bool,
 }
 
+/// An enum member whose value only running the program produces.
+const ENUM_VALUE_COMPUTED: u8 = 0;
+
+/// An enum member whose initializer states a number.
+const ENUM_VALUE_NUMBER: u8 = 1;
+
+/// An enum member whose initializer states a string.
+const ENUM_VALUE_STRING: u8 = 2;
+
 /// Reads types out of the parse and scope buffers and records them into a
 /// `TypesBuilder`.
 pub struct TypesWalker<'a, 'b> {
@@ -143,6 +152,14 @@ pub struct TypesWalker<'a, 'b> {
     /// Overloaded type ID to its signatures in the order a call tries them.
     /// Only a record whose order differs from the one it lists has an entry.
     candidates: HashMap<u32, Vec<u32>>,
+
+    /// The `TSEnumDeclaration` nodes already declared.
+    declared_enums: HashSet<u32>,
+
+    /// The enum member types whose value the declaration computes rather
+    /// than states. The checker does not reduce such a member against
+    /// `number`.
+    computed_enum_members: HashSet<u32>,
 }
 
 impl<'a, 'b> TypesWalker<'a, 'b> {
@@ -178,6 +195,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             interfaces: Vec::new(),
             interface_of: HashMap::new(),
             candidates: HashMap::new(),
+            declared_enums: HashSet::new(),
+            computed_enum_members: HashSet::new(),
         }
     }
 
@@ -520,7 +539,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// A union of already-built types.
     fn union(&mut self, ids: &[u32], node: u32) -> u32 {
-        let builder = &mut self.builder;
+        let builder = &self.builder;
         let mut flat: Vec<u32> = Vec::new();
 
         for &id in ids {
@@ -560,23 +579,30 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         // The checker's literal reduction: a plain literal is dropped when
         // the union also holds the primitive it belongs to. The flags word
-        // has to be one covered literal bit and nothing else — an enum
-        // literal, or an intersection carrying its constituents' bits, is
-        // not a plain literal.
+        // has to be one covered literal bit and nothing else — an
+        // intersection carrying its constituents' bits is not a plain
+        // literal. An enum member is a literal of its base too, unless its
+        // value is computed, and an enum goes when every member does.
         let unique: Vec<u32> = if covered == 0 {
             distinct
         } else {
-            distinct
-                .into_iter()
-                .filter(|&id| {
-                    let flags = builder.type_field(id, TY_FLAGS);
+            let mut kept: Vec<u32> = Vec::with_capacity(distinct.len());
 
-                    (flags & covered) == 0 || (flags & !covered) != 0
-                })
-                .collect()
+            for id in distinct {
+                let flags = self.builder.type_field(id, TY_FLAGS);
+
+                if ((flags & covered) == 0 || (flags & !covered) != 0)
+                    && !self.is_covered_enum(id, covered)
+                {
+                    kept.push(id);
+                }
+            }
+
+            kept
         };
 
-        let unique = Self::drop_equal_numbers(builder, unique);
+        let unique = Self::drop_equal_numbers(self.builder, unique);
+        let builder = &mut self.builder;
 
         if unique.is_empty() {
             return TYPE_NEVER;
@@ -597,6 +623,83 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         self.builder
             .add_type(flags, 0, 0, pool, 0, 0, 0, handle)
+    }
+
+    /// Whether a union constituent is an enum member, or a whole enum, that
+    /// the union's own `number` or `string` already covers.
+    fn is_covered_enum(&mut self, id: u32, covered: u32) -> bool {
+        let flags = self.builder.type_field(id, TY_FLAGS);
+
+        if (flags & TYF_ENUM_LITERAL) != 0 {
+            return self.is_covered_member(id, covered);
+        }
+
+        let mut enum_type = TYPE_NONE;
+
+        if (flags & TYF_ENUM) != 0 {
+            enum_type = id;
+        } else if self.builder.type_field(id, TY_SHAPE) == TYS_REFERENCE
+            && self.builder.type_field(id, TY_DATA0) == 0
+        {
+            // A bare reference: every one this walk writes carries a symbol.
+            let symbol = self.builder.type_field(id, TY_SYMBOL);
+            let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
+
+            if target != 0 {
+                enum_type = self.enum_of(target - 1);
+            }
+        }
+
+        if enum_type == TYPE_NONE {
+            return false;
+        }
+
+        let first = self.builder.type_field(enum_type, TY_MEMBER_FIRST);
+        let count = self.builder.type_field(enum_type, TY_MEMBER_COUNT);
+
+        for i in 0..count {
+            let member = self.builder.member_field(first + i, TM_TYPE);
+
+            if !self.is_covered_member(member, covered) {
+                return false;
+            }
+        }
+
+        count > 0
+    }
+
+    /// Whether an enum member type is a literal of a primitive a union holds.
+    fn is_covered_member(&self, id: u32, covered: u32) -> bool {
+        (self.builder.type_field(id, TY_FLAGS) & !TYF_ENUM_LITERAL & covered) != 0
+            && !self.computed_enum_members.contains(&id)
+    }
+
+    /// The enum type a scope symbol declares, declaring it first when the
+    /// declaration pass has not reached it yet: an enum is complete from its
+    /// own syntax, so a use ahead of the declaration can still read it.
+    fn enum_of(&mut self, symbol: u32) -> u32 {
+        if self.builder.declared_type(symbol) == TYPE_NONE {
+            let defs_pool = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
+            let count = scope_list_count(self.scope_words, defs_pool);
+
+            for i in 0..count {
+                let def = scope_list_item(self.scope_words, defs_pool, i);
+
+                if scope_definition_field(self.scope_words, def, D_TYPE) == DEF_CODE_ENUM {
+                    let node = self.node_at(scope_definition_field(self.scope_words, def, D_NODE));
+
+                    self.enum_type(node);
+                }
+            }
+        }
+
+        let declared = self.builder.declared_type(symbol);
+
+        if declared != TYPE_NONE && (self.builder.type_field(declared, TY_FLAGS) & TYF_ENUM) != 0 {
+            declared
+        } else {
+            TYPE_NONE
+        }
     }
 
     /// Drops every number literal that spells the value of one before it:
@@ -1451,6 +1554,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             let root_symbol = self.resolved_symbol(root, RF_TYPE);
+
+            // `E.A` on an enum is the one qualified name the program itself
+            // settles: the member's own type, which already is the answer.
+            if root_symbol != -1 && ast.field(type_name, NODE_A) == root {
+                let member =
+                    self.enum_member_type(root_symbol as u32, ast.field(type_name, NODE_B));
+
+                if member != TYPE_NONE {
+                    return member;
+                }
+            }
+
             let text = self.text(type_name).to_vec();
             let name = self.builder.intern(&text);
 
@@ -2866,8 +2981,125 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             .intern_type(TYF_OBJECT, shape, symbol + 1, 0, 0)
     }
 
-    /// Declares an enum: one type for the enum, one literal per member.
+    /// The type of a member named on an enum, for `E.A` in type position:
+    /// `TYPE_NONE` when the symbol is no enum or declares no such member.
+    fn enum_member_type(&mut self, symbol: u32, property: u32) -> u32 {
+        let enum_type = self.enum_of(symbol);
+
+        if enum_type == TYPE_NONE {
+            return TYPE_NONE;
+        }
+
+        let name_id = self.builder.string_id(&self.ast.name(property));
+        let first = self.builder.type_field(enum_type, TY_MEMBER_FIRST);
+        let count = self.builder.type_field(enum_type, TY_MEMBER_COUNT);
+
+        for i in 0..count {
+            if i64::from(self.builder.member_field(first + i, TM_NAME)) == name_id {
+                return self.builder.member_field(first + i, TM_TYPE);
+            }
+        }
+
+        TYPE_NONE
+    }
+
+    /// What an enum member's initializer evaluates to, read off its syntax
+    /// the way the checker folds a constant enum expression: literals, the
+    /// operators over them, and the members declared before it, named bare
+    /// or through the enum. Anything else is a value only running the
+    /// program produces.
+    fn enum_value(&self, node: u32, values: &HashMap<u32, u8>, enum_name: &[u16]) -> u8 {
+        let ast = self.ast;
+        let named = |name: &[u16]| -> u8 {
+            let id = self.builder.string_id(name);
+
+            if id < 0 {
+                ENUM_VALUE_COMPUTED
+            } else {
+                values
+                    .get(&(id as u32))
+                    .copied()
+                    .unwrap_or(ENUM_VALUE_COMPUTED)
+            }
+        };
+
+        match ast.kind(node) {
+            N_LITERAL => match ast.field(node, NODE_A) {
+                LIT_STRING => ENUM_VALUE_STRING,
+                LIT_NUMBER => ENUM_VALUE_NUMBER,
+                _ => ENUM_VALUE_COMPUTED,
+            },
+
+            // A template is only accepted here when it folds to a string.
+            N_TEMPLATE_LITERAL => ENUM_VALUE_STRING,
+
+            N_UNARY_EXPRESSION => {
+                let operator = ast.field(node, NODE_B);
+
+                if (operator == T_PLUS || operator == T_MINUS || operator == T_TILDE)
+                    && self.enum_value(ast.field(node, NODE_A), values, enum_name)
+                        == ENUM_VALUE_NUMBER
+                {
+                    ENUM_VALUE_NUMBER
+                } else {
+                    ENUM_VALUE_COMPUTED
+                }
+            }
+
+            N_BINARY_EXPRESSION => {
+                let left = self.enum_value(ast.field(node, NODE_A), values, enum_name);
+                let right = self.enum_value(ast.field(node, NODE_B), values, enum_name);
+
+                if left == ENUM_VALUE_COMPUTED || right == ENUM_VALUE_COMPUTED {
+                    ENUM_VALUE_COMPUTED
+                } else if left == ENUM_VALUE_NUMBER && right == ENUM_VALUE_NUMBER {
+                    ENUM_VALUE_NUMBER
+                } else if ast.field(node, NODE_C) == T_PLUS {
+                    // Only concatenation takes a string operand.
+                    ENUM_VALUE_STRING
+                } else {
+                    ENUM_VALUE_COMPUTED
+                }
+            }
+
+            N_IDENTIFIER => named(&ast.name(node)),
+
+            N_MEMBER_EXPRESSION => {
+                let object = ast.field(node, NODE_A);
+                let property = ast.field(node, NODE_B);
+
+                if (ast.flags(node) & NF_COMPUTED) != 0
+                    || ast.kind(object) != N_IDENTIFIER
+                    || ast.kind(property) != N_IDENTIFIER
+                    || ast.name(object)[..] != *enum_name
+                    || self.names_member(values, enum_name)
+                {
+                    ENUM_VALUE_COMPUTED
+                } else {
+                    named(&ast.name(property))
+                }
+            }
+
+            _ => ENUM_VALUE_COMPUTED,
+        }
+    }
+
+    /// Whether a name is one of the members declared so far.
+    fn names_member(&self, values: &HashMap<u32, u8>, name: &[u16]) -> bool {
+        let id = self.builder.string_id(name);
+
+        id >= 0 && values.contains_key(&(id as u32))
+    }
+
+    /// Declares an enum: one type for the enum, one literal per member. A
+    /// member is a string literal when its initializer states a string and a
+    /// number literal otherwise, which is what a computed one has to be.
     fn enum_type(&mut self, node: u32) {
+        // A use ahead of the declaration may have declared it already.
+        if !self.declared_enums.insert(node) {
+            return;
+        }
+
         let ast = self.ast;
         let id = ast.field(node, NODE_A);
         let scope_symbol = self.declared_symbol(id);
@@ -2888,6 +3120,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let list = ast.field(body, NODE_A);
         let size = ast.raw_list_size(list);
         let mut entries: Vec<MemberEntry> = Vec::new();
+        let enum_name = ast.name(id).to_vec();
+
+        // Member name ID to what its value is, for a later member naming it.
+        let mut values: HashMap<u32, u8> = HashMap::new();
+        let mut previous = ENUM_VALUE_NUMBER;
 
         for i in 0..size {
             let member = ast.raw_list_item(list, i);
@@ -2899,11 +3136,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let member_id = ast.field(member, NODE_A);
             let name_id = self.member_name(member_id);
             let initializer = ast.field(member, NODE_B);
-            let is_string = initializer != 0
-                && ast.kind(initializer) == N_LITERAL
-                && ast.field(initializer, NODE_A) == LIT_STRING;
+            let value = if initializer != 0 {
+                self.enum_value(initializer, &values, &enum_name)
+            } else if previous == ENUM_VALUE_NUMBER {
+                // One more than the member before, when that is a number.
+                ENUM_VALUE_NUMBER
+            } else {
+                ENUM_VALUE_COMPUTED
+            };
+
+            previous = value;
+            values.insert(name_id, value);
+
             let member_type = self.builder.intern_type(
-                (if is_string {
+                (if value == ENUM_VALUE_STRING {
                     TYF_STRING_LITERAL
                 } else {
                     TYF_NUMBER_LITERAL
@@ -2913,6 +3159,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 name_id,
                 enum_type,
             );
+
+            if value == ENUM_VALUE_COMPUTED {
+                self.computed_enum_members.insert(member_type);
+            }
 
             entries.push(MemberEntry {
                 name: name_id,
