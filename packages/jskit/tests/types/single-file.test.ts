@@ -2566,3 +2566,25 @@ function f(this: number): this { return this; } f;`);
 		});
 	});
 });
+
+describe("a member read through a type parameter", () => {
+	it("is read through the constraint", () => {
+		const types = statementTypes(`interface Box<T> { value: T; get(): T }
+interface Dict { [k: string]: number }
+class A { self(): this { return this; } n = 1 }
+function f<T extends Box<string>, U extends T, D extends Dict, X extends A, N>(t: T, u: U, d: D, x: X, n: N, k: string) {
+	t.value; t.get(); u.value; d.anything; d[k]; x.n; x.self(); n.value;
+}`);
+
+		expect(types).toEqual({
+			"t.value": "string",
+			"t.get()": "string",
+			"u.value": "string",
+			"d.anything": "number",
+			"d[k]": "number",
+			"x.n": "number",
+			"x.self()": "X",
+			"n.value": "unknown",
+		});
+	});
+});

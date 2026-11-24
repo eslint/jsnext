@@ -3499,6 +3499,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return TYPE_NONE;
         }
 
+        // A type parameter has the members its constraint has.
+        if self.builder.type_field(type_id, TY_FLAGS) == TYF_TYPE_PARAMETER {
+            let constraint = self.builder.type_field(type_id, TY_DATA0);
+
+            return self.member_type(constraint, name, depth - 1);
+        }
+
         // A union first, for the reason `widen()` gives: a member read
         // through one is the union of what each constituent declares for
         // it, and nothing when any of them declares nothing.
@@ -3721,6 +3728,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let flags = self.builder.type_field(type_id, TY_FLAGS);
         let shape = self.builder.type_field(type_id, TY_SHAPE);
         let pool = self.builder.type_field(type_id, TY_DATA0);
+
+        // A type parameter is indexed as its constraint is.
+        if flags == TYF_TYPE_PARAMETER {
+            return self.index_type(pool, numeric, depth - 1);
+        }
 
         // A union first, for the reason `widen()` gives.
         if (flags & (TYF_UNION | TYF_INTERSECTION)) != 0 {

@@ -542,6 +542,10 @@ C<string>` — and for `new C<string>()`, which is recorded as the
   reference `C<string>` rather than as the class's instance type. An
   interface declared twice declares its parameters twice, and each list
   takes the same arguments.
+- **A member read through a type parameter** is read through its
+  constraint: in `function f<T extends Box<string>>(t: T)`, `t.value` is
+  `string`, and an index signature the constraint declares answers a
+  computed key. A parameter with no constraint has no member.
 - **The `this` type** is a type parameter of the class or interface that
   writes it: a record with `TYF_TYPE_PARAMETER`, a symbol named `this`,
   and the declaration's own type as its constraint, one record for every

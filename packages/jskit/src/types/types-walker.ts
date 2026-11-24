@@ -4466,6 +4466,15 @@ export class TypesWalker {
 
 		const builder = this.#builder;
 
+		// A type parameter has the members its constraint has.
+		if (builder.typeField(type, TY_FLAGS) === TYF_TYPE_PARAMETER) {
+			return this.#memberType(
+				builder.typeField(type, TY_DATA0),
+				name,
+				depth - 1,
+			);
+		}
+
 		// A union first, for the reason `#widen()` gives.
 		if ((builder.typeField(type, TY_FLAGS) & TYF_UNION) !== 0) {
 			const pool = builder.typeField(type, TY_DATA0);
@@ -4717,6 +4726,11 @@ export class TypesWalker {
 		const flags = builder.typeField(type, TY_FLAGS);
 		const shape = builder.typeField(type, TY_SHAPE);
 		const pool = builder.typeField(type, TY_DATA0);
+
+		// A type parameter is indexed as its constraint is.
+		if (flags === TYF_TYPE_PARAMETER) {
+			return this.#indexType(pool, numeric, depth - 1);
+		}
 
 		// A union first, for the reason `#widen()` gives.
 		if ((flags & (TYF_UNION | TYF_INTERSECTION)) !== 0) {
