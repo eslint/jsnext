@@ -925,13 +925,17 @@ export class TypesWalker {
 
 	/**
 	 * What `this` is where the expression pass stands: the instance inside
-	 * a class's own methods and field initializers, and nothing anywhere a
-	 * function of its own rebinds it.
+	 * a class's own methods and field initializers, the constructor inside
+	 * its static ones, and nothing anywhere a function of its own rebinds
+	 * it.
 	 */
 	#thisType = TYPE_NONE;
 
 	/** The instance type of the class whose body is being expressed. */
 	#classInstance = TYPE_NONE;
+
+	/** The constructor type of the class whose body is being expressed. */
+	#classConstructor = TYPE_NONE;
 
 	/** The definition type code of an import binding. */
 	readonly #importCode = codeOfDefinitionType(DEF_IMPORT_BINDING);
@@ -6911,18 +6915,21 @@ export class TypesWalker {
 			case N_ClassExpression: {
 				const type = this.#classType(node);
 				const outer = this.#classInstance;
+				const outerConstructor = this.#classConstructor;
 
 				this.#classInstance = this.#builder.typeField(type, TY_DATA1);
+				this.#classConstructor = type;
 				this.#eachChild(node, child => this.#express(child));
 				this.#classInstance = outer;
+				this.#classConstructor = outerConstructor;
 				this.#record(node, type);
 
 				return type;
 			}
 
-			// A static block is a function of its own as far as `this` goes.
+			// A static block runs with the class itself as `this`.
 			case N_StaticBlock:
-				this.#expressWithThis(node, false, TYPE_NONE);
+				this.#expressWithThis(node, false, this.#classConstructor);
 
 				return TYPE_NONE;
 
@@ -7175,7 +7182,8 @@ export class TypesWalker {
 			/*
 			 * A class member's key is a name the same way. Its value — the
 			 * method, or the field's initializer — is where `this` is the
-			 * class's own; a computed key and a decorator are evaluated
+			 * class's own, the instance or for a static member the
+			 * constructor; a computed key and a decorator are evaluated
 			 * outside it.
 			 */
 			case N_MethodDefinition:
@@ -7193,7 +7201,9 @@ export class TypesWalker {
 					kind === N_MethodDefinition ||
 					kind === N_TSAbstractMethodDefinition;
 				const own =
-					(flags & NF_STATIC) !== 0 ? TYPE_NONE : this.#classInstance;
+					(flags & NF_STATIC) !== 0
+						? this.#classConstructor
+						: this.#classInstance;
 
 				this.#eachChild(node, child => {
 					if (child !== value) {

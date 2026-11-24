@@ -384,9 +384,11 @@ The rules are fixed and conservative. The ones worth knowing:
 - **`this`** is the instance type of the class around it — the record
   itself, where the checker has a `this` type constrained to it — inside
   the value of an instance member: a method, an accessor, the constructor,
-  a field's initializer, and any arrow function within them. Everywhere a
+  a field's initializer, and any arrow function within them. Inside the
+  value of a static member, and inside a static block, it is the class's
+  constructor type, whose members are the static ones. Everywhere a
   function of its own rebinds it, it is nothing: a function declaration or
-  expression, an object literal's method, a static block, a namespace body.
+  expression, an object literal's method, a namespace body.
   A computed key and a decorator are evaluated outside the member, so
   `this` there is whatever it was around the class.
 - **`x!`** removes the all-nullish constituents of a union; an entirely

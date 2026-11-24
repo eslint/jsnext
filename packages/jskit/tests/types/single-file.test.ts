@@ -106,6 +106,34 @@ class B extends A { k: number = 1; m() { this.k; this.f(); } }`);
 		expect(types).toEqual({ "this.q": "number", "this.x": "unknown" });
 	});
 
+	it("is the constructor in a static member and a static block", () => {
+		const types = statementTypes(`class C {
+	static count: number = 0;
+	value: boolean = true;
+	static make(): C { this.count; this.make(); this.make().value; this.value; return new C(); }
+	static get size(): number { this.size; return 0; }
+	static twice = () => { this.make; };
+	static { this.count; }
+}`);
+
+		expect(types).toEqual({
+			"this.count": "number",
+			"this.make()": "C",
+			"this.make().value": "boolean",
+			"this.value": "unknown",
+			"this.size": "number",
+			"this.make": "() => C",
+		});
+	});
+
+	it("reaches an inherited static member through it", () => {
+		const types =
+			statementTypes(`class A { static n: number = 1; i: string = ""; }
+class B extends A { static m() { this.n; this.i; } }`);
+
+		expect(types).toEqual({ "this.n": "number", "this.i": "unknown" });
+	});
+
 	it("is nothing where a function of its own rebinds it", () => {
 		const types = statementTypes(`class C {
 	x: string = "";

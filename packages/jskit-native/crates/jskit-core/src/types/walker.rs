@@ -508,12 +508,16 @@ pub struct TypesWalker<'a, 'b> {
     enum_member_values: HashMap<u32, EnumFold>,
 
     /// What `this` is where the expression pass stands: the instance inside
-    /// a class's own methods and field initializers, and nothing anywhere a
-    /// function of its own rebinds it.
+    /// a class's own methods and field initializers, the constructor inside
+    /// its static ones, and nothing anywhere a function of its own rebinds
+    /// it.
     this_type: u32,
 
     /// The instance type of the class whose body is being expressed.
     class_instance: u32,
+
+    /// The constructor type of the class whose body is being expressed.
+    class_constructor: u32,
 }
 
 impl<'a, 'b> TypesWalker<'a, 'b> {
@@ -579,6 +583,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             enum_member_values: HashMap::new(),
             this_type: TYPE_NONE,
             class_instance: TYPE_NONE,
+            class_constructor: TYPE_NONE,
         }
     }
 
@@ -5657,18 +5662,21 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             N_CLASS_DECLARATION | N_CLASS_EXPRESSION => {
                 let type_id = self.class_type(node);
                 let outer = self.class_instance;
+                let outer_constructor = self.class_constructor;
 
                 self.class_instance = self.builder.type_field(type_id, TY_DATA1);
+                self.class_constructor = type_id;
                 self.express_children(node);
                 self.class_instance = outer;
+                self.class_constructor = outer_constructor;
                 self.record(node, type_id);
 
                 type_id
             }
 
-            // A static block is a function of its own as far as `this` goes.
+            // A static block runs with the class itself as `this`.
             N_STATIC_BLOCK => {
-                self.express_with_this(node, false, TYPE_NONE);
+                self.express_with_this(node, false, self.class_constructor);
 
                 TYPE_NONE
             }
@@ -5902,7 +5910,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             // A class member's key is a name the same way. Its value — the
             // method, or the field's initializer — is where `this` is the
-            // class's own; a computed key and a decorator are evaluated
+            // class's own, the instance or for a static member the
+            // constructor; a computed key and a decorator are evaluated
             // outside it.
             N_METHOD_DEFINITION
             | N_PROPERTY_DEFINITION
@@ -5917,7 +5926,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let is_method =
                     kind == N_METHOD_DEFINITION || kind == N_TS_ABSTRACT_METHOD_DEFINITION;
                 let own = if (flags & NF_STATIC) != 0 {
-                    TYPE_NONE
+                    self.class_constructor
                 } else {
                     self.class_instance
                 };
