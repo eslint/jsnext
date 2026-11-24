@@ -9636,21 +9636,38 @@ export class TypesWalker {
 			return;
 		}
 
+		// The names read so far, for what a rest element leaves.
+		const taken: string[] = [];
+		let known = true;
+
 		for (let i = 0; i < size; i++) {
 			const property = reader.listItem(list, i);
 
-			/*
-			 * A rest element collects the members left over, and a computed
-			 * key names one only at runtime: no record holds either.
-			 */
-			if (
-				reader.kind(property) !== N_Property ||
-				(reader.flags(property) & NF_COMPUTED) !== 0
-			) {
+			// A rest element collects the members no property took.
+			if (reader.kind(property) !== N_Property) {
+				this.#bindTarget(
+					reader.field(property, NODE_A),
+					known
+						? this.#restOfObject(type, taken, property)
+						: TYPE_NONE,
+					0,
+				);
 				continue;
 			}
 
-			const name = this.#keyName(reader.field(property, NODE_A));
+			const key = reader.field(property, NODE_A);
+			const name =
+				(reader.flags(property) & NF_COMPUTED) === 0
+					? this.#keyName(key)
+					: this.#constantKey(key);
+
+			// A computed key that is no constant names a member at runtime.
+			if (name === null) {
+				known = false;
+				continue;
+			}
+
+			taken.push(name);
 
 			/*
 			 * What the property destructures: the value written for it in
@@ -9671,6 +9688,185 @@ export class TypesWalker {
 				from,
 			);
 		}
+	}
+
+	/**
+	 * The name a computed key is known to spell: a literal written in the
+	 * brackets, or a name bound to one string or whole-number literal.
+	 * @param key The key expression's node index.
+	 * @returns The name, or `null` for a key only running the program
+	 *      settles.
+	 */
+	#constantKey(key: number): string | null {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const kind = reader.kind(key);
+
+		if (kind === N_Literal) {
+			const subtype = reader.field(key, NODE_A);
+
+			if (subtype === LIT_STRING) {
+				return this.#ast.literalString(key);
+			}
+
+			return subtype === LIT_NUMBER &&
+				indexOfName(reader.text(key)) !== -1
+				? reader.text(key)
+				: null;
+		}
+
+		if (kind !== N_Identifier) {
+			return null;
+		}
+
+		const symbol = this.#resolvedSymbol(key, RF_VALUE);
+		const bound = symbol === -1 ? TYPE_NONE : builder.symbolType(symbol);
+
+		if (bound === TYPE_NONE) {
+			return null;
+		}
+
+		const type = this.#aliasedType(bound);
+		const flags = builder.typeField(type, TY_FLAGS);
+
+		if (flags !== TYF_STRING_LITERAL && flags !== TYF_NUMBER_LITERAL) {
+			return null;
+		}
+
+		const text = builder.stringAt(builder.typeField(type, TY_DATA0));
+
+		return flags === TYF_STRING_LITERAL || indexOfName(text) !== -1
+			? text
+			: null;
+	}
+
+	/**
+	 * What an object pattern's rest element collects: an object with the
+	 * members the pattern's properties did not take, each no longer
+	 * `readonly`. Only a type literal's members are known in full — an
+	 * exact one, with no accessor, whose values a rest would read rather
+	 * than carry over.
+	 * @param type The type being destructured.
+	 * @param taken The names the pattern's properties read.
+	 * @param node The `RestElement` node's index.
+	 * @returns The type ID, `TYPE_NONE` when the members are not all known.
+	 */
+	#restOfObject(type: number, taken: string[], node: number): number {
+		if (type === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		const builder = this.#builder;
+		const source = this.#aliasedType(type);
+
+		if (
+			builder.typeField(source, TY_FLAGS) !== TYF_OBJECT ||
+			builder.typeField(source, TY_SHAPE) !== TYS_ANONYMOUS
+		) {
+			return TYPE_NONE;
+		}
+
+		const first = builder.typeField(source, TY_MEMBER_FIRST);
+		const count = builder.typeField(source, TY_MEMBER_COUNT);
+		const entries: MemberEntry[] = [];
+
+		for (let i = 0; i < count; i++) {
+			const flags = builder.memberField(first + i, TM_FLAGS);
+			const name = builder.memberField(first + i, TM_NAME);
+
+			if ((flags & (TMF_GETTER | TMF_SETTER)) !== 0) {
+				return TYPE_NONE;
+			}
+
+			if (
+				(flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) === 0 &&
+				taken.includes(builder.stringAt(name))
+			) {
+				continue;
+			}
+
+			entries.push({
+				name,
+				type: builder.memberField(first + i, TM_TYPE),
+				flags: flags & ~TMF_READONLY,
+			});
+		}
+
+		const [restFirst, restCount] = this.#writeMembers(entries);
+
+		return builder.addType(
+			TYF_OBJECT,
+			TYS_ANONYMOUS,
+			0,
+			0,
+			0,
+			restFirst,
+			restCount,
+			this.#handle(node),
+		);
+	}
+
+	/**
+	 * What an array pattern's rest element collects from a tuple: the
+	 * tuple of the positions from the rest element on, no longer
+	 * `readonly` — or the array itself, when all that is left is the
+	 * tuple's own rest element.
+	 * @param tuple The tuple's type ID.
+	 * @param from The rest element's position in the pattern.
+	 * @param node The `RestElement` node's index.
+	 * @returns The type ID, `TYPE_NONE` when the tuple has nothing at the
+	 *      position or a rest element of its own before it.
+	 */
+	#restOfTuple(tuple: number, from: number, node: number): number {
+		const builder = this.#builder;
+		const list = this.#tupleList(tuple);
+		const size = this.#tupleSize(tuple);
+		const pool = builder.typeField(tuple, TY_DATA0);
+		const elements: number[] = [];
+		const markers: number[] = [];
+
+		if (from >= size) {
+			return TYPE_NONE;
+		}
+
+		for (let i = 0; i < size; i++) {
+			const rest = this.#tupleRest(tuple, list, i);
+
+			if (i < from) {
+				if (rest) {
+					return TYPE_NONE;
+				}
+
+				continue;
+			}
+
+			elements.push(builder.poolItem(pool, i));
+
+			if (rest) {
+				markers.push(TUPLE_ELEMENT_REST);
+			} else {
+				markers.push(
+					this.#tupleOptional(tuple, list, i)
+						? TUPLE_ELEMENT_OPTIONAL
+						: TUPLE_ELEMENT_FIXED,
+				);
+			}
+		}
+
+		if (elements.length === 1 && markers[0] === TUPLE_ELEMENT_REST) {
+			return elements[0];
+		}
+
+		return builder.addType(
+			TYF_OBJECT,
+			TYS_TUPLE,
+			0,
+			builder.poolList(elements),
+			builder.poolList(markers),
+			0,
+			0,
+			this.#handle(node),
+		);
 	}
 
 	/**
@@ -9734,17 +9930,21 @@ export class TypesWalker {
 
 			/*
 			 * What is left of an array is an array of the same elements —
-			 * a mutable one, so a readonly source is not it — and what is
-			 * left of a tuple is a tuple no record holds.
+			 * the array's own type, or a mutable one made for a readonly
+			 * source — and what is left of a tuple is a shorter tuple.
 			 */
 			if (reader.kind(target) === N_RestElement) {
-				this.#bindTarget(
-					reader.field(target, NODE_A),
-					(shape & (TYS_ARRAY | TYS_READONLY)) === TYS_ARRAY
-						? source
-						: TYPE_NONE,
-					0,
-				);
+				let rest = TYPE_NONE;
+
+				if (isTuple) {
+					rest = this.#restOfTuple(source, i, target);
+				} else if ((shape & (TYS_ARRAY | TYS_READONLY)) === TYS_ARRAY) {
+					rest = source;
+				} else if ((shape & TYS_ARRAY) !== 0 && element !== TYPE_NONE) {
+					rest = this.#arrayType(element, target);
+				}
+
+				this.#bindTarget(reader.field(target, NODE_A), rest, 0);
 				continue;
 			}
 

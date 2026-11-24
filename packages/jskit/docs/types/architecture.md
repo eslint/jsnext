@@ -405,8 +405,18 @@ The rules are fixed and conservative. The ones worth knowing:
   never be `undefined` keeps the position's type, and one whose position
   can be loses `undefined` and gains the default's type — as written for
   a `const`, widened for a binding that can be assigned — when the
-  default is a primitive. An object pattern's rest element, a tuple's,
-  and a computed key bind nothing.
+  default is a primitive.
+
+    A rest element binds what is left. In an object pattern that is an
+    object type holding the members no property took, none of them
+    `readonly` any more, when the type destructured is an exact type
+    literal with no accessor — the one object type whose members are stated
+    in full and for good; an interface or a class instance leaves it
+    untyped. In an array pattern it is the array's own type, a mutable array
+    made for a readonly one, or for a tuple the tuple of the positions from
+    the rest element on. A computed key reads a member when it is a literal
+    written in the brackets or a name bound to one literal; any other
+    computed key binds nothing, and leaves a rest element after it untyped.
 
     One reading is the checker's alone: an array literal under an array
     pattern is a tuple to it, wherever in the initializer the literal sits,

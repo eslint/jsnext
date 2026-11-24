@@ -412,7 +412,7 @@ const { a = f() } = o; f();`);
 		expect(all).toEqual({ "f()": "unknown" });
 	});
 
-	it("binds nothing for a rest element, a computed key, or an unknown source", () => {
+	it("binds nothing for an interface's rest element, a missing member, or an unknown source", () => {
 		const types = statementTypes(`${prelude}const key = "name";
 declare const unknownSource: Elsewhere;
 const { ...rest } = o;
@@ -423,7 +423,7 @@ rest; computed; missing; a;`);
 
 		expect(types).toEqual({
 			rest: "unknown",
-			computed: "unknown",
+			computed: "string",
 			missing: "unknown",
 			a: "unknown",
 		});
@@ -462,7 +462,7 @@ h; t; others; r; rest;`);
 			t: "string",
 			others: "string[]",
 			r: "number",
-			rest: "unknown",
+			rest: "number[]",
 		});
 	});
 
@@ -491,6 +491,12 @@ const [n, s, ...tail] = t;
 n; s; tail;`);
 
 		expect(types).toEqual({ n: "number", s: "string", tail: "unknown" });
+
+		const whole = statementTypes(`declare const t: [number, ...string[]];
+const [n, ...strings] = t;
+strings;`);
+
+		expect(whole).toEqual({ strings: "string[]" });
 	});
 
 	it("binds a destructured parameter from its annotation", () => {
@@ -1719,5 +1725,129 @@ const list = [{ j: 1, read() { this.j; } }];`);
 const o = { ...base, own: 1, read() { this.own; this.b; } };`);
 
 		expect(types).toEqual({ "this.own": "number", "this.b": "unknown" });
+	});
+});
+
+describe("a rest element in a pattern", () => {
+	it("collects the members an object pattern did not take", () => {
+		const types =
+			statementTypes(`declare const o: { a: string; b: number; c?: boolean; readonly d: bigint; m(): void };
+const { a, ...rest } = o;
+const { ...all } = o;
+rest.b; rest.c; rest.d; rest.m; rest.a; all.a;`);
+
+		expect(types).toEqual({
+			"rest.b": "number",
+			"rest.c": "boolean | undefined",
+			"rest.d": "bigint",
+			"rest.m": "() => void",
+			"rest.a": "unknown",
+			"all.a": "string",
+		});
+	});
+
+	it("reads through an alias, an object literal, and a parameter", () => {
+		const types = statementTypes(`type A = { x: 1; y: 2; z: 3 };
+declare const al: A;
+const { x, y, ...left } = al;
+const { p, ...lit } = { p: 1, q: "s", r: true };
+function f({ a, ...others }: { a: 1; b: 2 }) { others; }
+left; lit;`);
+
+		expect(types).toEqual({
+			left: "{ z: 3 }",
+			lit: "{ q: string; r: boolean }",
+			others: "{ b: 2 }",
+		});
+	});
+
+	it("drops readonly from what it collects", () => {
+		const code =
+			"declare const o: { readonly a: 1; readonly b: 2 }; const { a, ...rest } = o; rest;";
+		const parsed = parse(code);
+		const scope = analyze(parsed, { sourceType: "module" });
+		const tree = toTypeTree(inferTypes(parsed, scope), parsed, scope);
+		const text = JSON.stringify(tree.types[tree.types.length - 1]);
+
+		expect(text).toContain('"b"');
+		expect(text).not.toContain("readonly");
+	});
+
+	it("leaves an object open to more members untyped", () => {
+		const types = statementTypes(`interface I { i: 1; j: 2 }
+class K { k = 1; l = 2 }
+declare const i: I; declare const acc: { get g(): 1; h: 2 };
+const { i: ii, ...irest } = i;
+const { k, ...krest } = new K();
+const { h, ...arest } = acc;
+irest; krest; arest;`);
+
+		expect(types).toEqual({
+			irest: "unknown",
+			krest: "unknown",
+			arest: "unknown",
+		});
+	});
+
+	it("collects the rest of a tuple as a shorter tuple", () => {
+		const types =
+			statementTypes(`declare const t: [number, string, boolean];
+declare const opt: readonly [number, string?, boolean?];
+const [n, ...tail] = t;
+const [, , ...last] = t;
+const [o1, ...orest] = opt;
+const [a, b, c, ...none] = t;
+for (const [k, ...vs] of [] as [string, number, boolean][]) { vs; }
+tail; tail[0]; tail[1]; last; orest; none;`);
+
+		expect(types).toEqual({
+			vs: "[number, boolean]",
+			tail: "[string, boolean]",
+			"tail[0]": "string",
+			"tail[1]": "boolean",
+			last: "[boolean]",
+			orest: "[string?, boolean?]",
+			none: "unknown",
+		});
+	});
+
+	it("collects the rest of a readonly array as a mutable one", () => {
+		const types = statementTypes(`declare const ro: readonly number[];
+const [first, ...rest] = ro;
+rest; rest[0];`);
+
+		expect(types).toEqual({ rest: "number[]", "rest[0]": "number" });
+	});
+});
+
+describe("a pattern property with a computed key", () => {
+	it("reads a member through a constant key", () => {
+		const types =
+			statementTypes(`declare const o: { a: string; b: number; c: boolean; 0: bigint };
+const key = "a";
+const zero = 0;
+const { [key]: viaName, ["b"]: viaLiteral, [zero]: viaNumber, ...other } = o;
+viaName; viaLiteral; viaNumber; other;`);
+
+		expect(types).toEqual({
+			viaName: "string",
+			viaLiteral: "number",
+			viaNumber: "bigint",
+			other: "{ c: boolean }",
+		});
+	});
+
+	it("binds nothing through a key only running the program settles", () => {
+		const types = statementTypes(`declare const o: { a: string; b: number };
+declare const dyn: string;
+let changing = "a";
+const { [dyn]: viaDyn, [changing]: viaLet, ...rest } = o;
+viaDyn; viaLet; rest;`);
+
+		expect(types).toEqual({
+			viaDyn: "unknown",
+			viaLet: "unknown",
+			rest: "unknown",
+		});
 	});
 });

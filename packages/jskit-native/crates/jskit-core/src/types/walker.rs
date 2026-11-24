@@ -8272,16 +8272,39 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return;
         }
 
+        // The names read so far, for what a rest element leaves.
+        let mut taken: Vec<Vec<u16>> = Vec::new();
+        let mut known = true;
+
         for i in 0..size {
             let property = ast.raw_list_item(list, i);
 
-            // A rest element collects the members left over, and a computed
-            // key names one only at runtime: no record holds either.
-            if ast.kind(property) != N_PROPERTY || (ast.flags(property) & NF_COMPUTED) != 0 {
+            // A rest element collects the members no property took.
+            if ast.kind(property) != N_PROPERTY {
+                let rest = if known {
+                    self.rest_of_object(type_id, &taken, property)
+                } else {
+                    TYPE_NONE
+                };
+
+                self.bind_target(ast.field(property, NODE_A), rest, 0);
                 continue;
             }
 
-            let name = self.key_name(ast.field(property, NODE_A));
+            let key = ast.field(property, NODE_A);
+            let name = if (ast.flags(property) & NF_COMPUTED) == 0 {
+                Some(self.key_name(key))
+            } else {
+                self.constant_key(key)
+            };
+
+            // A computed key that is no constant names a member at runtime.
+            let Some(name) = name else {
+                known = false;
+                continue;
+            };
+
+            taken.push(name.clone());
 
             // What the property destructures: the value written for it in
             // an object literal, and anything else that hands the pattern's
@@ -8297,6 +8320,181 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             self.bind_target(ast.field(property, NODE_B), member, from);
         }
+    }
+
+    /// The name a computed key is known to spell: a literal written in the
+    /// brackets, or a name bound to one string or whole-number literal.
+    /// `None` for a key only running the program settles.
+    fn constant_key(&self, key: u32) -> Option<Vec<u16>> {
+        let ast = self.ast;
+        let kind = ast.kind(key);
+
+        if kind == N_LITERAL {
+            let subtype = ast.field(key, NODE_A);
+
+            if subtype == LIT_STRING {
+                return Some(ast.literal_string(key));
+            }
+
+            let text = self.text(key);
+
+            return if subtype == LIT_NUMBER && index_of_name(text) != -1 {
+                Some(text.to_vec())
+            } else {
+                None
+            };
+        }
+
+        if kind != N_IDENTIFIER {
+            return None;
+        }
+
+        let symbol = self.resolved_symbol(key, RF_VALUE);
+
+        if symbol == -1 {
+            return None;
+        }
+
+        let bound = self.builder.symbol_type(symbol as u32);
+
+        if bound == TYPE_NONE {
+            return None;
+        }
+
+        let type_id = self.aliased_type(bound);
+        let flags = self.builder.type_field(type_id, TY_FLAGS);
+
+        if flags != TYF_STRING_LITERAL && flags != TYF_NUMBER_LITERAL {
+            return None;
+        }
+
+        let text = self
+            .builder
+            .string_at(self.builder.type_field(type_id, TY_DATA0));
+
+        if flags == TYF_STRING_LITERAL || index_of_name(text) != -1 {
+            Some(text.to_vec())
+        } else {
+            None
+        }
+    }
+
+    /// What an object pattern's rest element collects: an object with the
+    /// members the pattern's properties did not take, each no longer
+    /// `readonly`. Only a type literal's members are known in full — an
+    /// exact one, with no accessor, whose values a rest would read rather
+    /// than carry over. `TYPE_NONE` when the members are not all known.
+    fn rest_of_object(&mut self, type_id: u32, taken: &[Vec<u16>], node: u32) -> u32 {
+        if type_id == TYPE_NONE {
+            return TYPE_NONE;
+        }
+
+        let source = self.aliased_type(type_id);
+
+        if self.builder.type_field(source, TY_FLAGS) != TYF_OBJECT
+            || self.builder.type_field(source, TY_SHAPE) != TYS_ANONYMOUS
+        {
+            return TYPE_NONE;
+        }
+
+        let first = self.builder.type_field(source, TY_MEMBER_FIRST);
+        let count = self.builder.type_field(source, TY_MEMBER_COUNT);
+        let mut entries: Vec<MemberEntry> = Vec::new();
+
+        for i in 0..count {
+            let flags = self.builder.member_field(first + i, TM_FLAGS);
+            let name = self.builder.member_field(first + i, TM_NAME);
+
+            if (flags & (TMF_GETTER | TMF_SETTER)) != 0 {
+                return TYPE_NONE;
+            }
+
+            if (flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) == 0 {
+                let text = self.builder.string_at(name);
+
+                if taken.iter().any(|other| other.as_slice() == text) {
+                    continue;
+                }
+            }
+
+            entries.push(MemberEntry {
+                name,
+                type_id: self.builder.member_field(first + i, TM_TYPE),
+                flags: flags & !TMF_READONLY,
+            });
+        }
+
+        let (rest_first, rest_count) = self.write_members(&entries);
+        let handle = self.handle(node);
+
+        self.builder.add_type(
+            TYF_OBJECT,
+            TYS_ANONYMOUS,
+            0,
+            0,
+            0,
+            rest_first,
+            rest_count,
+            handle,
+        )
+    }
+
+    /// What an array pattern's rest element collects from a tuple: the
+    /// tuple of the positions from the rest element on, no longer
+    /// `readonly` — or the array itself, when all that is left is the
+    /// tuple's own rest element. `TYPE_NONE` when the tuple has nothing at
+    /// the position or a rest element of its own before it.
+    fn rest_of_tuple(&mut self, tuple: u32, from: u32, node: u32) -> u32 {
+        let list = self.tuple_list(tuple);
+        let size = self.tuple_size(tuple);
+        let pool = self.builder.type_field(tuple, TY_DATA0);
+        let mut elements: Vec<u32> = Vec::new();
+        let mut markers: Vec<u32> = Vec::new();
+
+        if from >= size {
+            return TYPE_NONE;
+        }
+
+        for i in 0..size {
+            let rest = self.tuple_rest(tuple, list, i);
+
+            if i < from {
+                if rest {
+                    return TYPE_NONE;
+                }
+
+                continue;
+            }
+
+            elements.push(self.builder.pool_item(pool, i));
+
+            if rest {
+                markers.push(TUPLE_ELEMENT_REST);
+            } else if self.tuple_optional(tuple, list, i) {
+                markers.push(TUPLE_ELEMENT_OPTIONAL);
+            } else {
+                markers.push(TUPLE_ELEMENT_FIXED);
+            }
+        }
+
+        if elements.len() == 1 && markers[0] == TUPLE_ELEMENT_REST {
+            return elements[0];
+        }
+
+        let element_pool = self.builder.pool_list(&elements);
+        let marker_pool = self.builder.pool_list(&markers);
+        let handle = self.handle(node);
+
+        self.builder.add_type(
+            TYF_OBJECT,
+            TYS_TUPLE,
+            0,
+            element_pool,
+            marker_pool,
+            0,
+            0,
+            handle,
+        )
     }
 
     /// The value an object literal writes for a property. When the literal
@@ -8355,11 +8553,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             // What is left of an array is an array of the same elements —
-            // a mutable one, so a readonly source is not it — and what is
-            // left of a tuple is a tuple no record holds.
+            // the array's own type, or a mutable one made for a readonly
+            // source — and what is left of a tuple is a shorter tuple.
             if ast.kind(target) == N_REST_ELEMENT {
-                let rest = if (shape & (TYS_ARRAY | TYS_READONLY)) == TYS_ARRAY {
+                let rest = if is_tuple {
+                    self.rest_of_tuple(source, i, target)
+                } else if (shape & (TYS_ARRAY | TYS_READONLY)) == TYS_ARRAY {
                     source
+                } else if (shape & TYS_ARRAY) != 0 && element != TYPE_NONE {
+                    self.array_type(element, target, false)
                 } else {
                     TYPE_NONE
                 };
