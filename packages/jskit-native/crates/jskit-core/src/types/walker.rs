@@ -8595,6 +8595,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut type_id = TYPE_NONE;
         let mut resolving = false;
 
+        // The one signature the call goes through, when it is known.
+        let mut signature = TYPE_NONE;
+
         if callee != TYPE_NONE && (self.builder.type_field(callee, TY_FLAGS) & TYF_UNION) != 0 {
             type_id = self.union_return(callee);
         } else if callee != TYPE_NONE {
@@ -8607,6 +8610,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 // to which one the call selects, and the arguments' types
                 // are what that turns on.
                 resolving = type_id == TYPE_NONE && (shape & TYS_OVERLOADED) != 0;
+
+                if (shape & TYS_OVERLOADED) == 0 {
+                    signature = callee;
+                }
             }
         }
 
@@ -8621,10 +8628,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         if resolving {
-            let signature = self.resolve_overload(callee, node, &types);
+            let chosen = self.resolve_overload(callee, node, &types);
 
-            if signature != TYPE_NONE {
-                type_id = self.builder.type_field(signature, TY_DATA1);
+            if chosen != TYPE_NONE {
+                type_id = self.builder.type_field(chosen, TY_DATA1);
+            }
+        }
+
+        if signature != TYPE_NONE && type_id != TYPE_NONE {
+            let args_node = ast.field(node, NODE_C);
+
+            if args_node != 0 {
+                type_id = self.written_arguments(signature, args_node, type_id);
             }
         }
 
@@ -8726,6 +8741,62 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.record(node, type_id);
 
         type_id
+    }
+
+    /// The type parameters a signature declares of its own: empty when it
+    /// declares none, or was read from no node that could.
+    fn own_parameters(&self, signature: u32) -> Vec<u32> {
+        let ast = self.ast;
+        let handle = self.builder.type_field(signature, TY_NODE);
+
+        if handle == 0 {
+            return Vec::new();
+        }
+
+        let node = ast.node_at_handle(handle);
+
+        match ast.kind(node) {
+            N_TS_FUNCTION_TYPE => self.parameter_types(ast.field(node, NODE_C)),
+            N_FUNCTION_DECLARATION
+            | N_FUNCTION_EXPRESSION
+            | N_ARROW_FUNCTION_EXPRESSION
+            | N_TS_DECLARE_FUNCTION
+            | N_TS_EMPTY_BODY_FUNCTION_EXPRESSION
+            | N_TS_METHOD_SIGNATURE
+            | N_TS_CALL_SIGNATURE_DECLARATION => self.parameter_types(ast.field(node, NODE_D)),
+            _ => Vec::new(),
+        }
+    }
+
+    /// What a call returns once the type arguments written on it stand in
+    /// for the signature's own type parameters. A parameter the call writes
+    /// no argument for takes its default, which may name a parameter before
+    /// it. `TYPE_NONE` when the return type mentions a parameter with
+    /// neither an argument nor a default.
+    fn written_arguments(&mut self, signature: u32, args_node: u32, returns: u32) -> u32 {
+        let from = self.own_parameters(signature);
+
+        if from.is_empty() {
+            return returns;
+        }
+
+        let args = self.type_arguments(args_node);
+        let mut to: Vec<u32> = Vec::new();
+
+        for i in 0..from.len() {
+            if i < args.len() {
+                to.push(args[i]);
+            } else if from[i] == TYPE_NONE {
+                to.push(TYPE_NONE);
+            } else {
+                let fallback = self.builder.type_field(from[i], TY_DATA1);
+                let value = self.instantiate(fallback, &from[..i], &to, MEMBER_LOOKUP_DEPTH);
+
+                to.push(value);
+            }
+        }
+
+        self.instantiate(returns, &from, &to, MEMBER_LOOKUP_DEPTH)
     }
 
     /// What `new` makes of a class written with type arguments: a reference

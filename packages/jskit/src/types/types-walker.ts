@@ -10278,6 +10278,9 @@ export class TypesWalker {
 		let type = TYPE_NONE;
 		let types: number[] | null = null;
 
+		// The one signature the call goes through, when it is known.
+		let signature = TYPE_NONE;
+
 		if (
 			callee !== TYPE_NONE &&
 			(this.#builder.typeField(callee, TY_FLAGS) & TYF_UNION) !== 0
@@ -10300,6 +10303,10 @@ export class TypesWalker {
 				if (type === TYPE_NONE && (shape & TYS_OVERLOADED) !== 0) {
 					types = [];
 				}
+
+				if ((shape & TYS_OVERLOADED) === 0) {
+					signature = callee;
+				}
 			}
 		}
 
@@ -10312,10 +10319,18 @@ export class TypesWalker {
 		}
 
 		if (types !== null) {
-			const signature = this.#resolveOverload(callee, node, types);
+			const chosen = this.#resolveOverload(callee, node, types);
 
-			if (signature !== TYPE_NONE) {
-				type = this.#builder.typeField(signature, TY_DATA1);
+			if (chosen !== TYPE_NONE) {
+				type = this.#builder.typeField(chosen, TY_DATA1);
+			}
+		}
+
+		if (signature !== TYPE_NONE && type !== TYPE_NONE) {
+			const argsNode = reader.field(node, NODE_C);
+
+			if (argsNode !== 0) {
+				type = this.#writtenArguments(signature, argsNode, type);
 			}
 		}
 
@@ -10340,6 +10355,86 @@ export class TypesWalker {
 		this.#record(node, type);
 
 		return type;
+	}
+
+	/**
+	 * The type parameters a signature declares of its own.
+	 * @param signature The signature's type ID.
+	 * @returns The parameters' type IDs, in order; empty when it declares
+	 *      none, or was read from no node that could.
+	 */
+	#ownParameters(signature: number): number[] {
+		const reader = this.#reader;
+		const handle = this.#builder.typeField(signature, TY_NODE);
+
+		if (handle === 0) {
+			return [];
+		}
+
+		const node = typeNodeAtHandle(reader, handle);
+
+		switch (reader.kind(node)) {
+			case N_TSFunctionType:
+				return this.#parameterTypes(reader.field(node, NODE_C));
+
+			case N_FunctionDeclaration:
+			case N_FunctionExpression:
+			case N_ArrowFunctionExpression:
+			case N_TSDeclareFunction:
+			case N_TSEmptyBodyFunctionExpression:
+			case N_TSMethodSignature:
+			case N_TSCallSignatureDeclaration:
+				return this.#parameterTypes(reader.field(node, NODE_D));
+
+			default:
+				return [];
+		}
+	}
+
+	/**
+	 * What a call returns once the type arguments written on it stand in
+	 * for the signature's own type parameters: `id<string>(x)` returns a
+	 * `string` through `function id<T>(x: T): T`. A parameter the call
+	 * writes no argument for takes its default, which may name a parameter
+	 * before it.
+	 * @param signature The signature's type ID.
+	 * @param argsNode The call's `TSTypeParameterInstantiation` node.
+	 * @param returns The signature's return type ID.
+	 * @returns The type ID; `TYPE_NONE` when the return type mentions a
+	 *      parameter with neither an argument nor a default.
+	 */
+	#writtenArguments(
+		signature: number,
+		argsNode: number,
+		returns: number,
+	): number {
+		const from = this.#ownParameters(signature);
+
+		if (from.length === 0) {
+			return returns;
+		}
+
+		const args = this.#typeArguments(argsNode);
+		const to: number[] = [];
+
+		for (let i = 0; i < from.length; i++) {
+			if (i < args.length) {
+				to.push(args[i]);
+			} else if (from[i] === TYPE_NONE) {
+				to.push(TYPE_NONE);
+			} else {
+				to.push(
+					this.#instantiate(
+						this.#builder.typeField(from[i], TY_DATA1),
+						from.slice(0, i),
+						to,
+						MEMBER_LOOKUP_DEPTH,
+					),
+				);
+			}
+		}
+
+		return this.#instantiate(returns, from, to, MEMBER_LOOKUP_DEPTH);
 	}
 
 	/**

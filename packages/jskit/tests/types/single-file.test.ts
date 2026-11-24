@@ -2588,3 +2588,37 @@ function f<T extends Box<string>, U extends T, D extends Dict, X extends A, N>(t
 		});
 	});
 });
+
+describe("type arguments written on a call", () => {
+	it("stand in for the signature's own type parameters", () => {
+		const types =
+			statementTypes(`interface Box<T> { value: T; own<U>(u: U): [T, U] }
+function id<T>(x: T): T { return x; }
+declare function pair<A, B = boolean>(a: A): [A, B];
+declare function dflt<A, B = A[]>(a: A): B;
+declare function ret<T>(): T;
+declare function plain(x: number): string;
+const arrow = <T,>(x: T): T[] => [x];
+declare const fnType: <T>(x: T) => Box<T>;
+declare const b: Box<string>;
+class G<T> { v!: T; static of<U>(u: U): G<U> { return new G<U>(); } }
+id<string>("a"); id<number[]>([1]); pair<string>("a"); pair<string, number>("a"); dflt<string>("a");
+ret<bigint>(); plain<string>(1); arrow<number>(1); fnType<boolean>(true).value; b.own<number>(1);
+G.of<number>(1); G.of<number>(1).v;`);
+
+		expect(types).toEqual({
+			'id<string>("a")': "string",
+			"id<number[]>([1])": "number[]",
+			'pair<string>("a")': "[string, boolean]",
+			'pair<string, number>("a")': "[string, number]",
+			'dflt<string>("a")': "string[]",
+			"ret<bigint>()": "bigint",
+			"plain<string>(1)": "string",
+			"arrow<number>(1)": "number[]",
+			"fnType<boolean>(true).value": "boolean",
+			"b.own<number>(1)": "[string, number]",
+			"G.of<number>(1)": "G<number>",
+			"G.of<number>(1).v": "number",
+		});
+	});
+});

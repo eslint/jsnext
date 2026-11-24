@@ -542,6 +542,12 @@ C<string>` — and for `new C<string>()`, which is recorded as the
   reference `C<string>` rather than as the class's instance type. An
   interface declared twice declares its parameters twice, and each list
   takes the same arguments.
+- **Type arguments written on a call** stand in for the signature's own
+  type parameters in what the call returns: with `function id<T>(x: T):
+T`, `id<string>("a")` is `string`. A parameter the call writes no
+  argument for takes its default. This holds for a call through one
+  signature; an overloaded callee is still left to the checker when the
+  call writes type arguments.
 - **A member read through a type parameter** is read through its
   constraint: in `function f<T extends Box<string>>(t: T)`, `t.value` is
   `string`, and an index signature the constraint declares answers a
