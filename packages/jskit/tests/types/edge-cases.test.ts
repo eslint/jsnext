@@ -571,6 +571,31 @@ describe("query boundaries", () => {
 		).toContain("object");
 	});
 
+	it("answers, rather than recursing forever, for an alias that names itself", () => {
+		const code = `type R1 = R2 & {}; type R2 = R1 & {}; type Q = Q | null; type P1 = P2 | 1; type P2 = P1 | 2;
+declare const x: R1; declare const y: Q; declare const z: P1; x; y; z;`;
+		const fixture = typesOf(code);
+		const at = (snippet: string): { type: string; start: number } => ({
+			type: "Identifier",
+			start: code.lastIndexOf(snippet),
+		});
+
+		for (const snippet of ["x;", "y;", "z;"]) {
+			expect(fixture.queries.isTypeOf(at(snippet), "string")).toBe(false);
+			expect(fixture.queries.isTypeOf(at(snippet), "object")).toBe(false);
+			expect(fixture.queries.isAwaitable(at(snippet))).toBe(false);
+			expect(fixture.queries.isNullish(at(snippet))).toBe(false);
+			expect(typeof fixture.queries.typeToString(at(snippet))).toBe(
+				"string",
+			);
+			expect(
+				fixture.queries.constituentTypeIds(
+					fixture.queries.getTypeId(at(snippet)),
+				).length,
+			).toBeGreaterThan(0);
+		}
+	});
+
 	it("scales to many declarations in one program", () => {
 		const parts: string[] = [];
 

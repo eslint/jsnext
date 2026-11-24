@@ -98,6 +98,13 @@ const LOOKUP_DEPTH = 8;
 /** How deep `typeToString()` renders nested structure before eliding. */
 const RENDER_DEPTH = 3;
 
+/**
+ * How many unions and intersections a `typeof` question enters, one inside
+ * another. Deeper than a type is written by hand, and shallow enough that an
+ * alias naming itself costs little before the question gives up.
+ */
+const TYPE_OF_DEPTH = 6;
+
 /** The answers `typeof` can produce, as `isTypeOf()` accepts them. */
 export type TypeOfName =
 	| "string"
@@ -598,7 +605,23 @@ export class Types<TNode extends number = number> {
 	 * @returns `true` when every constituent produces that answer.
 	 */
 	isTypeOfById(type: number, name: TypeOfName): boolean {
-		if (type === TYPE_NONE) {
+		return this.#typeOf(type, name, TYPE_OF_DEPTH);
+	}
+
+	/**
+	 * The recursive core of `isTypeOfById()`.
+	 *
+	 * A union or an intersection is answered through its constituents, and
+	 * an alias may name itself among them — `type R = R & {}` is an error
+	 * to the checker, and still a program this is handed — so the descent
+	 * is bounded, and running out claims nothing.
+	 * @param type The type ID.
+	 * @param name The `typeof` answer to test.
+	 * @param depth How many unions and intersections remain to enter.
+	 * @returns `true` when every constituent produces that answer.
+	 */
+	#typeOf(type: number, name: TypeOfName, depth: number): boolean {
+		if (type === TYPE_NONE || depth === 0) {
 			return false;
 		}
 
@@ -610,7 +633,7 @@ export class Types<TNode extends number = number> {
 			const parts = this.#recordedParts(type);
 
 			for (let i = 0; i < parts.length; i++) {
-				if (!this.isTypeOfById(parts[i], name)) {
+				if (!this.#typeOf(parts[i], name, depth - 1)) {
 					return false;
 				}
 			}
@@ -619,7 +642,7 @@ export class Types<TNode extends number = number> {
 		}
 
 		if ((flags & TYF_INTERSECTION) !== 0) {
-			return this.#intersectionTypeOf(type) === name;
+			return this.#intersectionTypeOf(type, depth - 1) === name;
 		}
 
 		switch (name) {
@@ -756,9 +779,10 @@ export class Types<TNode extends number = number> {
 	 * Brand` is a string at runtime — then a callable one, then a plain
 	 * object one.
 	 * @param type The intersection type's ID.
+	 * @param depth How many unions and intersections remain to enter.
 	 * @returns The answer, or `null` when no constituent commits to one.
 	 */
-	#intersectionTypeOf(type: number): TypeOfName | null {
+	#intersectionTypeOf(type: number, depth: number): TypeOfName | null {
 		const parts = this.#recordedParts(type);
 		const primitives: TypeOfName[] = [
 			"string",
@@ -771,7 +795,7 @@ export class Types<TNode extends number = number> {
 
 		for (const name of primitives) {
 			for (let i = 0; i < parts.length; i++) {
-				if (this.isTypeOfById(parts[i], name)) {
+				if (this.#typeOf(parts[i], name, depth)) {
 					return name;
 				}
 			}
@@ -788,9 +812,9 @@ export class Types<TNode extends number = number> {
 		let sawObject = false;
 
 		for (let i = 0; i < parts.length; i++) {
-			if (this.isTypeOfById(parts[i], "function")) {
+			if (this.#typeOf(parts[i], "function", depth)) {
 				sawFunction = true;
-			} else if (this.isTypeOfById(parts[i], "object")) {
+			} else if (this.#typeOf(parts[i], "object", depth)) {
 				sawObject = true;
 			} else {
 				return null;
