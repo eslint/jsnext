@@ -556,3 +556,65 @@ describe("literals a union's base type covers", () => {
 		expect(fixture.queries.getTypeId(use(code, "v;"))).toBe(TYPE_STRING);
 	});
 });
+
+describe("number literals of one value", () => {
+	/**
+	 * How a union annotation is rendered once recorded.
+	 * @param annotation The type as written.
+	 * @returns The rendering.
+	 */
+	function rendered(annotation: string): string {
+		const code = `declare const x: ${annotation}; x;`;
+		const fixture = typesOf(code);
+
+		return fixture.queries.typeToString(use(code, "x;"));
+	}
+
+	it("are one constituent, whatever the radix", () => {
+		const code = `declare const x: 0x10 | 16; x;`;
+		const fixture = typesOf(code);
+		const type = fixture.queries.getTypeId(use(code, "x;"));
+
+		expect(fixture.queries.constituentTypeIds(type)).toHaveLength(1);
+		expect(fixture.queries.getTypeFlags(use(code, "x;"))).toBe(
+			TYF_NUMBER_LITERAL,
+		);
+		expect(rendered("0x10 | 16")).toBe("0x10");
+		expect(rendered("16 | 0X10 | 0o20 | 0b1_0000 | 1_6 | 17")).toBe(
+			"16 | 17",
+		);
+	});
+
+	it("are one constituent, however the decimal is written", () => {
+		expect(rendered("1 | 1.0 | 1e0 | 1. | 10e-1 | 2")).toBe("1 | 2");
+		expect(rendered(".5 | 0.5 | 5E-1")).toBe(".5");
+		expect(rendered("1_000 | 1e3 | 1000.0")).toBe("1_000");
+	});
+
+	it("compare negative literals by value too", () => {
+		expect(rendered("-1 | -0x1 | - 1 | 1")).toBe("-1 | 1");
+	});
+
+	it("stay apart when the values differ", () => {
+		expect(rendered("1 | 2 | 0x3")).toBe("1 | 2 | 0x3");
+		expect(rendered("0.1 | 0.10000001")).toBe("0.1 | 0.10000001");
+		expect(rendered('1 | "1"')).toBe('1 | "1"');
+		expect(rendered("1 | 1n")).toBe("1 | 1n");
+	});
+
+	it("round a literal too long for a double the way the engine does", () => {
+		expect(rendered("9007199254740993 | 9007199254740992")).toBe(
+			"9007199254740993",
+		);
+		expect(rendered("0x20000000000001 | 0x20000000000000")).toBe(
+			"0x20000000000001",
+		);
+	});
+
+	it("leave an enum member beside the number it equals", () => {
+		const code = `enum E { A = 1 } declare const x: 1 | E.A; x;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.typeToString(use(code, "x;"))).toBe("1 | E.A");
+	});
+});

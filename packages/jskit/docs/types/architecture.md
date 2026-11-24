@@ -205,7 +205,10 @@ The rules are fixed and conservative. The ones worth knowing:
   `string | "a"` is `string`, with no `TYF_UNION` and no
   `TYF_STRING_LITERAL`. A template literal type counts as a string
   literal. An enum member is kept beside `number`, where the checker drops
-  it: a wider union, never a wrong one.
+  it: a wider union, never a wrong one. Number literals are deduplicated by
+  value, not by spelling — `0x10 | 16` is the one literal `0x10`, kept as
+  first written — though each spelling is still its own record outside a
+  union. Bigint literals are compared by spelling only.
 - **Loop variables** bind from what the loop iterates, which is typed
   first. A `for…of` declaration binds an array's element type, the union of
   what a tuple's positions hold (below), `string` for a string, `any` for

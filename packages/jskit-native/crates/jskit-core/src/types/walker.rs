@@ -576,6 +576,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 .collect()
         };
 
+        let unique = Self::drop_equal_numbers(builder, unique);
+
         if unique.is_empty() {
             return TYPE_NEVER;
         }
@@ -595,6 +597,33 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         self.builder
             .add_type(flags, 0, 0, pool, 0, 0, 0, handle)
+    }
+
+    /// Drops every number literal that spells the value of one before it:
+    /// `0x10 | 16` is one type to the checker, which keeps numbers by value,
+    /// and two records here, which keep them by source text.
+    fn drop_equal_numbers(builder: &TypesBuilder, ids: Vec<u32>) -> Vec<u32> {
+        let mut values: Vec<f64> = Vec::new();
+        let mut kept: Vec<u32> = Vec::with_capacity(ids.len());
+
+        for id in ids {
+            // An enum member carries the bit too, and its text is its name.
+            if builder.type_field(id, TY_FLAGS) == TYF_NUMBER_LITERAL {
+                let value =
+                    numeric_literal_value(builder.string_at(builder.type_field(id, TY_DATA0)));
+
+                // `NaN` is equal to nothing, itself included.
+                if values.iter().any(|&seen| seen == value) {
+                    continue;
+                }
+
+                values.push(value);
+            }
+
+            kept.push(id);
+        }
+
+        kept
     }
 
     /// A literal type widened to its base, for a mutable binding.
@@ -3927,6 +3956,107 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             self.record(id, final_type);
         }
+    }
+}
+
+/// The value a number literal type's text spells, for telling two spellings
+/// of one number apart from two numbers. The text is a numeric literal token
+/// as written — separators, radix prefix, legacy octal and all — or one
+/// behind a `-`. Text that is not one literal is `NaN`, equal to nothing.
+///
+/// The radix forms are accumulated digit by digit, exactly as the
+/// TypeScript implementation does, so that a literal too long for a double
+/// rounds the same way in both.
+fn numeric_literal_value(text: &[u16]) -> f64 {
+    let mut at = 0;
+    let mut negative = false;
+
+    if text.first() == Some(&45) {
+        negative = true;
+        at = 1;
+
+        while at < text.len() && text[at] <= 32 {
+            at += 1;
+        }
+    }
+
+    // `_` separates digits and means nothing.
+    let digits: Vec<u16> = text[at..].iter().copied().filter(|&unit| unit != 95).collect();
+    let first = match digits.first() {
+        Some(&unit) => unit,
+        None => return f64::NAN,
+    };
+
+    // A literal starts with a digit or a `.`; anything else is not one.
+    if !((48..=57).contains(&first) || first == 46) {
+        return f64::NAN;
+    }
+
+    let mut radix: u16 = 0;
+    let mut from = 0;
+
+    if first == 48 && digits.len() > 1 {
+        let second = digits[1] | 32;
+
+        if second == 120 {
+            radix = 16;
+            from = 2;
+        } else if second == 111 {
+            radix = 8;
+            from = 2;
+        } else if second == 98 {
+            radix = 2;
+            from = 2;
+        } else {
+            // A leading zero makes a legacy octal literal when every digit
+            // after it is one — `010` is eight — and an ordinary decimal
+            // otherwise: `08`, `0.5`, `0e1`.
+            radix = 8;
+            from = 1;
+
+            if digits[1..].iter().any(|unit| !(48..=55).contains(unit)) {
+                radix = 0;
+            }
+        }
+    }
+
+    let value = if radix == 0 {
+        // The token is ASCII, and `f64`'s parser rounds a decimal the way
+        // `Number()` does. It also accepts spellings no token has, which
+        // the check on the first character has already ruled out.
+        let ascii: String = digits
+            .iter()
+            .map(|&unit| if unit < 128 { unit as u8 as char } else { '?' })
+            .collect();
+
+        ascii.parse::<f64>().unwrap_or(f64::NAN)
+    } else {
+        let mut value: f64 = 0.0;
+
+        for &unit in &digits[from..] {
+            let lower = unit | 32;
+            let digit = if (48..=57).contains(&unit) {
+                unit - 48
+            } else if (97..=102).contains(&lower) {
+                lower - 87
+            } else {
+                return f64::NAN;
+            };
+
+            if digit >= radix {
+                return f64::NAN;
+            }
+
+            value = value * f64::from(radix) + f64::from(digit);
+        }
+
+        value
+    };
+
+    if negative {
+        -value
+    } else {
+        value
     }
 }
 

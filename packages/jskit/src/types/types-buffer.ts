@@ -122,7 +122,9 @@ export const TY_NODE = 7; // node handle the type was read from, 0 for none
  *   `extends` heritage — and member lookup recurses through them.
  * - string, number, and bigint literals: `TY_DATA0` is the string ID of the
  *   value — the cooked text for strings, the raw source text for numbers and
- *   bigints, so no numeric formatting is baked into the buffer.
+ *   bigints, so no numeric formatting is baked into the buffer. Two
+ *   spellings of one number are therefore two records; a union holds only
+ *   the first of them.
  * - boolean literals: `TY_DATA0` is `1` for `true`, `0` for `false`.
  * - enum literals: `TY_DATA0` is the string ID of the member name and
  *   `TY_DATA1` is the enum type's ID.

@@ -388,6 +388,115 @@ interface InterfaceMerge {
 }
 
 /**
+ * The value a number literal type's text spells, for telling two spellings
+ * of one number apart from two numbers. The text is a numeric literal token
+ * as written — separators, radix prefix, legacy octal and all — or one
+ * behind a `-`.
+ *
+ * The radix forms are accumulated digit by digit rather than handed to
+ * `Number()`, so that the Rust implementation, which has no `Number()`,
+ * rounds a literal too long for a double exactly the same way.
+ * @param text The literal's source text.
+ * @returns The value, or `NaN` — equal to nothing — for text that is not
+ *      one literal, such as a `-` with a comment after it.
+ */
+function numericLiteralValue(text: string): number {
+	let at = 0;
+	let negative = false;
+
+	if (text.charCodeAt(0) === 45) {
+		negative = true;
+		at = 1;
+
+		while (at < text.length && text.charCodeAt(at) <= 32) {
+			at++;
+		}
+	}
+
+	let digits = "";
+
+	for (; at < text.length; at++) {
+		const unit = text.charCodeAt(at);
+
+		// `_` separates digits and means nothing.
+		if (unit !== 95) {
+			digits += String.fromCharCode(unit);
+		}
+	}
+
+	const first = digits.charCodeAt(0);
+
+	// A literal starts with a digit or a `.`; anything else is not one.
+	if (!((first >= 48 && first <= 57) || first === 46)) {
+		return NaN;
+	}
+
+	let radix = 0;
+	let from = 0;
+
+	if (first === 48 && digits.length > 1) {
+		const second = digits.charCodeAt(1) | 32;
+
+		if (second === 120) {
+			radix = 16;
+			from = 2;
+		} else if (second === 111) {
+			radix = 8;
+			from = 2;
+		} else if (second === 98) {
+			radix = 2;
+			from = 2;
+		} else {
+			/*
+			 * A leading zero makes a legacy octal literal when every digit
+			 * after it is one — `010` is eight — and an ordinary decimal
+			 * otherwise: `08`, `0.5`, `0e1`.
+			 */
+			radix = 8;
+			from = 1;
+
+			for (let i = 1; i < digits.length; i++) {
+				const unit = digits.charCodeAt(i);
+
+				if (unit < 48 || unit > 55) {
+					radix = 0;
+					break;
+				}
+			}
+		}
+	}
+
+	let value: number;
+
+	if (radix === 0) {
+		value = Number(digits);
+	} else {
+		value = 0;
+
+		for (let i = from; i < digits.length; i++) {
+			const unit = digits.charCodeAt(i);
+			let digit: number;
+
+			if (unit >= 48 && unit <= 57) {
+				digit = unit - 48;
+			} else if ((unit | 32) >= 97 && (unit | 32) <= 102) {
+				digit = (unit | 32) - 87;
+			} else {
+				return NaN;
+			}
+
+			if (digit >= radix) {
+				return NaN;
+			}
+
+			value = value * radix + digit;
+		}
+	}
+
+	return negative ? -value : value;
+}
+
+/**
  * Reads types out of the parse and scope buffers and records them into a
  * `TypesBuilder`.
  */
@@ -979,6 +1088,8 @@ export class TypesWalker {
 			}
 		}
 
+		this.#dropEqualNumbers(unique);
+
 		if (unique.length === 0) {
 			return TYPE_NEVER;
 		}
@@ -1003,6 +1114,42 @@ export class TypesWalker {
 			0,
 			node === 0 ? 0 : this.#handle(node),
 		);
+	}
+
+	/**
+	 * Drops, in place, every number literal that spells the value of one
+	 * before it: `0x10 | 16` is one type to the checker, which keeps numbers
+	 * by value, and two records here, which keep them by source text.
+	 * @param ids The constituent type IDs, deduplicated by ID.
+	 * @returns Nothing.
+	 */
+	#dropEqualNumbers(ids: number[]): void {
+		const builder = this.#builder;
+		let values: number[] | null = null;
+		let kept = 0;
+
+		for (let i = 0; i < ids.length; i++) {
+			const id = ids[i];
+
+			// An enum member carries the bit too, and its text is its name.
+			if (builder.typeField(id, TY_FLAGS) === TYF_NUMBER_LITERAL) {
+				const value = numericLiteralValue(
+					builder.stringAt(builder.typeField(id, TY_DATA0)),
+				);
+
+				if (values === null) {
+					values = [value];
+				} else if (values.indexOf(value) !== -1) {
+					continue;
+				} else {
+					values.push(value);
+				}
+			}
+
+			ids[kept++] = id;
+		}
+
+		ids.length = kept;
 	}
 
 	/**
