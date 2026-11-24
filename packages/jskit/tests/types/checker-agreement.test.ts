@@ -36,6 +36,10 @@ import {
 	TY_MEMBER_COUNT,
 	TY_MEMBER_FIRST,
 	TY_SHAPE,
+	Types,
+	analyze,
+	inferTypes,
+	parse,
 } from "../../src/index.js";
 import { nodeOf, typesOf, type TypesFixture } from "./helpers.js";
 
@@ -800,5 +804,84 @@ describe("an enum as a union of its members", () => {
 		expect(fixture.queries.typeToString(use(code, "x;"))).toBe("E | null");
 		expect(fixture.queries.isEnumLike(use(code, "x;"))).toBe(false);
 		expect(fixture.queries.mayBeNullish(use(code, "x;"))).toBe(true);
+	});
+});
+
+describe("rendering a deferred type", () => {
+	/**
+	 * How the type a binding `x` is declared with is rendered.
+	 * @param annotation The type as written.
+	 * @param prelude Declarations the annotation needs.
+	 * @returns The rendering.
+	 */
+	function rendered(annotation: string, prelude = ""): string {
+		const code = `${prelude}declare const x: ${annotation}; x;`;
+		const fixture = typesOf(code);
+
+		return fixture.queries.typeToString(use(code, "x;"));
+	}
+
+	it("prints the source text of a type operator", () => {
+		expect(rendered("keyof T", "type T = { a: 1; b: 2 }; ")).toBe(
+			"keyof T",
+		);
+		expect(rendered("typeof y", "declare const y: number; ")).toBe(
+			"typeof y",
+		);
+		expect(rendered("unique symbol")).toBe("unique symbol");
+	});
+
+	it("prints conditional, mapped, and indexed-access types", () => {
+		expect(rendered("T extends string ? 1 : 2", "type T = string; ")).toBe(
+			"T extends string ? 1 : 2",
+		);
+		expect(rendered("{ [K in 'a' | 'b']: K }")).toBe(
+			"{ [K in 'a' | 'b']: K }",
+		);
+		expect(rendered('T["a"]', "type T = { a: 1 }; ")).toBe('T["a"]');
+	});
+
+	it("collapses the whitespace of a type written over several lines", () => {
+		expect(rendered("{\n\t[K in 'a']:\n\t\tK;\n}")).toBe(
+			"{ [K in 'a']: K; }",
+		);
+	});
+
+	it("prints it where it sits inside another type", () => {
+		expect(rendered("(keyof T)[] | null", "type T = { a: 1 }; ")).toBe(
+			"(keyof T)[] | null",
+		);
+		expect(rendered("Promise<typeof y>", "declare const y: 1; ")).toBe(
+			"Promise<typeof y>",
+		);
+		expect(rendered("{ k: keyof T }", "type T = { a: 1 }; ")).toBe(
+			"{ k: keyof T }",
+		);
+	});
+
+	it("still renders a qualified name by its name", () => {
+		expect(rendered("NS.Inner<string>")).toBe("NS.Inner<string>");
+	});
+
+	it("still claims nothing about the type", () => {
+		const code = `type T = { a: 1 }; declare const x: keyof T; x;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.isTypeOf(use(code, "x;"), "string")).toBe(false);
+		expect(fixture.queries.mayBeNullish(use(code, "x;"))).toBe(true);
+	});
+
+	it("falls back to unknown when the source text is out of reach", () => {
+		const code = `type T = { a: 1 }; declare const x: keyof T; x;`;
+		const parsed = parse(code);
+		const types = inferTypes(
+			parsed,
+			analyze(parsed, { sourceType: "module" }),
+		);
+		const copy = parsed.slice(0);
+		const queries = new Types(types, copy);
+
+		expect(queries.typeToString(use(code, "x;"))).toBe("unknown");
+		expect(queries.typeToString(use(code, "x;"))).toBe("unknown");
 	});
 });

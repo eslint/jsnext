@@ -139,6 +139,9 @@ export class Types<TNode extends number = number> {
 	/** Typed nodes by start offset, built on the first `NodeRef` query. */
 	#handlesByStart: Map<number, number[]> | null = null;
 
+	/** Whether reading the source text has already failed once. */
+	#sourceMissing = false;
+
 	/** Symbols of enums declared more than once, built on first use. */
 	#mergedEnums: Set<number> | null = null;
 
@@ -1210,6 +1213,11 @@ export class Types<TNode extends number = number> {
 
 	/**
 	 * A readable spelling of a type.
+	 *
+	 * A type the analysis defers on — `keyof T`, a conditional or mapped
+	 * type, `typeof x` — is rendered as the source text it was written
+	 * with, whitespace collapsed. That needs the parse buffer's source; a
+	 * buffer that cannot reach it renders such a type as `unknown`.
 	 * @param type The type ID.
 	 * @returns The rendered type.
 	 */
@@ -1351,6 +1359,16 @@ export class Types<TNode extends number = number> {
 			return `${name}<${args.join(", ")}>`;
 		}
 
+		/*
+		 * A deferred record is a type the analysis read past, so there is
+		 * no structure to spell — but the program spelled it, and that text
+		 * is the one honest rendering. A qualified name is deferred too, and
+		 * was rendered by its name above.
+		 */
+		if ((shape & TYS_DEFERRED) !== 0) {
+			return this.#renderSource(type);
+		}
+
 		if ((shape & TYS_CONSTRUCTOR) !== 0) {
 			return `new () => ${this.#render(
 				buffer.typeField(type, TY_DATA1),
@@ -1434,6 +1452,38 @@ export class Types<TNode extends number = number> {
 		}
 
 		return parts.length === 0 ? "{}" : `{ ${parts.join("; ")} }`;
+	}
+
+	/**
+	 * Renders a type as the source text it was read from, on one line.
+	 * @param type The type ID.
+	 * @returns The text, or `"unknown"` — what a deferred record's flags
+	 *      say — when the record names no node or the parse buffer cannot
+	 *      reach its source.
+	 */
+	#renderSource(type: number): string {
+		const handle = this.#buffer.typeField(type, TY_NODE);
+
+		if (handle === 0 || this.#sourceMissing) {
+			return "unknown";
+		}
+
+		let text: string;
+
+		try {
+			text = this.#reader.text(typeNodeAtHandle(this.#reader, handle));
+		} catch {
+			/*
+			 * A buffer parsed without `{ source: true }` and read in
+			 * another process has no text. Rendering is for messages, so it
+			 * degrades rather than throws, and does not ask again.
+			 */
+			this.#sourceMissing = true;
+
+			return "unknown";
+		}
+
+		return text.replace(/\s+/gu, " ");
 	}
 
 	/**

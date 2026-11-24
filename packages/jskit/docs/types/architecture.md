@@ -366,7 +366,9 @@ working as designed.
 1. **Unmodeled type syntax defers.** Conditional, mapped, indexed-access,
    `keyof`, `unique symbol`, `typeof`, `infer`, `import()` types, `this`
    types, and `intrinsic` become `TYS_DEFERRED` records with `unknown`
-   flags: they say where they came from and claim nothing. `readonly` is
+   flags: they say where they came from and claim nothing. `typeToString()`
+   renders one as the text at `TY_NODE`, which is the only thing known
+   about it. `readonly` is
    the one type operator that is modeled, because it computes nothing:
    `readonly T[]` is recorded as the `ReadonlyArray<T>` reference it
    abbreviates, with `TYS_READONLY` set beside `TYS_ARRAY`, and
