@@ -7258,18 +7258,27 @@ export class TypesWalker {
 		const rightFlags =
 			right === TYPE_NONE ? 0 : builder.typeField(right, TY_FLAGS);
 
+		/*
+		 * `+` concatenates as soon as one operand is a string, whatever the
+		 * other is, and adds only when both are numbers or both bigints. An
+		 * operand that is merely *sometimes* a string — `string | number` —
+		 * settles neither, and neither does one of unknown type.
+		 */
 		if (operator === T_PLUS) {
-			if (((leftFlags | rightFlags) & TYF_STRING_LIKE) !== 0) {
+			const leftBase = this.#operandBase(left);
+			const rightBase = this.#operandBase(right);
+
+			if (leftBase === IB_STRING || rightBase === IB_STRING) {
 				return TYPE_STRING;
 			}
 
-			if (left === TYPE_NONE || right === TYPE_NONE) {
-				return TYPE_NONE;
+			if (leftBase === IB_NUMBER && rightBase === IB_NUMBER) {
+				return TYPE_NUMBER;
 			}
 
-			return ((leftFlags | rightFlags) & TYF_BIGINT_LIKE) !== 0
+			return leftBase === IB_BIGINT && rightBase === IB_BIGINT
 				? TYPE_BIGINT
-				: TYPE_NUMBER;
+				: TYPE_NONE;
 		}
 
 		/*
@@ -7284,6 +7293,44 @@ export class TypesWalker {
 		return ((leftFlags | rightFlags) & TYF_BIGINT_LIKE) !== 0
 			? TYPE_BIGINT
 			: TYPE_NUMBER;
+	}
+
+	/**
+	 * The primitive every value of an operand's type belongs to: the one
+	 * all of a union's constituents share, read through the names they are
+	 * written as.
+	 * @param type The operand's type ID, or `TYPE_NONE`.
+	 * @returns One of the `IB_*` bases, `0` when there is no single one.
+	 */
+	#operandBase(type: number): number {
+		if (type === TYPE_NONE) {
+			return 0;
+		}
+
+		const builder = this.#builder;
+
+		if ((builder.typeField(type, TY_FLAGS) & TYF_UNION) === 0) {
+			return (
+				this.#intersectionKind(type, INTERSECTION_NAME_DEPTH) >>>
+				IK_BASE_SHIFT
+			);
+		}
+
+		const pool = builder.typeField(type, TY_DATA0);
+		const count = builder.poolCount(pool);
+		let base = 0;
+
+		for (let i = 0; i < count; i++) {
+			const part = this.#operandBase(builder.poolItem(pool, i));
+
+			if (part === 0 || (i > 0 && part !== base)) {
+				return 0;
+			}
+
+			base = part;
+		}
+
+		return base;
 	}
 
 	/**

@@ -548,6 +548,69 @@ describe("loop variables", () => {
 	});
 });
 
+describe("what + produces", () => {
+	/**
+	 * Renders the type of the binding `r` a program declares and names.
+	 * @param code The source text, ending in `r;`.
+	 * @returns The rendered type, `"unknown"` when nothing is recorded.
+	 */
+	function sum(code: string): string {
+		return typesOf(code).queries.typeToString({
+			type: "Identifier",
+			start: code.lastIndexOf("r;"),
+		});
+	}
+
+	it("is a string once one operand is all string", () => {
+		expect(sum(`declare const s: string; let r = s + 1; r;`)).toBe(
+			"string",
+		);
+		expect(sum(`declare const x: Unknown; let r = x + "s"; r;`)).toBe(
+			"string",
+		);
+		expect(sum(`declare const u: "a" | "b"; let r = 1 + u; r;`)).toBe(
+			"string",
+		);
+		expect(
+			sum(`type S = string; declare const s: S; let r = s + 1; r;`),
+		).toBe("string");
+		expect(
+			sum(`enum E { A = "a" } declare const e: E; let r = e + 1; r;`),
+		).toBe("string");
+	});
+
+	it("is a number or a bigint when both operands are", () => {
+		expect(sum(`declare const n: number; let r = n + 1; r;`)).toBe(
+			"number",
+		);
+		expect(sum(`declare const n: 1 | 2; let r = n + n; r;`)).toBe("number");
+		expect(
+			sum(`enum E { A, B } declare const e: E; let r = e + 1; r;`),
+		).toBe("number");
+		expect(sum(`declare const b: bigint; let r = b + 1n; r;`)).toBe(
+			"bigint",
+		);
+	});
+
+	it("claims nothing for an operand that is only sometimes a string", () => {
+		expect(sum(`declare const u: string | number; let r = u + 1; r;`)).toBe(
+			"unknown",
+		);
+		expect(sum(`declare const u: number | null; let r = u + 1; r;`)).toBe(
+			"unknown",
+		);
+		expect(sum(`declare const a: any; let r = a + 1; r;`)).toBe("unknown");
+		expect(sum(`declare const x: Unknown; let r = x + 1; r;`)).toBe(
+			"unknown",
+		);
+		expect(
+			sum(
+				`declare const n: number; declare const b: bigint; let r = (n as any) + b; r;`,
+			),
+		).toBe("unknown");
+	});
+});
+
 describe("declarations that bind a value and a type", () => {
 	it("types the enum object as an object and its members by base", () => {
 		const code = `enum E { A, B } E; E.A; let e: E; e;`;

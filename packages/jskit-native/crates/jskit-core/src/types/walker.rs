@@ -5827,8 +5827,38 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         type_id
     }
 
+    /// The primitive every value of an operand's type belongs to: the one
+    /// all of a union's constituents share, read through the names they are
+    /// written as. `0` when there is no single one.
+    fn operand_base(&mut self, type_id: u32) -> u32 {
+        if type_id == TYPE_NONE {
+            return 0;
+        }
+
+        if (self.builder.type_field(type_id, TY_FLAGS) & TYF_UNION) == 0 {
+            return self.intersection_kind(type_id, INTERSECTION_NAME_DEPTH) >> IK_BASE_SHIFT;
+        }
+
+        let pool = self.builder.type_field(type_id, TY_DATA0);
+        let count = self.builder.pool_count(pool);
+        let mut base = 0;
+
+        for i in 0..count {
+            let item = self.builder.pool_item(pool, i);
+            let part = self.operand_base(item);
+
+            if part == 0 || (i > 0 && part != base) {
+                return 0;
+            }
+
+            base = part;
+        }
+
+        base
+    }
+
     /// The result type of a binary operator over two operand types.
-    fn binary_result(&self, operator: u32, left: u32, right: u32) -> u32 {
+    fn binary_result(&mut self, operator: u32, left: u32, right: u32) -> u32 {
         // Comparisons, `in`, and `instanceof` always produce a boolean.
         if (T_EQ_EQ..=T_GT_EQ).contains(&operator)
             || operator == T_IN
@@ -5848,19 +5878,26 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.builder.type_field(right, TY_FLAGS)
         };
 
+        // `+` concatenates as soon as one operand is a string, whatever the
+        // other is, and adds only when both are numbers or both bigints. An
+        // operand that is merely *sometimes* a string — `string | number` —
+        // settles neither, and neither does one of unknown type.
         if operator == T_PLUS {
-            if ((left_flags | right_flags) & TYF_STRING_LIKE) != 0 {
+            let left_base = self.operand_base(left);
+            let right_base = self.operand_base(right);
+
+            if left_base == IB_STRING || right_base == IB_STRING {
                 return TYPE_STRING;
             }
 
-            if left == TYPE_NONE || right == TYPE_NONE {
-                return TYPE_NONE;
+            if left_base == IB_NUMBER && right_base == IB_NUMBER {
+                return TYPE_NUMBER;
             }
 
-            return if ((left_flags | right_flags) & TYF_BIGINT_LIKE) != 0 {
+            return if left_base == IB_BIGINT && right_base == IB_BIGINT {
                 TYPE_BIGINT
             } else {
-                TYPE_NUMBER
+                TYPE_NONE
             };
         }
 
@@ -5878,7 +5915,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     }
 
     /// The result type of a compound assignment.
-    fn compound_result(&self, node: u32, right: u32) -> u32 {
+    fn compound_result(&mut self, node: u32, right: u32) -> u32 {
         let operator = self.ast.field(node, NODE_C);
 
         // `&&=`, `||=`, and `??=` assign the right operand or keep the
