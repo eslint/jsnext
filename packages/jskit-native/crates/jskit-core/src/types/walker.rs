@@ -5996,7 +5996,33 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// Types a function and everything in it, with `this` as given inside.
     fn express_function(&mut self, node: u32, this_type: u32) -> u32 {
+        let ast = self.ast;
         let type_id = self.function_type(node);
+        let params = ast.field(node, NODE_B);
+        let size = ast.raw_list_size(params);
+
+        // A destructured parameter binds its names from its annotation. It
+        // waits for this pass because the annotation may name a type the
+        // file declares further down.
+        for i in 0..size {
+            let mut parameter = ast.raw_list_item(params, i);
+
+            if ast.kind(parameter) == N_TS_PARAMETER_PROPERTY {
+                parameter = ast.field(parameter, NODE_A);
+            }
+
+            if ast.kind(parameter) == N_ASSIGNMENT_PATTERN {
+                parameter = ast.field(parameter, NODE_A);
+            }
+
+            let kind = ast.kind(parameter);
+
+            if kind == N_OBJECT_PATTERN || kind == N_ARRAY_PATTERN {
+                let annotation = self.annotated(ast.field(parameter, NODE_B));
+
+                self.bind_pattern(parameter, annotation);
+            }
+        }
 
         self.express_with_this(node, false, this_type);
         self.record(node, type_id);
@@ -6889,6 +6915,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let init_type = if loop_head { bound } else { expressed };
 
             if ast.kind(id) != N_IDENTIFIER {
+                // The defaults and computed keys a pattern holds.
+                self.express(id);
+
+                let annotation = self.annotated(ast.field(id, NODE_B));
+
+                self.bind_pattern(
+                    id,
+                    if annotation == TYPE_NONE {
+                        init_type
+                    } else {
+                        annotation
+                    },
+                );
                 continue;
             }
 
@@ -6927,6 +6966,137 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             self.record(id, final_type);
         }
+    }
+
+    /// Binds the names a destructuring pattern declares, each to the type
+    /// the pattern reads it from: a property of an object pattern to the
+    /// member of that name. Nothing is widened — a member's type is one the
+    /// program stated, which the checker keeps on a mutable binding too.
+    fn bind_pattern(&mut self, pattern: u32, type_id: u32) {
+        let ast = self.ast;
+
+        if ast.kind(pattern) != N_OBJECT_PATTERN {
+            return;
+        }
+
+        let list = ast.field(pattern, NODE_A);
+        let size = ast.raw_list_size(list);
+
+        for i in 0..size {
+            let property = ast.raw_list_item(list, i);
+
+            // A rest element collects the members left over, and a computed
+            // key names one only at runtime: no record holds either.
+            if ast.kind(property) != N_PROPERTY || (ast.flags(property) & NF_COMPUTED) != 0 {
+                continue;
+            }
+
+            let name = self.key_name(ast.field(property, NODE_A));
+            let member = self.member_type(type_id, &name, MEMBER_LOOKUP_DEPTH);
+
+            self.bind_target(ast.field(property, NODE_B), member);
+        }
+    }
+
+    /// Binds what one position of a pattern holds: a name, a name with a
+    /// default, or a pattern of its own.
+    fn bind_target(&mut self, target: u32, type_id: u32) {
+        let ast = self.ast;
+
+        match ast.kind(target) {
+            N_IDENTIFIER => {
+                let symbol = self.declared_symbol(target);
+
+                if symbol == -1 {
+                    return;
+                }
+
+                if type_id != TYPE_NONE && self.builder.symbol_type(symbol as u32) == TYPE_NONE {
+                    self.builder.set_symbol_type(symbol as u32, type_id);
+                }
+
+                let final_type = self.builder.symbol_type(symbol as u32);
+
+                self.record(target, final_type);
+            }
+
+            // A default takes the place of `undefined`, so the binding is
+            // the position's type only when that can never be `undefined`:
+            // anything else mixes in the default's type, which is the
+            // checker's to work out.
+            N_ASSIGNMENT_PATTERN => {
+                let kept = if self.never_undefined(type_id, MEMBER_LOOKUP_DEPTH) {
+                    type_id
+                } else {
+                    TYPE_NONE
+                };
+
+                self.bind_target(ast.field(target, NODE_A), kept);
+            }
+
+            N_OBJECT_PATTERN | N_ARRAY_PATTERN => self.bind_pattern(target, type_id),
+
+            _ => {}
+        }
+    }
+
+    /// The name a property key spells.
+    fn key_name(&self, key: u32) -> Vec<u16> {
+        if self.ast.kind(key) == N_LITERAL {
+            return if self.ast.field(key, NODE_A) == LIT_STRING {
+                self.ast.literal_string(key)
+            } else {
+                self.text(key).to_vec()
+            };
+        }
+
+        self.ast.name(key)
+    }
+
+    /// Whether no value of a type is `undefined`: `true` only when that is
+    /// certain.
+    fn never_undefined(&self, type_id: u32, depth: u32) -> bool {
+        if type_id == TYPE_NONE || depth == 0 {
+            return false;
+        }
+
+        let flags = self.builder.type_field(type_id, TY_FLAGS);
+
+        if flags == 0
+            || (flags & (TYF_ANY | TYF_UNKNOWN | TYF_UNDEFINED | TYF_VOID | TYF_TYPE_PARAMETER))
+                != 0
+        {
+            return false;
+        }
+
+        // A constituent may be a reference, which says nothing in its flags.
+        if (flags & (TYF_UNION | TYF_INTERSECTION)) != 0 {
+            let pool = self.builder.type_field(type_id, TY_DATA0);
+            let count = self.builder.pool_count(pool);
+
+            return (0..count)
+                .all(|i| self.never_undefined(self.builder.pool_item(pool, i), depth - 1));
+        }
+
+        let shape = self.builder.type_field(type_id, TY_SHAPE);
+
+        if (shape & (TYS_DEFERRED | TYS_UNRESOLVED | TYS_FOREIGN)) != 0 {
+            return false;
+        }
+
+        if (shape & TYS_REFERENCE) == 0 || (shape & TYS_ARRAY) != 0 {
+            return true;
+        }
+
+        // A reference is as its target is: an alias can name `undefined`.
+        let symbol = self.builder.type_field(type_id, TY_SYMBOL);
+        let target = if symbol == 0 {
+            0
+        } else {
+            self.builder.symbol_field(symbol - 1, SY_TARGET)
+        };
+
+        target != 0 && self.never_undefined(self.builder.declared_type(target - 1), depth - 1)
     }
 }
 

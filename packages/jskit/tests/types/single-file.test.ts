@@ -324,3 +324,108 @@ p.u;`);
 		expect(types).toEqual({ "p.u": "unknown" });
 	});
 });
+
+describe("object destructuring", () => {
+	const prelude = `interface O { name: string; count?: number; nested: { deep: boolean }; "quoted-key": bigint; 0: string; tag: "x" | "y" }
+declare const o: O;
+`;
+
+	it("binds a property to the member of its name", () => {
+		const types =
+			statementTypes(`${prelude}const { name, count, "quoted-key": quoted, 0: zero, tag: renamed } = o;
+name; count; quoted; zero; renamed;`);
+
+		expect(types).toEqual({
+			name: "string",
+			count: "number | undefined",
+			quoted: "bigint",
+			zero: "string",
+			renamed: '"x" | "y"',
+		});
+	});
+
+	it("destructures a nested pattern from what its position reads", () => {
+		const types =
+			statementTypes(`${prelude}const { nested: { deep }, nested } = o;
+deep; nested;`);
+
+		expect(types).toEqual({ deep: "boolean", nested: "{ deep: boolean }" });
+	});
+
+	it("widens nothing on a mutable binding", () => {
+		const types = statementTypes(`${prelude}let { tag } = o;
+var { a } = { a: 1 } as const;
+tag; a;`);
+
+		expect(types).toEqual({ tag: '"x" | "y"', a: "1" });
+	});
+
+	it("reads the pattern's annotation ahead of its initializer", () => {
+		const types = statementTypes(`declare const anything: any;
+const { x }: { x: number } = anything;
+x;`);
+
+		expect(types).toEqual({ x: "number" });
+	});
+
+	it("binds a destructured parameter from its annotation", () => {
+		const types =
+			statementTypes(`${prelude}function f({ name, nested: { deep } }: O) { name; deep; }
+const g = ({ late }: Later) => { late; };
+interface Later { late: boolean }
+class K { constructor({ tag }: O) { tag; } m({ count }: O) { count; } }`);
+
+		expect(types).toEqual({
+			name: "string",
+			deep: "boolean",
+			late: "boolean",
+			tag: '"x" | "y"',
+			count: "number | undefined",
+		});
+	});
+
+	it("binds a for-of head from what the loop iterates", () => {
+		const types = statementTypes(`${prelude}declare const list: O[];
+for (const { name, count } of list) { name; count; }`);
+
+		expect(types).toEqual({ name: "string", count: "number | undefined" });
+	});
+
+	it("binds a name with a default only where undefined cannot reach it", () => {
+		const types =
+			statementTypes(`${prelude}const { name = "d", count = 1 } = o;
+name; count;`);
+
+		expect(types).toEqual({ name: "string", count: "unknown" });
+	});
+
+	it("types the default itself", () => {
+		const types = statementTypes(`declare const o: { a?: number };
+const { a = (1, "s") } = o;`);
+
+		expect(types).toEqual({});
+
+		const all = statementTypes(`declare const o: { a?: number };
+function f() { return 1; }
+const { a = f() } = o; f();`);
+
+		expect(all).toEqual({ "f()": "unknown" });
+	});
+
+	it("binds nothing for a rest element, a computed key, or an unknown source", () => {
+		const types = statementTypes(`${prelude}const key = "name";
+declare const unknownSource: Elsewhere;
+const { ...rest } = o;
+const { [key]: computed } = o;
+const { missing } = o;
+const { a } = unknownSource;
+rest; computed; missing; a;`);
+
+		expect(types).toEqual({
+			rest: "unknown",
+			computed: "unknown",
+			missing: "unknown",
+			a: "unknown",
+		});
+	});
+});

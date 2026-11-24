@@ -233,11 +233,11 @@ describe("declarations on the edge", () => {
 		const code = `declare const src: { a: number }; const { a }: { a: number } = src; a;`;
 		const fixture = typesOf(code);
 
-		// The pattern is typed even though its bindings are not claimed.
+		// The pattern is typed, and so is the name it binds.
 		expect(
 			fixture.queries.getTypeId(nodeOf(fixture, "ObjectPattern")),
 		).not.toBe(TYPE_NONE);
-		expect(atUse(fixture, code, "a")).toBe(TYPE_NONE);
+		expect(atUse(fixture, code, "a")).toBe(TYPE_NUMBER);
 	});
 
 	it("types anonymous class expressions", () => {

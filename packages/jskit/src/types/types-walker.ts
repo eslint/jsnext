@@ -7262,6 +7262,35 @@ export class TypesWalker {
 	 */
 	#expressFunction(node: number, thisType: number): number {
 		const type = this.#functionType(node);
+		const reader = this.#reader;
+		const params = reader.field(node, NODE_B);
+		const size = reader.listSize(params);
+
+		/*
+		 * A destructured parameter binds its names from its annotation. It
+		 * waits for this pass because the annotation may name a type the
+		 * file declares further down.
+		 */
+		for (let i = 0; i < size; i++) {
+			let parameter = reader.listItem(params, i);
+
+			if (reader.kind(parameter) === N_TSParameterProperty) {
+				parameter = reader.field(parameter, NODE_A);
+			}
+
+			if (reader.kind(parameter) === N_AssignmentPattern) {
+				parameter = reader.field(parameter, NODE_A);
+			}
+
+			const kind = reader.kind(parameter);
+
+			if (kind === N_ObjectPattern || kind === N_ArrayPattern) {
+				this.#bindPattern(
+					parameter,
+					this.#annotated(reader.field(parameter, NODE_B)),
+				);
+			}
+		}
 
 		this.#expressWithThis(node, false, thisType);
 		this.#record(node, type);
@@ -8202,6 +8231,184 @@ export class TypesWalker {
 	}
 
 	/**
+	 * Binds the names a destructuring pattern declares, each to the type
+	 * the pattern reads it from: a property of an object pattern to the
+	 * member of that name. Nothing is widened — a member's type is one the
+	 * program stated, which the checker keeps on a mutable binding too.
+	 * @param pattern The pattern node's index.
+	 * @param type The type being destructured, `TYPE_NONE` when unknown.
+	 * @returns Nothing.
+	 */
+	#bindPattern(pattern: number, type: number): void {
+		const reader = this.#reader;
+
+		if (reader.kind(pattern) !== N_ObjectPattern) {
+			return;
+		}
+
+		const list = reader.field(pattern, NODE_A);
+		const size = reader.listSize(list);
+
+		for (let i = 0; i < size; i++) {
+			const property = reader.listItem(list, i);
+
+			/*
+			 * A rest element collects the members left over, and a computed
+			 * key names one only at runtime: no record holds either.
+			 */
+			if (
+				reader.kind(property) !== N_Property ||
+				(reader.flags(property) & NF_COMPUTED) !== 0
+			) {
+				continue;
+			}
+
+			this.#bindTarget(
+				reader.field(property, NODE_B),
+				this.#memberType(
+					type,
+					this.#keyName(reader.field(property, NODE_A)),
+					MEMBER_LOOKUP_DEPTH,
+				),
+			);
+		}
+	}
+
+	/**
+	 * Binds what one position of a pattern holds: a name, a name with a
+	 * default, or a pattern of its own.
+	 * @param target The node at that position.
+	 * @param type The type the position reads, `TYPE_NONE` when unknown.
+	 * @returns Nothing.
+	 */
+	#bindTarget(target: number, type: number): void {
+		const reader = this.#reader;
+
+		switch (reader.kind(target)) {
+			case N_Identifier: {
+				const symbol = this.#declaredSymbol(target);
+
+				if (symbol === -1) {
+					return;
+				}
+
+				if (
+					type !== TYPE_NONE &&
+					this.#builder.symbolType(symbol) === TYPE_NONE
+				) {
+					this.#builder.setSymbolType(symbol, type);
+				}
+
+				this.#record(target, this.#builder.symbolType(symbol));
+				return;
+			}
+
+			/*
+			 * A default takes the place of `undefined`, so the binding is
+			 * the position's type only when that can never be `undefined`:
+			 * anything else mixes in the default's type, which is the
+			 * checker's to work out.
+			 */
+			case N_AssignmentPattern:
+				this.#bindTarget(
+					reader.field(target, NODE_A),
+					this.#neverUndefined(type, MEMBER_LOOKUP_DEPTH)
+						? type
+						: TYPE_NONE,
+				);
+				return;
+
+			case N_ObjectPattern:
+			case N_ArrayPattern:
+				this.#bindPattern(target, type);
+				return;
+
+			default:
+		}
+	}
+
+	/**
+	 * The name a property key spells.
+	 * @param key The key node's index.
+	 * @returns The name.
+	 */
+	#keyName(key: number): string {
+		const reader = this.#reader;
+
+		if (reader.kind(key) === N_Literal) {
+			return reader.field(key, NODE_A) === LIT_STRING
+				? this.#ast.literalString(key)
+				: reader.text(key);
+		}
+
+		return this.#ast.name(key);
+	}
+
+	/**
+	 * Whether no value of a type is `undefined`.
+	 * @param type The type ID.
+	 * @param depth How many references and constituents remain to follow.
+	 * @returns `true` only when that is certain.
+	 */
+	#neverUndefined(type: number, depth: number): boolean {
+		if (type === TYPE_NONE || depth === 0) {
+			return false;
+		}
+
+		const builder = this.#builder;
+		const flags = builder.typeField(type, TY_FLAGS);
+
+		if (
+			flags === 0 ||
+			(flags &
+				(TYF_ANY |
+					TYF_UNKNOWN |
+					TYF_UNDEFINED |
+					TYF_VOID |
+					TYF_TYPE_PARAMETER)) !==
+				0
+		) {
+			return false;
+		}
+
+		// A constituent may be a reference, which says nothing in its flags.
+		if ((flags & (TYF_UNION | TYF_INTERSECTION)) !== 0) {
+			const pool = builder.typeField(type, TY_DATA0);
+			const count = builder.poolCount(pool);
+
+			for (let i = 0; i < count; i++) {
+				if (
+					!this.#neverUndefined(builder.poolItem(pool, i), depth - 1)
+				) {
+					return false;
+				}
+			}
+
+			return true;
+		}
+
+		const shape = builder.typeField(type, TY_SHAPE);
+
+		if ((shape & (TYS_DEFERRED | TYS_UNRESOLVED | TYS_FOREIGN)) !== 0) {
+			return false;
+		}
+
+		if ((shape & TYS_REFERENCE) === 0 || (shape & TYS_ARRAY) !== 0) {
+			return true;
+		}
+
+		// A reference is as its target is: an alias can name `undefined`.
+		const symbol = builder.typeField(type, TY_SYMBOL);
+		const target =
+			symbol === 0 ? 0 : builder.symbolField(symbol - 1, SY_TARGET);
+
+		return (
+			target !== 0 &&
+			this.#neverUndefined(builder.declaredType(target - 1), depth - 1)
+		);
+	}
+
+	/**
 	 * The integer a number-literal type spells, or `-1`.
 	 * @param type The literal type's ID.
 	 * @returns The value, or `-1` when it is not a small integer.
@@ -8321,6 +8528,15 @@ export class TypesWalker {
 			const initType = loop ? bound : expressed;
 
 			if (reader.kind(id) !== N_Identifier) {
+				// The defaults and computed keys a pattern holds.
+				this.#express(id);
+
+				const annotation = this.#annotated(reader.field(id, NODE_B));
+
+				this.#bindPattern(
+					id,
+					annotation === TYPE_NONE ? initType : annotation,
+				);
 				continue;
 			}
 

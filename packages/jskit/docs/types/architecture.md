@@ -375,6 +375,18 @@ The rules are fixed and conservative. The ones worth knowing:
   first type argument, distributes over unions, passes `any`/`unknown` and
   non-thenables through.
 - **Optional chaining** unions `undefined` into a known member or call type.
+- **Destructuring** binds each name a pattern declares to the type the
+  pattern reads it from. The type destructured is the pattern's own
+  annotation, else the initializer's, else what a `for…of` head iterates;
+  a destructured parameter's is its annotation, bound in the expression
+  pass so the annotation may name a type declared further down. An object
+  pattern's property reads the member of its name, exactly as `p.a`
+  does — an optional member comes with `undefined` — and a nested
+  pattern destructures what its position reads. Nothing is widened: a
+  member's type is one the program stated, which the checker keeps on a
+  `let` too. A default takes the place of `undefined`, so a name with
+  one is bound only when its position can never be `undefined`; a rest
+  element and a computed key bind nothing.
 - **Parameter properties** are instance members: `constructor(readonly
 x: string)` adds `x` to the class's member run where the constructor
   stands, typed by the parameter's annotation, optional when the parameter
