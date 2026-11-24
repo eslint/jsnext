@@ -60,10 +60,13 @@ import {
 	TYF_UNKNOWN,
 	TYF_VOID,
 	TYO_LIB,
+	TYPE_BOOLEAN,
+	TYPE_FALSE,
 	TYPE_INTRINSIC_COUNT,
 	TYPE_INTRINSIC_NAMES,
 	TYPE_NONE,
 	TYPE_ORIGIN_NAMES,
+	TYPE_TRUE,
 	TY_DATA0,
 	TY_DATA1,
 	TY_FLAGS,
@@ -374,7 +377,14 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
-	 * The constituents of a union or intersection type.
+	 * The constituents of a union or intersection type, as a
+	 * `ts.TypeChecker` would list a union's.
+	 *
+	 * The buffer records `boolean` as one type; the checker has no such
+	 * type, only the union `false | true`. So `boolean` is expanded to those
+	 * two here — on its own, and as a constituent of a union, where
+	 * `boolean | string` answers with three IDs. An intersection's
+	 * constituents are returned as recorded.
 	 * @param type The type ID.
 	 * @returns The constituent type IDs, or the type itself alone.
 	 */
@@ -386,10 +396,62 @@ export class Types<TNode extends number = number> {
 		const flags = this.#buffer.typeField(type, TY_FLAGS);
 
 		if ((flags & (TYF_UNION | TYF_INTERSECTION)) === 0) {
+			return this.#expansion(type) ?? [type];
+		}
+
+		const recorded = this.#recordedParts(type);
+
+		if ((flags & TYF_UNION) === 0) {
+			return recorded;
+		}
+
+		const parts: number[] = [];
+
+		for (let i = 0; i < recorded.length; i++) {
+			const expanded = this.#expansion(recorded[i]);
+
+			if (expanded === null) {
+				parts.push(recorded[i]);
+				continue;
+			}
+
+			for (let j = 0; j < expanded.length; j++) {
+				if (parts.indexOf(expanded[j]) === -1) {
+					parts.push(expanded[j]);
+				}
+			}
+		}
+
+		return parts;
+	}
+
+	/**
+	 * The constituents of a union or intersection exactly as the buffer
+	 * holds them, which is what classification and rendering read: a
+	 * `boolean` is one question to answer and one word to print.
+	 * @param type The type ID.
+	 * @returns The constituent type IDs, or the type itself alone.
+	 */
+	#recordedParts(type: number): number[] {
+		const flags = this.#buffer.typeField(type, TY_FLAGS);
+
+		if ((flags & (TYF_UNION | TYF_INTERSECTION)) === 0) {
 			return [type];
 		}
 
 		return this.#buffer.listItems(this.#buffer.typeField(type, TY_DATA0));
+	}
+
+	/**
+	 * The union the checker has in place of a type this buffer records
+	 * whole.
+	 * @param type The type ID.
+	 * @returns The union's constituents, or `null` for a type that is not
+	 *      one of those.
+	 */
+	#expansion(type: number): number[] | null {
+		// The checker's order: `false` is created before `true`.
+		return type === TYPE_BOOLEAN ? [TYPE_FALSE, TYPE_TRUE] : null;
 	}
 
 	//-------------------------------------------------------------------------
@@ -475,7 +537,7 @@ export class Types<TNode extends number = number> {
 		const flags = this.#buffer.typeField(type, TY_FLAGS);
 
 		if ((flags & TYF_UNION) !== 0) {
-			const parts = this.constituentTypeIds(type);
+			const parts = this.#recordedParts(type);
 
 			for (let i = 0; i < parts.length; i++) {
 				if (!this.isTypeOfById(parts[i], name)) {
@@ -630,7 +692,7 @@ export class Types<TNode extends number = number> {
 	 * @returns The answer, or `null` when no constituent commits to one.
 	 */
 	#intersectionTypeOf(type: number): TypeOfName | null {
-		const parts = this.constituentTypeIds(type);
+		const parts = this.#recordedParts(type);
 		const primitives: TypeOfName[] = [
 			"string",
 			"number",
@@ -742,7 +804,7 @@ export class Types<TNode extends number = number> {
 		const flags = this.#buffer.typeField(type, TY_FLAGS);
 
 		if ((flags & TYF_UNION) !== 0) {
-			const parts = this.constituentTypeIds(type);
+			const parts = this.#recordedParts(type);
 
 			for (let i = 0; i < parts.length; i++) {
 				if (!this.#awaitable(parts[i], depth - 1)) {
@@ -1276,7 +1338,7 @@ export class Types<TNode extends number = number> {
 	 * @returns The rendered list.
 	 */
 	#renderList(type: number, separator: string, depth: number): string {
-		const parts = this.constituentTypeIds(type);
+		const parts = this.#recordedParts(type);
 		const rendered: string[] = [];
 
 		for (let i = 0; i < parts.length; i++) {

@@ -9,6 +9,7 @@ import {
 	TMF_READONLY,
 	TM_FLAGS,
 	TYF_BIGINT,
+	TYF_BOOLEAN,
 	TYF_BOOLEAN_LITERAL,
 	TYF_ENUM,
 	TYF_INTERSECTION,
@@ -19,9 +20,13 @@ import {
 	TYF_STRING,
 	TYF_STRING_LITERAL,
 	TYF_UNION,
+	TYPE_BOOLEAN,
+	TYPE_FALSE,
 	TYPE_NONE,
+	TYPE_NULL,
 	TYPE_NUMBER,
 	TYPE_STRING,
+	TYPE_TRUE,
 	TYS_CLASS,
 	TYS_FOREIGN,
 	TYS_INTERFACE,
@@ -616,5 +621,84 @@ describe("number literals of one value", () => {
 		const fixture = typesOf(code);
 
 		expect(fixture.queries.typeToString(use(code, "x;"))).toBe("1 | E.A");
+	});
+});
+
+describe("boolean as a constituent", () => {
+	/**
+	 * The constituents of the type a binding `x` is declared with.
+	 * @param annotation The type as written.
+	 * @param prelude Declarations the annotation needs.
+	 * @returns The fixture and the constituent type IDs.
+	 */
+	function constituents(
+		annotation: string,
+		prelude = "",
+	): [TypesFixture, number[]] {
+		const code = `${prelude}declare const x: ${annotation}; x;`;
+		const fixture = typesOf(code);
+
+		return [
+			fixture,
+			fixture.queries.constituentTypeIds(
+				fixture.queries.getTypeId(use(code, "x;")),
+			),
+		];
+	}
+
+	it("expands to false and true inside a union", () => {
+		expect(constituents("boolean | string")[1]).toEqual([
+			TYPE_FALSE,
+			TYPE_TRUE,
+			TYPE_STRING,
+		]);
+		expect(constituents("string | boolean | null")[1]).toEqual([
+			TYPE_STRING,
+			TYPE_FALSE,
+			TYPE_TRUE,
+			TYPE_NULL,
+		]);
+	});
+
+	it("expands on its own, as the checker's boolean is a union", () => {
+		expect(constituents("boolean")[1]).toEqual([TYPE_FALSE, TYPE_TRUE]);
+		expect(typesOf("").queries.constituentTypeIds(TYPE_BOOLEAN)).toEqual([
+			TYPE_FALSE,
+			TYPE_TRUE,
+		]);
+	});
+
+	it("leaves every other type alone", () => {
+		expect(constituents("string")[1]).toEqual([TYPE_STRING]);
+		expect(constituents("true | string")[1]).toEqual([
+			TYPE_TRUE,
+			TYPE_STRING,
+		]);
+		expect(constituents("true | false")[1]).toEqual([
+			TYPE_TRUE,
+			TYPE_FALSE,
+		]);
+		expect(typesOf("").queries.constituentTypeIds(TYPE_NONE)).toEqual([]);
+	});
+
+	it("returns an intersection's constituents as recorded", () => {
+		const [fixture, parts] = constituents("boolean & { brand: 1 }");
+
+		expect(parts).toHaveLength(2);
+		expect(parts[0]).toBe(TYPE_BOOLEAN);
+		expect(fixture.queries.isTypeOfById(parts[1], "object")).toBe(true);
+	});
+
+	it("does not change how the union classifies or renders", () => {
+		const code = `declare const x: boolean | string; declare const b: boolean | true; x; b;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.typeToString(use(code, "x;"))).toBe(
+			"boolean | string",
+		);
+		expect(fixture.queries.isTypeOf(use(code, "b;"), "boolean")).toBe(true);
+		expect(fixture.queries.getTypeFlags(use(code, "x;"))).toBe(
+			TYF_UNION | TYF_BOOLEAN | TYF_STRING,
+		);
 	});
 });

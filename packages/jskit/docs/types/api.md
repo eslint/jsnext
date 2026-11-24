@@ -109,7 +109,11 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       `getPropertyTypeId(node, name)`; `getElementTypeId(node)`;
       `typeToString(node)` — a readable rendering for messages.
     - Every predicate and reader also has a `…ById` form taking a type ID, plus
-      `constituentTypeIds(typeId)` for union decomposition.
+      `constituentTypeIds(typeId)` for union decomposition. It lists what a
+      `ts.TypeChecker` would: `boolean` is expanded to `false` and `true`,
+      alone or inside a union, so `boolean | string` has three
+      constituents. A type that is neither a union nor an intersection
+      comes back alone.
 
 - **`TypesBufferReader`** — direct queries against the words: counts,
   `(id, field)` record reads, pooled lists, the sorted node-type index, and
