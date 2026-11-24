@@ -578,3 +578,58 @@ arr[0]; arr[n]; arr["length"]; arr[key];`);
 		});
 	});
 });
+
+describe("a member read through a union", () => {
+	it("is the union of what every constituent declares", () => {
+		const types =
+			statementTypes(`interface A { k: string; same: boolean; opt?: number }
+interface B { k: number; same: boolean; opt: number }
+declare const u: A | B | { k: bigint; same: boolean; opt: number };
+u.k; u.same; u.opt;`);
+
+		expect(types).toEqual({
+			"u.k": "string | number | bigint",
+			"u.same": "boolean",
+			"u.opt": "number | undefined",
+		});
+	});
+
+	it("is nothing when a constituent declares nothing for the name", () => {
+		const types =
+			statementTypes(`declare const u: { k: string } | { j: number };
+declare const n: { k: string } | undefined;
+declare const f: { k: string } | Elsewhere;
+u.k; n.k; f.k;`);
+
+		expect(types).toEqual({
+			"u.k": "unknown",
+			"n.k": "unknown",
+			"f.k": "unknown",
+		});
+	});
+
+	it("reads through a named union and a union of classes", () => {
+		const types =
+			statementTypes(`class Cat { sound: "meow" = "meow"; legs: number = 4; }
+class Bird { sound: "tweet" = "tweet"; legs: number = 2; }
+type Pet = Cat | Bird;
+declare const pet: Pet;
+pet.sound; pet.legs;
+const { legs } = pet;
+legs;`);
+
+		expect(types).toEqual({
+			"pet.sound": '"meow" | "tweet"',
+			"pet.legs": "number",
+			legs: "number",
+		});
+	});
+
+	it("reads the length of a union of arrays", () => {
+		const types =
+			statementTypes(`declare const a: string[] | [number, number];
+a.length;`);
+
+		expect(types).toEqual({ "a.length": "number" });
+	});
+});

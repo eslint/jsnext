@@ -404,6 +404,10 @@ The rules are fixed and conservative. The ones worth knowing:
     pattern's context on to one (`?:`, `||`, a comma, `satisfies`, `!`)
     binds nothing.
 
+- **A member read through a union** is the union of what each
+  constituent declares for the name — an optional member with
+  `undefined` — and nothing as soon as one constituent declares nothing
+  for it, a `null` or `undefined` constituent included.
 - **Parameter properties** are instance members: `constructor(readonly
 x: string)` adds `x` to the class's member run where the constructor
   stands, typed by the parameter's annotation, optional when the parameter

@@ -2914,6 +2914,28 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return TYPE_NONE;
         }
 
+        // A union first, for the reason `widen()` gives: a member read
+        // through one is the union of what each constituent declares for
+        // it, and nothing when any of them declares nothing.
+        if (self.builder.type_field(type_id, TY_FLAGS) & TYF_UNION) != 0 {
+            let pool = self.builder.type_field(type_id, TY_DATA0);
+            let count = self.builder.pool_count(pool);
+            let mut parts: Vec<u32> = Vec::with_capacity(count as usize);
+
+            for i in 0..count {
+                let part = self.builder.pool_item(pool, i);
+                let found = self.member_type(part, name, depth - 1);
+
+                if found == TYPE_NONE {
+                    return TYPE_NONE;
+                }
+
+                parts.push(found);
+            }
+
+            return self.union(&parts, 0);
+        }
+
         let shape = self.builder.type_field(type_id, TY_SHAPE);
 
         // A reference is asked through the symbol it names.

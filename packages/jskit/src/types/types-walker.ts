@@ -3765,7 +3765,9 @@ export class TypesWalker {
 
 	/**
 	 * The type of a member on a type, following references to their declared
-	 * targets and `extends` heritage, to a fixed depth.
+	 * targets and `extends` heritage, to a fixed depth. A member read
+	 * through a union is the union of what each constituent declares for
+	 * it, and nothing when any of them declares nothing.
 	 * @param type The object's type ID.
 	 * @param name The member's name.
 	 * @param depth How many hops remain.
@@ -3777,6 +3779,30 @@ export class TypesWalker {
 		}
 
 		const builder = this.#builder;
+
+		// A union first, for the reason `#widen()` gives.
+		if ((builder.typeField(type, TY_FLAGS) & TYF_UNION) !== 0) {
+			const pool = builder.typeField(type, TY_DATA0);
+			const count = builder.poolCount(pool);
+			const parts: number[] = [];
+
+			for (let i = 0; i < count; i++) {
+				const found = this.#memberType(
+					builder.poolItem(pool, i),
+					name,
+					depth - 1,
+				);
+
+				if (found === TYPE_NONE) {
+					return TYPE_NONE;
+				}
+
+				parts.push(found);
+			}
+
+			return this.#union(parts, 0);
+		}
+
 		const shape = builder.typeField(type, TY_SHAPE);
 
 		// A reference is asked through the symbol it names.
