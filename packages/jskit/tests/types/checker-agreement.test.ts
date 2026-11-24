@@ -905,7 +905,7 @@ describe("literals a union's base type covers", () => {
 
 		expect(declared("N.A | number", prelude)[0]).toBe("N.A | number");
 		expect(declared("N.B | number", prelude)[0]).toBe("number");
-		expect(declared("N | number", prelude)[0]).toBe("N | number");
+		expect(declared("N | number", prelude)[0]).toBe("N.A | number");
 	});
 
 	it("drops an enum every member of which is covered", () => {
@@ -914,10 +914,26 @@ describe("literals a union's base type covers", () => {
 			TYF_NUMBER,
 		]);
 		expect(declared("S | string", 'enum S { X = "x" } ')[0]).toBe("string");
-		expect(declared("M | number", 'enum M { A, B = "b" } ')[0]).toBe(
-			"M | number",
-		);
 		expect(declared("E | number", "enum E {} ")[0]).toBe("E | number");
+		expect(declared("E | string", "enum E { A, B } ")[0]).toBe(
+			"E | string",
+		);
+	});
+
+	it("leaves the members of a mixed enum the primitive does not cover", () => {
+		const prelude = 'enum M { A, B = "b", C = 2 } ';
+
+		expect(declared("M | number", prelude)[0]).toBe("M.B | number");
+		expect(declared("M | string", prelude)[0]).toBe("M.A | M.C | string");
+		expect(declared("M | number | string", prelude)[0]).toBe(
+			"number | string",
+		);
+		expect(declared("M.A | M | number | M.B", prelude)[0]).toBe(
+			"M.B | number",
+		);
+		expect(declared("M | number", prelude)[1]).toBe(
+			TYF_UNION | TYF_NUMBER | TYF_STRING_LITERAL | TYF_ENUM_LITERAL,
+		);
 	});
 
 	it("reduces against an enum declared after its use", () => {

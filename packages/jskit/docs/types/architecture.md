@@ -217,14 +217,14 @@ The rules are fixed and conservative. The ones worth knowing:
   `string | "a"` is `string`, with no `TYF_UNION` and no
   `TYF_STRING_LITERAL`. A template literal type counts as a string
   literal. An enum member is a literal of its base too: `E.A | number` is
-  `number` and `S.X | string` is `string`, and a whole enum goes when
-  every member does — `E | number` is `number`, read through the reference
-  that names it. What a member's value is comes off its initializer the
+  `number` and `S.X | string` is `string`, and an enum, read through the
+  reference that names it, gives way to the members the primitive does
+  not cover — `E | number` is `number`, and with
+  `enum M { A, B = "b" }`, `M | number` is `M.B | number`. What a member's value is comes off its initializer the
   way the checker folds a constant enum expression: literals, the
   operators over them, and earlier members named bare or as `E.A`. A
   member whose value is computed — `A = f()` — is kept beside `number`,
-  as the checker keeps it, and an enum mixing strings and numbers is kept
-  whole where the checker would list the members left over. An enum is
+  as the checker keeps it. An enum is
   complete from its own syntax, so one used ahead of its declaration is
   declared on the spot; one declared more than once is a single record,
   whose `TY_NODE` is its first declaration, over one member run holding

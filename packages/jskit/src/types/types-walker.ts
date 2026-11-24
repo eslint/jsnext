@@ -1130,8 +1130,9 @@ export class TypesWalker {
 	 * `string | "a"` is `string` and `boolean | true` is `boolean`. An enum
 	 * member is a literal of its base too, so `E.A | number` is `number` —
 	 * unless its value is computed, which the checker keeps — and an enum
-	 * goes when every one of its members does. Any other reference stays
-	 * whatever it names.
+	 * is the union of its members, so it gives way to the ones the primitive
+	 * does not cover: all of it goes when none is left. Any other reference
+	 * stays whatever it names.
 	 * @param ids The constituent type IDs, in source order.
 	 * @param node The node index the union came from, or `0`.
 	 * @returns The type ID.
@@ -1200,11 +1201,24 @@ export class TypesWalker {
 				 * nothing else: an intersection carrying its constituents'
 				 * bits is not a plain literal.
 				 */
-				if (
-					((flags & covered) === 0 || (flags & ~covered) !== 0) &&
-					!this.#isCoveredEnum(distinct[i], covered)
-				) {
-					unique.push(distinct[i]);
+				if ((flags & covered) !== 0 && (flags & ~covered) === 0) {
+					continue;
+				}
+
+				const left = this.#enumRemainder(distinct[i], covered);
+
+				if (left === null) {
+					if (unique.indexOf(distinct[i]) === -1) {
+						unique.push(distinct[i]);
+					}
+
+					continue;
+				}
+
+				for (let j = 0; j < left.length; j++) {
+					if (unique.indexOf(left[j]) === -1) {
+						unique.push(left[j]);
+					}
 				}
 			}
 		}
@@ -1610,18 +1624,21 @@ export class TypesWalker {
 	}
 
 	/**
-	 * Whether a union constituent is an enum member, or a whole enum, that
-	 * the union's own `number` or `string` already covers.
+	 * What is left of a union constituent that is an enum member, or a whole
+	 * enum, once the union's own `number` or `string` has covered what it
+	 * can: nothing of a covered member, and of an enum the members that are
+	 * not covered.
 	 * @param id The constituent's type ID.
 	 * @param covered The literal flags the union's primitives cover.
-	 * @returns `true` when the constituent adds nothing to the union.
+	 * @returns The type IDs that take the constituent's place, or `null`
+	 *      when it stays as it is.
 	 */
-	#isCoveredEnum(id: number, covered: number): boolean {
+	#enumRemainder(id: number, covered: number): number[] | null {
 		const builder = this.#builder;
 		const flags = builder.typeField(id, TY_FLAGS);
 
 		if ((flags & TYF_ENUM_LITERAL) !== 0) {
-			return this.#isCoveredMember(id, covered);
+			return this.#isCoveredMember(id, covered) ? [] : null;
 		}
 
 		let enumType = TYPE_NONE;
@@ -1644,24 +1661,23 @@ export class TypesWalker {
 		}
 
 		if (enumType === TYPE_NONE) {
-			return false;
+			return null;
 		}
 
 		const first = builder.typeField(enumType, TY_MEMBER_FIRST);
 		const count = builder.typeField(enumType, TY_MEMBER_COUNT);
+		const left: number[] = [];
 
 		for (let i = 0; i < count; i++) {
-			if (
-				!this.#isCoveredMember(
-					builder.memberField(first + i, TM_TYPE),
-					covered,
-				)
-			) {
-				return false;
+			const member = builder.memberField(first + i, TM_TYPE);
+
+			if (!this.#isCoveredMember(member, covered)) {
+				left.push(member);
 			}
 		}
 
-		return count > 0;
+		// With no member covered the enum stays one constituent.
+		return left.length === count ? null : left;
 	}
 
 	/**

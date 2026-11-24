@@ -630,7 +630,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // has to be one covered literal bit and nothing else — an
         // intersection carrying its constituents' bits is not a plain
         // literal. An enum member is a literal of its base too, unless its
-        // value is computed, and an enum goes when every member does.
+        // value is computed, and an enum gives way to the members the
+        // primitive does not cover.
         let unique: Vec<u32> = if covered == 0 {
             distinct
         } else {
@@ -639,10 +640,23 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             for id in distinct {
                 let flags = self.builder.type_field(id, TY_FLAGS);
 
-                if ((flags & covered) == 0 || (flags & !covered) != 0)
-                    && !self.is_covered_enum(id, covered)
-                {
-                    kept.push(id);
+                if (flags & covered) != 0 && (flags & !covered) == 0 {
+                    continue;
+                }
+
+                match self.enum_remainder(id, covered) {
+                    None => {
+                        if !kept.contains(&id) {
+                            kept.push(id);
+                        }
+                    }
+                    Some(left) => {
+                        for member in left {
+                            if !kept.contains(&member) {
+                                kept.push(member);
+                            }
+                        }
+                    }
                 }
             }
 
@@ -977,13 +991,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         UNIT_DIFFERENT
     }
 
-    /// Whether a union constituent is an enum member, or a whole enum, that
-    /// the union's own `number` or `string` already covers.
-    fn is_covered_enum(&mut self, id: u32, covered: u32) -> bool {
+    /// What is left of a union constituent that is an enum member, or a whole
+    /// enum, once the union's own `number` or `string` has covered what it
+    /// can: nothing of a covered member, and of an enum the members that are
+    /// not covered. `None` when the constituent stays as it is.
+    fn enum_remainder(&mut self, id: u32, covered: u32) -> Option<Vec<u32>> {
         let flags = self.builder.type_field(id, TY_FLAGS);
 
         if (flags & TYF_ENUM_LITERAL) != 0 {
-            return self.is_covered_member(id, covered);
+            return if self.is_covered_member(id, covered) {
+                Some(Vec::new())
+            } else {
+                None
+            };
         }
 
         let mut enum_type = TYPE_NONE;
@@ -1003,21 +1023,27 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         if enum_type == TYPE_NONE {
-            return false;
+            return None;
         }
 
         let first = self.builder.type_field(enum_type, TY_MEMBER_FIRST);
         let count = self.builder.type_field(enum_type, TY_MEMBER_COUNT);
+        let mut left: Vec<u32> = Vec::new();
 
         for i in 0..count {
             let member = self.builder.member_field(first + i, TM_TYPE);
 
             if !self.is_covered_member(member, covered) {
-                return false;
+                left.push(member);
             }
         }
 
-        count > 0
+        // With no member covered the enum stays one constituent.
+        if left.len() == count as usize {
+            None
+        } else {
+            Some(left)
+        }
     }
 
     /// Whether an enum member type is a literal of a primitive a union holds.
