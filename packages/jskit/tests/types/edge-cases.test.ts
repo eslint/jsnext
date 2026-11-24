@@ -596,6 +596,20 @@ declare const x: R1; declare const y: Q; declare const z: P1; x; y; z;`;
 		}
 	});
 
+	it("keeps a reference to a generic alias of a union a reference", () => {
+		const code = `type G<T> = T | null; type W<T> = T & { w: 1 }; declare const a: G<string>; declare const b: W<number>; function f<T>(x: T) { x; } a; b;`;
+		const fixture = typesOf(code);
+		const at = (snippet: string): { type: string; start: number } => ({
+			type: "Identifier",
+			start: code.lastIndexOf(snippet),
+		});
+
+		expect(fixture.queries.typeToString(at("a;"))).toBe("G<string>");
+		expect(fixture.queries.getTypeName(at("a;"))).toBe("G");
+		expect(fixture.queries.typeToString(at("b;"))).toBe("W<number>");
+		expect(fixture.queries.typeToString(at("x;"))).toBe("T");
+	});
+
 	it("scales to many declarations in one program", () => {
 		const parts: string[] = [];
 

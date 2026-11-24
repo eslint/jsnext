@@ -2123,7 +2123,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let declared = self.builder.declared_type(resolved as u32);
 
                 if declared != TYPE_NONE
-                    && (self.builder.type_field(declared, TY_FLAGS) & TYF_TYPE_PARAMETER) != 0
+                    && self.builder.type_field(declared, TY_FLAGS) == TYF_TYPE_PARAMETER
                 {
                     return declared;
                 }
