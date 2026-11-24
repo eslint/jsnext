@@ -119,7 +119,11 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       another process — needs it handed over:
       `new Types(types, parsed, { text })`, the same fallback every other
       source-reading entry point takes. Without it such a type is rendered
-      `?`. A parameter or
+      `?`. An object type's members carry the `readonly` and `?` they
+      were written with, and an optional member's type is the one written
+      for it — `{ a?: number; readonly b: string }` — where the checker
+      under `strictNullChecks` adds `| undefined` to it; reading the
+      member, `o.a`, does answer `number | undefined`. A parameter or
       return type the program does not annotate is rendered `?`, so
       `function f(a: string) {}` is `(string) => ?`: the analysis infers no
       return types, and `unknown` there would claim one.

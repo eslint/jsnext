@@ -243,7 +243,7 @@ describe("const assertions", () => {
 		};
 
 		expect(fixture.queries.typeToString(use(code, "c;"))).toBe(
-			'{ a: 1; b: "x"; n: { t: true } }',
+			'{ readonly a: 1; readonly b: "x"; readonly n: { readonly t: true } }',
 		);
 		expect(fixture.queries.typeToString(use(code, "w;"))).toBe(
 			"{ a: number }",

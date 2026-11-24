@@ -2057,3 +2057,42 @@ declare const o3: Self | "a"; o3;`);
 		expect(typeof types.o3).toBe("string");
 	});
 });
+
+describe("the modifiers on an object type's members", () => {
+	it("are rendered as they were written", () => {
+		const types =
+			statementTypes(`declare const m1: { a?: number; readonly b: string }; m1;
+declare const m2: { readonly a?: number; m?(): void }; m2;
+declare const m3: { nested: { readonly deep?: string } }; m3;
+declare const m4: { q?: () => void; u?: "a" | "b"; v?: number | undefined }; m4;
+function f(p: { a?: number }, q?: { readonly b: 1 }) { p; q; }`);
+
+		expect(types).toEqual({
+			m1: "{ a?: number; readonly b: string }",
+			m2: "{ readonly a?: number; m?: () => void }",
+			m3: "{ nested: { readonly deep?: string } }",
+			m4: '{ q?: () => void; u?: "a" | "b"; v?: number | undefined }',
+			p: "{ a?: number }",
+			q: "{ readonly b: 1 } | undefined",
+		});
+	});
+
+	it("are rendered on what a const assertion makes readonly", () => {
+		const types =
+			statementTypes(`const o = { a: 1, n: { t: true } } as const; o;
+const plain = { a: 1 }; plain;`);
+
+		expect(types).toEqual({
+			o: "{ readonly a: 1; readonly n: { readonly t: true } }",
+			plain: "{ a: number }",
+		});
+	});
+
+	it("leave a read of the member as it was", () => {
+		const types =
+			statementTypes(`declare const m: { a?: number; readonly b: string };
+m.a; m.b;`);
+
+		expect(types).toEqual({ "m.a": "number | undefined", "m.b": "string" });
+	});
+});

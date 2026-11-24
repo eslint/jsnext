@@ -39,6 +39,8 @@ import {
 	TUPLE_ELEMENT_REST,
 	TMF_INDEX_NUMBER,
 	TMF_INDEX_STRING,
+	TMF_OPTIONAL,
+	TMF_READONLY,
 	TYF_ANY,
 	TYF_BIGINT_LIKE,
 	TYF_BIGINT_LITERAL,
@@ -1597,15 +1599,18 @@ export class Types<TNode extends number = number> {
 
 		for (let i = 0; i < count; i++) {
 			const nameId = buffer.memberField(first + i, TM_NAME);
+			const flags = buffer.memberField(first + i, TM_FLAGS);
 			const name =
-				(buffer.memberField(first + i, TM_FLAGS) &
-					(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !==
-				0
+				(flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !== 0
 					? "[index]"
 					: buffer.string(nameId);
 
+			// The modifiers the member was written with, where it was written.
+			const readonly = (flags & TMF_READONLY) !== 0 ? "readonly " : "";
+			const optional = (flags & TMF_OPTIONAL) !== 0 ? "?" : "";
+
 			parts.push(
-				`${name}: ${this.#render(
+				`${readonly}${name}${optional}: ${this.#render(
 					buffer.memberField(first + i, TM_TYPE),
 					depth - 1,
 				)}`,
