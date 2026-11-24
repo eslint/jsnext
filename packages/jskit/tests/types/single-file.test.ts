@@ -1941,3 +1941,38 @@ opt.length; rest.length; mixed.length;`);
 		});
 	});
 });
+
+describe("a defaulted parameter of a function typed by its surroundings", () => {
+	it("binds nothing from the default", () => {
+		const types =
+			statementTypes(`interface World { nest(block?: string | number, flag?: boolean): void }
+function make(): World {
+	return { nest: (block = 1, flag = false) => { block; flag; } };
+}
+declare function each(cb: (n?: bigint | number) => void): void;
+each((n = 1) => { n; });
+const typed: World = { nest(b = 2) { b; } };`);
+
+		expect(types).toEqual({
+			block: "unknown",
+			flag: "unknown",
+			n: "unknown",
+			"each((n = 1) => { n; })": "void",
+			b: "unknown",
+		});
+	});
+
+	it("still binds in a function nothing else types", () => {
+		const types = statementTypes(`const arrow = (a = 1) => { a; };
+const o = { m(b = "s") { b; }, f: (c = true) => { c; } };
+class K { field = (d = 1n) => { d; }; method(e = 1) { e; } }`);
+
+		expect(types).toEqual({
+			a: "number",
+			b: "string",
+			c: "unknown",
+			d: "bigint",
+			e: "number",
+		});
+	});
+});

@@ -581,6 +581,14 @@ pub struct TypesWalker<'a, 'b> {
     /// whether the parameter is a parameter property.
     defaulted: HashMap<u32, bool>,
 
+    /// The function about to be typed that nothing around it gives a type
+    /// to: a class's method, the initializer of a declaration or a field
+    /// with no annotation, a method of an object literal that is one. Any
+    /// other function expression may take its parameters' types from where
+    /// it is written — a callback's from the function it is passed to — and
+    /// a default says nothing certain about those.
+    free_function: u32,
+
     /// `AssignmentPattern` node to the type of its default, for the ones a
     /// destructuring pattern holds: the pattern is bound after its defaults
     /// are typed, and a name that may be missing takes its default's type
@@ -676,6 +684,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             enum_member_values: HashMap::new(),
             templates: HashMap::new(),
             defaulted: HashMap::new(),
+            free_function: 0,
             default_types: HashMap::new(),
             bind_widens: false,
             this_type: TYPE_NONE,
@@ -7044,11 +7053,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 if value != 0 {
                     if is_method {
+                        self.free_function = value;
                         self.express_function(value, own);
                     } else {
                         let outer = self.this_type;
 
                         self.this_type = own;
+                        self.free_function = if ast.field(node, NODE_D) == 0 {
+                            value
+                        } else {
+                            0
+                        };
 
                         let type_id = self.express(value);
 
@@ -7128,7 +7143,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let body = ast.field(node, NODE_C);
         let size = ast.raw_list_size(params);
         let outer = self.this_type;
+        let node_kind = ast.kind(node);
 
+        // A declaration is typed by nothing but itself.
+        let is_free = self.free_function == node
+            || node_kind == N_FUNCTION_DECLARATION
+            || node_kind == N_TS_DECLARE_FUNCTION;
+
+        self.free_function = 0;
         self.this_type = this_type;
 
         if id != 0 {
@@ -7150,7 +7172,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             if ast.kind(binding) == N_ASSIGNMENT_PATTERN {
                 let name = ast.field(binding, NODE_A);
 
-                if ast.kind(name) == N_IDENTIFIER && ast.field(name, NODE_B) == 0 {
+                if is_free && ast.kind(name) == N_IDENTIFIER && ast.field(name, NODE_B) == 0 {
                     self.defaulted.insert(binding, is_property);
                 }
             }
@@ -7813,6 +7835,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.record(node, type_id);
 
         for &function in &waiting {
+            self.free_function = function;
             self.express_function(function, type_id);
         }
 
@@ -8262,6 +8285,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 // Nothing says what the literal is to be but the literal.
                 self.express_object(init, false, true)
             } else {
+                self.free_function =
+                    if !loop_head && ast.kind(id) == N_IDENTIFIER && ast.field(id, NODE_B) == 0 {
+                        init
+                    } else {
+                        0
+                    };
                 self.express(init)
             };
 

@@ -511,7 +511,13 @@ template whose every placeholder is a literal type, `boolean`, or a
   type, widened as an initializer's is: in `function f(x = 1)`, `x` is
   `number`. The parameters are typed in order before the body, so a
   default may read the parameters before it. The signature's own record
-  is not changed — its slot for the parameter stays empty.
+  is not changed — its slot for the parameter stays empty. This holds
+  only for a function nothing around it gives a type to: a declaration,
+  a class's method, the initializer of a declaration or a field with no
+  annotation, a method of an object literal that is one. Any other
+  function expression — a callback, a property of an annotated object —
+  takes its parameters' types from where it is written, and its defaults
+  bind nothing.
 - **A class field with no annotation** has its initializer's type:
   widened, unless the field is `readonly` or an assertion stated the
   type. The member is declared with no type, and the expression pass

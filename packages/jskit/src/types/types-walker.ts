@@ -998,6 +998,16 @@ export class TypesWalker {
 	readonly #defaulted = new Map<number, boolean>();
 
 	/**
+	 * The function about to be typed that nothing around it gives a type
+	 * to: a class's method, the initializer of a declaration or a field
+	 * with no annotation, a method of an object literal that is one. Any
+	 * other function expression may take its parameters' types from where
+	 * it is written — a callback's from the function it is passed to — and
+	 * a default says nothing certain about those.
+	 */
+	#freeFunction = 0;
+
+	/**
 	 * `AssignmentPattern` node to the type of its default, for the ones a
 	 * destructuring pattern holds: the pattern is bound after its defaults
 	 * are typed, and a name that may be missing takes its default's type
@@ -8411,11 +8421,14 @@ export class TypesWalker {
 							this.#express(child);
 						}
 					} else if (isMethod) {
+						this.#freeFunction = child;
 						this.#expressFunction(child, own);
 					} else {
 						const outer = this.#thisType;
 
 						this.#thisType = own;
+						this.#freeFunction =
+							reader.field(node, NODE_D) === 0 ? child : 0;
 
 						const type = this.#express(child);
 
@@ -8506,7 +8519,15 @@ export class TypesWalker {
 		const body = reader.field(node, NODE_C);
 		const size = reader.listSize(params);
 		const outer = this.#thisType;
+		const nodeKind = reader.kind(node);
 
+		// A declaration is typed by nothing but itself.
+		const isFree =
+			this.#freeFunction === node ||
+			nodeKind === N_FunctionDeclaration ||
+			nodeKind === N_TSDeclareFunction;
+
+		this.#freeFunction = 0;
 		this.#thisType = thisType;
 
 		if (id !== 0) {
@@ -8529,6 +8550,7 @@ export class TypesWalker {
 				const name = reader.field(binding, NODE_A);
 
 				if (
+					isFree &&
 					reader.kind(name) === N_Identifier &&
 					reader.field(name, NODE_B) === 0
 				) {
@@ -9292,6 +9314,7 @@ export class TypesWalker {
 		this.#record(node, type);
 
 		for (let i = 0; i < waiting.length; i++) {
+			this.#freeFunction = waiting[i];
 			this.#expressFunction(waiting[i], type);
 		}
 
@@ -10459,6 +10482,12 @@ export class TypesWalker {
 				// Nothing says what the literal is to be but the literal.
 				expressed = this.#expressObject(init, false, true);
 			} else if (init !== 0) {
+				this.#freeFunction =
+					!loop &&
+					reader.kind(id) === N_Identifier &&
+					reader.field(id, NODE_B) === 0
+						? init
+						: 0;
 				expressed = this.#express(init);
 			}
 
