@@ -885,3 +885,69 @@ describe("rendering a deferred type", () => {
 		expect(queries.typeToString(use(code, "x;"))).toBe("unknown");
 	});
 });
+
+describe("rendering what a signature does not state", () => {
+	/**
+	 * How the value of a binding is rendered.
+	 * @param code The program, ending in a use of `f`.
+	 * @returns The rendering.
+	 */
+	function rendered(code: string): string {
+		return typesOf(code).queries.typeToString(use(code, "f;"));
+	}
+
+	it("does not claim a return type that was not written", () => {
+		expect(rendered(`function f(a: string) {} f;`)).toBe("(string) => ?");
+		expect(rendered(`const f = (a: number) => a; f;`)).toBe(
+			"(number) => ?",
+		);
+		expect(rendered(`function f(a: string) {} f;`)).not.toContain(
+			"unknown",
+		);
+	});
+
+	it("does not claim a parameter type that was not written", () => {
+		expect(rendered(`function f(a, b: string): void {} f;`)).toBe(
+			"(?, string) => void",
+		);
+		expect(rendered(`function f(a) {} f;`)).toBe("(?) => ?");
+	});
+
+	it("renders what was written as before", () => {
+		expect(rendered(`function f(a: string): number { return 1; } f;`)).toBe(
+			"(string) => number",
+		);
+		expect(rendered(`declare const f: (a: unknown) => unknown; f;`)).toBe(
+			"(unknown) => unknown",
+		);
+		expect(rendered(`async function f() {} f;`)).toBe(
+			"() => Promise<unknown>",
+		);
+	});
+
+	it("marks the gaps in an overloaded function's signatures", () => {
+		expect(
+			rendered(`function f(a: string): string;
+function f(a: number);
+function f(a: any): any { return a; }
+f;`),
+		).toBe("{ (string): string; (number): ?; }");
+	});
+
+	it("marks the gap in a method and a nested function type", () => {
+		const code = `const o = { m(a: string) {}, n: (b) => 1 }; o;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.typeToString(use(code, "o;"))).toBe(
+			"{ m: (string) => ?; n: (?) => ? }",
+		);
+	});
+
+	it("still answers unknown for a node nothing is recorded for", () => {
+		const code = `declare function g(): any; const f = g().x; f;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.getTypeId(use(code, "f;"))).toBe(TYPE_NONE);
+		expect(fixture.queries.typeToString(use(code, "f;"))).toBe("unknown");
+	});
+});

@@ -109,7 +109,10 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       `getPropertyTypeId(node, name)`; `getElementTypeId(node)`;
       `typeToString(node)` — a readable rendering for messages. A type
       the analysis defers on is rendered as the source text it was written
-      with — `keyof T`, not a guess at its structure.
+      with — `keyof T`, not a guess at its structure — and a parameter or
+      return type the program does not annotate is rendered `?`, so
+      `function f(a: string) {}` is `(string) => ?`: the analysis infers no
+      return types, and `unknown` there would claim one.
     - Every predicate and reader also has a `…ById` form taking a type ID, plus
       `constituentTypeIds(typeId)` for union decomposition. It lists what a
       `ts.TypeChecker` would: `boolean` is expanded to `false` and `true`,

@@ -1218,6 +1218,10 @@ export class Types<TNode extends number = number> {
 	 * type, `typeof x` — is rendered as the source text it was written
 	 * with, whitespace collapsed. That needs the parse buffer's source; a
 	 * buffer that cannot reach it renders such a type as `unknown`.
+	 *
+	 * A function is rendered by what its signature states, as
+	 * `(string) => number`. A parameter or a return with no annotation is
+	 * rendered `?` — "not stated" — never `unknown`, which would be a type.
 	 * @param type The type ID.
 	 * @returns The rendered type.
 	 */
@@ -1370,7 +1374,7 @@ export class Types<TNode extends number = number> {
 		}
 
 		if ((shape & TYS_CONSTRUCTOR) !== 0) {
-			return `new () => ${this.#render(
+			return `new () => ${this.#renderStated(
 				buffer.typeField(type, TY_DATA1),
 				depth - 1,
 			)}`;
@@ -1391,12 +1395,15 @@ export class Types<TNode extends number = number> {
 
 				for (let j = 0; j < buffer.listCount(params); j++) {
 					types.push(
-						this.#render(buffer.listItem(params, j), depth - 1),
+						this.#renderStated(
+							buffer.listItem(params, j),
+							depth - 1,
+						),
 					);
 				}
 
 				parts.push(
-					`(${types.join(", ")}): ${this.#render(
+					`(${types.join(", ")}): ${this.#renderStated(
 						buffer.typeField(signature, TY_DATA1),
 						depth - 1,
 					)};`,
@@ -1411,10 +1418,12 @@ export class Types<TNode extends number = number> {
 			const parts: string[] = [];
 
 			for (let i = 0; i < buffer.listCount(pool); i++) {
-				parts.push(this.#render(buffer.listItem(pool, i), depth - 1));
+				parts.push(
+					this.#renderStated(buffer.listItem(pool, i), depth - 1),
+				);
 			}
 
-			return `(${parts.join(", ")}) => ${this.#render(
+			return `(${parts.join(", ")}) => ${this.#renderStated(
 				buffer.typeField(type, TY_DATA1),
 				depth - 1,
 			)}`;
@@ -1452,6 +1461,20 @@ export class Types<TNode extends number = number> {
 		}
 
 		return parts.length === 0 ? "{}" : `{ ${parts.join("; ")} }`;
+	}
+
+	/**
+	 * Renders one part of a signature — a parameter or the result — that
+	 * the program may not have stated. An unannotated parameter and an
+	 * unannotated return record no type, and printing `unknown` for them
+	 * would be a claim: a function that returns nothing is not one that
+	 * returns `unknown`. `?` marks the gap instead.
+	 * @param type The type ID, `TYPE_NONE` for a part with no annotation.
+	 * @param depth How much nesting remains before eliding.
+	 * @returns The rendered type, or `"?"`.
+	 */
+	#renderStated(type: number, depth: number): string {
+		return type === TYPE_NONE ? "?" : this.#render(type, depth);
 	}
 
 	/**
