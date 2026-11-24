@@ -343,6 +343,29 @@ const a = [...r, ...r] as const; const b = [1, ...t] as const; const c = [f().x]
 		expect(fixture.queries.typeToString(use(code, "w;"))).toBe("string");
 	});
 
+	it("keeps the asserted literal on a property", () => {
+		const code = `let o = { a: "x" as const, b: <"y">"y", c: "z" as "z" | "w", d: 1 as const, e: "e" }; o;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.typeToString(use(code, "o;"))).toBe(
+			'{ a: "x"; b: "y"; c: "z" | "w"; d: 1; e: string }',
+		);
+	});
+
+	it("keeps the asserted literal on an array element", () => {
+		const code = `declare const n: number; let a = ["x" as const, 1 as 1]; const b = ["x" as const, "y"]; const c = ["x" as const, n]; let d = [null as null]; a; b; c; d;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.typeToString(use(code, "a;"))).toBe(
+			'("x" | 1)[]',
+		);
+		expect(fixture.queries.typeToString(use(code, "b;"))).toBe("string[]");
+		expect(fixture.queries.typeToString(use(code, "c;"))).toBe(
+			'("x" | number)[]',
+		);
+		expect(fixture.queries.typeToString(use(code, "d;"))).toBe("null[]");
+	});
+
 	it("reads the angle-bracket form the same way", () => {
 		const code = `const c = <const>{ k: "v" }; const k = c.k; k;`;
 		const fixture = typesOf(code);

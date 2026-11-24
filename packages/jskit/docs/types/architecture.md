@@ -188,7 +188,11 @@ The rules are fixed and conservative. The ones worth knowing:
   bases; `const` keeps them, and so does an initializer that is a type
   assertion — `let x = "a" as const` and `let x = "a" as "a"` are both
   `"a"`, since an asserted type is one the program stated rather than a
-  literal's own. A union widens constituent by constituent —
+  literal's own. The same holds for an object literal's property,
+  `{ a: "x" as const }`, and for an array literal's element — there only
+  when widening changes none of the other elements, because one bare
+  literal makes the checker widen the whole union: `["x" as const, "y"]`
+  is `string[]`. A union widens constituent by constituent —
   the union branch runs _first_, because a union's flags word carries the OR
   of its constituents and would otherwise satisfy a literal test. A mutable
   binding whose widened initializer is purely nullish — `let x = null` — is

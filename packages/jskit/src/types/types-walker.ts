@@ -5110,6 +5110,19 @@ export class TypesWalker {
 	}
 
 	/**
+	 * Whether an expression is a type assertion, `x as T` or `<T>x`. Its
+	 * type is one the program stated, so it is not widened the way a literal
+	 * written bare is.
+	 * @param node The expression node's index.
+	 * @returns `true` for an assertion.
+	 */
+	#isAssertion(node: number): boolean {
+		const kind = this.#reader.kind(node);
+
+		return kind === N_TSAsExpression || kind === N_TSTypeAssertion;
+	}
+
+	/**
 	 * Types an expression in a const context. The context reaches the
 	 * literals written directly under the assertion — an object literal's
 	 * property values and an array literal's elements, at any depth — and
@@ -5242,6 +5255,12 @@ export class TypesWalker {
 
 	/**
 	 * Types an array literal as `Array<union of its widened elements>`.
+	 *
+	 * An element an assertion produced is not a literal written bare, and
+	 * the checker keeps it: `["x" as const]` is `"x"[]`. It widens the whole
+	 * union as soon as one element is a bare literal, though, so
+	 * `["x" as const, "y"]` is `string[]` — asserted elements stay as
+	 * written only when widening changes none of the others.
 	 * @param node The `ArrayExpression` node's index.
 	 * @returns The type ID.
 	 */
@@ -5250,6 +5269,10 @@ export class TypesWalker {
 		const list = reader.field(node, NODE_A);
 		const size = reader.listSize(list);
 		const parts: number[] = [];
+
+		// Where in `parts` the asserted elements sit, still unwidened.
+		const asserted: number[] = [];
+		let widens = false;
 		let unknown = size === 0;
 
 		for (let i = 0; i < size; i++) {
@@ -5289,8 +5312,23 @@ export class TypesWalker {
 
 			if (type === TYPE_NONE) {
 				unknown = true;
+			} else if (this.#isAssertion(element)) {
+				asserted.push(parts.length);
+				parts.push(type);
 			} else {
-				parts.push(this.#widen(type));
+				const widened = this.#widen(type);
+
+				if (widened !== type) {
+					widens = true;
+				}
+
+				parts.push(widened);
+			}
+		}
+
+		if (widens) {
+			for (let i = 0; i < asserted.length; i++) {
+				parts[asserted[i]] = this.#widen(parts[asserted[i]]);
 			}
 		}
 
@@ -5305,7 +5343,8 @@ export class TypesWalker {
 	/**
 	 * Types an object literal as an anonymous object with the properties it
 	 * spells out. In a const context each property is readonly and keeps its
-	 * value's type as written, where it would otherwise be widened.
+	 * value's type as written, where it would otherwise be widened — unless
+	 * the value is a type assertion, whose type the program stated.
 	 * @param node The `ObjectExpression` node's index.
 	 * @param constContext Whether a `const` assertion applies to the literal.
 	 * @returns The type ID.
@@ -5353,7 +5392,10 @@ export class TypesWalker {
 
 			entries.push({
 				name,
-				type: constContext ? valueType : this.#widen(valueType),
+				type:
+					constContext || this.#isAssertion(value)
+						? valueType
+						: this.#widen(valueType),
 				flags:
 					((flags & NF_METHOD) !== 0 ? TMF_METHOD : 0) |
 					(constContext ? TMF_READONLY : 0),
@@ -5865,11 +5907,7 @@ export class TypesWalker {
 				 * program stated, which the checker keeps on a mutable
 				 * binding too, and which is never an evolving one.
 				 */
-				const kept =
-					isConst ||
-					(!loop &&
-						(reader.kind(init) === N_TSAsExpression ||
-							reader.kind(init) === N_TSTypeAssertion));
+				const kept = isConst || (!loop && this.#isAssertion(init));
 				const bound = kept ? initType : this.#widen(initType);
 				const valueFlags =
 					this.#builder.typeField(bound, TY_FLAGS) &

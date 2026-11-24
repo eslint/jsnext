@@ -4040,6 +4040,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         ast.kind(name) == N_IDENTIFIER && is_ascii_name(&ast.name(name), "const")
     }
 
+    /// Whether an expression is a type assertion, `x as T` or `<T>x`. Its
+    /// type is one the program stated, so it is not widened the way a
+    /// literal written bare is.
+    fn is_assertion(&self, node: u32) -> bool {
+        let kind = self.ast.kind(node);
+
+        kind == N_TS_AS_EXPRESSION || kind == N_TS_TYPE_ASSERTION
+    }
+
     /// Types an expression in a const context, which reaches the object and
     /// array literals written directly under the assertion and nothing else.
     fn express_const(&mut self, node: u32) -> u32 {
@@ -4142,12 +4151,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         type_id
     }
 
-    /// Types an array literal as `Array<union of its widened elements>`.
+    /// Types an array literal as `Array<union of its widened elements>`. An
+    /// element an assertion produced stays as written, as the checker keeps
+    /// it — but only when widening changes none of the other elements, since
+    /// one bare literal makes the checker widen the whole union.
     fn express_array(&mut self, node: u32) -> u32 {
         let ast = self.ast;
         let list = ast.field(node, NODE_A);
         let size = ast.raw_list_size(list);
         let mut parts: Vec<u32> = Vec::new();
+
+        // Where in `parts` the asserted elements sit, still unwidened.
+        let mut asserted: Vec<usize> = Vec::new();
+        let mut widens = false;
         let mut unknown = size == 0;
 
         for i in 0..size {
@@ -4186,10 +4202,23 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             if type_id == TYPE_NONE {
                 unknown = true;
+            } else if self.is_assertion(element) {
+                asserted.push(parts.len());
+                parts.push(type_id);
             } else {
                 let widened = self.widen(type_id);
 
+                if widened != type_id {
+                    widens = true;
+                }
+
                 parts.push(widened);
+            }
+        }
+
+        if widens {
+            for &at in &asserted {
+                parts[at] = self.widen(parts[at]);
             }
         }
 
@@ -4248,7 +4277,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 continue;
             }
 
-            let member_type = if const_context {
+            let member_type = if const_context || self.is_assertion(value) {
                 value_type
             } else {
                 self.widen(value_type)
@@ -4680,10 +4709,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 // produced — `"a" as const`, `"a" as "a"` — is a type the
                 // program stated, which the checker keeps on a mutable
                 // binding too, and which is never an evolving one.
-                let kept = is_const
-                    || (!loop_head
-                        && (ast.kind(init) == N_TS_AS_EXPRESSION
-                            || ast.kind(init) == N_TS_TYPE_ASSERTION));
+                let kept = is_const || (!loop_head && self.is_assertion(init));
                 let stored = if kept {
                     init_type
                 } else {
