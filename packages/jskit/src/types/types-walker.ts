@@ -3572,11 +3572,11 @@ export class TypesWalker {
 	 * annotated to produce, or failing that what its first iterable base
 	 * yields.
 	 *
-	 * Type arguments are not substituted, so a generic class or interface
-	 * answers only when the element is free of type parameters, or is one
-	 * of its own parameters with an argument written for it —
-	 * `Coll<string>` over `Iterator<T>` yields `string`. A generic alias
-	 * does not answer.
+	 * Read through a reference, the element takes the reference's type
+	 * arguments, as a member does: `Pairs<string, number>` over
+	 * `Iterator<[K, V]>` yields `[string, number]`. A generic class's own
+	 * instance type, read through no reference, answers only when the
+	 * element is free of type parameters.
 	 * @param type The type ID: a reference, a class instance, an interface.
 	 * @param depth How many names remain to follow, at least one.
 	 * @param iterator `ITERATOR_SYNC`, or `ITERATOR_ASYNC` for what
@@ -3592,6 +3592,9 @@ export class TypesWalker {
 		let declared = type;
 		let args = 0;
 
+		// The scope symbol a reference names.
+		let named = -1;
+
 		if ((builder.typeField(type, TY_SHAPE) & TYS_REFERENCE) !== 0) {
 			// Every reference this walk writes carries a symbol.
 			const target = builder.symbolField(
@@ -3605,6 +3608,7 @@ export class TypesWalker {
 
 			declared = builder.declaredType(target - 1);
 			args = builder.typeField(type, TY_DATA0);
+			named = target - 1;
 
 			if (declared === TYPE_NONE) {
 				return TYPE_NONE;
@@ -3660,6 +3664,11 @@ export class TypesWalker {
 
 		if (element === TYPE_NONE) {
 			return TYPE_NONE;
+		}
+
+		// Read through a reference, the element takes its arguments.
+		if (named !== -1) {
+			return this.#applied(type, named, element);
 		}
 
 		const parameters = this.#parameterTypes(

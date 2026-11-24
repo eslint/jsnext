@@ -2725,3 +2725,23 @@ mu?.[0]; mu?.length; mg?.a; mo?.a; mu![0]; mo!.a; mo!; sn!; nul!;`);
 		});
 	});
 });
+
+describe("iterating through type arguments", () => {
+	it("yields the element the arguments make", () => {
+		const types =
+			statementTypes(`class Pairs<K, V> { [Symbol.iterator](): Iterator<[K, V]> { return null!; } }
+declare const ps: Pairs<string, number>; for (const v of ps) { v; } [...ps];
+interface It<T> extends Iterable<T[]> {} declare const it: It<number>; for (const w of it) { w; }
+class Sub<T> extends Pairs<T, T[]> {} declare const sb: Sub<boolean>; for (const x of sb) { x; }
+class Feed<T> { [Symbol.asyncIterator](): AsyncIterator<T | null> { return null!; } }
+declare const fd: Feed<bigint>; async function f() { for await (const y of fd) { y; } }`);
+
+		expect(types).toEqual({
+			v: "[string, number]",
+			"[...ps]": "[string, number][]",
+			w: "number[]",
+			x: "[boolean, boolean[]]",
+			y: "bigint | null",
+		});
+	});
+});

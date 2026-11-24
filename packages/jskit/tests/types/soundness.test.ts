@@ -422,12 +422,7 @@ describe("loop variables", () => {
 		).toBe("number");
 	});
 
-	it("claims nothing where a type argument would have to be substituted", () => {
-		expect(
-			bodyType(
-				`class Pairs<K, V> { [Symbol.iterator](): Iterator<[K, V]> { return null!; } } declare const p: Pairs<string, number>; for (const v of p) v;`,
-			),
-		).toBe("unknown");
+	it("claims nothing where a type argument is missing", () => {
 		expect(
 			bodyType(
 				`class Coll<T> { [Symbol.iterator](): Iterator<T> { return null!; } } declare const c: Coll; for (const v of c) v;`,

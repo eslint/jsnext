@@ -341,17 +341,19 @@ The rules are fixed and conservative. The ones worth knowing:
   as its target, and a class or an interface by the iterator it states —
   the first type argument of what its `[Symbol.iterator]()` method is
   annotated to return, kept beside the walk since a computed key has no
-  member record — or failing that by its first iterable base. A generic
-  class or interface answers only when that element is free of type
-  parameters or is one of its own with an argument written for it, so
-  `Coll<string>` over `Iterator<T>` yields `string`. A spread in an
+  member record — or failing that by its first iterable base. Read through a
+  reference, that element takes the reference's type arguments as a
+  member does, so `Pairs<string, number>` over `Iterator<[K, V]>` yields
+  `[string, number]`; a generic class's own instance type, read through
+  no reference, answers only when the element is free of type parameters. A spread in an
   array literal reads the same answer: for the rest element of a const
   one, and for what an ordinary one adds to its element type, unwidened.
   A `for…in` declaration binds `string`. Neither widens, since the checker
   widens initializers and never iterated values. Each declines where the
   checker's answer is out of reach: an iterable it does not model (an
-  iterator method with no return annotation, an element a type argument
-  would have to be substituted into, or a library type not listed above),
+  iterator method with no return annotation, an element that mentions a
+  type parameter no argument is written for, or a library type not listed
+  above),
   and a `for…in` over a value whose type is unknown or
   might be generic, which the checker types as `Extract<keyof T, string>`.
 - **Tuple positions** are read from the tuple's own syntax beside its

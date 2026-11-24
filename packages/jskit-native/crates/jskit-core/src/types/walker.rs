@@ -2759,6 +2759,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut declared = type_id;
         let mut args = 0u32;
 
+        // The scope symbol a reference names.
+        let mut named: i64 = -1;
+
         if (self.builder.type_field(type_id, TY_SHAPE) & TYS_REFERENCE) != 0 {
             // Every reference this walk writes carries a symbol.
             let symbol = self.builder.type_field(type_id, TY_SYMBOL);
@@ -2770,6 +2773,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             declared = self.builder.declared_type(target - 1);
             args = self.builder.type_field(type_id, TY_DATA0);
+            named = (target - 1) as i64;
 
             if declared == TYPE_NONE {
                 return TYPE_NONE;
@@ -2818,6 +2822,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         if element == TYPE_NONE {
             return TYPE_NONE;
+        }
+
+        // Read through a reference, the element takes its arguments.
+        if named != -1 {
+            return self.applied(type_id, named as u32, element);
         }
 
         let node = self.node_at(self.builder.type_field(declared, TY_NODE));
