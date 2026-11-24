@@ -852,6 +852,14 @@ export class TypesWalker {
 	/** Our symbol ID for a scope symbol, `-1` until created. */
 	readonly #typeSymbolOf: Int32Array;
 
+	/**
+	 * Scope symbol ID to the symbol that stands for it. A class declaration
+	 * binds its name twice — once where it is declared and once inside its
+	 * own body — and the inner binding stands for the outer one, so that a
+	 * mention of the class inside the class means the same class.
+	 */
+	readonly #canonical: Int32Array;
+
 	/** Node index to the type already computed for it. */
 	readonly #nodeTypeMemo = new Map<number, number>();
 
@@ -966,6 +974,7 @@ export class TypesWalker {
 		this.#scope = scope;
 		this.#builder = builder;
 		this.#typeSymbolOf = new Int32Array(scope.symbolCount).fill(-1);
+		this.#canonical = new Int32Array(scope.symbolCount);
 
 		/*
 		 * Every declared name, keyed by the identifier that declares it. The
@@ -977,9 +986,15 @@ export class TypesWalker {
 				scope.symbolField(symbol, V_IDENTIFIERS),
 			);
 
+			this.#canonical[symbol] = symbol;
+
 			for (let i = 0; i < idents.length; i++) {
-				if (!this.#symbolOfIdent.has(idents[i])) {
+				const first = this.#symbolOfIdent.get(idents[i]);
+
+				if (first === undefined) {
 					this.#symbolOfIdent.set(idents[i], symbol);
+				} else if (idents.length === 1 && this.#isClassName(symbol)) {
+					this.#canonical[symbol] = first;
 				}
 			}
 		}
@@ -1114,6 +1129,21 @@ export class TypesWalker {
 	}
 
 	/**
+	 * Whether a symbol's first definition is a class's name.
+	 * @param symbol The scope symbol ID.
+	 * @returns `true` for a class name.
+	 */
+	#isClassName(symbol: number): boolean {
+		const scope = this.#scope;
+		const defs = scope.listItems(scope.symbolField(symbol, V_DEFINITIONS));
+
+		return (
+			defs.length > 0 &&
+			scope.definitionField(defs[0], D_TYPE) === this.#classCode
+		);
+	}
+
+	/**
 	 * Whether a symbol also has a value declaration — a function, class,
 	 * enum, or variable a namespace of the same name merges with.
 	 * @param symbol The scope symbol ID.
@@ -1156,11 +1186,11 @@ export class TypesWalker {
 			const flags = this.#scope.referenceField(refs[i], R_FLAGS);
 
 			if ((flags & namespaceFlag) !== 0) {
-				return resolved - 1;
+				return this.#canonical[resolved - 1];
 			}
 
 			if (fallback === -1) {
-				fallback = resolved - 1;
+				fallback = this.#canonical[resolved - 1];
 			}
 		}
 

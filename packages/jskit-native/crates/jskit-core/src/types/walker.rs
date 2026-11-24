@@ -450,6 +450,12 @@ pub struct TypesWalker<'a, 'b> {
     /// Our symbol ID for a scope symbol, `-1` until created.
     type_symbol_of: Vec<i64>,
 
+    /// Scope symbol ID to the symbol that stands for it. A class declaration
+    /// binds its name twice — once where it is declared and once inside its
+    /// own body — and the inner binding stands for the outer one, so that a
+    /// mention of the class inside the class means the same class.
+    canonical: Vec<u32>,
+
     /// Node index to the type already computed for it.
     node_type_memo: HashMap<u32, u32>,
 
@@ -513,7 +519,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         builder: &'b mut TypesBuilder,
     ) -> Self {
         let symbol_count = scope_words[SCOPE_H_SYMBOL_COUNT] as usize;
-        let mut symbol_of_ident = HashMap::new();
+        let mut symbol_of_ident: HashMap<u32, u32> = HashMap::new();
+        let mut canonical: Vec<u32> = (0..symbol_count as u32).collect();
 
         // Every declared name, keyed by the identifier that declares it.
         for symbol in 0..symbol_count as u32 {
@@ -523,7 +530,25 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             for i in 0..count {
                 let ident = scope_list_item(scope_words, pool, i);
 
-                symbol_of_ident.entry(ident).or_insert(symbol);
+                match symbol_of_ident.get(&ident) {
+                    None => {
+                        symbol_of_ident.insert(ident, symbol);
+                    }
+                    Some(&first) => {
+                        let defs = scope_symbol_field(scope_words, symbol, V_DEFINITIONS);
+
+                        if count == 1
+                            && scope_list_count(scope_words, defs) > 0
+                            && scope_definition_field(
+                                scope_words,
+                                scope_list_item(scope_words, defs, 0),
+                                D_TYPE,
+                            ) == DEF_CODE_CLASS
+                        {
+                            canonical[symbol as usize] = first;
+                        }
+                    }
+                }
             }
         }
 
@@ -532,6 +557,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             scope_words,
             builder,
             symbol_of_ident,
+            canonical,
             type_symbol_of: vec![-1; symbol_count],
             node_type_memo: HashMap::new(),
             overloads: Vec::new(),
@@ -699,11 +725,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let flags = self.reference_field(reference, R_FLAGS);
 
             if (flags & namespace_flag) != 0 {
-                return i64::from(resolved) - 1;
+                return i64::from(self.canonical[resolved as usize - 1]);
             }
 
             if fallback == -1 {
-                fallback = i64::from(resolved) - 1;
+                fallback = i64::from(self.canonical[resolved as usize - 1]);
             }
         }
 

@@ -127,3 +127,27 @@ class C { x: string = ""; [(this, "k")]() {} m() { namespace N { this.x; } } }`)
 		expect(types).toEqual({ this: "unknown", "this.x": "unknown" });
 	});
 });
+
+describe("a class's name inside its own body", () => {
+	it("is the class, as a value and as a type", () => {
+		const types = statementTypes(`class A {
+	x: string = "";
+	m() { new A(); new A().x; let a!: A; a.x; }
+}`);
+
+		expect(types).toEqual({
+			"new A()": "A",
+			"new A().x": "string",
+			"a.x": "string",
+		});
+	});
+
+	it("is the same type inside and outside", () => {
+		const types = statementTypes(`class A {
+	m(inner: A) { [inner, outer]; }
+}
+declare const outer: A;`);
+
+		expect(types).toEqual({ "[inner, outer]": "A[]" });
+	});
+});

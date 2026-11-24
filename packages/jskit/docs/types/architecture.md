@@ -124,7 +124,10 @@ walk learned about names:
 
 A class populates both — constructor type as value, instance type as
 declared — which is exactly the two-sided nature `class` has in the
-language. An enum does the same: its value is the object the declaration
+language. A class declaration's name has two scope symbols, the one it
+declares and a second inside its own body; a reference that resolves to
+the inner one is read as the outer one, so the class means the same
+thing, under the same symbol, inside its body as outside. An enum does the same: its value is the object the declaration
 creates (`typeof E` answers `"object"`), its declared type the enum type a
 value of `E` inhabits, and both share one member run. Only the object is
 flagged `TYF_OBJECT`; the enum type is `TYF_ENUM` and nothing else, since
