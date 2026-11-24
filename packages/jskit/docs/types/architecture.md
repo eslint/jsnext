@@ -401,9 +401,12 @@ The rules are fixed and conservative. The ones worth knowing:
   — an array's element, a `Map`'s `[K, V]`, a string's characters —
   which is the checker's answer without `noUncheckedIndexedAccess`. What
   a rest element collects from a mutable array is that array's type. A
-  default takes the place of `undefined`, so a name with one is bound
-  only when its position can never be `undefined`; an object pattern's
-  rest element, a tuple's, and a computed key bind nothing.
+  default takes the place of `undefined`: a name whose position can
+  never be `undefined` keeps the position's type, and one whose position
+  can be loses `undefined` and gains the default's type — as written for
+  a `const`, widened for a binding that can be assigned — when the
+  default is a primitive. An object pattern's rest element, a tuple's,
+  and a computed key bind nothing.
 
     One reading is the checker's alone: an array literal under an array
     pattern is a tuple to it, wherever in the initializer the literal sits,

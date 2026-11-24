@@ -981,6 +981,20 @@ export class TypesWalker {
 	readonly #defaulted = new Map<number, boolean>();
 
 	/**
+	 * `AssignmentPattern` node to the type of its default, for the ones a
+	 * destructuring pattern holds: the pattern is bound after its defaults
+	 * are typed, and a name that may be missing takes its default's type
+	 * beside its own.
+	 */
+	readonly #defaultTypes = new Map<number, number>();
+
+	/**
+	 * Whether the pattern being bound declares mutable bindings — `let`,
+	 * `var`, a parameter — whose literal defaults are widened.
+	 */
+	#bindWidens = false;
+
+	/**
 	 * What `this` is where the expression pass stands: the instance inside
 	 * a class's own methods and field initializers, the constructor inside
 	 * its static ones, and nothing anywhere a function of its own rebinds
@@ -8149,7 +8163,12 @@ export class TypesWalker {
 					}
 				});
 
-				if (this.#defaulted.delete(node) && type !== TYPE_NONE) {
+				if (type === TYPE_NONE) {
+					this.#defaulted.delete(node);
+				} else if (!this.#defaulted.delete(node)) {
+					// A pattern's default, for when the pattern is bound.
+					this.#defaultTypes.set(node, type);
+				} else {
 					const symbol = this.#declaredSymbol(name);
 
 					if (
@@ -8371,6 +8390,7 @@ export class TypesWalker {
 			const kind = reader.kind(parameter);
 
 			if (kind === N_ObjectPattern || kind === N_ArrayPattern) {
+				this.#bindWidens = true;
 				this.#bindPattern(
 					parameter,
 					this.#annotated(reader.field(parameter, NODE_B)),
@@ -9676,15 +9696,22 @@ export class TypesWalker {
 			 * anything else mixes in the default's type, which is the
 			 * checker's to work out.
 			 */
-			case N_AssignmentPattern:
+			case N_AssignmentPattern: {
+				const fallback = this.#defaultTypes.get(target);
+
+				this.#defaultTypes.delete(target);
 				this.#bindTarget(
 					reader.field(target, NODE_A),
-					this.#neverUndefined(type, MEMBER_LOOKUP_DEPTH, false)
-						? type
-						: TYPE_NONE,
+					this.#defaultedType(
+						type,
+						fallback === undefined ? TYPE_NONE : fallback,
+						this.#bindWidens &&
+							!this.#isAssertion(reader.field(target, NODE_B)),
+					),
 					source,
 				);
 				return;
+			}
 
 			case N_ObjectPattern:
 			case N_ArrayPattern:
@@ -9693,6 +9720,64 @@ export class TypesWalker {
 
 			default:
 		}
+	}
+
+	/**
+	 * What a position with a default binds. A default takes the place of
+	 * `undefined`: a position that can never be `undefined` keeps its
+	 * type, and one that can be loses `undefined` and gains the default's
+	 * type — as written for a `const`, and widened as an initializer's is
+	 * for a binding that can be assigned. Only a primitive default is
+	 * added, since the checker folds an object default into the position's
+	 * type by rules of its own.
+	 * @param type The type the position reads, `TYPE_NONE` when unknown.
+	 * @param fallback The default's type, `TYPE_NONE` when unknown.
+	 * @param widens Whether the default's type is widened.
+	 * @returns The type ID, `TYPE_NONE` when it is not settled.
+	 */
+	#defaultedType(type: number, fallback: number, widens: boolean): number {
+		if (this.#neverUndefined(type, MEMBER_LOOKUP_DEPTH, false)) {
+			return type;
+		}
+
+		if (type === TYPE_NONE || fallback === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		const builder = this.#builder;
+		const flags = builder.typeField(fallback, TY_FLAGS);
+
+		if (flags === 0 || (flags & ~(TYF_PRIMITIVE | TYF_UNION)) !== 0) {
+			return TYPE_NONE;
+		}
+
+		const present = this.#aliasedType(type);
+		const parts: number[] = [];
+
+		if ((builder.typeField(present, TY_FLAGS) & TYF_UNION) !== 0) {
+			const pool = builder.typeField(present, TY_DATA0);
+			const count = builder.poolCount(pool);
+
+			for (let i = 0; i < count; i++) {
+				const part = builder.poolItem(pool, i);
+
+				if (part === TYPE_UNDEFINED) {
+					continue;
+				}
+
+				if (!this.#neverUndefined(part, MEMBER_LOOKUP_DEPTH, false)) {
+					return TYPE_NONE;
+				}
+
+				parts.push(part);
+			}
+		} else if (present !== TYPE_UNDEFINED) {
+			return TYPE_NONE;
+		}
+
+		parts.push(widens ? this.#widen(fallback) : fallback);
+
+		return this.#union(parts, 0);
 	}
 
 	/**
@@ -9928,6 +10013,8 @@ export class TypesWalker {
 				this.#express(id);
 
 				const annotation = this.#annotated(reader.field(id, NODE_B));
+
+				this.#bindWidens = !isConst;
 
 				if (positions === null) {
 					this.#bindPattern(

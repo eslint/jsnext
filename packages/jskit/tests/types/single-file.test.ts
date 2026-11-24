@@ -396,7 +396,7 @@ for (const { name, count } of list) { name; count; }`);
 			statementTypes(`${prelude}const { name = "d", count = 1 } = o;
 name; count;`);
 
-		expect(types).toEqual({ name: "string", count: "unknown" });
+		expect(types).toEqual({ name: "string", count: "number" });
 	});
 
 	it("types the default itself", () => {
@@ -559,7 +559,7 @@ a;`);
 const [a = "d", b = 5] = t;
 a; b;`);
 
-		expect(types).toEqual({ a: "string", b: "unknown" });
+		expect(types).toEqual({ a: "string", b: "number" });
 	});
 });
 
@@ -1503,5 +1503,65 @@ const later = 1;`);
 		);
 
 		expect(types).toEqual({ a: "unknown", b: "unknown" });
+	});
+});
+
+describe("a destructured name with a default", () => {
+	const prelude = `declare const o: { a?: number; b?: string; c?: "x"; d: string | undefined; e?: { k: 1 }; f?: number | null; g: unknown; h?: boolean };
+`;
+
+	it("loses undefined and gains its default's type", () => {
+		const types =
+			statementTypes(`${prelude}const { a = 1, b = 2, c = "y", d = "s", f = 0, h = false } = o;
+a; b; c; d; f; h;`);
+
+		expect(types).toEqual({
+			a: "number",
+			b: "string | 2",
+			c: '"x" | "y"',
+			d: "string",
+			f: "number | null",
+			h: "boolean",
+		});
+	});
+
+	it("widens the default for a binding that can be assigned", () => {
+		const types = statementTypes(`${prelude}let { b = 2, c = "y" } = o;
+function p({ a = 1, c = "x" as const }: { a?: string; c?: "x" | "y" }, [q = 1]: [boolean?]) { a; c; q; }
+b; `);
+
+		expect(types).toEqual({
+			b: "string | number",
+			a: "string | number",
+			c: '"x" | "y"',
+			q: "boolean | number",
+		});
+	});
+
+	it("reads a tuple's optional positions the same way", () => {
+		const types =
+			statementTypes(`declare const t: [string, number?, (boolean | undefined)?];
+const [t0 = "d", t1 = 5, t2 = "z"] = t;
+t0; t1; t2;`);
+
+		expect(types).toEqual({
+			t0: "string",
+			t1: "number",
+			t2: 'boolean | "z"',
+		});
+	});
+
+	it("binds nothing where the answer is the checker's to work out", () => {
+		const types = statementTypes(`${prelude}declare function make(): number;
+const { e = { k: 1 }, g = 1, a = make() } = o;
+const { b: { deep = 1 } = {} } = {} as { b?: { deep?: number } };
+e; g; a; deep;`);
+
+		expect(types).toEqual({
+			e: "unknown",
+			g: "unknown",
+			a: "number",
+			deep: "unknown",
+		});
 	});
 });

@@ -567,6 +567,16 @@ pub struct TypesWalker<'a, 'b> {
     /// whether the parameter is a parameter property.
     defaulted: HashMap<u32, bool>,
 
+    /// `AssignmentPattern` node to the type of its default, for the ones a
+    /// destructuring pattern holds: the pattern is bound after its defaults
+    /// are typed, and a name that may be missing takes its default's type
+    /// beside its own.
+    default_types: HashMap<u32, u32>,
+
+    /// Whether the pattern being bound declares mutable bindings — `let`,
+    /// `var`, a parameter — whose literal defaults are widened.
+    bind_widens: bool,
+
     /// What `this` is where the expression pass stands: the instance inside
     /// a class's own methods and field initializers, the constructor inside
     /// its static ones, and nothing anywhere a function of its own rebinds
@@ -652,6 +662,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             enum_member_values: HashMap::new(),
             templates: HashMap::new(),
             defaulted: HashMap::new(),
+            default_types: HashMap::new(),
+            bind_widens: false,
             this_type: TYPE_NONE,
             chain_short: false,
             chain_end: 0,
@@ -6813,7 +6825,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 // The name and the default are the first two slots.
                 self.express_slots(node, 2, 0);
 
-                if self.defaulted.remove(&node).is_some() && type_id != TYPE_NONE {
+                if type_id == TYPE_NONE {
+                    self.defaulted.remove(&node);
+                } else if self.defaulted.remove(&node).is_none() {
+                    // A pattern's default, for when the pattern is bound.
+                    self.default_types.insert(node, type_id);
+                } else {
                     let symbol = self.declared_symbol(name);
 
                     if symbol != -1 && self.builder.symbol_type(symbol as u32) == TYPE_NONE {
@@ -7014,6 +7031,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             if kind == N_OBJECT_PATTERN || kind == N_ARRAY_PATTERN {
                 let annotation = self.annotated(ast.field(parameter, NODE_B));
 
+                self.bind_widens = true;
                 self.bind_pattern(parameter, annotation, 0);
             }
         }
@@ -8040,6 +8058,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 let annotation = self.annotated(ast.field(id, NODE_B));
 
+                self.bind_widens = !is_const;
+
                 match &positions {
                     Some(positions) => self.bind_positions(id, init, positions),
                     None => self.bind_pattern(
@@ -8294,11 +8314,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             // anything else mixes in the default's type, which is the
             // checker's to work out.
             N_ASSIGNMENT_PATTERN => {
-                let kept = if self.never_undefined(type_id, MEMBER_LOOKUP_DEPTH, false) {
-                    type_id
-                } else {
-                    TYPE_NONE
-                };
+                let fallback = self.default_types.remove(&target).unwrap_or(TYPE_NONE);
+                let widens = self.bind_widens && !self.is_assertion(ast.field(target, NODE_B));
+                let kept = self.defaulted_type(type_id, fallback, widens);
 
                 self.bind_target(ast.field(target, NODE_A), kept, source);
             }
@@ -8307,6 +8325,64 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             _ => {}
         }
+    }
+
+    /// What a position with a default binds. A default takes the place of
+    /// `undefined`: a position that can never be `undefined` keeps its
+    /// type, and one that can be loses `undefined` and gains the default's
+    /// type — as written for a `const`, and widened as an initializer's is
+    /// when `widens`, for a binding that can be assigned. Only a primitive
+    /// default is added, since the checker folds an object default into the
+    /// position's type by rules of its own. `TYPE_NONE` when it is not
+    /// settled.
+    fn defaulted_type(&mut self, type_id: u32, fallback: u32, widens: bool) -> u32 {
+        if self.never_undefined(type_id, MEMBER_LOOKUP_DEPTH, false) {
+            return type_id;
+        }
+
+        if type_id == TYPE_NONE || fallback == TYPE_NONE {
+            return TYPE_NONE;
+        }
+
+        let flags = self.builder.type_field(fallback, TY_FLAGS);
+
+        if flags == 0 || (flags & !(TYF_PRIMITIVE | TYF_UNION)) != 0 {
+            return TYPE_NONE;
+        }
+
+        let present = self.aliased_type(type_id);
+        let mut parts: Vec<u32> = Vec::new();
+
+        if (self.builder.type_field(present, TY_FLAGS) & TYF_UNION) != 0 {
+            let pool = self.builder.type_field(present, TY_DATA0);
+            let count = self.builder.pool_count(pool);
+
+            for i in 0..count {
+                let part = self.builder.pool_item(pool, i);
+
+                if part == TYPE_UNDEFINED {
+                    continue;
+                }
+
+                if !self.never_undefined(part, MEMBER_LOOKUP_DEPTH, false) {
+                    return TYPE_NONE;
+                }
+
+                parts.push(part);
+            }
+        } else if present != TYPE_UNDEFINED {
+            return TYPE_NONE;
+        }
+
+        let added = if widens {
+            self.widen(fallback)
+        } else {
+            fallback
+        };
+
+        parts.push(added);
+
+        self.union(&parts, 0)
     }
 
     /// The name a property key spells.
