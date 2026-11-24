@@ -852,7 +852,7 @@ declare const g: (n: number) => string;
 			"y?.b": "string | undefined",
 			'y?.["b"]': "string | undefined",
 			"x.opt?.z": "bigint | undefined",
-			"o.a?.m": "() => boolean | undefined",
+			"o.a?.m": "(() => boolean) | undefined",
 			"o.a?.m()": "boolean | undefined",
 		});
 	});
@@ -1336,6 +1336,27 @@ C; E; ctor; [C];`);
 			E: "typeof (Anonymous class)",
 			ctor: "new () => C",
 			"[C]": "(typeof C)[]",
+		});
+	});
+});
+
+describe("rendering a function type inside another type", () => {
+	it("brackets it in a union and an intersection", () => {
+		const types =
+			statementTypes(`declare const a: (() => string) | undefined;
+declare const b: (() => string) | ((n: number) => number);
+declare const c: (() => void) & { tag: 1 };
+declare const d: (new () => Date) | null;
+class K {}
+declare const e: typeof K | null;
+a; b; c; d; e;`);
+
+		expect(types).toEqual({
+			a: "(() => string) | undefined",
+			b: "(() => string) | ((number) => number)",
+			c: "(() => void) & { tag: 1 }",
+			d: "(new () => Date) | null",
+			e: "typeof K | null",
 		});
 	});
 });

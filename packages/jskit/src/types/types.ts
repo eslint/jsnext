@@ -1680,6 +1680,23 @@ export class Types<TNode extends number = number> {
 	 * @param depth How much nesting remains.
 	 * @returns The rendered list.
 	 */
+	/**
+	 * Whether a type was rendered with an arrow at its top level: one
+	 * signature, or a constructor type written out.
+	 * @param type The type ID.
+	 * @param text Its rendering.
+	 * @returns `true` for a rendering that ends in a return type.
+	 */
+	#isArrowRendered(type: number, text: string): boolean {
+		const shape = this.#buffer.typeField(type, TY_SHAPE);
+
+		return (
+			(shape & (TYS_FUNCTION | TYS_CONSTRUCTOR)) !== 0 &&
+			(shape & (TYS_OVERLOADED | TYS_REFERENCE)) === 0 &&
+			text.includes(" => ")
+		);
+	}
+
 	#renderList(type: number, separator: string, depth: number): string {
 		const parts = this.#recordedParts(type);
 		const rendered: string[] = [];
@@ -1693,10 +1710,12 @@ export class Types<TNode extends number = number> {
 			 * A union inside an intersection needs its brackets, since `&`
 			 * binds tighter than `|`. An intersection inside a union does
 			 * not, and gets them anyway, as the checker prints it. A union's
-			 * constituents are never unions.
+			 * constituents are never unions. A function type needs them in
+			 * either: what follows its arrow would read as its return type.
 			 */
 			rendered.push(
-				(flags & (intersection ? TYF_UNION : TYF_INTERSECTION)) !== 0
+				(flags & (intersection ? TYF_UNION : TYF_INTERSECTION)) !== 0 ||
+					this.#isArrowRendered(parts[i], text)
 					? `(${text})`
 					: text,
 			);
