@@ -117,10 +117,9 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       `constituentTypeIds(typeId)` for union decomposition. It lists what a
       `ts.TypeChecker` would: `boolean` is expanded to `false` and `true`,
       alone or inside a union, so `boolean | string` has three
-      constituents, and an enum type is expanded to its members' types
-      when every member is written with a literal value or none. An enum
-      with a computed member, or one declared more than once, stays a
-      single constituent. A type that is neither a union nor an
+      constituents, and an enum type is expanded to its members' types,
+      whether a member's value is stated or computed. An enum declared
+      more than once stays a single constituent. A type that is neither a union nor an
       intersection comes back alone.
 
 - **`TypesBufferReader`** — direct queries against the words: counts,

@@ -17,15 +17,11 @@ import {
 	AstReader,
 	NF_OPTIONAL,
 	NODE_A,
-	NODE_B,
 	NODE_KIND_NAMES,
-	N_Literal,
 	N_SpreadElement,
-	N_TSEnumMember,
 	N_TSNamedTupleMember,
 	N_TSOptionalType,
 	N_TSRestType,
-	N_UnaryExpression,
 } from "../parse/index.js";
 import { type NodeRef } from "../scope/index.js";
 import { typeNodeAtHandle, typeNodeHandle } from "./handles.js";
@@ -396,8 +392,8 @@ export class Types<TNode extends number = number> {
 	 * two here — on its own, and as a constituent of a union, where
 	 * `boolean | string` answers with three IDs. An enum is the same story:
 	 * the checker's `E` is the union of its members, so an enum type — or a
-	 * reference to one — is expanded to its members' types, provided every
-	 * member's value is written as a literal. An intersection's constituents
+	 * reference to one — is expanded to its members' types, whether a
+	 * member's value is stated or computed. An intersection's constituents
 	 * are returned as recorded.
 	 * @param type The type ID.
 	 * @returns The constituent type IDs, or the type itself alone.
@@ -480,55 +476,19 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
-	 * The member types of an enum, when the enum is the union of them.
-	 *
-	 * To the checker an enum is a union of its members only when every
-	 * member's value is a constant it can read; one computed member makes
-	 * the enum a single opaque type. The record does not say which kind it
-	 * is, so this reads the declaration: every initializer has to be absent
-	 * or a literal, signed or not. That is narrower than the checker's rule
-	 * — it also folds `1 << 2` and references to other members — so an enum
-	 * using those answers `null` here and stays one constituent.
+	 * The member types of an enum, which to the checker is the union of
+	 * them — every enum, since a member whose value is computed is a type of
+	 * its own there too.
 	 * @param type The enum type's ID.
 	 * @returns The members' type IDs in declaration order, or `null` for an
-	 *      enum with no members, with a member this cannot read, or declared
-	 *      more than once.
+	 *      enum with no members or declared more than once.
 	 */
 	#enumMembers(type: number): number[] | null {
 		const buffer = this.#buffer;
-		const reader = this.#reader;
 		const count = buffer.typeField(type, TY_MEMBER_COUNT);
 
 		if (count === 0 || this.#isMergedEnum(type)) {
 			return null;
-		}
-
-		const declaration = typeNodeAtHandle(
-			reader,
-			buffer.typeField(type, TY_NODE),
-		);
-		const list = reader.field(reader.field(declaration, NODE_B), NODE_A);
-		const size = reader.listSize(list);
-
-		for (let i = 0; i < size; i++) {
-			const member = reader.listItem(list, i);
-
-			if (reader.kind(member) !== N_TSEnumMember) {
-				return null;
-			}
-
-			let initializer = reader.field(member, NODE_B);
-
-			if (
-				initializer !== 0 &&
-				reader.kind(initializer) === N_UnaryExpression
-			) {
-				initializer = reader.field(initializer, NODE_A);
-			}
-
-			if (initializer !== 0 && reader.kind(initializer) !== N_Literal) {
-				return null;
-			}
 		}
 
 		const first = buffer.typeField(type, TY_MEMBER_FIRST);

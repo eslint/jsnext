@@ -943,11 +943,20 @@ describe("an enum as a union of its members", () => {
 		expect(fixture.queries.constituentTypeIds(enumType)).toHaveLength(2);
 	});
 
-	it("leaves an enum with a computed member whole", () => {
+	it("expands an enum with a computed member too", () => {
 		expect(
-			members("declare function f(): number; enum E { A = f(), B }", "E"),
-		).toEqual(["E"]);
-		expect(members("enum E { A = 1 << 2, B }", "E")).toEqual(["E"]);
+			members(
+				"declare function f(): number; enum E { A = f(), B = 2 }",
+				"E",
+			),
+		).toEqual(["E.A", "E.B"]);
+		expect(members("enum E { A = 1 << 2, B = A | 1 }", "E")).toEqual([
+			"E.A",
+			"E.B",
+		]);
+		expect(
+			members("enum E { A = `a`, B = E.A + 1 }", "E | number"),
+		).toEqual(["E.A", "E.B", "number"]);
 	});
 
 	it("leaves an enum declared twice, or with no members, whole", () => {
