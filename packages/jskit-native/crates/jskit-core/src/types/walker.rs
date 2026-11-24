@@ -44,6 +44,20 @@ const OBJECT_MEMBER_NAMES: [&str; 7] = [
     "propertyIsEnumerable",
 ];
 
+/// The members every function has from `Function.prototype`, and the ones a
+/// class's constructor has of its own. A read of one off a class is that
+/// member, never what a static index signature says of the name.
+const FUNCTION_MEMBER_NAMES: [&str; 8] = [
+    "name",
+    "length",
+    "prototype",
+    "apply",
+    "call",
+    "bind",
+    "arguments",
+    "caller",
+];
+
 /// The array index a member name spells: decimal digits with no leading
 /// zero, which is how an index is written as a property name. `-1` when the
 /// name is not a small one.
@@ -3089,17 +3103,27 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         let found = self.named_member(type_id, name, depth);
 
+        let shape = self.builder.type_field(type_id, TY_SHAPE);
+
         // A name no member has is read through an index signature, when
         // the type declares one that covers it. A reference was asked
         // through its target, index signatures and all; a callable has
-        // `Function`'s members, which no record holds.
+        // `Function`'s members, which no record holds — but they are few,
+        // so a class's constructor still answers for every other name
+        // through a static index signature.
         if found != TYPE_NONE
-            || (self.builder.type_field(type_id, TY_SHAPE)
-                & (TYS_REFERENCE | TYS_FUNCTION | TYS_CALLABLE))
-                != 0
+            || (shape & (TYS_REFERENCE | TYS_CALLABLE)) != 0
             || OBJECT_MEMBER_NAMES
                 .iter()
                 .any(|known| is_ascii_name(name, known))
+            || ((shape & TYS_FUNCTION) != 0
+                && (FUNCTION_MEMBER_NAMES
+                    .iter()
+                    .any(|known| is_ascii_name(name, known))
+                    || self
+                        .constructors
+                        .get(&self.builder.type_field(type_id, TY_DATA1))
+                        != Some(&type_id)))
         {
             return found;
         }

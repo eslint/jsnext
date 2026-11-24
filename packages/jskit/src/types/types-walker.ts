@@ -336,6 +336,22 @@ const OBJECT_MEMBER_NAMES: readonly string[] = [
 ];
 
 /**
+ * The members every function has from `Function.prototype`, and the ones a
+ * class's constructor has of its own. A read of one off a class is that
+ * member, never what a static index signature says of the name.
+ */
+const FUNCTION_MEMBER_NAMES: readonly string[] = [
+	"name",
+	"length",
+	"prototype",
+	"apply",
+	"call",
+	"bind",
+	"arguments",
+	"caller",
+];
+
+/**
  * The array index a member name spells: decimal digits with no leading
  * zero, which is how an index is written as a property name.
  * @param name The member's name.
@@ -3971,16 +3987,23 @@ export class TypesWalker {
 
 		const found = this.#namedMember(type, name, depth);
 
+		const shape = builder.typeField(type, TY_SHAPE);
+
 		/*
 		 * A reference was asked through its target, index signatures and
-		 * all; a callable has `Function`'s members, which no record holds.
+		 * all; a callable has `Function`'s members, which no record holds
+		 * — but they are few, so a class's constructor still answers for
+		 * every other name through a static index signature.
 		 */
 		if (
 			found !== TYPE_NONE ||
-			(builder.typeField(type, TY_SHAPE) &
-				(TYS_REFERENCE | TYS_FUNCTION | TYS_CALLABLE)) !==
-				0 ||
-			OBJECT_MEMBER_NAMES.includes(name)
+			(shape & (TYS_REFERENCE | TYS_CALLABLE)) !== 0 ||
+			OBJECT_MEMBER_NAMES.includes(name) ||
+			((shape & TYS_FUNCTION) !== 0 &&
+				(FUNCTION_MEMBER_NAMES.includes(name) ||
+					this.#constructors.get(
+						builder.typeField(type, TY_DATA1),
+					) !== type))
 		) {
 			return found;
 		}

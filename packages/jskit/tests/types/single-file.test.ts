@@ -1880,3 +1880,33 @@ a(); c();`);
 		expect(types).toEqual({ "a()": "unknown", "c()": "unknown" });
 	});
 });
+
+describe("a static index signature", () => {
+	it("answers for a name read off the class", () => {
+		const types =
+			statementTypes(`class S { static [k: string]: number | string; static known: string = ""; [k: string]: boolean; static m() { this.other; } }
+S.anything; S.known; S["x-y"]; new S().inst;`);
+
+		expect(types).toEqual({
+			"this.other": "number | string",
+			"S.anything": "number | string",
+			"S.known": "string",
+			'S["x-y"]': "number | string",
+			"new S().inst": "boolean",
+		});
+	});
+
+	it("never answers for a member a function has of its own", () => {
+		const types = statementTypes(`class S { static [k: string]: number }
+declare const f: { (): void; [k: string]: number };
+S.name; S.prototype; S.call; S.toString; f.x;`);
+
+		expect(types).toEqual({
+			"S.name": "unknown",
+			"S.prototype": "unknown",
+			"S.call": "unknown",
+			"S.toString": "unknown",
+			"f.x": "unknown",
+		});
+	});
+});

@@ -445,7 +445,10 @@ The rules are fixed and conservative. The ones worth knowing:
   object has from `Object.prototype` are never read this way. A name that
   spells an index is covered by a number signature before a string one. A
   signature is recorded only when its key is written `string` or
-  `number`; one in a class body counts as one in an interface does.
+  `number`; one in a class body counts as one in an interface does, and
+  a `static` one answers for a name read off the class itself — any name
+  but the handful a function has of its own, `name` and `prototype`
+  among them.
 - **A computed read** is typed from its key. A key of one string or number
   literal type names a member, so `o["a"]` is `o.a` and `tuple["0"]` is
   its first element; a key of type `string` or `number` is read through
