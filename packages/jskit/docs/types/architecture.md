@@ -313,9 +313,12 @@ analysis records that is actually wrong is a bug; anything on this list is
 working as designed.
 
 1. **Unmodeled type syntax defers.** Conditional, mapped, indexed-access,
-   `keyof`, `typeof`, `infer`, `import()` types, `TSTypeOperator`, `this`
+   `keyof`, `unique symbol`, `typeof`, `infer`, `import()` types, `this`
    types, and `intrinsic` become `TYS_DEFERRED` records with `unknown`
-   flags: they say where they came from and claim nothing.
+   flags: they say where they came from and claim nothing. `readonly` is
+   the one type operator that is modeled, because it computes nothing:
+   `readonly T[]` is recorded as the `ReadonlyArray<T>` reference it
+   abbreviates, with `TYS_READONLY` set beside `TYS_ARRAY`.
 2. **No inference beyond single expressions.** Function return types come
    from annotations (plus the `async` `Promise` wrapper); unannotated
    returns, generator types, and assignments to unannotated uninitialized

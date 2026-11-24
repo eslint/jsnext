@@ -234,7 +234,10 @@ export const TYS_CLASS = 1 << 2;
 /** An interface's declared type. */
 export const TYS_INTERFACE = 1 << 3;
 
-/** An array: `T[]`, `Array<T>`, `ReadonlyArray<T>`, an array literal. */
+/**
+ * An array: `T[]`, `readonly T[]`, `Array<T>`, `ReadonlyArray<T>`, an
+ * array literal.
+ */
 export const TYS_ARRAY = 1 << 4;
 
 /** A tuple: `[A, B]`. */
@@ -290,6 +293,13 @@ export const TYS_CALLABLE = 1 << 13;
  * call selects depends on its arguments, and this analysis resolves none.
  */
 export const TYS_OVERLOADED = 1 << 14;
+
+/**
+ * An array or tuple whose elements cannot be written through this type:
+ * `readonly T[]`, `ReadonlyArray<T>`, `readonly [A, B]`. Always set with
+ * `TYS_ARRAY` or `TYS_TUPLE`.
+ */
+export const TYS_READONLY = 1 << 15;
 
 //-----------------------------------------------------------------------------
 // Origins

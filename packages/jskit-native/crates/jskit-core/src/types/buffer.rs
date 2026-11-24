@@ -116,6 +116,7 @@ pub const TYS_FOREIGN: u32 = 1 << 11;
 pub const TYS_INEXACT: u32 = 1 << 12;
 pub const TYS_CALLABLE: u32 = 1 << 13;
 pub const TYS_OVERLOADED: u32 = 1 << 14;
+pub const TYS_READONLY: u32 = 1 << 15;
 
 // Origins.
 pub const TYO_LOCAL: u32 = 0;

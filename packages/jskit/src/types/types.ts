@@ -81,6 +81,7 @@ import {
 	TYS_FUNCTION,
 	TYS_INTERFACE,
 	TYS_OVERLOADED,
+	TYS_READONLY,
 	TYS_REFERENCE,
 	TYS_TUPLE,
 	TYS_UNRESOLVED,
@@ -1037,9 +1038,11 @@ export class Types<TNode extends number = number> {
 					? this.#render(buffer.listItem(pool, 0), depth - 1)
 					: "unknown";
 
+			const prefix = (shape & TYS_READONLY) !== 0 ? "readonly " : "";
+
 			return element.indexOf(" ") === -1
-				? `${element}[]`
-				: `(${element})[]`;
+				? `${prefix}${element}[]`
+				: `${prefix}(${element})[]`;
 		}
 
 		if ((shape & TYS_TUPLE) !== 0) {

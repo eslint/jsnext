@@ -10,7 +10,7 @@ use crate::parse::node_kinds::*;
 use crate::parse::slots::{SLOT_COUNT, SLOT_LIST, SLOT_NODE, SLOT_TABLE};
 use crate::parse::token_kinds::{
     T_ASSIGN, T_ASSIGN_AMPAMP, T_ASSIGN_PLUS, T_ASSIGN_QQ, T_DELETE, T_EQ_EQ, T_GT_EQ, T_IN,
-    T_INSTANCEOF, T_MINUS, T_NOT, T_PLUS, T_TILDE, T_TYPEOF, T_VOID,
+    T_INSTANCEOF, T_MINUS, T_NOT, T_PLUS, T_READONLY, T_TILDE, T_TYPEOF, T_VOID,
 };
 use crate::scope::binary_ast::BinaryAst;
 use crate::scope::buffer::{
@@ -486,15 +486,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             .add_type(TYF_UNKNOWN, TYS_DEFERRED, 0, 0, 0, 0, 0, handle)
     }
 
-    /// An `Array<element>` reference.
-    fn array_type(&mut self, element: u32, node: u32) -> u32 {
-        let symbol = self.lib_symbol("Array");
+    /// An `Array<element>` reference, or a `ReadonlyArray<element>` one.
+    fn array_type(&mut self, element: u32, node: u32, readonly: bool) -> u32 {
+        let symbol = self.lib_symbol(if readonly { "ReadonlyArray" } else { "Array" });
         let pool = self.builder.pool_list(&[element]);
         let handle = self.handle(node);
 
         self.builder.add_type(
             TYF_OBJECT,
-            TYS_REFERENCE | TYS_ARRAY,
+            if readonly {
+                TYS_REFERENCE | TYS_ARRAY | TYS_READONLY
+            } else {
+                TYS_REFERENCE | TYS_ARRAY
+            },
             symbol + 1,
             pool,
             0,
@@ -1077,7 +1081,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             N_TS_ARRAY_TYPE => {
                 let element = self.convert(ast.field(node, NODE_A));
 
-                self.array_type(element, node)
+                self.array_type(element, node, false)
             }
 
             N_TS_TUPLE_TYPE => {
@@ -1154,6 +1158,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             // A predicate signature returns a boolean — unless it asserts,
             // in which case it returns nothing at all.
+            // `readonly` is the one type operator that is modeled: `keyof`
+            // and `unique` compute a type, where `readonly` only marks one.
+            N_TS_TYPE_OPERATOR => {
+                if ast.field(node, NODE_B) == T_READONLY {
+                    self.readonly_type(node)
+                } else {
+                    self.deferred(node)
+                }
+            }
+
             N_TS_TYPE_PREDICATE => {
                 if ast.field(node, NODE_C) == 1 {
                     TYPE_VOID
@@ -1243,6 +1257,22 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             _ => TYPE_STRING,
         }
+    }
+
+    /// The type a `readonly` operator denotes. `readonly T[]` is the type
+    /// `ReadonlyArray<T>` spells, and is recorded as the same reference, on
+    /// the operator's node.
+    fn readonly_type(&mut self, node: u32) -> u32 {
+        let ast = self.ast;
+        let operand = ast.field(node, NODE_A);
+
+        if ast.kind(operand) == N_TS_ARRAY_TYPE {
+            let element = self.convert(ast.field(operand, NODE_A));
+
+            return self.array_type(element, node, true);
+        }
+
+        self.deferred(node)
     }
 
     /// One tuple element's type, unwrapping labels, optionality, and rest.
@@ -1346,9 +1376,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     self.builder.intern_symbol(name_id, TYO_LIB, 0, 0, 0)
                 };
 
-                if is_ascii_name(&name_units, "Array") || is_ascii_name(&name_units, "ReadonlyArray")
-                {
+                if is_ascii_name(&name_units, "Array") {
                     shape |= TYS_ARRAY;
+                } else if is_ascii_name(&name_units, "ReadonlyArray") {
+                    shape |= TYS_ARRAY | TYS_READONLY;
                 }
             } else {
                 let name_id = self.builder.intern(&name_units);
@@ -3236,7 +3267,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         } else {
             self.union(&parts, 0)
         };
-        let type_id = self.array_type(element, node);
+        let type_id = self.array_type(element, node, false);
 
         self.record(node, type_id);
 

@@ -139,6 +139,7 @@ import {
 	N_TSTemplateLiteralType,
 	N_TSTupleType,
 	N_TSTypeLiteral,
+	N_TSTypeOperator,
 	N_TSTypeAliasDeclaration,
 	N_TSTypeAnnotation,
 	N_TSTypeAssertion,
@@ -173,6 +174,7 @@ import {
 	T_NOT,
 	T_PLUS,
 	T_TILDE,
+	T_readonly,
 	T_typeof,
 	T_void,
 } from "../parse/index.js";
@@ -273,6 +275,7 @@ import {
 	TYS_INTERFACE,
 	TYS_NAMESPACE,
 	TYS_OVERLOADED,
+	TYS_READONLY,
 	TYS_REFERENCE,
 	TYS_TUPLE,
 	TYS_UNRESOLVED,
@@ -849,16 +852,19 @@ export class TypesWalker {
 	}
 
 	/**
-	 * An `Array<element>` reference.
+	 * An `Array<element>` reference, or a `ReadonlyArray<element>` one.
 	 * @param element The element type ID.
 	 * @param node The node index it came from.
+	 * @param readonly Whether the array is a readonly one.
 	 * @returns The type ID.
 	 */
-	#arrayType(element: number, node: number): number {
+	#arrayType(element: number, node: number, readonly = false): number {
 		return this.#builder.addType(
 			TYF_OBJECT,
-			TYS_REFERENCE | TYS_ARRAY,
-			this.#libSymbol("Array") + 1,
+			readonly
+				? TYS_REFERENCE | TYS_ARRAY | TYS_READONLY
+				: TYS_REFERENCE | TYS_ARRAY,
+			this.#libSymbol(readonly ? "ReadonlyArray" : "Array") + 1,
 			this.#builder.poolList([element]),
 			0,
 			0,
@@ -1657,6 +1663,15 @@ export class TypesWalker {
 				return this.#typeReference(node);
 
 			/*
+			 * `readonly` is the one type operator that is modeled: `keyof`
+			 * and `unique` compute a type, where `readonly` only marks one.
+			 */
+			case N_TSTypeOperator:
+				return reader.field(node, NODE_B) === T_readonly
+					? this.#readonlyType(node)
+					: this.#deferred(node);
+
+			/*
 			 * A predicate signature returns a boolean — unless it asserts,
 			 * in which case it returns nothing at all.
 			 */
@@ -1765,6 +1780,29 @@ export class TypesWalker {
 			default:
 				return TYPE_STRING;
 		}
+	}
+
+	/**
+	 * The type a `readonly` operator denotes. `readonly T[]` is the type
+	 * `ReadonlyArray<T>` spells, and is recorded as the same reference, on
+	 * the operator's node: the array type inside it is not a type of its
+	 * own, since nothing is ever typed `T[]` here.
+	 * @param node The `TSTypeOperator` node's index.
+	 * @returns The type ID.
+	 */
+	#readonlyType(node: number): number {
+		const reader = this.#reader;
+		const operand = reader.field(node, NODE_A);
+
+		if (reader.kind(operand) === N_TSArrayType) {
+			return this.#arrayType(
+				this.#convert(reader.field(operand, NODE_A)),
+				node,
+				true,
+			);
+		}
+
+		return this.#deferred(node);
 	}
 
 	/**
@@ -1886,8 +1924,10 @@ export class TypesWalker {
 			} else if (isWellKnownLibType(name)) {
 				symbol = this.#libSymbol(name);
 
-				if (name === "Array" || name === "ReadonlyArray") {
+				if (name === "Array") {
 					shape |= TYS_ARRAY;
+				} else if (name === "ReadonlyArray") {
+					shape |= TYS_ARRAY | TYS_READONLY;
 				}
 			} else {
 				symbol = builder.internSymbol(
