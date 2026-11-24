@@ -619,7 +619,23 @@ describe("an intersection with a union constituent", () => {
 		).toBe("S");
 		expect(
 			distributed("(M | boolean) & number", 'enum M { A, B = "b" } ')[0],
-		).toBe("M & number");
+		).toBe("M.A");
+	});
+
+	it("takes an enum that mixes strings and numbers member by member", () => {
+		const prelude =
+			'enum M { A, B = "b", C = 2 } declare function g(): number; enum N { A = g(), B = "b" } ';
+
+		expect(distributed("M & number", prelude)).toEqual([
+			"M.A | M.C",
+			"M.A",
+			"M.C",
+		]);
+		expect(distributed("M & string", prelude)[0]).toBe("M.B");
+		expect(distributed("(M | null) & {}", prelude)[0]).toBe(
+			"M.A | M.B | M.C",
+		);
+		expect(distributed("N & string", prelude)[0]).toBe("N & string");
 	});
 
 	it("reads a name declared further down the file", () => {

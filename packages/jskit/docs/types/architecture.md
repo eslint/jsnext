@@ -263,7 +263,10 @@ The rules are fixed and conservative. The ones worth knowing:
   an enum is, and an interface or a class is known for an object from the
   scope analysis alone. A name that is an alias of a union is
   distributed over like a union written in place, so with
-  `type UN = string | null`, `UN & {}` is `string`. An import and a
+  `type UN = string | null`, `UN & {}` is `string`. An enum that mixes strings and numbers is taken
+  member by member the same way — with `enum M { A, B = "b" }`,
+  `M & number` is `M.A` — where one whose members share a base is reduced
+  whole. An import and a
   generic alias, whose union may hold its parameters, are left standing
   beside whatever they are intersected with: a wider type, never a wrong
   one. The alternatives

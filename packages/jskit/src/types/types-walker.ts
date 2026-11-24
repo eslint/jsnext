@@ -1373,9 +1373,9 @@ export class TypesWalker {
 	/**
 	 * The alternatives one constituent of an intersection stands for: a
 	 * union's constituents, whether the union is written in place or behind
-	 * a name that is an alias of one, and otherwise the constituent alone.
-	 * A generic alias is left alone, since its union may hold its
-	 * parameters.
+	 * a name that is an alias of one; the members of an enum that mixes
+	 * strings and numbers; and otherwise the constituent alone. A generic
+	 * alias is left alone, since its union may hold its parameters.
 	 * @param id The constituent's type ID.
 	 * @param depth How many names remain to follow.
 	 * @param into The alternatives, added to in order.
@@ -1414,11 +1414,82 @@ export class TypesWalker {
 			return this.#alternativesOf(behind, depth - 1, into);
 		}
 
+		const members = this.#mixedEnumMembers(id);
+
+		if (members !== null) {
+			for (let i = 0; i < members.length; i++) {
+				if (into.indexOf(members[i]) === -1) {
+					into.push(members[i]);
+				}
+			}
+
+			return true;
+		}
+
 		if (into.indexOf(id) === -1) {
 			into.push(id);
 		}
 
 		return true;
+	}
+
+	/**
+	 * The members of an enum that mixes strings and numbers, which an
+	 * intersection has to take one by one: `M & number` is the numeric
+	 * members and none of the others. An enum whose members share a base is
+	 * reduced whole, and one with a computed member is not read at all.
+	 * @param id The type ID: an enum type, or a bare reference to one.
+	 * @returns The members' type IDs, or `null` for anything else.
+	 */
+	#mixedEnumMembers(id: number): number[] | null {
+		const builder = this.#builder;
+		let enumType = TYPE_NONE;
+
+		if ((builder.typeField(id, TY_FLAGS) & TYF_ENUM) !== 0) {
+			enumType = id;
+		} else if (
+			builder.typeField(id, TY_SHAPE) === TYS_REFERENCE &&
+			builder.typeField(id, TY_DATA0) === 0
+		) {
+			// A bare reference: every one this walk writes carries a symbol.
+			const target = builder.symbolField(
+				builder.typeField(id, TY_SYMBOL) - 1,
+				SY_TARGET,
+			);
+
+			if (target !== 0) {
+				enumType = this.#enumOf(target - 1);
+			}
+		}
+
+		if (enumType === TYPE_NONE) {
+			return null;
+		}
+
+		const first = builder.typeField(enumType, TY_MEMBER_FIRST);
+		const count = builder.typeField(enumType, TY_MEMBER_COUNT);
+		const members: number[] = [];
+		let mixed = false;
+
+		for (let i = 0; i < count; i++) {
+			const member = builder.memberField(first + i, TM_TYPE);
+
+			if (this.#computedEnumMembers.has(member)) {
+				return null;
+			}
+
+			if (
+				i > 0 &&
+				builder.typeField(member, TY_FLAGS) !==
+					builder.typeField(members[0], TY_FLAGS)
+			) {
+				mixed = true;
+			}
+
+			members.push(member);
+		}
+
+		return mixed ? members : null;
 	}
 
 	/**

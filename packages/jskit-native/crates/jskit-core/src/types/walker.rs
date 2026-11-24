@@ -780,7 +780,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// The alternatives one constituent of an intersection stands for: a
     /// union's constituents, whether the union is written in place or behind
-    /// a name that is an alias of one, and otherwise the constituent alone.
+    /// a name that is an alias of one; the members of an enum that mixes
+    /// strings and numbers; and otherwise the constituent alone.
     /// `false` when the constituent holds `any` or `unknown`.
     fn alternatives_of(&mut self, id: u32, depth: u32, into: &mut Vec<u32>) -> bool {
         let flags = self.builder.type_field(id, TY_FLAGS);
@@ -814,11 +815,76 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.alternatives_of(behind, depth - 1, into);
         }
 
+        if let Some(members) = self.mixed_enum_members(id) {
+            for member in members {
+                if !into.contains(&member) {
+                    into.push(member);
+                }
+            }
+
+            return true;
+        }
+
         if !into.contains(&id) {
             into.push(id);
         }
 
         true
+    }
+
+    /// The members of an enum that mixes strings and numbers, which an
+    /// intersection has to take one by one: `M & number` is the numeric
+    /// members and none of the others. `None` for anything else — an enum
+    /// whose members share a base is reduced whole, and one with a computed
+    /// member is not read at all.
+    fn mixed_enum_members(&mut self, id: u32) -> Option<Vec<u32>> {
+        let mut enum_type = TYPE_NONE;
+
+        if (self.builder.type_field(id, TY_FLAGS) & TYF_ENUM) != 0 {
+            enum_type = id;
+        } else if self.builder.type_field(id, TY_SHAPE) == TYS_REFERENCE
+            && self.builder.type_field(id, TY_DATA0) == 0
+        {
+            // A bare reference: every one this walk writes carries a symbol.
+            let symbol = self.builder.type_field(id, TY_SYMBOL);
+            let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
+
+            if target != 0 {
+                enum_type = self.enum_of(target - 1);
+            }
+        }
+
+        if enum_type == TYPE_NONE {
+            return None;
+        }
+
+        let first = self.builder.type_field(enum_type, TY_MEMBER_FIRST);
+        let count = self.builder.type_field(enum_type, TY_MEMBER_COUNT);
+        let mut members: Vec<u32> = Vec::with_capacity(count as usize);
+        let mut mixed = false;
+
+        for i in 0..count {
+            let member = self.builder.member_field(first + i, TM_TYPE);
+
+            if self.computed_enum_members.contains(&member) {
+                return None;
+            }
+
+            if i > 0
+                && self.builder.type_field(member, TY_FLAGS)
+                    != self.builder.type_field(members[0], TY_FLAGS)
+            {
+                mixed = true;
+            }
+
+            members.push(member);
+        }
+
+        if mixed {
+            Some(members)
+        } else {
+            None
+        }
     }
 
     /// The union, or the further name, that a bare reference to a local type
