@@ -1077,7 +1077,9 @@ export class Types<TNode extends number = number> {
 				}
 			}
 
-			return `[${parts.join(", ")}]`;
+			return `${
+				(shape & TYS_READONLY) !== 0 ? "readonly " : ""
+			}[${parts.join(", ")}]`;
 		}
 
 		if ((shape & TYS_REFERENCE) !== 0) {

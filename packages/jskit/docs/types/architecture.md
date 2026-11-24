@@ -318,7 +318,8 @@ working as designed.
    flags: they say where they came from and claim nothing. `readonly` is
    the one type operator that is modeled, because it computes nothing:
    `readonly T[]` is recorded as the `ReadonlyArray<T>` reference it
-   abbreviates, with `TYS_READONLY` set beside `TYS_ARRAY`.
+   abbreviates, with `TYS_READONLY` set beside `TYS_ARRAY`, and
+   `readonly [A, B]` as the tuple with the same bit set.
 2. **No inference beyond single expressions.** Function return types come
    from annotations (plus the `async` `Promise` wrapper); unannotated
    returns, generator types, and assignments to unannotated uninitialized

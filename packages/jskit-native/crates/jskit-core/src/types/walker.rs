@@ -1084,33 +1084,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 self.array_type(element, node, false)
             }
 
-            N_TS_TUPLE_TYPE => {
-                let list = ast.field(node, NODE_A);
-                let size = ast.raw_list_size(list);
-
-                // `[...string[]]` is not a fixed-length tuple — it admits
-                // any length — and the checker normalizes it to the array
-                // type it spreads. So does this.
-                if size == 1 && ast.kind(ast.raw_list_item(list, 0)) == N_TS_REST_TYPE {
-                    let argument = self.rest_spread(ast.raw_list_item(list, 0));
-
-                    return self.convert(argument);
-                }
-
-                let mut elements: Vec<u32> = Vec::new();
-
-                for i in 0..size {
-                    let item = ast.raw_list_item(list, i);
-
-                    elements.push(self.tuple_element(item));
-                }
-
-                let pool = self.builder.pool_list(&elements);
-                let handle = self.handle(node);
-
-                self.builder
-                    .add_type(TYF_OBJECT, TYS_TUPLE, 0, pool, 0, 0, 0, handle)
-            }
+            N_TS_TUPLE_TYPE => self.tuple_type(node, false),
 
             N_TS_FUNCTION_TYPE => self.signature_type(
                 ast.field(node, NODE_A),
@@ -1272,7 +1246,70 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.array_type(element, node, true);
         }
 
+        if ast.kind(operand) == N_TS_TUPLE_TYPE {
+            return self.tuple_type(operand, true);
+        }
+
         self.deferred(node)
+    }
+
+    /// The type a tuple's syntax denotes. The record's node is always the
+    /// `TSTupleType` itself, whether or not a `readonly` operator wraps it.
+    fn tuple_type(&mut self, node: u32, readonly: bool) -> u32 {
+        let ast = self.ast;
+        let list = ast.field(node, NODE_A);
+        let size = ast.raw_list_size(list);
+
+        // `[...string[]]` is not a fixed-length tuple — it admits any
+        // length — and the checker normalizes it to the array type it
+        // spreads. So does this, and `readonly [...string[]]` is that
+        // array made readonly.
+        if size == 1 && ast.kind(ast.raw_list_item(list, 0)) == N_TS_REST_TYPE {
+            let argument = self.rest_spread(ast.raw_list_item(list, 0));
+            let spread = self.convert(argument);
+
+            if !readonly {
+                return spread;
+            }
+
+            let pool = self.builder.type_field(spread, TY_DATA0);
+
+            return if (self.builder.type_field(spread, TY_SHAPE) & TYS_ARRAY) != 0
+                && self.builder.pool_count(pool) > 0
+            {
+                let element = self.builder.pool_item(pool, 0);
+
+                self.array_type(element, node, true)
+            } else {
+                self.deferred(node)
+            };
+        }
+
+        let mut elements: Vec<u32> = Vec::new();
+
+        for i in 0..size {
+            let item = ast.raw_list_item(list, i);
+
+            elements.push(self.tuple_element(item));
+        }
+
+        let pool = self.builder.pool_list(&elements);
+        let handle = self.handle(node);
+
+        self.builder.add_type(
+            TYF_OBJECT,
+            if readonly {
+                TYS_TUPLE | TYS_READONLY
+            } else {
+                TYS_TUPLE
+            },
+            0,
+            pool,
+            0,
+            0,
+            0,
+            handle,
+        )
     }
 
     /// One tuple element's type, unwrapping labels, optionality, and rest.

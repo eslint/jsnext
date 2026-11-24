@@ -240,7 +240,7 @@ export const TYS_INTERFACE = 1 << 3;
  */
 export const TYS_ARRAY = 1 << 4;
 
-/** A tuple: `[A, B]`. */
+/** A tuple: `[A, B]`, `readonly [A, B]`. */
 export const TYS_TUPLE = 1 << 5;
 
 /** A function. */

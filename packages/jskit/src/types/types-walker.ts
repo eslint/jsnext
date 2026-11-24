@@ -1581,41 +1581,8 @@ export class TypesWalker {
 					node,
 				);
 
-			case N_TSTupleType: {
-				const list = reader.field(node, NODE_A);
-				const size = reader.listSize(list);
-
-				/*
-				 * `[...string[]]` is not a fixed-length tuple — it admits
-				 * any length — and the checker normalizes it to the array
-				 * type it spreads. So does this.
-				 */
-				if (
-					size === 1 &&
-					reader.kind(reader.listItem(list, 0)) === N_TSRestType
-				) {
-					return this.#convert(
-						this.#restSpread(reader.listItem(list, 0)),
-					);
-				}
-
-				const elements: number[] = [];
-
-				for (let i = 0; i < size; i++) {
-					elements.push(this.#tupleElement(reader.listItem(list, i)));
-				}
-
-				return this.#builder.addType(
-					TYF_OBJECT,
-					TYS_TUPLE,
-					0,
-					this.#builder.poolList(elements),
-					0,
-					0,
-					0,
-					this.#handle(node),
-				);
-			}
+			case N_TSTupleType:
+				return this.#tupleType(node, false);
 
 			case N_TSFunctionType:
 				return this.#signatureType(
@@ -1786,7 +1753,9 @@ export class TypesWalker {
 	 * The type a `readonly` operator denotes. `readonly T[]` is the type
 	 * `ReadonlyArray<T>` spells, and is recorded as the same reference, on
 	 * the operator's node: the array type inside it is not a type of its
-	 * own, since nothing is ever typed `T[]` here.
+	 * own, since nothing is ever typed `T[]` here. `readonly [A, B]` is the
+	 * tuple with `TYS_READONLY` set, for the same reason. The grammar allows
+	 * the operator on nothing else.
 	 * @param node The `TSTypeOperator` node's index.
 	 * @returns The type ID.
 	 */
@@ -1802,7 +1771,70 @@ export class TypesWalker {
 			);
 		}
 
+		if (reader.kind(operand) === N_TSTupleType) {
+			return this.#tupleType(operand, true);
+		}
+
 		return this.#deferred(node);
+	}
+
+	/**
+	 * The type a tuple's syntax denotes. The record's node is always the
+	 * `TSTupleType` itself, whether or not a `readonly` operator wraps it:
+	 * the readers of a tuple's positions find the optional and rest markers
+	 * through it.
+	 * @param node The `TSTupleType` node's index.
+	 * @param readonly Whether a `readonly` operator applies to it.
+	 * @returns The type ID.
+	 */
+	#tupleType(node: number, readonly: boolean): number {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const list = reader.field(node, NODE_A);
+		const size = reader.listSize(list);
+
+		/*
+		 * `[...string[]]` is not a fixed-length tuple — it admits any
+		 * length — and the checker normalizes it to the array type it
+		 * spreads. So does this, and `readonly [...string[]]` is that
+		 * array made readonly.
+		 */
+		if (
+			size === 1 &&
+			reader.kind(reader.listItem(list, 0)) === N_TSRestType
+		) {
+			const spread = this.#convert(
+				this.#restSpread(reader.listItem(list, 0)),
+			);
+
+			if (!readonly) {
+				return spread;
+			}
+
+			const pool = builder.typeField(spread, TY_DATA0);
+
+			return (builder.typeField(spread, TY_SHAPE) & TYS_ARRAY) !== 0 &&
+				builder.poolCount(pool) > 0
+				? this.#arrayType(builder.poolItem(pool, 0), node, true)
+				: this.#deferred(node);
+		}
+
+		const elements: number[] = [];
+
+		for (let i = 0; i < size; i++) {
+			elements.push(this.#tupleElement(reader.listItem(list, i)));
+		}
+
+		return builder.addType(
+			TYF_OBJECT,
+			readonly ? TYS_TUPLE | TYS_READONLY : TYS_TUPLE,
+			0,
+			builder.poolList(elements),
+			0,
+			0,
+			0,
+			this.#handle(node),
+		);
 	}
 
 	/**
