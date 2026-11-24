@@ -8232,7 +8232,17 @@ export class TypesWalker {
 					if (at >= 0) {
 						type = this.#tupleIndexType(object, at);
 					}
-				} else if ((shape & TYS_ARRAY) !== 0) {
+				} else if (
+					(shape & TYS_ARRAY) !== 0 &&
+					/*
+					 * A string key names a member — `arr["length"]` is a
+					 * number — and only an index reads an element.
+					 */
+					(index === TYPE_NONE ||
+						(builder.typeField(index, TY_FLAGS) &
+							TYF_STRING_LIKE) ===
+							0)
+				) {
 					const pool = builder.typeField(object, TY_DATA0);
 
 					if (builder.poolCount(pool) > 0) {

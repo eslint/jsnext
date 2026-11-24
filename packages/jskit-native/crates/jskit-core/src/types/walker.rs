@@ -6811,7 +6811,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     if at >= 0 {
                         type_id = self.tuple_index_type(object, at as u32);
                     }
-                } else if (shape & TYS_ARRAY) != 0 {
+                } else if (shape & TYS_ARRAY) != 0
+                    // A string key names a member — `arr["length"]` is a
+                    // number — and only an index reads an element.
+                    && (index == TYPE_NONE
+                        || (self.builder.type_field(index, TY_FLAGS) & TYF_STRING_LIKE) == 0)
+                {
                     let pool = self.builder.type_field(object, TY_DATA0);
 
                     if self.builder.pool_count(pool) > 0 {

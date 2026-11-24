@@ -562,3 +562,19 @@ a; b;`);
 		expect(types).toEqual({ a: "string", b: "unknown" });
 	});
 });
+
+describe("a computed member read", () => {
+	it("reads an array's element only through an index", () => {
+		const types = statementTypes(`declare const arr: string[];
+declare const n: number;
+declare const key: "length";
+arr[0]; arr[n]; arr["length"]; arr[key];`);
+
+		expect(types).toEqual({
+			"arr[0]": "string",
+			"arr[n]": "string",
+			'arr["length"]': "unknown",
+			"arr[key]": "unknown",
+		});
+	});
+});
