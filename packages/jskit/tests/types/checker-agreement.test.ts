@@ -688,12 +688,12 @@ describe("an intersection with a union constituent", () => {
 			'type S = string; type L = "a"; type N = null; type Em = {}; type O = object; type A = { a: 1 }; type AA = A; ';
 
 		expect(distributed('("a" | 1) & S', prelude)[0]).toBe('"a"');
-		expect(distributed("(S | number) & L", prelude)[0]).toBe("L");
+		expect(distributed("(S | number) & L", prelude)[0]).toBe('"a"');
 		expect(distributed("(N | A) & {}", prelude)[0]).toBe("A");
 		expect(distributed("(string | null) & Em", prelude)[0]).toBe("string");
 		expect(distributed("(string | A) & O", prelude)[0]).toBe("A & O");
 		expect(distributed("(AA | null) & {}", prelude)[0]).toBe("A");
-		expect(distributed("(S | null) & A", prelude)[0]).toBe("S & A");
+		expect(distributed("(S | null) & A", prelude)[0]).toBe("string & A");
 	});
 
 	it("reads an enum as narrower than the base its members share", () => {
@@ -775,7 +775,7 @@ describe("an intersection with a union constituent", () => {
 			distributed("(LC | undefined) & {}; class LC { c = 1 }")[0],
 		).toBe("LC");
 		expect(distributed("(LS | 1) & string; type LS = string")[0]).toBe(
-			"LS",
+			"string",
 		);
 		expect(
 			distributed(
@@ -876,13 +876,13 @@ describe("an intersection with a union constituent", () => {
 			'type L = "a"; type N1 = 1; type LL = L; type H = 0x10; type T = true; type Nu = null; ';
 
 		expect(distributed('(L | 1) & "b"', prelude)[0]).toBe("never");
-		expect(distributed('(L | 1) & "a"', prelude)[0]).toBe("L");
-		expect(distributed('(N1 | "x") & 1', prelude)[0]).toBe("N1");
+		expect(distributed('(L | 1) & "a"', prelude)[0]).toBe('"a"');
+		expect(distributed('(N1 | "x") & 1', prelude)[0]).toBe("1");
 		expect(distributed('(N1 | "x") & 2', prelude)[0]).toBe("never");
-		expect(distributed("(L | N1) & LL", prelude)[0]).toBe("L");
-		expect(distributed("(H | 2) & 16", prelude)[0]).toBe("H");
+		expect(distributed("(L | N1) & LL", prelude)[0]).toBe('"a"');
+		expect(distributed("(H | 2) & 16", prelude)[0]).toBe("0x10");
 		expect(distributed("(T | 1) & false", prelude)[0]).toBe("never");
-		expect(distributed("(Nu | 1) & null", prelude)[0]).toBe("Nu");
+		expect(distributed("(Nu | 1) & null", prelude)[0]).toBe("null");
 		expect(distributed("(Nu | 1) & undefined", prelude)[0]).toBe("never");
 	});
 
@@ -1013,7 +1013,7 @@ describe("an intersection with no union constituent", () => {
 		expect(plain('"a" & string')).toBe('"a"');
 		expect(plain("true & boolean")).toBe("true");
 		expect(plain('"a" & "a"')).toBe('"a"');
-		expect(plain("Tm & string", NAMES)).toBe("Tm");
+		expect(plain("Tm & string", NAMES)).toBe("`a${string}`");
 		expect(plain("E & number", NAMES)).toBe("E");
 		expect(plain("E.X & number", NAMES)).toBe("E.X");
 	});
@@ -1022,7 +1022,7 @@ describe("an intersection with no union constituent", () => {
 		expect(plain('"a" & {}')).toBe('"a"');
 		expect(plain("A & {}", NAMES)).toBe("A");
 		expect(plain("I & {}", NAMES)).toBe("I");
-		expect(plain("L & {}", NAMES)).toBe("L");
+		expect(plain("L & {}", NAMES)).toBe('"a"');
 		expect(plain("E & {}", NAMES)).toBe("E");
 		expect(plain("symbol & {}")).toBe("symbol");
 		expect(plain("boolean & {}")).toBe("boolean");
@@ -1528,7 +1528,10 @@ const d = k ? E.A : n; let f = k ? S.X : "q"; d; f;`;
 		expect(declared('string | ("a" & { b: 1 })')[1] & TYF_UNION).toBe(
 			TYF_UNION,
 		);
-		expect(declared("string | S", 'type S = "a"; ')[0]).toBe("string | S");
+		expect(declared("string | S", 'type S = "a"; ')[0]).toBe("string");
+		expect(declared("string | O", "type O = { a: 1 }; ")[0]).toBe(
+			"string | O",
+		);
 	});
 
 	it("reduces a union an expression builds", () => {

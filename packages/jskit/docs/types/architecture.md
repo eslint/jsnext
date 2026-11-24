@@ -235,7 +235,14 @@ The rules are fixed and conservative. The ones worth knowing:
   `string`, `number`, `bigint`, or `boolean` already covers — so
   `string | "a"` is `string`, with no `TYF_UNION` and no
   `TYF_STRING_LITERAL`. A template literal type counts as a string
-  literal. An enum member is a literal of its base too: `E.A | number` is
+  literal. A bare name for a local alias is read as what it names, the
+  way the checker reads one: with `type L = "a"`, `L | string` is
+  `string`, `L | "a"` is `"a"`, and `L | "b"` is `"a" | "b"`, and an
+  alias declared further down the file is declared on the spot. A name
+  for a union is reduced as its constituents and written back as the
+  name when every one of them is left, so with `type U = "a" | "b"`,
+  `U | string` is `string` and `U | "a"` is `U`. A name for anything
+  else — an object type, a generic alias — stays the name. An enum member is a literal of its base too: `E.A | number` is
   `number` and `S.X | string` is `string`, and an enum, read through the
   reference that names it, gives way to the members the primitive does
   not cover — `E | number` is `number`, and with

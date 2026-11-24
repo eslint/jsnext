@@ -1034,20 +1034,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// A union of already-built types.
     fn union(&mut self, ids: &[u32], node: u32) -> u32 {
-        let builder = &self.builder;
         let mut flat: Vec<u32> = Vec::new();
 
-        for &id in ids {
-            if (builder.type_field(id, TY_FLAGS) & TYF_UNION) != 0 {
-                let pool = builder.type_field(id, TY_DATA0);
-                let count = builder.pool_count(pool);
+        // A name for a local alias is read as what it names. Three words
+        // for each named union: the name, and its run in `flat`.
+        let mut groups: Vec<u32> = Vec::new();
 
-                for j in 0..count {
-                    flat.push(builder.pool_item(pool, j));
-                }
-            } else {
-                flat.push(id);
-            }
+        for &id in ids {
+            self.spread(id, &mut flat, &mut groups, INTERSECTION_NAME_DEPTH);
         }
 
         let mut distinct: Vec<u32> = Vec::new();
@@ -1128,6 +1122,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         };
 
         let unique = Self::drop_equal_numbers(self.builder, unique);
+        let unique = if groups.is_empty() {
+            unique
+        } else {
+            Self::regroup(unique, &flat, &groups)
+        };
         let builder = &mut self.builder;
 
         if unique.is_empty() {
@@ -1711,6 +1710,139 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// The union, or the further name, that a bare reference to a local type
     /// alias stands for; `TYPE_NONE` for anything else. A generic alias is
     /// read by `applied_alias()` instead.
+    fn spread(&mut self, id: u32, flat: &mut Vec<u32>, groups: &mut Vec<u32>, depth: u32) {
+        let behind = if depth == 0 {
+            TYPE_NONE
+        } else {
+            self.behind_name(id)
+        };
+        let type_id = if behind == TYPE_NONE { id } else { behind };
+
+        if (self.builder.type_field(type_id, TY_FLAGS) & TYF_UNION) == 0 {
+            flat.push(type_id);
+
+            return;
+        }
+
+        let pool = self.builder.type_field(type_id, TY_DATA0);
+        let count = self.builder.pool_count(pool);
+        let start = flat.len() as u32;
+
+        for i in 0..count {
+            let item = self.builder.pool_item(pool, i);
+
+            self.spread(item, flat, groups, depth.saturating_sub(1));
+        }
+
+        if type_id != id {
+            groups.push(id);
+            groups.push(start);
+            groups.push(flat.len() as u32);
+        }
+    }
+
+    /// What a union reads a bare name for a local alias as: the literal,
+    /// the keyword, the template literal type, or the union the alias is
+    /// declared as, through any further such name. `TYPE_NONE` for a type
+    /// that is no such name, and for a name for anything else.
+    fn behind_name(&mut self, id: u32) -> u32 {
+        let mut type_id = id;
+
+        for _ in 0..INTERSECTION_NAME_DEPTH {
+            if type_id < TYPE_INTRINSIC_COUNT
+                || self.builder.type_field(type_id, TY_SHAPE) != TYS_REFERENCE
+                || self.builder.type_field(type_id, TY_DATA0) != 0
+            {
+                break;
+            }
+
+            // Every reference this walk writes carries a symbol.
+            let symbol = self.builder.type_field(type_id, TY_SYMBOL);
+            let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
+
+            if target == 0 {
+                return TYPE_NONE;
+            }
+
+            let declared = self.declared_ahead(target - 1);
+
+            // A generic alias's type may hold its parameters.
+            if declared == TYPE_NONE || !self.alias_parameters(target - 1).is_empty() {
+                return TYPE_NONE;
+            }
+
+            type_id = declared;
+        }
+
+        if type_id == id {
+            return TYPE_NONE;
+        }
+
+        if type_id < TYPE_INTRINSIC_COUNT {
+            return type_id;
+        }
+
+        let flags = self.builder.type_field(type_id, TY_FLAGS);
+
+        if self.builder.type_field(type_id, TY_SHAPE) != 0 {
+            return TYPE_NONE;
+        }
+
+        if (flags & TYF_UNION) != 0
+            || flags == TYF_STRING_LITERAL
+            || flags == TYF_NUMBER_LITERAL
+            || flags == TYF_BIGINT_LITERAL
+            || flags == TYF_TEMPLATE_LITERAL
+        {
+            type_id
+        } else {
+            TYPE_NONE
+        }
+    }
+
+    /// Writes a reduced union's constituents back as the names they were
+    /// spread from: a named union every constituent of which is left takes
+    /// their place, the widest such name first.
+    fn regroup(unique: Vec<u32>, flat: &[u32], groups: &[u32]) -> Vec<u32> {
+        let mut whole: Vec<usize> = Vec::new();
+
+        for g in (0..groups.len()).step_by(3) {
+            let start = groups[g + 1] as usize;
+            let end = groups[g + 2] as usize;
+
+            if end > start && flat[start..end].iter().all(|id| unique.contains(id)) {
+                whole.push(g);
+            }
+        }
+
+        if whole.is_empty() {
+            return unique;
+        }
+
+        let mut result: Vec<u32> = Vec::with_capacity(unique.len());
+
+        for &id in &unique {
+            let mut put = id;
+            let mut span = 0;
+
+            for &g in &whole {
+                let start = groups[g + 1] as usize;
+                let end = groups[g + 2] as usize;
+
+                if end - start > span && flat[start..end].contains(&id) {
+                    put = groups[g];
+                    span = end - start;
+                }
+            }
+
+            if !result.contains(&put) {
+                result.push(put);
+            }
+        }
+
+        result
+    }
+
     fn union_behind(&mut self, id: u32) -> u32 {
         if self.builder.type_field(id, TY_SHAPE) != TYS_REFERENCE
             || self.builder.type_field(id, TY_DATA0) != 0

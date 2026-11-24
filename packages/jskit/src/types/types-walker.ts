@@ -1572,8 +1572,13 @@ export class TypesWalker {
 	 * member is a literal of its base too, so `E.A | number` is `number` —
 	 * unless its value is computed, which the checker keeps — and an enum
 	 * is the union of its members, so it gives way to the ones the primitive
-	 * does not cover: all of it goes when none is left. Any other reference
-	 * stays whatever it names.
+	 * does not cover: all of it goes when none is left.
+	 *
+	 * A name for a local alias is read as what it names, as the checker
+	 * reads one: with `type L = "a"`, `L | string` is `string` and
+	 * `L | "b"` is `"a" | "b"`. A name for a union is reduced as its
+	 * constituents, and written back as the name when all of them are
+	 * left. Any other reference stays whatever it names.
 	 * @param ids The constituent type IDs, in source order.
 	 * @param node The node index the union came from, or `0`.
 	 * @returns The type ID.
@@ -1582,19 +1587,11 @@ export class TypesWalker {
 		const builder = this.#builder;
 		const flat: number[] = [];
 
+		// Three words for each named union: the name, and its run in `flat`.
+		const groups: number[] = [];
+
 		for (let i = 0; i < ids.length; i++) {
-			const id = ids[i];
-
-			if ((builder.typeField(id, TY_FLAGS) & TYF_UNION) !== 0) {
-				const pool = builder.typeField(id, TY_DATA0);
-				const count = builder.poolCount(pool);
-
-				for (let j = 0; j < count; j++) {
-					flat.push(builder.poolItem(pool, j));
-				}
-			} else {
-				flat.push(id);
-			}
+			this.#spread(ids[i], flat, groups, INTERSECTION_NAME_DEPTH);
 		}
 
 		const distinct: number[] = [];
@@ -1685,6 +1682,10 @@ export class TypesWalker {
 
 		this.#dropEqualNumbers(unique);
 
+		if (groups.length > 0) {
+			unique = this.#regroup(unique, flat, groups);
+		}
+
 		if (unique.length === 0) {
 			return TYPE_NEVER;
 		}
@@ -1709,6 +1710,165 @@ export class TypesWalker {
 			0,
 			node === 0 ? 0 : this.#handle(node),
 		);
+	}
+
+	/**
+	 * Adds a union's constituent to the list it is reduced over: the
+	 * constituents of a union in its place, and what a name for a local
+	 * alias names in its place.
+	 * @param id The constituent's type ID.
+	 * @param flat The list, added to.
+	 * @param groups The named unions spread so far, added to.
+	 * @param depth How many more names to read through.
+	 * @returns Nothing.
+	 */
+	#spread(id: number, flat: number[], groups: number[], depth: number): void {
+		const builder = this.#builder;
+		const behind = depth === 0 ? TYPE_NONE : this.#behindName(id);
+		const type = behind === TYPE_NONE ? id : behind;
+
+		if ((builder.typeField(type, TY_FLAGS) & TYF_UNION) === 0) {
+			flat.push(type);
+
+			return;
+		}
+
+		const pool = builder.typeField(type, TY_DATA0);
+		const count = builder.poolCount(pool);
+		const start = flat.length;
+
+		for (let i = 0; i < count; i++) {
+			this.#spread(
+				builder.poolItem(pool, i),
+				flat,
+				groups,
+				depth === 0 ? 0 : depth - 1,
+			);
+		}
+
+		if (type !== id) {
+			groups.push(id, start, flat.length);
+		}
+	}
+
+	/**
+	 * What a union reads a bare name for a local alias as: the literal, the
+	 * keyword, the template literal type, or the union the alias is
+	 * declared as, through any further such name.
+	 * @param id The type ID.
+	 * @returns The type ID behind the name; `TYPE_NONE` for a type that is
+	 *      no such name, and for a name for anything else.
+	 */
+	#behindName(id: number): number {
+		const builder = this.#builder;
+		let type = id;
+
+		for (let hop = 0; hop < INTERSECTION_NAME_DEPTH; hop++) {
+			if (
+				type < TYPE_INTRINSIC_COUNT ||
+				builder.typeField(type, TY_SHAPE) !== TYS_REFERENCE ||
+				builder.typeField(type, TY_DATA0) !== 0
+			) {
+				break;
+			}
+
+			// Every reference this walk writes carries a symbol.
+			const target = builder.symbolField(
+				builder.typeField(type, TY_SYMBOL) - 1,
+				SY_TARGET,
+			);
+
+			if (target === 0) {
+				return TYPE_NONE;
+			}
+
+			const declared = this.#declaredAhead(target - 1);
+
+			// A generic alias's type may hold its parameters.
+			if (
+				declared === TYPE_NONE ||
+				this.#aliasParameters(target - 1).length > 0
+			) {
+				return TYPE_NONE;
+			}
+
+			type = declared;
+		}
+
+		if (type === id) {
+			return TYPE_NONE;
+		}
+
+		if (type < TYPE_INTRINSIC_COUNT) {
+			return type;
+		}
+
+		const flags = builder.typeField(type, TY_FLAGS);
+
+		if (builder.typeField(type, TY_SHAPE) !== 0) {
+			return TYPE_NONE;
+		}
+
+		return (flags & TYF_UNION) !== 0 ||
+			flags === TYF_STRING_LITERAL ||
+			flags === TYF_NUMBER_LITERAL ||
+			flags === TYF_BIGINT_LITERAL ||
+			flags === TYF_TEMPLATE_LITERAL
+			? type
+			: TYPE_NONE;
+	}
+
+	/**
+	 * Writes a reduced union's constituents back as the names they were
+	 * spread from: a named union every constituent of which is left takes
+	 * their place, the widest such name first.
+	 * @param unique The reduced constituents.
+	 * @param flat The list the union was reduced over.
+	 * @param groups The named unions spread into it.
+	 * @returns The constituents, names in place.
+	 */
+	#regroup(unique: number[], flat: number[], groups: number[]): number[] {
+		const whole: number[] = [];
+
+		for (let g = 0; g < groups.length; g += 3) {
+			let kept = groups[g + 2] > groups[g + 1];
+
+			for (let k = groups[g + 1]; k < groups[g + 2] && kept; k++) {
+				kept = unique.indexOf(flat[k]) !== -1;
+			}
+
+			if (kept) {
+				whole.push(g);
+			}
+		}
+
+		if (whole.length === 0) {
+			return unique;
+		}
+
+		const result: number[] = [];
+
+		for (let i = 0; i < unique.length; i++) {
+			let put = unique[i];
+			let span = 0;
+
+			for (let w = 0; w < whole.length; w++) {
+				const start = groups[whole[w] + 1];
+				const end = groups[whole[w] + 2];
+				const at = flat.indexOf(unique[i], start);
+
+				if (end - start > span && at !== -1 && at < end) {
+					put = groups[whole[w]];
+					span = end - start;
+				}
+			}
+
+			if (result.indexOf(put) === -1) {
+				result.push(put);
+			}
+		}
+
+		return result;
 	}
 
 	/**

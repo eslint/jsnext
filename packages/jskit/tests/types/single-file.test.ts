@@ -1181,8 +1181,8 @@ describe("template literal types", () => {
 	});
 
 	it("drops from a union a literal its template covers", () => {
-		expect(written('Tm | "ab"', TM)).toBe("Tm");
-		expect(written('Tm | "xy"', TM)).toBe('Tm | "xy"');
+		expect(written('Tm | "ab"', TM)).toBe("`a${string}`");
+		expect(written('Tm | "xy"', TM)).toBe('`a${string}` | "xy"');
 		expect(written('"ab" | "b" | `a${string}`')).toBe('"b" | `a${string}`');
 	});
 
@@ -1974,5 +1974,86 @@ class K { field = (d = 1n) => { d; }; method(e = 1) { e; } }`);
 			d: "bigint",
 			e: "number",
 		});
+	});
+});
+
+describe("a union whose constituent is a name for a local alias", () => {
+	const aliases = `type L = "a";
+type N = 1;
+type B = true;
+type Tm = \`a\${string}\`;
+type LL = L;
+type U = "a" | "b";
+type Str = string;
+type Wide = U | "c";
+type Obj = { a: 1 };
+type G<T> = "a";
+`;
+
+	it("is reduced as what the name names", () => {
+		const types =
+			statementTypes(`${aliases}declare const a1: L | string; a1;
+declare const a2: Tm | string; a2;
+declare const a3: Tm | \`a\${string}\`; a3;
+declare const a4: N | number; a4;
+declare const a5: B | boolean; a5;
+declare const a6: LL | string; a6;
+declare const a7: L | Str; a7;
+declare const a8: L | "a"; a8;
+declare const a9: L | LL; a9;
+declare const a10: L | "b"; a10;
+declare const a11: N | 1; a11;
+declare const a12: Fwd | string; a12;
+type Fwd = "f";`);
+
+		expect(types).toEqual({
+			a1: "string",
+			a2: "string",
+			a3: "`a${string}`",
+			a4: "number",
+			a5: "boolean",
+			a6: "string",
+			a7: "string",
+			a8: '"a"',
+			a9: '"a"',
+			a10: '"a" | "b"',
+			a11: "1",
+			a12: "string",
+		});
+	});
+
+	it("reduces a named union, and keeps the name when all of it is left", () => {
+		const types =
+			statementTypes(`${aliases}declare const u1: U | string; u1;
+declare const u2: U | "a"; u2;
+declare const u3: "a" | U; u3;
+declare const u4: U | "c"; u4;
+declare const u5: Wide | string; u5;
+declare const u6: Wide | number; u6;
+declare const u7: Wide | "a"; u7;
+declare const u8: U | null; u8;`);
+
+		expect(types).toEqual({
+			u1: "string",
+			u2: "U",
+			u3: "U",
+			u4: 'U | "c"',
+			u5: "string",
+			u6: "Wide | number",
+			u7: "Wide",
+			u8: "U | null",
+		});
+	});
+
+	it("leaves a name for anything else as the name", () => {
+		const types =
+			statementTypes(`${aliases}declare const o1: Obj | string; o1;
+declare const o2: G<number> | string; o2;
+type Self = Self | string;
+declare const o3: Self | "a"; o3;`);
+
+		expect(types.o1).toBe("Obj | string");
+		expect(types.o2).toBe("G<number> | string");
+		expect(typeof types.o3).toBe("string");
 	});
 });
