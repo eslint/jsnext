@@ -47,6 +47,7 @@ tests.
 | `scope/conformance-js.mjs`          | the scope graph, both entry points | `eslint-scope`                      |
 | `scope/conformance-ts.mjs`          | the scope graph, both entry points | `@typescript-eslint/scope-manager`  |
 | `types/conformance-ts.mjs`          | the type analysis' claims          | `ts.TypeChecker`                    |
+| `types/coverage-ts.mjs`             | how much the type analysis types   | `ts.TypeChecker`                    |
 
 Zero mismatches is the standard. Anything else is a regression.
 
@@ -81,6 +82,30 @@ files=… claims=… agree=… disagree=0 skipped=… unmatched=… threw=0
 
 `disagree` and `threw` are its two zeros: a disagreement is an unsound claim,
 and `threw` is a file the checker parses cleanly that the parser rejects.
+
+`types/coverage-ts.mjs` asks the question that run cannot: not whether a
+claim is true, but how often there is one. At every expression the checker
+types as something other than `any`, it looks up what the analysis recorded
+on the same span and sorts it into `silent`, `opaque` (a record that claims
+nothing), `named` (a type known by name and origin only), or `concrete`,
+overall and at the places rules ask about: callees, call results, the object
+of a member access, arguments, conditions. Nothing in it can fail, because
+silence is always a correct answer; it is a measure to track across changes
+to the analysis, and it is not part of `npm run test:conformance`. The
+checker sees the corpus as one program with imports resolved, the analysis
+one file at a time. The directory defaults to this package's `src`:
+
+```bash
+cd packages/jskit
+node scripts/types/coverage-ts.mjs
+```
+
+```
+files=… threw=0 unjudged=… expressions=62.0%/43.1% calls=25.7%/21.0%
+```
+
+Each pair is the share with anything recorded, then the share that is
+`concrete`.
 
 `parse/generate-to-ast.mjs` produces source rather than checking it: it turns
 the schema in `parse/to-ast-shapes.mjs` into `src/parse/to-ast-decode.ts`,

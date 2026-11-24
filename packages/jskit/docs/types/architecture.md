@@ -938,6 +938,13 @@ parser rejects. The differential in
 the story: it holds the TypeScript and Rust producers byte-identical, while
 this one holds what those bytes _claim_ to the checker's truth.
 
+Neither says how much the analysis speaks for, and
+[`scripts/types/coverage-ts.mjs`](../../scripts/types/coverage-ts.mjs) is
+the measure of that: at every expression the checker types, whether
+anything was recorded on the same span and how specific it is. It fails
+nothing — silence is a correct answer — and exists so that a change meant to
+type more can show that it does.
+
 ## Future affordances
 
 The format reserves room for the growth the requirements name, without a
