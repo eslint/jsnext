@@ -707,7 +707,38 @@ describe("an intersection with a union constituent", () => {
 		expect(distributed("(M | null) & {}", prelude)[0]).toBe(
 			"M.A | M.B | M.C",
 		);
-		expect(distributed("N & string", prelude)[0]).toBe("N & string");
+		expect(distributed("N & string", prelude)[0]).toBe("N.B");
+	});
+
+	it("takes an enum with a computed member one by one too", () => {
+		const prelude =
+			'declare function g(): number; const cs = "s"; enum N { A = g(), B = 1 } enum P { A = cs, B = g(), C = 2 } ';
+
+		// A computed member is a number, and `number` stays beside it.
+		expect(distributed("N & number", prelude)).toEqual([
+			"(N.A & number) | N.B",
+			"N.A & number",
+			"N.B",
+		]);
+		expect(distributed("N & string", prelude)[0]).toBe("never");
+		expect(distributed("(N | string) & number", prelude)[0]).toBe(
+			"(N.A & number) | N.B",
+		);
+		expect(distributed("(N.A | null) & {}", prelude)[0]).toBe("N.A");
+		expect(distributed("(N.A | {}) & object", prelude)[0]).toBe("object");
+		expect(distributed("P & string", prelude)[0]).toBe("P.A");
+		expect(distributed("P & number", prelude)[0]).toBe(
+			"(P.B & number) | P.C",
+		);
+	});
+
+	it("leaves an enum a name from elsewhere initializes a member of", () => {
+		const prelude = 'import { v } from "./v"; enum U { A = v, B = 1 } ';
+
+		expect(distributed("U & string", prelude)[0]).toBe("U & string");
+		expect(distributed("(U.A | null) & string", prelude)[0]).toBe(
+			"U.A & string",
+		);
 	});
 
 	it("reads a name declared further down the file", () => {

@@ -1478,10 +1478,13 @@ export class TypesWalker {
 	}
 
 	/**
-	 * The members of an enum that mixes strings and numbers, which an
-	 * intersection has to take one by one: `M & number` is the numeric
-	 * members and none of the others. An enum whose members share a base is
-	 * reduced whole, and one with a computed member is not read at all.
+	 * The members of an enum that mixes strings and numbers, or stated
+	 * values and computed ones, which an intersection has to take one by
+	 * one: `M & number` is the numeric members and none of the others, and
+	 * a computed member keeps `number` beside it where a stated one does
+	 * not. An enum whose members share a base and are all stated is reduced
+	 * whole, and one with a member a name from elsewhere initializes is not
+	 * read at all.
 	 * @param id The type ID: an enum type, or a bare reference to one.
 	 * @returns The members' type IDs, or `null` for anything else.
 	 */
@@ -1518,14 +1521,15 @@ export class TypesWalker {
 		for (let i = 0; i < count; i++) {
 			const member = builder.memberField(first + i, TM_TYPE);
 
-			if (this.#computedEnumMembers.has(member)) {
+			if (this.#unknownEnumMembers.has(member)) {
 				return null;
 			}
 
 			if (
-				i > 0 &&
-				builder.typeField(member, TY_FLAGS) !==
-					builder.typeField(members[0], TY_FLAGS)
+				this.#computedEnumMembers.has(member) ||
+				(i > 0 &&
+					builder.typeField(member, TY_FLAGS) !==
+						builder.typeField(members[0], TY_FLAGS))
 			) {
 				mixed = true;
 			}
@@ -1760,9 +1764,18 @@ export class TypesWalker {
 			case TYF_STRING_LITERAL | TYF_ENUM_LITERAL:
 				return IK_NARROW | (IB_STRING << IK_BASE_SHIFT);
 			case TYF_NUMBER_LITERAL | TYF_ENUM_LITERAL:
-				// A computed member's base is not read off its syntax.
+				// A member a name from elsewhere initializes may be a string.
+				if (this.#unknownEnumMembers.has(id)) {
+					return IK_OPAQUE;
+				}
+
+				/*
+				 * A computed member is a number the checker cannot name: it
+				 * shares no value with a string, and `number` stays beside
+				 * it rather than giving way to it.
+				 */
 				return this.#computedEnumMembers.has(id)
-					? IK_OPAQUE
+					? IK_OPAQUE | (IB_NUMBER << IK_BASE_SHIFT)
 					: IK_NARROW | (IB_NUMBER << IK_BASE_SHIFT);
 			case TYF_OBJECT:
 				break;

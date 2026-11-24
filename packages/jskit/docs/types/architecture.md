@@ -272,7 +272,11 @@ The rules are fixed and conservative. The ones worth knowing:
   `type UN = string | null`, `UN & {}` is `string`. An enum that mixes strings and numbers is taken
   member by member the same way — with `enum M { A, B = "b" }`,
   `M & number` is `M.A` — where one whose members share a base is reduced
-  whole. An import and a
+  whole. A computed member is a number the checker cannot name, so it has
+  no value in common with a string and keeps `number` beside it: with
+  `enum N { A = f(), B = 1 }`, `N & string` is `never` and `N & number`
+  is `(N.A & number) | N.B`. An enum with a member that a name from
+  another file initializes is not read at all. An import and a
   generic alias, whose union may hold its parameters, are left standing
   beside whatever they are intersected with: a wider type, never a wrong
   one. The alternatives

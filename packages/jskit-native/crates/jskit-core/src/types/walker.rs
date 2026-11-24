@@ -852,11 +852,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         true
     }
 
-    /// The members of an enum that mixes strings and numbers, which an
-    /// intersection has to take one by one: `M & number` is the numeric
-    /// members and none of the others. `None` for anything else — an enum
-    /// whose members share a base is reduced whole, and one with a computed
-    /// member is not read at all.
+    /// The members of an enum that mixes strings and numbers, or stated
+    /// values and computed ones, which an intersection has to take one by
+    /// one: `M & number` is the numeric members and none of the others, and
+    /// a computed member keeps `number` beside it where a stated one does
+    /// not. `None` for anything else — an enum whose members share a base
+    /// and are all stated is reduced whole, and one with a member a name
+    /// from elsewhere initializes is not read at all.
     fn mixed_enum_members(&mut self, id: u32) -> Option<Vec<u32>> {
         let mut enum_type = TYPE_NONE;
 
@@ -886,13 +888,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         for i in 0..count {
             let member = self.builder.member_field(first + i, TM_TYPE);
 
-            if self.computed_enum_members.contains(&member) {
+            if self.unknown_enum_members.contains(&member) {
                 return None;
             }
 
-            if i > 0
-                && self.builder.type_field(member, TY_FLAGS)
-                    != self.builder.type_field(members[0], TY_FLAGS)
+            if self.computed_enum_members.contains(&member)
+                || (i > 0
+                    && self.builder.type_field(member, TY_FLAGS)
+                        != self.builder.type_field(members[0], TY_FLAGS))
             {
                 mixed = true;
             }
@@ -1086,9 +1089,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         if flags == (TYF_NUMBER_LITERAL | TYF_ENUM_LITERAL) {
-            // A computed member's base is not read off its syntax.
+            // A member a name from elsewhere initializes may be a string.
+            if self.unknown_enum_members.contains(&id) {
+                return IK_OPAQUE;
+            }
+
+            // A computed member is a number the checker cannot name: it
+            // shares no value with a string, and `number` stays beside it
+            // rather than giving way to it.
             return if self.computed_enum_members.contains(&id) {
-                IK_OPAQUE
+                IK_OPAQUE | (IB_NUMBER << IK_BASE_SHIFT)
             } else {
                 IK_NARROW | (IB_NUMBER << IK_BASE_SHIFT)
             };
