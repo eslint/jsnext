@@ -2936,6 +2936,39 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.union(&parts, 0)
     }
 
+    /// The type of a tuple's `length`: the one number of elements it has,
+    /// each number it can have when its last elements are optional, and
+    /// `number` when it has a rest element.
+    fn tuple_length(&mut self, type_id: u32) -> u32 {
+        let list = self.tuple_list(type_id);
+        let size = self.tuple_size(type_id);
+        let mut required = size;
+
+        for i in 0..size {
+            if self.tuple_rest(type_id, list, i) {
+                return TYPE_NUMBER;
+            }
+
+            if required == size && self.tuple_optional(type_id, list, i) {
+                required = i;
+            }
+        }
+
+        let mut lengths: Vec<u32> = Vec::new();
+
+        for length in required..=size {
+            let text: Vec<u16> = length.to_string().encode_utf16().collect();
+            let value = self.builder.intern(&text);
+
+            lengths.push(
+                self.builder
+                    .intern_type(TYF_NUMBER_LITERAL, 0, 0, value, 0),
+            );
+        }
+
+        self.union(&lengths, 0)
+    }
+
     /// How many elements a tuple's record holds.
     fn tuple_size(&self, type_id: u32) -> u32 {
         self.builder
@@ -3168,7 +3201,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         if (shape & TYS_TUPLE) != 0 {
             if is_ascii_name(name, "length") {
-                return TYPE_NUMBER;
+                return self.tuple_length(type_id);
             }
 
             let at = index_of_name(name);

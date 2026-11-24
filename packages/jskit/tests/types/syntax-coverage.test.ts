@@ -596,8 +596,18 @@ describe("expression rules", () => {
 			fixture.queries.getTypeId(nodeOf(fixture, "MemberExpression", 0)),
 		).toBe(TYPE_NONE);
 		expect(
-			fixture.queries.getTypeId(nodeOf(fixture, "MemberExpression", 2)),
-		).toBe(TYPE_NUMBER);
+			fixture.queries.isTypeOf(
+				nodeOf(fixture, "MemberExpression", 2),
+				"number",
+			),
+		).toBe(true);
+		expect(
+			fixture.queries.typeToStringById(
+				fixture.queries.getTypeId(
+					nodeOf(fixture, "MemberExpression", 2),
+				),
+			),
+		).toBe("1");
 	});
 
 	it("reads array length and export default expressions", () => {

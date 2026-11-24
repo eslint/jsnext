@@ -831,7 +831,7 @@ t["0"]; t[n]; t["length"]; p[1]; arr["0"];`);
 		expect(types).toEqual({
 			't["0"]': "number",
 			"t[n]": "number | string",
-			't["length"]': "number",
+			't["length"]': "2",
 			"p[1]": "bigint",
 			'arr["0"]': "string",
 		});
@@ -1907,6 +1907,37 @@ S.name; S.prototype; S.call; S.toString; f.x;`);
 			"S.call": "unknown",
 			"S.toString": "unknown",
 			"f.x": "unknown",
+		});
+	});
+});
+
+describe("a tuple's length", () => {
+	it("is the number of elements it has", () => {
+		const types =
+			statementTypes(`declare const fixed: [number, string]; declare const none: [];
+type Pair = [bigint, bigint]; declare const alias: Pair;
+const lit = [1, "a", true] as const;
+fixed.length; none.length; alias.length; lit.length;`);
+
+		expect(types).toEqual({
+			"fixed.length": "2",
+			"none.length": "0",
+			"alias.length": "2",
+			"lit.length": "3",
+		});
+	});
+
+	it("is each length it can have, and number with a rest element", () => {
+		const types =
+			statementTypes(`declare const opt: [number, string?, boolean?];
+declare const rest: [number, ...string[]];
+declare const mixed: string[] | [number, number];
+opt.length; rest.length; mixed.length;`);
+
+		expect(types).toEqual({
+			"opt.length": "1 | 2 | 3",
+			"rest.length": "number",
+			"mixed.length": "number",
 		});
 	});
 });

@@ -700,8 +700,10 @@ working as designed.
    `if (x !== null)` still reports the nullable union.
 6. **Standard-library structure is unknown.** `lib` references carry names
    and provenance, not members: `map.get(...)` records nothing. The
-   exceptions are `length` on arrays and tuples, which is `number`, and
-   an index written as a name, which reads an element.
+   exceptions are `length` — `number` on an array, and on a tuple the
+   lengths it can have: `2` for `[A, B]`, `1 | 2` when the last element
+   is optional, `number` with a rest element — and an index written as a
+   name, which reads an element.
 7. **Merging and redeclaration keep the first answer.** A second interface
    declaration of the same name does not extend the first record, and
    merging across files is invisible by construction — the analysis reads

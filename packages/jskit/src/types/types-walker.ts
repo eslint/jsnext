@@ -3760,6 +3760,46 @@ export class TypesWalker {
 	}
 
 	/**
+	 * The type of a tuple's `length`: the one number of elements it has,
+	 * each number it can have when its last elements are optional, and
+	 * `number` when it has a rest element.
+	 * @param type The tuple's type ID.
+	 * @returns The type ID.
+	 */
+	#tupleLength(type: number): number {
+		const builder = this.#builder;
+		const list = this.#tupleList(type);
+		const size = this.#tupleSize(type);
+		let required = size;
+
+		for (let i = 0; i < size; i++) {
+			if (this.#tupleRest(type, list, i)) {
+				return TYPE_NUMBER;
+			}
+
+			if (required === size && this.#tupleOptional(type, list, i)) {
+				required = i;
+			}
+		}
+
+		const lengths: number[] = [];
+
+		for (let length = required; length <= size; length++) {
+			lengths.push(
+				builder.internType(
+					TYF_NUMBER_LITERAL,
+					0,
+					0,
+					builder.intern(String(length)),
+					0,
+				),
+			);
+		}
+
+		return this.#union(lengths, 0);
+	}
+
+	/**
 	 * How many elements a tuple's record holds.
 	 * @param type The tuple's type ID.
 	 * @returns The element count.
@@ -4057,7 +4097,7 @@ export class TypesWalker {
 
 		if ((shape & TYS_TUPLE) !== 0) {
 			if (name === "length") {
-				return TYPE_NUMBER;
+				return this.#tupleLength(type);
 			}
 
 			const at = indexOfName(name);
