@@ -97,6 +97,8 @@ import {
 	N_RestElement,
 	N_SequenceExpression,
 	N_SpreadElement,
+	N_StaticBlock,
+	N_ThisExpression,
 	N_TSAbstractAccessorProperty,
 	N_TSAbstractMethodDefinition,
 	N_TSAbstractPropertyDefinition,
@@ -905,6 +907,16 @@ export class TypesWalker {
 
 	/** The same for `[Symbol.asyncIterator]()`, which `for await` reads. */
 	readonly #asyncIterators = new Map<number, number>();
+
+	/**
+	 * What `this` is where the expression pass stands: the instance inside
+	 * a class's own methods and field initializers, and nothing anywhere a
+	 * function of its own rebinds it.
+	 */
+	#thisType = TYPE_NONE;
+
+	/** The instance type of the class whose body is being expressed. */
+	#classInstance = TYPE_NONE;
 
 	/** The definition type code of an import binding. */
 	readonly #importCode = codeOfDefinitionType(DEF_IMPORT_BINDING);
@@ -6802,28 +6814,39 @@ export class TypesWalker {
 			case N_ObjectExpression:
 				return this.#expressObject(node);
 
-			case N_FunctionExpression:
+			// An arrow function keeps the `this` around it; no other does.
 			case N_ArrowFunctionExpression:
+				return this.#expressFunction(node, this.#thisType);
+
+			case N_FunctionExpression:
 			case N_TSEmptyBodyFunctionExpression:
 			case N_FunctionDeclaration:
-			case N_TSDeclareFunction: {
-				const type = this.#functionType(node);
+			case N_TSDeclareFunction:
+				return this.#expressFunction(node, TYPE_NONE);
 
-				this.#eachChild(node, child => this.#express(child));
-				this.#record(node, type);
+			case N_ThisExpression:
+				this.#record(node, this.#thisType);
 
-				return type;
-			}
+				return this.#thisType;
 
 			case N_ClassDeclaration:
 			case N_ClassExpression: {
 				const type = this.#classType(node);
+				const outer = this.#classInstance;
 
+				this.#classInstance = this.#builder.typeField(type, TY_DATA1);
 				this.#eachChild(node, child => this.#express(child));
+				this.#classInstance = outer;
 				this.#record(node, type);
 
 				return type;
 			}
+
+			// A static block is a function of its own as far as `this` goes.
+			case N_StaticBlock:
+				this.#expressWithThis(node, false, TYPE_NONE);
+
+				return TYPE_NONE;
 
 			case N_UnaryExpression:
 				return this.#expressUnary(node);
@@ -7046,25 +7069,19 @@ export class TypesWalker {
 				const body = reader.field(node, NODE_B);
 
 				if (body !== 0) {
-					this.#express(body);
+					this.#expressWithThis(body, true, TYPE_NONE);
 				}
 
 				return TYPE_NONE;
 			}
 
 			/*
-			 * Class and pattern members: a non-computed key is a name, not
-			 * an expression — the `"a"` in `class C { "a"() {} }` is never
-			 * a string value at runtime — so only a computed key is
+			 * An object or pattern member: a non-computed key is a name,
+			 * not an expression — the `"a"` in `{ "a": 1 }` is never a
+			 * string value at runtime — so only a computed key is
 			 * expressed, along with every other child.
 			 */
-			case N_Property:
-			case N_MethodDefinition:
-			case N_PropertyDefinition:
-			case N_AccessorProperty:
-			case N_TSAbstractMethodDefinition:
-			case N_TSAbstractPropertyDefinition:
-			case N_TSAbstractAccessorProperty: {
+			case N_Property: {
 				const key = reader.field(node, NODE_A);
 				const computed = (reader.flags(node) & NF_COMPUTED) !== 0;
 
@@ -7077,11 +7094,87 @@ export class TypesWalker {
 				return TYPE_NONE;
 			}
 
+			/*
+			 * A class member's key is a name the same way. Its value — the
+			 * method, or the field's initializer — is where `this` is the
+			 * class's own; a computed key and a decorator are evaluated
+			 * outside it.
+			 */
+			case N_MethodDefinition:
+			case N_PropertyDefinition:
+			case N_AccessorProperty:
+			case N_TSAbstractMethodDefinition:
+			case N_TSAbstractPropertyDefinition:
+			case N_TSAbstractAccessorProperty: {
+				const key = reader.field(node, NODE_A);
+				const value = reader.field(node, NODE_B);
+				const flags = reader.flags(node);
+				const computed = (flags & NF_COMPUTED) !== 0;
+				const kind = reader.kind(node);
+				const isMethod =
+					kind === N_MethodDefinition ||
+					kind === N_TSAbstractMethodDefinition;
+				const own =
+					(flags & NF_STATIC) !== 0 ? TYPE_NONE : this.#classInstance;
+
+				this.#eachChild(node, child => {
+					if (child !== value) {
+						if (computed || child !== key) {
+							this.#express(child);
+						}
+					} else if (isMethod) {
+						this.#expressFunction(child, own);
+					} else {
+						this.#expressWithThis(child, true, own);
+					}
+				});
+
+				return TYPE_NONE;
+			}
+
 			default:
 				this.#eachChild(node, child => this.#express(child));
 
 				return TYPE_NONE;
 		}
+	}
+
+	/**
+	 * Types a function and everything in it.
+	 * @param node The function node's index.
+	 * @param thisType What `this` is inside the function.
+	 * @returns The function's type ID.
+	 */
+	#expressFunction(node: number, thisType: number): number {
+		const type = this.#functionType(node);
+
+		this.#expressWithThis(node, false, thisType);
+		this.#record(node, type);
+
+		return type;
+	}
+
+	/**
+	 * Runs the expression pass with `this` set to a type for as long as it
+	 * takes.
+	 * @param node The node to descend into.
+	 * @param whole Whether to express the node itself rather than only its
+	 *      children.
+	 * @param thisType What `this` is inside.
+	 * @returns Nothing.
+	 */
+	#expressWithThis(node: number, whole: boolean, thisType: number): void {
+		const outer = this.#thisType;
+
+		this.#thisType = thisType;
+
+		if (whole) {
+			this.#express(node);
+		} else {
+			this.#eachChild(node, child => this.#express(child));
+		}
+
+		this.#thisType = outer;
 	}
 
 	/**

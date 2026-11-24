@@ -372,6 +372,14 @@ The rules are fixed and conservative. The ones worth knowing:
   first type argument, distributes over unions, passes `any`/`unknown` and
   non-thenables through.
 - **Optional chaining** unions `undefined` into a known member or call type.
+- **`this`** is the instance type of the class around it — the record
+  itself, where the checker has a `this` type constrained to it — inside
+  the value of an instance member: a method, an accessor, the constructor,
+  a field's initializer, and any arrow function within them. Everywhere a
+  function of its own rebinds it, it is nothing: a function declaration or
+  expression, an object literal's method, a static block, a namespace body.
+  A computed key and a decorator are evaluated outside the member, so
+  `this` there is whatever it was around the class.
 - **`x!`** removes the all-nullish constituents of a union; an entirely
   nullish type becomes `never`.
 - **`new`** on an unresolved well-known global (`new Map()`) produces a

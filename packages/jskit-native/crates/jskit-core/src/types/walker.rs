@@ -495,6 +495,14 @@ pub struct TypesWalker<'a, 'b> {
     /// value is known. Two members of one enum with one value share a type,
     /// so two valued members with different IDs differ in value.
     enum_member_values: HashMap<u32, EnumFold>,
+
+    /// What `this` is where the expression pass stands: the instance inside
+    /// a class's own methods and field initializers, and nothing anywhere a
+    /// function of its own rebinds it.
+    this_type: u32,
+
+    /// The instance type of the class whose body is being expressed.
+    class_instance: u32,
 }
 
 impl<'a, 'b> TypesWalker<'a, 'b> {
@@ -537,6 +545,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             async_iterators: HashMap::new(),
             unknown_enum_members: HashSet::new(),
             enum_member_values: HashMap::new(),
+            this_type: TYPE_NONE,
+            class_instance: TYPE_NONE,
         }
     }
 
@@ -5496,11 +5506,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// Descends into every child of a node except one — the key a member
     /// case withholds — with the expression pass.
     fn express_children_except(&mut self, node: u32, skipped: u32) {
+        self.express_slots(node, 0, skipped);
+    }
+
+    /// Descends into the children a node holds from one slot on, except
+    /// one, with the expression pass.
+    fn express_slots(&mut self, node: u32, from: usize, skipped: u32) {
         let ast = self.ast;
         let kind = ast.kind(node);
         let base = kind as usize * SLOT_COUNT;
 
-        for slot in 0..SLOT_COUNT {
+        for slot in from..SLOT_COUNT {
             let shape = SLOT_TABLE[base + slot];
 
             if u32::from(shape) == SLOT_NODE {
@@ -5550,26 +5566,37 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             N_OBJECT_EXPRESSION => self.express_object(node, false),
 
+            // An arrow function keeps the `this` around it; no other does.
+            N_ARROW_FUNCTION_EXPRESSION => self.express_function(node, self.this_type),
+
             N_FUNCTION_EXPRESSION
-            | N_ARROW_FUNCTION_EXPRESSION
             | N_TS_EMPTY_BODY_FUNCTION_EXPRESSION
             | N_FUNCTION_DECLARATION
-            | N_TS_DECLARE_FUNCTION => {
-                let type_id = self.function_type(node);
+            | N_TS_DECLARE_FUNCTION => self.express_function(node, TYPE_NONE),
 
+            N_THIS_EXPRESSION => {
+                self.record(node, self.this_type);
+
+                self.this_type
+            }
+
+            N_CLASS_DECLARATION | N_CLASS_EXPRESSION => {
+                let type_id = self.class_type(node);
+                let outer = self.class_instance;
+
+                self.class_instance = self.builder.type_field(type_id, TY_DATA1);
                 self.express_children(node);
+                self.class_instance = outer;
                 self.record(node, type_id);
 
                 type_id
             }
 
-            N_CLASS_DECLARATION | N_CLASS_EXPRESSION => {
-                let type_id = self.class_type(node);
+            // A static block is a function of its own as far as `this` goes.
+            N_STATIC_BLOCK => {
+                self.express_with_this(node, false, TYPE_NONE);
 
-                self.express_children(node);
-                self.record(node, type_id);
-
-                type_id
+                TYPE_NONE
             }
 
             N_UNARY_EXPRESSION => self.express_unary(node),
@@ -5780,27 +5807,61 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let body = ast.field(node, NODE_B);
 
                 if body != 0 {
-                    self.express(body);
+                    self.express_with_this(body, true, TYPE_NONE);
                 }
 
                 TYPE_NONE
             }
 
-            // Class and pattern members: a non-computed key is a name, not
-            // an expression — the `"a"` in `class C { "a"() {} }` is never
-            // a string value at runtime — so only a computed key is
+            // An object or pattern member: a non-computed key is a name,
+            // not an expression — the `"a"` in `{ "a": 1 }` is never a
+            // string value at runtime — so only a computed key is
             // expressed, along with every other child.
-            N_PROPERTY
-            | N_METHOD_DEFINITION
+            N_PROPERTY => {
+                let key = ast.field(node, NODE_A);
+                let computed = (ast.flags(node) & NF_COMPUTED) != 0;
+
+                self.express_children_except(node, if computed { 0 } else { key });
+
+                TYPE_NONE
+            }
+
+            // A class member's key is a name the same way. Its value — the
+            // method, or the field's initializer — is where `this` is the
+            // class's own; a computed key and a decorator are evaluated
+            // outside it.
+            N_METHOD_DEFINITION
             | N_PROPERTY_DEFINITION
             | N_ACCESSOR_PROPERTY
             | N_TS_ABSTRACT_METHOD_DEFINITION
             | N_TS_ABSTRACT_PROPERTY_DEFINITION
             | N_TS_ABSTRACT_ACCESSOR_PROPERTY => {
                 let key = ast.field(node, NODE_A);
-                let computed = (ast.flags(node) & NF_COMPUTED) != 0;
+                let value = ast.field(node, NODE_B);
+                let flags = ast.flags(node);
+                let kind = ast.kind(node);
+                let is_method =
+                    kind == N_METHOD_DEFINITION || kind == N_TS_ABSTRACT_METHOD_DEFINITION;
+                let own = if (flags & NF_STATIC) != 0 {
+                    TYPE_NONE
+                } else {
+                    self.class_instance
+                };
 
-                self.express_children_except(node, if computed { 0 } else { key });
+                if (flags & NF_COMPUTED) != 0 && key != 0 {
+                    self.express(key);
+                }
+
+                if value != 0 {
+                    if is_method {
+                        self.express_function(value, own);
+                    } else {
+                        self.express_with_this(value, true, own);
+                    }
+                }
+
+                // The key and the value are the first two slots.
+                self.express_slots(node, 2, 0);
 
                 TYPE_NONE
             }
@@ -5811,6 +5872,33 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 TYPE_NONE
             }
         }
+    }
+
+    /// Types a function and everything in it, with `this` as given inside.
+    fn express_function(&mut self, node: u32, this_type: u32) -> u32 {
+        let type_id = self.function_type(node);
+
+        self.express_with_this(node, false, this_type);
+        self.record(node, type_id);
+
+        type_id
+    }
+
+    /// Runs the expression pass with `this` set to a type for as long as it
+    /// takes, over the node itself when `whole` and over its children only
+    /// otherwise.
+    fn express_with_this(&mut self, node: u32, whole: bool, this_type: u32) {
+        let outer = self.this_type;
+
+        self.this_type = this_type;
+
+        if whole {
+            self.express(node);
+        } else {
+            self.express_children(node);
+        }
+
+        self.this_type = outer;
     }
 
     /// Types an identifier read through its resolved symbol.
