@@ -433,11 +433,6 @@ describe("loop variables", () => {
 				`class Coll<T> { [Symbol.iterator](): Iterator<T> { return null!; } } declare const c: Coll; for (const v of c) v;`,
 			),
 		).toBe("unknown");
-		expect(
-			bodyType(
-				`type LG<T> = T[]; declare const l: LG<string>; for (const v of l) v;`,
-			),
-		).toBe("unknown");
 	});
 
 	it("claims nothing for an iterator it cannot read", () => {

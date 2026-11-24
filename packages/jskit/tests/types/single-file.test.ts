@@ -1398,12 +1398,12 @@ over("a"); f?.();`);
 		});
 	});
 
-	it("does not follow a name with type arguments, or one from elsewhere", () => {
+	it("follows a name with type arguments, and not one from elsewhere", () => {
 		const types = statementTypes(`type Gen<T> = () => T;
 declare const g: Gen<string>; declare const e: Elsewhere;
 g(); e();`);
 
-		expect(types).toEqual({ "g()": "unknown", "e()": "unknown" });
+		expect(types).toEqual({ "g()": "string", "e()": "unknown" });
 	});
 });
 
@@ -2620,5 +2620,80 @@ G.of<number>(1); G.of<number>(1).v;`);
 			"G.of<number>(1)": "G<number>",
 			"G.of<number>(1).v": "number",
 		});
+	});
+});
+
+describe("a reference to a generic alias", () => {
+	it("is called, iterated and read as what its arguments make it", () => {
+		const types =
+			statementTypes(`type Fn<T> = () => T; declare const fn: Fn<string>; fn();
+type Fn2<T> = (x: T) => T[]; declare const fn2: Fn2<number>; fn2(1); fn2;
+type L<T> = T[]; declare const l: L<string>; l[0]; l.length; for (const e of l) { e; }
+declare const fnu: Fn<string> | Fn<number>; fnu();
+type Pair<A, B = A> = [A, B]; declare const pr: Pair<string>; pr[1]; const [x0, x1] = pr; x1;
+type Obj<T> = { a: T }; declare const o: Obj<string>; const { a } = o; a; o;
+declare const nn: Maybe<string> & {}; nn; type Maybe<T> = T | undefined;`);
+
+		expect(types).toEqual({
+			"fn()": "string",
+			"fn2(1)": "number[]",
+			fn2: "Fn2<number>",
+			"l[0]": "string",
+			"l.length": "number",
+			e: "string",
+			"fnu()": "string | number",
+			"pr[1]": "string",
+			x1: "string",
+			a: "string",
+			o: "Obj<string>",
+			nn: "string",
+		});
+	});
+
+	it("is applied again where the alias names itself, or is declared later", () => {
+		const types =
+			statementTypes(`type Late = After<number>; declare const late: Late; late.k; type After<T> = { k: T };
+type Tree<T> = { v: T; kids: Tree<T>[]; f: Fn<T> }; type Fn<T> = () => T;
+declare const t: Tree<number>; t.kids[0].v; t.kids[0].kids; t.f(); t.kids[0].f(); t.kids[0].kids[0].f();`);
+
+		expect(types).toEqual({
+			"late.k": "number",
+			"t.kids[0].v": "number",
+			"t.kids[0].kids": "Tree<number>[]",
+			"t.f()": "number",
+			"t.kids[0].f()": "number",
+			"t.kids[0].kids[0].f()": "number",
+		});
+	});
+
+	it("resolves to the type its arguments make", () => {
+		const code = `type Maybe<T> = T | undefined; type Obj<T> = { a: T }; interface Box<T> { value: T }
+declare const mb: Maybe<string>; declare const o: Obj<number>; declare const b: Box<string>; function g<T>(m: Maybe<T>) { m; }
+mb; o; b;`;
+		const parsed = parse(code, { source: true });
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" })),
+			parsed,
+		);
+		const body = toAST(parsed).body as unknown as { expression: never }[];
+		const [mb, o, b] = body
+			.slice(-3)
+			.map(statement => statement.expression);
+
+		expect(queries.typeToString(mb)).toBe("Maybe<string>");
+		expect(queries.typeToStringById(queries.getResolvedTypeId(mb))).toBe(
+			"string | undefined",
+		);
+		expect(queries.mayBeNullish(mb)).toBe(true);
+		expect(queries.isNullish(mb)).toBe(false);
+		expect(queries.typeToStringById(queries.getResolvedTypeId(o))).toBe(
+			"{ a: number }",
+		);
+		expect(
+			queries.typeToStringById(queries.getPropertyTypeId(o, "a")),
+		).toBe("number");
+		expect(queries.typeToStringById(queries.getResolvedTypeId(b))).toBe(
+			"Box",
+		);
 	});
 });

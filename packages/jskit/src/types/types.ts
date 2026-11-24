@@ -365,8 +365,12 @@ export class Types<TNode extends number = number> {
 	 * unresolved, or the standard library's — stays a reference, and any
 	 * type that is no reference at all is returned as it is.
 	 *
-	 * Written type arguments are not applied: `Box<string>` resolves to the
-	 * record of `Box`, whose members still mention `T`.
+	 * Written type arguments are applied to a generic alias, whose
+	 * reference carries what they make of it: with
+	 * `type Maybe<T> = T | undefined`, `Maybe<string>` resolves to
+	 * `string | undefined`. They are not applied to an interface or a
+	 * class: `Box<string>` resolves to the record of `Box`, whose members
+	 * still mention `T`.
 	 * @param type The type ID.
 	 * @returns The resolved type ID.
 	 */
@@ -377,6 +381,16 @@ export class Types<TNode extends number = number> {
 				(this.#buffer.typeField(type, TY_SHAPE) & TYS_REFERENCE) === 0
 			) {
 				return type;
+			}
+
+			// What its arguments make of a generic alias.
+			if (this.#buffer.typeField(type, TY_DATA0) !== 0) {
+				const applied = this.#buffer.typeField(type, TY_DATA1);
+
+				if (applied !== TYPE_NONE) {
+					type = applied;
+					continue;
+				}
 			}
 
 			const symbol = this.#buffer.typeField(type, TY_SYMBOL);

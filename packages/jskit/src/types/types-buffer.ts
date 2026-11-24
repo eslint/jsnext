@@ -108,7 +108,10 @@ export const TY_NODE = 7; // node handle the type was read from, 0 for none
  *   reduced: it never holds a plain literal beside the primitive that
  *   covers it, so `string | "a"` is recorded as `string`.
  * - reference (`TYS_REFERENCE`): `TY_DATA0` is the pool handle of the type
- *   argument IDs, `0` for none.
+ *   argument IDs, `0` for none. `TY_DATA1` is the type ID those arguments
+ *   make of a generic alias this file declares — its target with each type
+ *   parameter replaced — and `TYPE_NONE` for a reference to anything
+ *   else, for one with no arguments, and for an alias that is not settled.
  * - tuple: `TY_DATA0` is the pool handle of the element type IDs.
  *   `TY_DATA1` is `0` for a tuple whose elements line up with its node's
  *   own element list, where the rest and optional markers are read; for

@@ -542,6 +542,20 @@ C<string>` — and for `new C<string>()`, which is recorded as the
   reference `C<string>` rather than as the class's instance type. An
   interface declared twice declares its parameters twice, and each list
   takes the same arguments.
+- **A reference to a generic alias carries what its arguments make of
+  the alias.** A reference with type arguments to an alias this file
+  declares has, in `TY_DATA1`, the alias's target with each type parameter
+  replaced by the argument written for it, or by the parameter's default:
+  `Maybe<string>`, with `type Maybe<T> = T | undefined`, carries
+  `string | undefined`. It is worked out once for each list of arguments.
+  Everything that reads through a plain alias reads through it: a call
+  through `Fn<string>`, a `for…of` over `L<string>`, a union or an
+  intersection that names it, and `Types`' `resolveTypeId()`, so every
+  predicate answers for the value. An alias that names itself —
+  `type Tree<T> = { kids: Tree<T>[] }` — is not applied inside its own
+  declaration, and is applied afresh wherever a rewrite gives such a
+  reference new arguments. A reference to a class or an interface carries
+  nothing there: its members are rewritten as they are read.
 - **Type arguments written on a call** stand in for the signature's own
   type parameters in what the call returns: with `function id<T>(x: T):
 T`, `id<string>("a")` is `string`. A parameter the call writes no

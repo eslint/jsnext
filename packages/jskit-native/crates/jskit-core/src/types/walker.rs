@@ -29,6 +29,10 @@ use super::buffer::*;
 use super::builder::TypesBuilder;
 use super::well_known::is_well_known_lib_type;
 
+/// How many generic aliases are applied one inside another. An alias that
+/// names itself with arguments of its own making never stops otherwise.
+const APPLIED_ALIAS_DEPTH: u32 = 4;
+
 /// How deep a member lookup follows references and heritage before giving up.
 const MEMBER_LOOKUP_DEPTH: u32 = 8;
 
@@ -580,6 +584,15 @@ pub struct TypesWalker<'a, 'b> {
     /// became, keyed by the reference and the type.
     applied_memo: HashMap<(u32, u32), u32>,
 
+    /// What the arguments of each reference to a generic alias made of the
+    /// alias, keyed by the alias's scope symbol and the arguments' type
+    /// IDs. An application still being worked out reads as `TYPE_NONE`,
+    /// which is what stops an alias that names itself.
+    applied_aliases: HashMap<(u32, Vec<u32>), u32>,
+
+    /// How many generic aliases are being applied, one inside another.
+    applying: u32,
+
     /// Every polymorphic `this` type written so far, one a declaration.
     this_types: Vec<u32>,
 
@@ -707,6 +720,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             enum_member_values: HashMap::new(),
             templates: HashMap::new(),
             applied_memo: HashMap::new(),
+            applied_aliases: HashMap::new(),
+            applying: 0,
             this_types: Vec::new(),
             received_memo: HashMap::new(),
             this_record: TYPE_NONE,
@@ -2288,9 +2303,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         for _ in 0..INTERSECTION_NAME_DEPTH {
             if id < TYPE_INTRINSIC_COUNT
                 || self.builder.type_field(id, TY_SHAPE) != TYS_REFERENCE
-                || self.builder.type_field(id, TY_DATA0) != 0
             {
                 break;
+            }
+
+            // With arguments, only a generic alias is read through.
+            if self.builder.type_field(id, TY_DATA0) != 0 {
+                let applied = self.builder.type_field(id, TY_DATA1);
+
+                if applied == TYPE_NONE {
+                    break;
+                }
+
+                id = applied;
+                continue;
             }
 
             // Every reference this walk writes carries a symbol.
@@ -2734,10 +2760,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             if (self.builder.type_field(declared, TY_SHAPE) & (TYS_CLASS | TYS_INTERFACE)) == 0 {
+                // A generic alias is iterated as what its arguments make it.
+                if !self.alias_parameters(target - 1).is_empty() {
+                    let applied = self.builder.type_field(type_id, TY_DATA1);
+
+                    return self.iterated_type(applied, depth - 1, iterator);
+                }
+
                 // An alias, or a type parameter's own reference.
-                return if !self.alias_parameters(target - 1).is_empty()
-                    || (self.builder.type_field(declared, TY_FLAGS) & TYF_TYPE_PARAMETER) != 0
-                {
+                return if (self.builder.type_field(declared, TY_FLAGS) & TYF_TYPE_PARAMETER) != 0 {
                     TYPE_NONE
                 } else {
                     self.iterated_type(declared, depth - 1, iterator)
@@ -3397,6 +3428,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             let mut second = self.builder.type_field(type_id, TY_DATA1);
+
+            // A rewritten reference to a generic alias is applied afresh.
+            if changed && (shape & TYS_REFERENCE) != 0 {
+                let target = self.builder.symbol_field(
+                    self.builder.type_field(type_id, TY_SYMBOL) - 1,
+                    SY_TARGET,
+                );
+
+                second = if target == 0 {
+                    TYPE_NONE
+                } else {
+                    self.applied_target(target - 1, &parts)
+                };
+            }
 
             if callable {
                 let returns = self.instantiate(second, from, to, depth - 1);
@@ -4692,6 +4737,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let symbol: u32;
         let mut shape = TYS_REFERENCE;
 
+        // The scope symbol a plain name resolves to in this file.
+        let mut local: i64 = -1;
+
         if ast.kind(type_name) == N_TS_QUALIFIED_NAME {
             // `A.B.C` names a member of a namespace this analysis does not
             // model.
@@ -4734,6 +4782,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let resolved = self.resolved_symbol(type_name, RF_TYPE);
 
             if resolved != -1 {
+                local = resolved;
                 symbol = self.symbol_for(resolved as u32);
 
                 // A type parameter's reference is the parameter itself.
@@ -4771,11 +4820,70 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 .intern_type(TYF_OBJECT, shape, symbol + 1, 0, 0);
         }
 
+        let applied = if local == -1 {
+            TYPE_NONE
+        } else {
+            self.applied_target(local as u32, &args)
+        };
         let pool = self.builder.pool_list(&args);
         let handle = self.handle(node);
 
         self.builder
-            .add_type(TYF_OBJECT, shape, symbol + 1, pool, 0, 0, 0, handle)
+            .add_type(TYF_OBJECT, shape, symbol + 1, pool, applied, 0, 0, handle)
+    }
+
+    /// What type arguments make of a generic alias: the alias's target with
+    /// each of its type parameters replaced by the argument written for it,
+    /// or by the parameter's default. `TYPE_NONE` when the symbol is no
+    /// generic alias, the alias is the one being declared, or its target
+    /// cannot be rewritten.
+    fn applied_target(&mut self, symbol: u32, args: &[u32]) -> u32 {
+        let declared = self.declared_ahead(symbol);
+
+        if declared == TYPE_NONE {
+            return TYPE_NONE;
+        }
+
+        let from = self.alias_parameters(symbol);
+
+        if from.is_empty() {
+            return TYPE_NONE;
+        }
+
+        let key = (symbol, args.to_vec());
+
+        if let Some(&known) = self.applied_aliases.get(&key) {
+            return known;
+        }
+
+        if self.applying == APPLIED_ALIAS_DEPTH {
+            return TYPE_NONE;
+        }
+
+        self.applying += 1;
+        self.applied_aliases.insert(key.clone(), TYPE_NONE);
+
+        let mut to: Vec<u32> = Vec::new();
+
+        for i in 0..from.len() {
+            if i < args.len() {
+                to.push(args[i]);
+            } else if from[i] == TYPE_NONE {
+                to.push(TYPE_NONE);
+            } else {
+                let fallback = self.builder.type_field(from[i], TY_DATA1);
+                let value = self.instantiate(fallback, &from[..i], &to, MEMBER_LOOKUP_DEPTH);
+
+                to.push(value);
+            }
+        }
+
+        let type_id = self.instantiate(declared, &from, &to, MEMBER_LOOKUP_DEPTH);
+
+        self.applying -= 1;
+        self.applied_aliases.insert(key, type_id);
+
+        type_id
     }
 
     //-------------------------------------------------------------------------

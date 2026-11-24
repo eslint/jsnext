@@ -320,6 +320,13 @@ import {
 } from "./types-buffer.js";
 import { isWellKnownLibType } from "./well-known.js";
 
+/**
+ * How many generic aliases are applied one inside another. An alias that
+ * names itself with arguments of its own making —
+ * `type R<T> = { next: R<T[]> }` — never stops otherwise.
+ */
+const APPLIED_ALIAS_DEPTH = 4;
+
 /** How deep a member lookup follows references and heritage before giving up. */
 const MEMBER_LOOKUP_DEPTH = 8;
 
@@ -1068,6 +1075,18 @@ export class TypesWalker {
 	 * member read twice is one type.
 	 */
 	readonly #appliedMemo = new Map<number, Map<number, number>>();
+
+	/**
+	 * What the arguments of each reference to a generic alias made of the
+	 * alias, keyed by the alias's scope symbol and the arguments' type IDs,
+	 * so that one application written twice is one type. An application
+	 * still being worked out reads as `TYPE_NONE`, which is what stops an
+	 * alias that names itself.
+	 */
+	readonly #appliedAliases = new Map<string, number>();
+
+	/** How many generic aliases are being applied, one inside another. */
+	#applying = 0;
 
 	/** Every polymorphic `this` type written so far, one a declaration. */
 	readonly #thisTypes: number[] = [];
@@ -3035,10 +3054,21 @@ export class TypesWalker {
 		for (let hop = 0; hop < INTERSECTION_NAME_DEPTH; hop++) {
 			if (
 				id < TYPE_INTRINSIC_COUNT ||
-				builder.typeField(id, TY_SHAPE) !== TYS_REFERENCE ||
-				builder.typeField(id, TY_DATA0) !== 0
+				builder.typeField(id, TY_SHAPE) !== TYS_REFERENCE
 			) {
 				break;
+			}
+
+			// With arguments, only a generic alias is read through.
+			if (builder.typeField(id, TY_DATA0) !== 0) {
+				const applied = builder.typeField(id, TY_DATA1);
+
+				if (applied === TYPE_NONE) {
+					break;
+				}
+
+				id = applied;
+				continue;
 			}
 
 			// Every reference this walk writes carries a symbol.
@@ -3570,11 +3600,19 @@ export class TypesWalker {
 					(TYS_CLASS | TYS_INTERFACE)) ===
 				0
 			) {
+				// A generic alias is iterated as what its arguments make it.
+				if (this.#aliasParameters(target - 1).length > 0) {
+					return this.#iteratedType(
+						builder.typeField(type, TY_DATA1),
+						depth - 1,
+						iterator,
+					);
+				}
+
 				// An alias, or a type parameter's own reference.
-				return this.#aliasParameters(target - 1).length > 0 ||
-					(builder.typeField(declared, TY_FLAGS) &
-						TYF_TYPE_PARAMETER) !==
-						0
+				return (builder.typeField(declared, TY_FLAGS) &
+					TYF_TYPE_PARAMETER) !==
+					0
 					? TYPE_NONE
 					: this.#iteratedType(declared, depth - 1, iterator);
 			}
@@ -4337,6 +4375,19 @@ export class TypesWalker {
 			}
 
 			let second = builder.typeField(type, TY_DATA1);
+
+			// A rewritten reference to a generic alias is applied afresh.
+			if (changed && (shape & TYS_REFERENCE) !== 0) {
+				const target = builder.symbolField(
+					builder.typeField(type, TY_SYMBOL) - 1,
+					SY_TARGET,
+				);
+
+				second =
+					target === 0
+						? TYPE_NONE
+						: this.#appliedTarget(target - 1, parts);
+			}
 
 			if (callable) {
 				const returns = this.#instantiate(second, from, to, depth - 1);
@@ -5808,6 +5859,9 @@ export class TypesWalker {
 		let symbol: number;
 		let shape = TYS_REFERENCE;
 
+		// The scope symbol a plain name resolves to in this file.
+		let local = -1;
+
 		if (reader.kind(typeName) === N_TSQualifiedName) {
 			/*
 			 * `A.B.C` names a member of a namespace this analysis does not
@@ -5859,6 +5913,7 @@ export class TypesWalker {
 			const resolved = this.#resolvedSymbol(typeName, RF_TYPE);
 
 			if (resolved !== -1) {
+				local = resolved;
 				symbol = this.#symbolFor(resolved);
 
 				/*
@@ -5903,16 +5958,84 @@ export class TypesWalker {
 			return builder.internType(TYF_OBJECT, shape, symbol + 1, 0, 0);
 		}
 
+		const applied =
+			local === -1 ? TYPE_NONE : this.#appliedTarget(local, args);
+
 		return builder.addType(
 			TYF_OBJECT,
 			shape,
 			symbol + 1,
 			builder.poolList(args),
-			0,
+			applied,
 			0,
 			0,
 			this.#handle(node),
 		);
+	}
+
+	/**
+	 * What type arguments make of a generic alias: the alias's target with
+	 * each of its type parameters replaced by the argument written for it,
+	 * or by the parameter's default. `Maybe<string>`, with
+	 * `type Maybe<T> = T | undefined`, is `string | undefined`.
+	 * @param symbol The scope symbol ID the reference names.
+	 * @param args The arguments' type IDs, at least one.
+	 * @returns The type ID; `TYPE_NONE` when the symbol is no generic
+	 *      alias, the alias is the one being declared, or its target
+	 *      cannot be rewritten.
+	 */
+	#appliedTarget(symbol: number, args: number[]): number {
+		const declared = this.#declaredAhead(symbol);
+
+		if (declared === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		const from = this.#aliasParameters(symbol);
+
+		if (from.length === 0) {
+			return TYPE_NONE;
+		}
+
+		const key = `${symbol}:${args.join(",")}`;
+		const known = this.#appliedAliases.get(key);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		if (this.#applying === APPLIED_ALIAS_DEPTH) {
+			return TYPE_NONE;
+		}
+
+		this.#applying++;
+		this.#appliedAliases.set(key, TYPE_NONE);
+
+		const to: number[] = [];
+
+		for (let i = 0; i < from.length; i++) {
+			if (i < args.length) {
+				to.push(args[i]);
+			} else if (from[i] === TYPE_NONE) {
+				to.push(TYPE_NONE);
+			} else {
+				to.push(
+					this.#instantiate(
+						this.#builder.typeField(from[i], TY_DATA1),
+						from.slice(0, i),
+						to,
+						MEMBER_LOOKUP_DEPTH,
+					),
+				);
+			}
+		}
+
+		const type = this.#instantiate(declared, from, to, MEMBER_LOOKUP_DEPTH);
+
+		this.#applying--;
+		this.#appliedAliases.set(key, type);
+
+		return type;
 	}
 
 	/**
