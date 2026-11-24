@@ -143,6 +143,45 @@ export interface TypesOptions {
 }
 
 /**
+ * Whether a rendered element type has to be bracketed before `[]` is
+ * written after it: a union, an intersection, a function, or a `readonly`
+ * type — anything with a space outside its own brackets. A tuple, an
+ * object, and a reference with type arguments close over theirs.
+ * @param text The rendered element type.
+ * @returns `true` when `[]` would bind to only part of it.
+ */
+function needsBrackets(text: string): boolean {
+	let depth = 0;
+
+	for (let i = 0; i < text.length; i++) {
+		const unit = text.charCodeAt(i);
+
+		if (unit === 0x20) {
+			if (depth === 0) {
+				return true;
+			}
+		} else if (
+			unit === 0x5b ||
+			unit === 0x7b ||
+			unit === 0x3c ||
+			unit === 0x28
+		) {
+			depth++;
+		} else if (
+			unit === 0x5d ||
+			unit === 0x7d ||
+			unit === 0x29 ||
+			// The `>` of `=>` closes nothing.
+			(unit === 0x3e && text.charCodeAt(i - 1) !== 0x3d)
+		) {
+			depth--;
+		}
+	}
+
+	return false;
+}
+
+/**
  * Classification queries over one program's type buffer.
  *
  * The parse buffer must be the one `inferTypes()` ran over: node references
@@ -1276,9 +1315,9 @@ export class Types<TNode extends number = number> {
 
 			const prefix = (shape & TYS_READONLY) !== 0 ? "readonly " : "";
 
-			return element.indexOf(" ") === -1
-				? `${prefix}${element}[]`
-				: `${prefix}(${element})[]`;
+			return needsBrackets(element)
+				? `${prefix}(${element})[]`
+				: `${prefix}${element}[]`;
 		}
 
 		if ((shape & TYS_TUPLE) !== 0) {

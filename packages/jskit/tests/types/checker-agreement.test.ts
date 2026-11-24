@@ -459,8 +459,24 @@ const a = [...s] as const; const b = [1, ...r] as const; const c = [...i, 2] as 
 		);
 	});
 
+	it("spreads a map as a rest element of pairs", () => {
+		const code = `declare const m: Map<string, number>;
+const a = [...m] as const; const b = [0, ...m] as const; const c = [...m]; a; b; c;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.typeToString(use(code, "a;"))).toBe(
+			"readonly [string, number][]",
+		);
+		expect(fixture.queries.typeToString(use(code, "b;"))).toBe(
+			"readonly [0, ...[string, number][]]",
+		);
+		expect(fixture.queries.typeToString(use(code, "c;"))).toBe(
+			"[string, number][]",
+		);
+	});
+
 	it("claims nothing for a tuple it cannot spell", () => {
-		const code = `declare const m: Map<string, number>; declare function f(): any; class Own { *[Symbol.iterator]() {} } declare const o: Own;
+		const code = `declare const m: WeakMap<object, number>; declare function f(): any; class Own { *[Symbol.iterator]() {} } declare const o: Own;
 const c = [f().x] as const; const d = [...m] as const; const e = [...o] as const; c; d; e;`;
 		const fixture = typesOf(code);
 

@@ -291,15 +291,22 @@ The rules are fixed and conservative. The ones worth knowing:
 - **Loop variables** bind from what the loop iterates, which is typed
   first. A `for…of` declaration binds an array's element type, the union of
   what a tuple's positions hold (below), `string` for a string, `any` for
-  `any`, the first type argument of a standard-library `Set`,
-  `ReadonlySet`, `Iterable`, `IterableIterator`, or `Generator`, and each
-  constituent's answer for a union; `for await` awaits it. A spread in an
+  `any`, what a standard-library iterable yields, and each
+  constituent's answer for a union. The library's iterables are read by
+  name, with the provenance check "is a promise" has: the first type
+  argument of a `Set`, `ReadonlySet`, `Iterable`, `IterableIterator`,
+  `Generator`, or iterator object (`MapIterator` and its kin); the pair
+  `[K, V]` of a `Map` or `ReadonlyMap`, a tuple record with markers of
+  its own whose `TY_NODE` is the reference it was read from; and `number`
+  or `bigint` for a typed array. `for await` awaits what it binds, and
+  alone draws from an `AsyncIterable`, `AsyncIterableIterator`, or
+  `AsyncGenerator`. A spread in an
   array literal reads the same answer: for the rest element of a const
   one, and for what an ordinary one adds to its element type, unwidened.
   A `for…in` declaration binds `string`. Neither widens, since the checker
   widens initializers and never iterated values. Each declines where the
   checker's answer is out of reach: an iterable it does not model (a
-  `Map`, whose elements are pairs, or a class with its own iterator), and a `for…in` over a value whose type is unknown or
+  class with its own iterator, or a library type not listed above), and a `for…in` over a value whose type is unknown or
   might be generic, which the checker types as `Extract<keyof T, string>`.
 - **Tuple positions** are read from the tuple's own syntax beside its
   record, which keeps one type per element with the rest and optional

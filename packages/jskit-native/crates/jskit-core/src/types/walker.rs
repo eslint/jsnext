@@ -113,14 +113,44 @@ struct InterfaceMerge {
 }
 
 /// The standard-library types whose first type argument is what iterating
-/// them yields. `Map` is not one: it yields pairs.
-const LIB_ITERABLES: [&str; 5] = [
+/// them yields.
+const LIB_ITERABLES: [&str; 11] = [
     "Set",
     "ReadonlySet",
     "Iterable",
     "IterableIterator",
     "Generator",
+    "IteratorObject",
+    "ArrayIterator",
+    "MapIterator",
+    "SetIterator",
+    "StringIterator",
+    "RegExpStringIterator",
 ];
+
+/// The standard-library types that yield a pair of their two type arguments.
+const LIB_PAIR_ITERABLES: [&str; 2] = ["Map", "ReadonlyMap"];
+
+/// The typed arrays whose elements are numbers.
+const LIB_NUMBER_ARRAYS: [&str; 10] = [
+    "Int8Array",
+    "Uint8Array",
+    "Uint8ClampedArray",
+    "Int16Array",
+    "Uint16Array",
+    "Int32Array",
+    "Uint32Array",
+    "Float16Array",
+    "Float32Array",
+    "Float64Array",
+];
+
+/// The typed arrays whose elements are bigints.
+const LIB_BIGINT_ARRAYS: [&str; 2] = ["BigInt64Array", "BigUint64Array"];
+
+/// The standard-library types only `for await` iterates, whose first type
+/// argument is what they yield.
+const LIB_ASYNC_ITERABLES: [&str; 3] = ["AsyncIterable", "AsyncIterableIterator", "AsyncGenerator"];
 
 /// The most alternatives an intersection is distributed into. Past it the
 /// intersection is recorded as written.
@@ -1801,18 +1831,76 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.tuple_element_type(type_id);
         }
 
-        if self.is_lib_iterable(type_id) && self.builder.pool_count(pool) > 0 {
+        self.lib_element_type(type_id)
+    }
+
+    /// What iterating one of the standard library's iterables yields: the
+    /// first type argument of a `Set`, an `Iterable`, a `Generator`, or an
+    /// iterator object; a pair of the two type arguments of a `Map`; and a
+    /// number or a bigint for a typed array. `TYPE_NONE` for anything else.
+    fn lib_element_type(&mut self, type_id: u32) -> u32 {
+        let pool = self.builder.type_field(type_id, TY_DATA0);
+        let count = self.builder.pool_count(pool);
+
+        if self.is_lib_type(type_id, &LIB_ITERABLES) {
+            return if count > 0 {
+                self.builder.pool_item(pool, 0)
+            } else {
+                TYPE_NONE
+            };
+        }
+
+        if self.is_lib_type(type_id, &LIB_PAIR_ITERABLES) {
+            let node = self.builder.type_field(type_id, TY_NODE);
+
+            if count < 2 || node == 0 {
+                return TYPE_NONE;
+            }
+
+            // `[K, V]`, a tuple no syntax spells, so it carries its own
+            // markers and names the reference it was read from.
+            let key = self.builder.pool_item(pool, 0);
+            let value = self.builder.pool_item(pool, 1);
+            let elements = self.builder.pool_list(&[key, value]);
+            let markers = self
+                .builder
+                .pool_list(&[TUPLE_ELEMENT_FIXED, TUPLE_ELEMENT_FIXED]);
+
+            return self
+                .builder
+                .add_type(TYF_OBJECT, TYS_TUPLE, 0, elements, markers, 0, 0, node);
+        }
+
+        if self.is_lib_type(type_id, &LIB_NUMBER_ARRAYS) {
+            TYPE_NUMBER
+        } else if self.is_lib_type(type_id, &LIB_BIGINT_ARRAYS) {
+            TYPE_BIGINT
+        } else {
+            TYPE_NONE
+        }
+    }
+
+    /// What a `for await` loop draws from an async iterable, before it is
+    /// awaited: the first type argument of an `AsyncIterable` or an
+    /// `AsyncGenerator`.
+    fn async_element_type(&self, type_id: u32) -> u32 {
+        if type_id == TYPE_NONE || !self.is_lib_type(type_id, &LIB_ASYNC_ITERABLES) {
+            return TYPE_NONE;
+        }
+
+        let pool = self.builder.type_field(type_id, TY_DATA0);
+
+        if self.builder.pool_count(pool) > 0 {
             self.builder.pool_item(pool, 0)
         } else {
             TYPE_NONE
         }
     }
 
-    /// Whether a type is a reference to one of the standard library's
-    /// iterables whose first type argument is what iterating it yields.
-    /// Provenance-checked, as "is a promise" is: a program's own `Set`
-    /// resolves locally and is not one.
-    fn is_lib_iterable(&self, type_id: u32) -> bool {
+    /// Whether a type is a reference to one of the standard-library types
+    /// named. Provenance-checked, as "is a promise" is: a program's own
+    /// `Set` resolves locally and is not the library's.
+    fn is_lib_type(&self, type_id: u32, names: &[&str]) -> bool {
         let builder = &self.builder;
 
         if (builder.type_field(type_id, TY_SHAPE) & TYS_REFERENCE) == 0 {
@@ -1826,11 +1914,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return false;
         }
 
-        let name = i64::from(builder.symbol_field(symbol - 1, SY_NAME));
+        let name = builder.string_at(builder.symbol_field(symbol - 1, SY_NAME));
 
-        LIB_ITERABLES
-            .iter()
-            .any(|iterable| name == builder.string_id_ascii(iterable))
+        names.iter().any(|candidate| is_ascii_name(name, candidate))
     }
 
     /// The union of what iterating a tuple produces: every element, a rest
@@ -5596,6 +5682,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 // `for await` binds what awaiting each element produces.
                 if (ast.flags(node) & NF_ASYNC) != 0 {
+                    let element = if element == TYPE_NONE {
+                        self.async_element_type(iterated)
+                    } else {
+                        element
+                    };
+
                     self.awaited(element, node)
                 } else {
                     element

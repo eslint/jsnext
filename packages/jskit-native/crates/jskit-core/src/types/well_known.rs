@@ -7,7 +7,7 @@
 //! carry the same list.
 
 /// The known standard-library global type names.
-const WELL_KNOWN_LIB_TYPES: [&str; 107] = [
+const WELL_KNOWN_LIB_TYPES: [&str; 114] = [
     "Object",
     "Function",
     "Boolean",
@@ -46,6 +46,7 @@ const WELL_KNOWN_LIB_TYPES: [&str; 107] = [
     "Uint16Array",
     "Int32Array",
     "Uint32Array",
+    "Float16Array",
     "Float32Array",
     "Float64Array",
     "BigInt64Array",
@@ -62,6 +63,12 @@ const WELL_KNOWN_LIB_TYPES: [&str; 107] = [
     "AsyncIterableIterator",
     "Generator",
     "AsyncGenerator",
+    "IteratorObject",
+    "ArrayIterator",
+    "MapIterator",
+    "SetIterator",
+    "StringIterator",
+    "RegExpStringIterator",
     "GeneratorFunction",
     "AsyncGeneratorFunction",
     "Proxy",

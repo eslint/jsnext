@@ -278,11 +278,68 @@ describe("loop variables", () => {
 		).toBe('"g"');
 	});
 
-	it("claims nothing for iterables it does not model", () => {
+	it("binds a pair for a map, and an element for a typed array", () => {
 		expect(
 			bodyType(
 				`declare const m: Map<string, number>; for (const v of m) v;`,
 			),
+		).toBe("[string, number]");
+		expect(
+			bodyType(
+				`declare const m: ReadonlyMap<"k", boolean>; for (const v of m) v;`,
+			),
+		).toBe('["k", boolean]');
+		expect(
+			bodyType(
+				`declare const u: number[] | Map<string, number>; for (const v of u) v;`,
+			),
+		).toBe("number | [string, number]");
+		expect(
+			bodyType(`declare const b: Uint8Array; for (const v of b) v;`),
+		).toBe("number");
+		expect(
+			bodyType(`declare const b: BigUint64Array; for (const v of b) v;`),
+		).toBe("bigint");
+		expect(
+			bodyType(
+				`declare const i: MapIterator<symbol>; for (const v of i) v;`,
+			),
+		).toBe("symbol");
+	});
+
+	it("reads a position of the pair a map yields", () => {
+		const code = `declare const m: Map<string, number>; for (const e of m) { const k = e[0]; const v = e[1]; k; v; }`;
+		const fixture = typesOf(code);
+		const at = (snippet: string): { type: string; start: number } => ({
+			type: "Identifier",
+			start: code.lastIndexOf(snippet),
+		});
+
+		expect(fixture.queries.typeToString(at("k;"))).toBe("string");
+		expect(fixture.queries.typeToString(at("v;"))).toBe("number");
+	});
+
+	it("draws from an async iterable only in for await", () => {
+		expect(
+			bodyType(
+				`declare const a: AsyncIterable<number>; async function f() { for await (const v of a) v; }`,
+			),
+		).toBe("number");
+		expect(
+			bodyType(
+				`declare const a: AsyncGenerator<Promise<string>>; async function f() { for await (const v of a) v; }`,
+			),
+		).toBe("string");
+		expect(
+			bodyType(
+				`declare const a: AsyncIterable<number>; for (const v of a) v;`,
+			),
+		).toBe("unknown");
+	});
+
+	it("claims nothing for iterables it does not model", () => {
+		expect(
+			bodyType(`declare const m: Map<string>; for (const v of m) v;`),
 		).toBe("unknown");
 		expect(
 			bodyType(
@@ -291,7 +348,7 @@ describe("loop variables", () => {
 		).toBe("unknown");
 		expect(
 			bodyType(
-				`declare const u: number[] | Map<string, number>; for (const v of u) v;`,
+				`declare const u: number[] | WeakMap<object, number>; for (const v of u) v;`,
 			),
 		).toBe("unknown");
 		expect(bodyType(`for (const v of unknownThing) v;`)).toBe("unknown");

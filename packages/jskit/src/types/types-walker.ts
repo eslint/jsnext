@@ -550,7 +550,7 @@ function bigintLiteralValue(text: string): bigint | null {
 
 /**
  * The standard-library types whose first type argument is what iterating
- * them yields. `Map` is not one: it yields pairs.
+ * them yields.
  */
 const LIB_ITERABLES: readonly string[] = [
 	"Set",
@@ -558,6 +558,45 @@ const LIB_ITERABLES: readonly string[] = [
 	"Iterable",
 	"IterableIterator",
 	"Generator",
+	"IteratorObject",
+	"ArrayIterator",
+	"MapIterator",
+	"SetIterator",
+	"StringIterator",
+	"RegExpStringIterator",
+];
+
+/** The standard-library types that yield a pair of their two type arguments. */
+const LIB_PAIR_ITERABLES: readonly string[] = ["Map", "ReadonlyMap"];
+
+/** The typed arrays whose elements are numbers. */
+const LIB_NUMBER_ARRAYS: readonly string[] = [
+	"Int8Array",
+	"Uint8Array",
+	"Uint8ClampedArray",
+	"Int16Array",
+	"Uint16Array",
+	"Int32Array",
+	"Uint32Array",
+	"Float16Array",
+	"Float32Array",
+	"Float64Array",
+];
+
+/** The typed arrays whose elements are bigints. */
+const LIB_BIGINT_ARRAYS: readonly string[] = [
+	"BigInt64Array",
+	"BigUint64Array",
+];
+
+/**
+ * The standard-library types only `for await` iterates, whose first type
+ * argument is what they yield.
+ */
+const LIB_ASYNC_ITERABLES: readonly string[] = [
+	"AsyncIterable",
+	"AsyncIterableIterator",
+	"AsyncGenerator",
 ];
 
 /**
@@ -2508,11 +2547,10 @@ export class TypesWalker {
 	/**
 	 * The type a `for…of` loop binds from an iterated type, and a spread
 	 * spreads: an array's element, the union of a tuple's elements,
-	 * `string` for a string, `any` for `any`, and the first type argument
-	 * of a standard-library iterable that yields it — a `Set`, an
-	 * `Iterable`, a `Generator`. Everything else iterates by a protocol
-	 * this analysis does not model — a `Map`, whose elements are pairs, or
-	 * a class with its own iterator — and claims nothing.
+	 * `string` for a string, `any` for `any`, and what a standard-library
+	 * iterable yields (`#libElementType()`). Everything else iterates by a
+	 * protocol this analysis does not model — a class with its own iterator
+	 * — and claims nothing.
 	 * @param type The iterated expression's type ID.
 	 * @returns The element type ID, `TYPE_NONE` when unknown.
 	 */
@@ -2568,42 +2606,107 @@ export class TypesWalker {
 			return this.#tupleElementType(type);
 		}
 
-		return this.#isLibIterable(type) && builder.poolCount(pool) > 0
-			? builder.poolItem(pool, 0)
+		return this.#libElementType(type);
+	}
+
+	/**
+	 * What iterating one of the standard library's iterables yields: the
+	 * first type argument of a `Set`, an `Iterable`, a `Generator`, or an
+	 * iterator object; a pair of the two type arguments of a `Map`; and a
+	 * number or a bigint for a typed array.
+	 * @param type The type ID.
+	 * @returns The element type ID, `TYPE_NONE` for anything else.
+	 */
+	#libElementType(type: number): number {
+		const builder = this.#builder;
+		const name = this.#libTypeName(type);
+
+		if (name === "") {
+			return TYPE_NONE;
+		}
+
+		const pool = builder.typeField(type, TY_DATA0);
+		const count = builder.poolCount(pool);
+
+		if (LIB_ITERABLES.includes(name)) {
+			return count > 0 ? builder.poolItem(pool, 0) : TYPE_NONE;
+		}
+
+		if (LIB_PAIR_ITERABLES.includes(name)) {
+			const node = builder.typeField(type, TY_NODE);
+
+			if (count < 2 || node === 0) {
+				return TYPE_NONE;
+			}
+
+			/*
+			 * `[K, V]`, a tuple no syntax spells, so it carries its own
+			 * markers and names the reference it was read from.
+			 */
+			return builder.addType(
+				TYF_OBJECT,
+				TYS_TUPLE,
+				0,
+				builder.poolList([
+					builder.poolItem(pool, 0),
+					builder.poolItem(pool, 1),
+				]),
+				builder.poolList([TUPLE_ELEMENT_FIXED, TUPLE_ELEMENT_FIXED]),
+				0,
+				0,
+				node,
+			);
+		}
+
+		if (LIB_NUMBER_ARRAYS.includes(name)) {
+			return TYPE_NUMBER;
+		}
+
+		return LIB_BIGINT_ARRAYS.includes(name) ? TYPE_BIGINT : TYPE_NONE;
+	}
+
+	/**
+	 * What a `for await` loop draws from an async iterable, before it is
+	 * awaited: the first type argument of an `AsyncIterable` or an
+	 * `AsyncGenerator`.
+	 * @param type The iterated expression's type ID.
+	 * @returns The element type ID, `TYPE_NONE` when unknown.
+	 */
+	#asyncElementType(type: number): number {
+		if (
+			type === TYPE_NONE ||
+			!LIB_ASYNC_ITERABLES.includes(this.#libTypeName(type))
+		) {
+			return TYPE_NONE;
+		}
+
+		const pool = this.#builder.typeField(type, TY_DATA0);
+
+		return this.#builder.poolCount(pool) > 0
+			? this.#builder.poolItem(pool, 0)
 			: TYPE_NONE;
 	}
 
 	/**
-	 * Whether a type is a reference to one of the standard library's
-	 * iterables whose first type argument is what iterating it yields.
+	 * The name of the standard-library type a reference names.
 	 * Provenance-checked, as "is a promise" is: a program's own `Set`
-	 * resolves locally and is not one.
+	 * resolves locally and is not the library's.
 	 * @param type The type ID.
-	 * @returns `true` for such a library reference.
+	 * @returns The name, `""` for anything but a library reference.
 	 */
-	#isLibIterable(type: number): boolean {
+	#libTypeName(type: number): string {
 		const builder = this.#builder;
 
 		if ((builder.typeField(type, TY_SHAPE) & TYS_REFERENCE) === 0) {
-			return false;
+			return "";
 		}
 
 		// Every reference this walk writes carries a symbol.
 		const symbol = builder.typeField(type, TY_SYMBOL);
 
-		if (builder.symbolField(symbol - 1, SY_ORIGIN) !== TYO_LIB) {
-			return false;
-		}
-
-		const name = builder.symbolField(symbol - 1, SY_NAME);
-
-		for (let i = 0; i < LIB_ITERABLES.length; i++) {
-			if (name === builder.stringId(LIB_ITERABLES[i])) {
-				return true;
-			}
-		}
-
-		return false;
+		return builder.symbolField(symbol - 1, SY_ORIGIN) === TYO_LIB
+			? builder.stringAt(builder.symbolField(symbol - 1, SY_NAME))
+			: "";
 	}
 
 	/**
@@ -6941,6 +7044,10 @@ export class TypesWalker {
 
 				// `for await` binds what awaiting each element produces.
 				if ((reader.flags(node) & NF_ASYNC) !== 0) {
+					if (bound === TYPE_NONE) {
+						bound = this.#asyncElementType(iterated);
+					}
+
 					bound = this.#awaited(bound, node);
 				}
 			}
