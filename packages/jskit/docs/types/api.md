@@ -107,6 +107,10 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       a reference it cannot follow answers `0`. `getTypeName(node)` and
       `getTypeOrigin(node)` — the written name and where it was declared;
       `getPropertyTypeId(node, name)`; `getElementTypeId(node)`;
+      `getTypePredicate(node)` — for a function whose signature is
+      written `x is T`, `this is T`, or `asserts x`: the position of the
+      parameter it is about (`-1` for `this`), the asserted type's ID, and
+      whether it is an assertion; `null` for any other type;
       `typeToString(node)` — a readable rendering for messages. A type
       the analysis defers on is rendered as the source text it was written
       with — `keyof T`, not a guess at its structure. That is the one

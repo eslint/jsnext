@@ -76,6 +76,7 @@ import {
 	TYS_INTERFACE,
 	TYS_NAMESPACE,
 	TYS_OVERLOADED,
+	TYS_PREDICATE,
 	TYS_READONLY,
 	TYS_REFERENCE,
 	TYS_TUPLE,
@@ -128,6 +129,7 @@ const SHAPE_NAMES: readonly [number, string][] = [
 	[TYS_CALLABLE, "callable"],
 	[TYS_OVERLOADED, "overloaded"],
 	[TYS_READONLY, "readonly"],
+	[TYS_PREDICATE, "predicate"],
 ];
 
 /** The member flag bits and their names, in bit order. */

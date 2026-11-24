@@ -3937,6 +3937,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let pool = self.parameter_pool(params);
         let mut returns = self.annotated(return_annotation);
 
+        if return_annotation != 0 {
+            let written = self.ast.field(return_annotation, NODE_A);
+
+            if self.ast.kind(written) == N_TS_TYPE_PREDICATE {
+                returns = self.predicate_type(params, written, returns);
+            }
+        }
+
         // An unannotated `async` function still returns a `Promise`; an
         // async generator returns an `AsyncGenerator`, left unclaimed.
         if is_async && !is_generator && returns == TYPE_NONE {
@@ -3947,6 +3955,74 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         self.builder
             .add_type(TYF_OBJECT, TYS_FUNCTION, 0, pool, returns, 0, 0, handle)
+    }
+
+    /// What a signature written with a type predicate returns: a record
+    /// that reads as the `boolean` or `void` a call produces and says which
+    /// parameter the predicate is about and what it asserts of it. When the
+    /// predicate names no parameter of the signature, `returns` as given.
+    fn predicate_type(&mut self, params: u32, node: u32, returns: u32) -> u32 {
+        let ast = self.ast;
+        let subject = ast.field(node, NODE_A);
+
+        // `this is T` is about no parameter.
+        let mut position = 0;
+
+        if ast.kind(subject) == N_IDENTIFIER {
+            let name = ast.name(subject);
+            let size = ast.raw_list_size(params);
+
+            for i in 0..size {
+                if position != 0 {
+                    break;
+                }
+
+                let mut parameter = ast.raw_list_item(params, i);
+
+                if ast.kind(parameter) == N_TS_PARAMETER_PROPERTY {
+                    parameter = ast.field(parameter, NODE_A);
+                }
+
+                if ast.kind(parameter) == N_ASSIGNMENT_PATTERN
+                    || ast.kind(parameter) == N_REST_ELEMENT
+                {
+                    parameter = ast.field(parameter, NODE_A);
+                }
+
+                if ast.kind(parameter) == N_IDENTIFIER && ast.name(parameter) == name {
+                    position = i + 1;
+                }
+            }
+
+            if position == 0 {
+                return returns;
+            }
+        }
+
+        let asserted = ast.field(node, NODE_B);
+        let type_id = if asserted == 0 {
+            TYPE_NONE
+        } else if ast.kind(asserted) == N_TS_TYPE_ANNOTATION {
+            self.annotated(asserted)
+        } else {
+            self.convert(asserted)
+        };
+        let handle = self.handle(node);
+
+        self.builder.add_type(
+            if returns == TYPE_VOID {
+                TYF_VOID
+            } else {
+                TYF_BOOLEAN
+            },
+            TYS_PREDICATE,
+            0,
+            position,
+            type_id,
+            0,
+            0,
+            handle,
+        )
     }
 
     /// The member run of an interface body or type literal, returning the
@@ -7144,6 +7220,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             if signature != TYPE_NONE {
                 type_id = self.builder.type_field(signature, TY_DATA1);
             }
+        }
+
+        // A call through a type predicate produces the plain value, a
+        // boolean or nothing; what it asserts stays on the signature.
+        if type_id != TYPE_NONE
+            && (self.builder.type_field(type_id, TY_SHAPE) & TYS_PREDICATE) != 0
+        {
+            type_id = if (self.builder.type_field(type_id, TY_FLAGS) & TYF_VOID) != 0 {
+                TYPE_VOID
+            } else {
+                TYPE_BOOLEAN
+            };
         }
 
         if type_id != TYPE_NONE && self.chain_short {

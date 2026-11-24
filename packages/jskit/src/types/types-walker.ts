@@ -297,6 +297,7 @@ import {
 	TYS_INTERFACE,
 	TYS_NAMESPACE,
 	TYS_OVERLOADED,
+	TYS_PREDICATE,
 	TYS_READONLY,
 	TYS_REFERENCE,
 	TYS_TUPLE,
@@ -4981,6 +4982,14 @@ export class TypesWalker {
 		const pool = this.#parameterPool(params);
 		let returns = this.#annotated(returnAnnotation);
 
+		if (returnAnnotation !== 0) {
+			const written = this.#reader.field(returnAnnotation, NODE_A);
+
+			if (this.#reader.kind(written) === N_TSTypePredicate) {
+				returns = this.#predicateType(params, written, returns);
+			}
+		}
+
 		/*
 		 * An unannotated `async` function still returns a `Promise`; an
 		 * async generator returns an `AsyncGenerator`, which this analysis
@@ -4996,6 +5005,77 @@ export class TypesWalker {
 			0,
 			pool,
 			returns,
+			0,
+			0,
+			this.#handle(node),
+		);
+	}
+
+	/**
+	 * What a signature written with a type predicate returns: a record
+	 * that reads as the `boolean` or `void` a call produces and says which
+	 * parameter the predicate is about and what it asserts of it.
+	 * @param params The signature's parameter list handle.
+	 * @param node The `TSTypePredicate` node's index.
+	 * @param returns What a call returns: `TYPE_BOOLEAN`, or `TYPE_VOID`
+	 *      for an assertion.
+	 * @returns The predicate's type ID, or `returns` when the predicate
+	 *      names no parameter of the signature.
+	 */
+	#predicateType(params: number, node: number, returns: number): number {
+		const reader = this.#reader;
+		const subject = reader.field(node, NODE_A);
+
+		// `this is T` is about no parameter.
+		let position = 0;
+
+		if (reader.kind(subject) === N_Identifier) {
+			const name = this.#ast.name(subject);
+			const size = reader.listSize(params);
+
+			for (let i = 0; i < size && position === 0; i++) {
+				let parameter = reader.listItem(params, i);
+
+				if (reader.kind(parameter) === N_TSParameterProperty) {
+					parameter = reader.field(parameter, NODE_A);
+				}
+
+				if (
+					reader.kind(parameter) === N_AssignmentPattern ||
+					reader.kind(parameter) === N_RestElement
+				) {
+					parameter = reader.field(parameter, NODE_A);
+				}
+
+				if (
+					reader.kind(parameter) === N_Identifier &&
+					this.#ast.name(parameter) === name
+				) {
+					position = i + 1;
+				}
+			}
+
+			if (position === 0) {
+				return returns;
+			}
+		}
+
+		const asserted = reader.field(node, NODE_B);
+		let type = TYPE_NONE;
+
+		if (asserted !== 0) {
+			type =
+				reader.kind(asserted) === N_TSTypeAnnotation
+					? this.#annotated(asserted)
+					: this.#convert(asserted);
+		}
+
+		return this.#builder.addType(
+			returns === TYPE_VOID ? TYF_VOID : TYF_BOOLEAN,
+			TYS_PREDICATE,
+			0,
+			position,
+			type,
 			0,
 			0,
 			this.#handle(node),
@@ -8596,6 +8676,20 @@ export class TypesWalker {
 			if (signature !== TYPE_NONE) {
 				type = this.#builder.typeField(signature, TY_DATA1);
 			}
+		}
+
+		/*
+		 * A call through a type predicate produces the plain value, a
+		 * boolean or nothing; what it asserts stays on the signature.
+		 */
+		if (
+			type !== TYPE_NONE &&
+			(this.#builder.typeField(type, TY_SHAPE) & TYS_PREDICATE) !== 0
+		) {
+			type =
+				(this.#builder.typeField(type, TY_FLAGS) & TYF_VOID) !== 0
+					? TYPE_VOID
+					: TYPE_BOOLEAN;
 		}
 
 		if (type !== TYPE_NONE && this.#chainShort) {

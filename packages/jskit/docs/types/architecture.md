@@ -446,6 +446,15 @@ The rules are fixed and conservative. The ones worth knowing:
   `async`. The signature record is patched in place, so a call typed
   earlier in the pass — from a function declared above the arrow — has
   already seen it without a return type and records nothing.
+- **A type predicate** is kept on the signature. A signature written
+  `x is T` returns a `TYS_PREDICATE` record: its flags are those of the
+  value a call produces — `boolean`, or `void` for `asserts` — so every
+  query reads it as that value, and its data words hold the one-based
+  position of the parameter it is about (`0` for `this`) and the type it
+  asserts. A call through the signature records the plain `boolean` or
+  `void`; nothing narrows by the predicate, which is the narrowing pass's
+  to use. A predicate about a name that is no parameter of its signature
+  is left as the bare value.
 - **Parameter properties** are instance members: `constructor(readonly
 x: string)` adds `x` to the class's member run where the constructor
   stands, typed by the parameter's annotation, optional when the parameter

@@ -1012,3 +1012,114 @@ late();`);
 		expect(types).toEqual({ "late()": "number" });
 	});
 });
+
+describe("type predicates", () => {
+	/**
+	 * The predicate of the function a program's last statement names.
+	 * @param code The source text, ending in `name;`.
+	 * @returns What `getTypePredicate()` answers, the asserted type as text.
+	 */
+	function predicateOf(code: string): object | null {
+		const parsed = parse(code, { source: true });
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" })),
+			parsed,
+		);
+		const body = toAST(parsed).body;
+		const last = body[body.length - 1] as unknown as {
+			expression: never;
+		};
+		const predicate = queries.getTypePredicate(last.expression);
+
+		return (
+			predicate && {
+				parameterIndex: predicate.parameterIndex,
+				asserts: predicate.asserts,
+				type: queries.typeToStringById(predicate.typeId),
+			}
+		);
+	}
+
+	it("records which parameter a predicate is about and what it asserts", () => {
+		expect(
+			predicateOf(
+				`function f(x: unknown): x is string { return true; } f;`,
+			),
+		).toEqual({ parameterIndex: 0, asserts: false, type: "string" });
+		expect(
+			predicateOf(
+				`function f(a: number, b: unknown): b is number[] { return true; } f;`,
+			),
+		).toEqual({ parameterIndex: 1, asserts: false, type: "number[]" });
+		expect(
+			predicateOf(`const f = (x: unknown): x is 1 => true; f;`),
+		).toEqual({ parameterIndex: 0, asserts: false, type: "1" });
+	});
+
+	it("records an assertion, with and without a type", () => {
+		expect(
+			predicateOf(`function f(v: unknown): asserts v is bigint {} f;`),
+		).toEqual({ parameterIndex: 0, asserts: true, type: "bigint" });
+		expect(
+			predicateOf(`function f(u: 1, v: unknown): asserts v {} f;`),
+		).toEqual({ parameterIndex: 1, asserts: true, type: "unknown" });
+	});
+
+	it("records a predicate about this, and one in a type", () => {
+		expect(
+			predicateOf(`class A { is(): this is B { return false; } }
+class B extends A {}
+declare const a: A;
+a.is;`),
+		).toEqual({ parameterIndex: -1, asserts: false, type: "B" });
+		expect(
+			predicateOf(`declare const g: (v: unknown) => v is Date; g;`),
+		).toEqual({ parameterIndex: 0, asserts: false, type: "Date" });
+		expect(
+			predicateOf(`interface H { check(value: unknown): value is string }
+declare const h: H;
+h.check;`),
+		).toEqual({ parameterIndex: 0, asserts: false, type: "string" });
+	});
+
+	it("answers null for a signature with none", () => {
+		expect(
+			predicateOf(`function f(x: unknown): boolean { return true; } f;`),
+		).toBeNull();
+		expect(predicateOf(`const n = 1; n;`)).toBeNull();
+		expect(predicateOf(`declare const u: Elsewhere; u;`)).toBeNull();
+		expect(
+			predicateOf(`declare function o(x: string): x is "a";
+declare function o(x: number): x is 1;
+o;`),
+		).toBeNull();
+	});
+
+	it("types a call as the plain value and renders the signature as written", () => {
+		const types =
+			statementTypes(`function isS(x: unknown): x is string { return true; }
+function must(v: unknown): asserts v is bigint {}
+declare const opt: ((x: unknown) => x is string) | undefined;
+isS; isS(1); must; must(1n); opt?.(1);`);
+
+		expect(types).toEqual({
+			isS: "(unknown) => x is string",
+			"isS(1)": "boolean",
+			must: "(unknown) => asserts v is bigint",
+			"must(1n)": "void",
+			"opt?.(1)": "boolean | undefined",
+		});
+	});
+
+	it("reads a predicate record as the value a call returns", () => {
+		const parsed = parse(
+			"function f(x: unknown): x is string { return true; }",
+		);
+		const scope = analyze(parsed, { sourceType: "module" });
+		const tree = JSON.stringify(
+			toTypeTree(inferTypes(parsed, scope), parsed, scope),
+		);
+
+		expect(tree).toContain("predicate");
+	});
+});

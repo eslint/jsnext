@@ -135,6 +135,9 @@ export const TY_NODE = 7; // node handle the type was read from, 0 for none
  *   `TY_DATA1` is the enum type's ID.
  * - type parameters: `TY_DATA0` is the constraint type ID and `TY_DATA1` the
  *   default type ID, `TYPE_NONE` for absent.
+ * - type predicates (`TYS_PREDICATE`): `TY_DATA0` is the one-based position
+ *   of the parameter tested, `0` for `this`, and `TY_DATA1` the asserted
+ *   type ID, `TYPE_NONE` for a bare `asserts x`.
  */
 
 /** Words per member record. Members are grouped by type, in source order. */
@@ -322,6 +325,17 @@ export const TYS_OVERLOADED = 1 << 14;
  * `TYS_ARRAY` or `TYS_TUPLE`.
  */
 export const TYS_READONLY = 1 << 15;
+
+/**
+ * What a signature with a type predicate returns: `x is T`, `this is T`,
+ * `asserts x is T`, `asserts x`. The record stands in a signature's return
+ * slot. Its flags are those of the value a call produces — `TYF_BOOLEAN`,
+ * or `TYF_VOID` for an assertion — so every query reads it as that value.
+ * `TY_DATA0` is the one-based position of the parameter the predicate is
+ * about, `0` for `this`, and `TY_DATA1` the type it asserts, `TYPE_NONE`
+ * for a bare `asserts x`.
+ */
+export const TYS_PREDICATE = 1 << 16;
 
 //-----------------------------------------------------------------------------
 // Origins

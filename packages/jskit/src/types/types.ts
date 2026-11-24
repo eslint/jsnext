@@ -87,6 +87,7 @@ import {
 	TYS_FUNCTION,
 	TYS_INTERFACE,
 	TYS_OVERLOADED,
+	TYS_PREDICATE,
 	TYS_READONLY,
 	TYS_REFERENCE,
 	TYS_TUPLE,
@@ -120,6 +121,21 @@ export type TypeOfName =
 /**
  * Where a type's name was declared.
  */
+/** What a signature's type predicate says. */
+export interface TypePredicate {
+	/**
+	 * The zero-based position of the parameter the predicate is about,
+	 * `-1` for `this`.
+	 */
+	parameterIndex: number;
+
+	/** The type the predicate asserts, `TYPE_NONE` for a bare `asserts x`. */
+	typeId: number;
+
+	/** Whether the predicate is an assertion: `asserts x is T`, `asserts x`. */
+	asserts: boolean;
+}
+
 export interface TypeOrigin {
 	/** The origin kind: `local`, `lib`, `package`, `file`, or `global`. */
 	kind: string;
@@ -1213,6 +1229,55 @@ export class Types<TNode extends number = number> {
 			: TYPE_NONE;
 	}
 
+	/**
+	 * The type predicate of a function-typed node's signature: what
+	 * `(x: unknown): x is string` says beyond the `boolean` it returns.
+	 * @param node The node index or reference.
+	 * @returns The predicate, or `null` when the node's type is not one
+	 *      signature with a predicate.
+	 */
+	getTypePredicate(node: TNode | NodeRef): TypePredicate | null {
+		return this.typePredicateById(this.getTypeId(node));
+	}
+
+	/**
+	 * The type predicate of a function type's signature.
+	 * @param type The type ID.
+	 * @returns The predicate, or `null` when the type is not one signature
+	 *      with a predicate.
+	 */
+	typePredicateById(type: number): TypePredicate | null {
+		if (type === TYPE_NONE) {
+			return null;
+		}
+
+		const buffer = this.#buffer;
+		const resolved = this.resolveTypeId(type);
+
+		if (
+			(buffer.typeField(resolved, TY_SHAPE) &
+				(TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED)) !==
+			TYS_FUNCTION
+		) {
+			return null;
+		}
+
+		const returns = buffer.typeField(resolved, TY_DATA1);
+
+		if (
+			returns === TYPE_NONE ||
+			(buffer.typeField(returns, TY_SHAPE) & TYS_PREDICATE) === 0
+		) {
+			return null;
+		}
+
+		return {
+			parameterIndex: buffer.typeField(returns, TY_DATA0) - 1,
+			typeId: buffer.typeField(returns, TY_DATA1),
+			asserts: (buffer.typeField(returns, TY_FLAGS) & TYF_VOID) !== 0,
+		};
+	}
+
 	//-------------------------------------------------------------------------
 	// Rendering
 	//-------------------------------------------------------------------------
@@ -1276,6 +1341,21 @@ export class Types<TNode extends number = number> {
 
 		if ((flags & TYF_INTERSECTION) !== 0) {
 			return this.#renderList(type, " & ", depth);
+		}
+
+		/*
+		 * A type predicate is spelled as it was written, the one rendering
+		 * that names its parameter, and as the value a call returns when
+		 * the text is out of reach.
+		 */
+		if ((shape & TYS_PREDICATE) !== 0) {
+			const written = this.#renderSource(type);
+
+			if (written !== "?") {
+				return written;
+			}
+
+			return (flags & TYF_VOID) !== 0 ? "void" : "boolean";
 		}
 
 		if ((flags & TYF_STRING_LITERAL) !== 0) {
