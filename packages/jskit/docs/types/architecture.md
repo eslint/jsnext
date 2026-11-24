@@ -194,9 +194,15 @@ The rules are fixed and conservative. The ones worth knowing:
   directly under it — at any depth — in a const context. There an object
   literal's properties are `TMF_READONLY` and keep their values' types
   unwidened, and an array literal is a `TYS_TUPLE | TYS_READONLY` record of
-  its elements whose `TY_NODE` is the literal itself. An array literal with
-  a hole, a spread, or an untyped element is left untyped rather than
-  recorded as an array, which the checker would contradict. A `let` bound
+  its elements whose `TY_NODE` is the literal itself. A hole is an element
+  of type `undefined`. A spread of an array is the tuple's rest element —
+  its entry is the array, made mutable if it was readonly, and the readers
+  of tuple positions take a `SpreadElement` in the literal for the rest
+  marker a tuple type spells `...` — and a literal that is nothing but one
+  such spread is that array made readonly. An array literal with a spread
+  of anything else, a second spread, or an untyped element is left untyped
+  rather than recorded as an array, which the checker would contradict. A
+  `let` bound
   to `"a" as const` is still widened to `string`, where the checker keeps
   the literal: a wider claim, not a wrong one.
 - **Unions are reduced the way the checker reduces them**: flattened,

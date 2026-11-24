@@ -20,6 +20,7 @@ import {
 	NODE_B,
 	NODE_KIND_NAMES,
 	N_Literal,
+	N_SpreadElement,
 	N_TSEnumMember,
 	N_TSNamedTupleMember,
 	N_TSOptionalType,
@@ -1314,7 +1315,9 @@ export class Types<TNode extends number = number> {
 
 			/*
 			 * The record keeps the element types with the rest and optional
-			 * markers unwrapped; the tuple's own syntax still has them.
+			 * markers unwrapped; the tuple's own syntax still has them — a
+			 * tuple type's, or a const array literal's, whose spread is its
+			 * rest element.
 			 */
 			const reader = this.#reader;
 			const list = reader.field(
@@ -1324,10 +1327,12 @@ export class Types<TNode extends number = number> {
 
 			for (let i = 0; i < buffer.listCount(pool); i++) {
 				const element = reader.listItem(list, i);
-				const kind = reader.kind(element);
+
+				// A hole in a const array literal is no node, and no marker.
+				const kind = element === 0 ? 0 : reader.kind(element);
 				const text = this.#render(buffer.listItem(pool, i), depth - 1);
 
-				if (kind === N_TSRestType) {
+				if (kind === N_TSRestType || kind === N_SpreadElement) {
 					parts.push(`...${text}`);
 				} else if (
 					kind === N_TSOptionalType ||

@@ -833,7 +833,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut parts: Vec<u32> = Vec::new();
 
         for i in 0..size {
-            let part = if ast.kind(ast.raw_list_item(list, i)) == N_TS_REST_TYPE {
+            let part = if Self::is_tuple_rest(ast, ast.raw_list_item(list, i)) {
                 let pool = self.builder.type_field(type_id, TY_DATA0);
                 let spread = self.builder.pool_item(pool, i);
                 let element = self.element_type(spread);
@@ -860,7 +860,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let ast = self.ast;
         let list = self.tuple_list(type_id);
         let size = ast.raw_list_size(list);
-        let rest = (0..size).find(|&i| ast.kind(ast.raw_list_item(list, i)) == N_TS_REST_TYPE);
+        let rest = (0..size).find(|&i| Self::is_tuple_rest(ast, ast.raw_list_item(list, i)));
 
         let rest = match rest {
             Some(rest) if at >= rest => rest,
@@ -897,8 +897,22 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.union(&parts, 0)
     }
 
-    /// The element list of a tuple's own syntax, where the optional and rest
-    /// markers the record unwraps are still written.
+    /// Whether an element of a tuple's syntax is its rest element: `...T[]`
+    /// in a tuple type, or a spread in the array literal a const assertion
+    /// made a tuple of. A hole in such a literal is no node at all.
+    fn is_tuple_rest(ast: &BinaryAst, element: u32) -> bool {
+        if element == 0 {
+            return false;
+        }
+
+        let kind = ast.kind(element);
+
+        kind == N_TS_REST_TYPE || kind == N_SPREAD_ELEMENT
+    }
+
+    /// The element list of a tuple's own syntax — a tuple type's, or that of
+    /// the array literal a const assertion made a tuple of — where the
+    /// optional and rest markers the record unwraps are still written.
     fn tuple_list(&self, type_id: u32) -> u32 {
         let node = self.node_at(self.builder.type_field(type_id, TY_NODE));
 
@@ -3345,26 +3359,55 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     }
 
     /// Types an array literal in a const context as the readonly tuple of
-    /// its elements, each kept as written. A hole, a spread, or an element
-    /// nothing is known about leaves the literal untyped.
+    /// its elements, each kept as written. A hole is an element of type
+    /// `undefined`; a spread of an array is the rest element, and a literal
+    /// that is nothing but that spread is the array made readonly. A spread
+    /// of anything else, a second spread, or an element nothing is known
+    /// about leaves the literal untyped.
     fn express_const_array(&mut self, node: u32) -> u32 {
         let ast = self.ast;
         let list = ast.field(node, NODE_A);
         let size = ast.raw_list_size(list);
         let mut elements: Vec<u32> = Vec::new();
         let mut known = true;
+        let mut spreads = 0;
 
         for i in 0..size {
             let element = ast.raw_list_item(list, i);
 
             if element == 0 {
-                known = false;
+                elements.push(TYPE_UNDEFINED);
                 continue;
             }
 
             if ast.kind(element) == N_SPREAD_ELEMENT {
-                self.express(ast.field(element, NODE_A));
-                known = false;
+                let spread = self.express(ast.field(element, NODE_A));
+
+                if spread == TYPE_NONE
+                    || (self.builder.type_field(spread, TY_SHAPE) & TYS_ARRAY) == 0
+                    || self
+                        .builder
+                        .pool_count(self.builder.type_field(spread, TY_DATA0))
+                        == 0
+                {
+                    known = false;
+                } else {
+                    spreads += 1;
+
+                    if spreads > 1 {
+                        known = false;
+                    } else if (self.builder.type_field(spread, TY_SHAPE) & TYS_READONLY) != 0 {
+                        // The tuple is what is readonly, not its rest element.
+                        let pool = self.builder.type_field(spread, TY_DATA0);
+                        let item = self.builder.pool_item(pool, 0);
+                        let plain = self.array_type(item, element, false);
+
+                        elements.push(plain);
+                    } else {
+                        elements.push(spread);
+                    }
+                }
+
                 continue;
             }
 
@@ -3381,18 +3424,26 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return TYPE_NONE;
         }
 
-        let pool = self.builder.pool_list(&elements);
-        let handle = self.handle(node);
-        let type_id = self.builder.add_type(
-            TYF_OBJECT,
-            TYS_TUPLE | TYS_READONLY,
-            0,
-            pool,
-            0,
-            0,
-            0,
-            handle,
-        );
+        let type_id = if size == 1 && spreads == 1 {
+            let pool = self.builder.type_field(elements[0], TY_DATA0);
+            let element = self.builder.pool_item(pool, 0);
+
+            self.array_type(element, node, true)
+        } else {
+            let pool = self.builder.pool_list(&elements);
+            let handle = self.handle(node);
+
+            self.builder.add_type(
+                TYF_OBJECT,
+                TYS_TUPLE | TYS_READONLY,
+                0,
+                pool,
+                0,
+                0,
+                0,
+                handle,
+            )
+        };
 
         self.record(node, type_id);
 

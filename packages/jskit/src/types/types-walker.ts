@@ -1386,7 +1386,7 @@ export class TypesWalker {
 		for (let i = 0; i < size; i++) {
 			let part: number;
 
-			if (reader.kind(reader.listItem(list, i)) === N_TSRestType) {
+			if (this.#isTupleRest(reader.listItem(list, i))) {
 				part = this.#elementType(
 					this.#builder.poolItem(
 						this.#builder.typeField(type, TY_DATA0),
@@ -1424,7 +1424,7 @@ export class TypesWalker {
 		let rest = -1;
 
 		for (let i = 0; i < size; i++) {
-			if (reader.kind(reader.listItem(list, i)) === N_TSRestType) {
+			if (this.#isTupleRest(reader.listItem(list, i))) {
 				rest = i;
 				break;
 			}
@@ -1464,9 +1464,27 @@ export class TypesWalker {
 	}
 
 	/**
-	 * The element list of a tuple's own syntax. The record keeps one type
-	 * per element with the optional and rest markers unwrapped, so the
-	 * readers that need the markers read them here.
+	 * Whether an element of a tuple's syntax is its rest element: `...T[]`
+	 * in a tuple type, or a spread in the array literal a const assertion
+	 * made a tuple of. A hole in such a literal is no node at all.
+	 * @param element The element node's index, `0` for a hole.
+	 * @returns `true` for a rest element.
+	 */
+	#isTupleRest(element: number): boolean {
+		if (element === 0) {
+			return false;
+		}
+
+		const kind = this.#reader.kind(element);
+
+		return kind === N_TSRestType || kind === N_SpreadElement;
+	}
+
+	/**
+	 * The element list of a tuple's own syntax — a tuple type's, or that of
+	 * the array literal a const assertion made a tuple of. The record keeps
+	 * one type per element with the optional and rest markers unwrapped, so
+	 * the readers that need the markers read them here.
 	 * @param type The tuple's type ID.
 	 * @returns The list handle.
 	 */
@@ -4230,10 +4248,14 @@ export class TypesWalker {
 	/**
 	 * Types an array literal in a const context as the readonly tuple of its
 	 * elements, each kept as written. The record's node is the literal, whose
-	 * element list stands where a tuple type's would. A hole, a spread, or
-	 * an element nothing is known about leaves the literal untyped: the
-	 * checker still calls it a tuple, but of a shape this record cannot
-	 * spell.
+	 * element list stands where a tuple type's would.
+	 *
+	 * A hole is an element of type `undefined`. A spread of an array is the
+	 * tuple's rest element, and a literal that is nothing but that spread is
+	 * the array made readonly — the normalization `#tupleType()` applies to
+	 * `[...T[]]`. A spread of anything else, a second spread, or an element
+	 * nothing is known about leaves the literal untyped: the checker still
+	 * types it, but as a shape this record cannot spell.
 	 * @param node The `ArrayExpression` node's index.
 	 * @returns The type ID, `TYPE_NONE` when nothing can be said.
 	 */
@@ -4241,20 +4263,48 @@ export class TypesWalker {
 		const reader = this.#reader;
 		const list = reader.field(node, NODE_A);
 		const size = reader.listSize(list);
+		const builder = this.#builder;
 		const elements: number[] = [];
 		let known = true;
+		let spreads = 0;
 
 		for (let i = 0; i < size; i++) {
 			const element = reader.listItem(list, i);
 
 			if (element === 0) {
-				known = false;
+				elements.push(TYPE_UNDEFINED);
 				continue;
 			}
 
 			if (reader.kind(element) === N_SpreadElement) {
-				this.#express(reader.field(element, NODE_A));
-				known = false;
+				const spread = this.#express(reader.field(element, NODE_A));
+
+				if (
+					spread === TYPE_NONE ||
+					(builder.typeField(spread, TY_SHAPE) & TYS_ARRAY) === 0 ||
+					builder.poolCount(builder.typeField(spread, TY_DATA0)) ===
+						0 ||
+					++spreads > 1
+				) {
+					known = false;
+				} else if (
+					(builder.typeField(spread, TY_SHAPE) & TYS_READONLY) !==
+					0
+				) {
+					// The tuple is what is readonly, not its rest element.
+					elements.push(
+						this.#arrayType(
+							builder.poolItem(
+								builder.typeField(spread, TY_DATA0),
+								0,
+							),
+							element,
+						),
+					);
+				} else {
+					elements.push(spread);
+				}
+
 				continue;
 			}
 
@@ -4271,7 +4321,31 @@ export class TypesWalker {
 			return TYPE_NONE;
 		}
 
-		const type = this.#builder.addType(
+		const type =
+			size === 1 && spreads === 1
+				? this.#arrayType(
+						builder.poolItem(
+							builder.typeField(elements[0], TY_DATA0),
+							0,
+						),
+						node,
+						true,
+					)
+				: this.#tupleLiteral(elements, node);
+
+		this.#record(node, type);
+
+		return type;
+	}
+
+	/**
+	 * The readonly tuple record of a const array literal.
+	 * @param elements The element type IDs, one per written element.
+	 * @param node The `ArrayExpression` node's index.
+	 * @returns The type ID.
+	 */
+	#tupleLiteral(elements: number[], node: number): number {
+		return this.#builder.addType(
 			TYF_OBJECT,
 			TYS_TUPLE | TYS_READONLY,
 			0,
@@ -4281,10 +4355,6 @@ export class TypesWalker {
 			0,
 			this.#handle(node),
 		);
-
-		this.#record(node, type);
-
-		return type;
 	}
 
 	/**

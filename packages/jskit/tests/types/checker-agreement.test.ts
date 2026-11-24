@@ -269,14 +269,65 @@ describe("const assertions", () => {
 		);
 	});
 
+	it("types a hole as undefined", () => {
+		const code = `const b = [1, , 2] as const; const e = [,] as const; const mid = b[1]; for (const item of b) { item; } b; e; mid;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.isTuple(use(code, "b;"))).toBe(true);
+		expect(fixture.queries.typeToString(use(code, "b;"))).toBe(
+			"readonly [1, undefined, 2]",
+		);
+		expect(fixture.queries.typeToString(use(code, "e;"))).toBe(
+			"readonly [undefined]",
+		);
+		expect(fixture.queries.isNullish(use(code, "mid;"))).toBe(true);
+		expect(fixture.queries.typeToString(use(code, "item;"))).toBe(
+			"1 | undefined | 2",
+		);
+	});
+
+	it("types a spread array as the rest element", () => {
+		const code = `declare const r: number[]; declare const s: readonly string[];
+const a = [1, ...r, "z"] as const; const f = [1, ...s] as const;
+const head = a[0]; const later = a[4]; for (const item of f) { item; } a; f; head; later;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.isTuple(use(code, "a;"))).toBe(true);
+		expect(fixture.queries.typeToString(use(code, "a;"))).toBe(
+			'readonly [1, ...number[], "z"]',
+		);
+		expect(fixture.queries.typeToString(use(code, "f;"))).toBe(
+			"readonly [1, ...string[]]",
+		);
+		expect(fixture.queries.typeToString(use(code, "head;"))).toBe("1");
+		expect(fixture.queries.typeToString(use(code, "later;"))).toBe(
+			'number | "z"',
+		);
+		expect(fixture.queries.typeToString(use(code, "item;"))).toBe(
+			"1 | string",
+		);
+	});
+
+	it("types a literal that is one spread as the array made readonly", () => {
+		const code = `declare const r: number[]; const a = [...r] as const; a;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.isArray(use(code, "a;"))).toBe(true);
+		expect(fixture.queries.isTuple(use(code, "a;"))).toBe(false);
+		expect(fixture.queries.typeToString(use(code, "a;"))).toBe(
+			"readonly number[]",
+		);
+	});
+
 	it("claims nothing for a tuple it cannot spell", () => {
-		const code = `declare const r: number[]; declare function f(): any;
-const a = [1, ...r] as const; const b = [1, , 2] as const; const c = [f().x] as const; a; b; c;`;
+		const code = `declare const r: number[]; declare const t: [1, 2]; declare function f(): any;
+const a = [...r, ...r] as const; const b = [1, ...t] as const; const c = [f().x] as const; const d = [...f()] as const; a; b; c; d;`;
 		const fixture = typesOf(code);
 
 		expect(fixture.queries.getTypeId(use(code, "a;"))).toBe(TYPE_NONE);
 		expect(fixture.queries.getTypeId(use(code, "b;"))).toBe(TYPE_NONE);
 		expect(fixture.queries.getTypeId(use(code, "c;"))).toBe(TYPE_NONE);
+		expect(fixture.queries.getTypeId(use(code, "d;"))).toBe(TYPE_NONE);
 	});
 
 	it("reads the angle-bracket form the same way", () => {
