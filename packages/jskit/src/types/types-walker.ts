@@ -4231,10 +4231,12 @@ export class TypesWalker {
 	/**
 	 * A type with some type parameters replaced, wherever it holds them: in
 	 * a union or an intersection, in the arguments of a reference — an
-	 * array's element among them — in a tuple's elements, and in the
-	 * members of an object type. A type that holds none of them is
-	 * returned as it is, and so is one that is not read into: a class, an
-	 * interface, a function, a type left unevaluated.
+	 * array's element among them — in a tuple's elements, in the members
+	 * of an object type, and in a function's parameters and return type,
+	 * each signature of an overloaded one and what a type predicate
+	 * asserts included. A type that holds none of them is returned as it
+	 * is, and so is one that is not read into: a class, an interface, a
+	 * constructor, a type left unevaluated.
 	 * @param type The type ID, or `TYPE_NONE`.
 	 * @param from The type parameters' type IDs.
 	 * @param to What stands in each one's place, `TYPE_NONE` when unknown.
@@ -4267,7 +4269,35 @@ export class TypesWalker {
 		const shape = builder.typeField(type, TY_SHAPE);
 		const pool = builder.typeField(type, TY_DATA0);
 
+		if ((shape & TYS_PREDICATE) !== 0) {
+			const asserted = builder.typeField(type, TY_DATA1);
+			const next = this.#instantiate(asserted, from, to, depth - 1);
+
+			if (next === asserted) {
+				return type;
+			}
+
+			// No node: the text written there names the parameter.
+			return next === TYPE_NONE
+				? TYPE_NONE
+				: builder.addType(
+						flags,
+						shape,
+						builder.typeField(type, TY_SYMBOL),
+						pool,
+						next,
+						0,
+						0,
+						0,
+					);
+		}
+
+		// A function's pool is its parameters, or its signatures.
+		const callable =
+			(shape & (TYS_FUNCTION | TYS_CONSTRUCTOR)) === TYS_FUNCTION;
+
 		if (
+			callable ||
 			(flags & (TYF_UNION | TYF_INTERSECTION)) !== 0 ||
 			(shape & (TYS_REFERENCE | TYS_TUPLE)) !== 0
 		) {
@@ -4287,6 +4317,19 @@ export class TypesWalker {
 				parts.push(next);
 			}
 
+			let second = builder.typeField(type, TY_DATA1);
+
+			if (callable) {
+				const returns = this.#instantiate(second, from, to, depth - 1);
+
+				if (returns === TYPE_NONE && second !== TYPE_NONE) {
+					return TYPE_NONE;
+				}
+
+				changed ||= returns !== second;
+				second = returns;
+			}
+
 			if (!changed) {
 				return type;
 			}
@@ -4299,16 +4342,36 @@ export class TypesWalker {
 				return this.#intersection(parts, 0, false);
 			}
 
-			return builder.addType(
+			const made = builder.addType(
 				flags,
 				shape,
 				builder.typeField(type, TY_SYMBOL),
 				builder.poolList(parts),
-				builder.typeField(type, TY_DATA1),
+				second,
 				0,
 				0,
 				builder.typeField(type, TY_NODE),
 			);
+
+			// The order overloads are tried in follows their signatures.
+			const ordered = this.#candidates.get(type);
+
+			if (ordered !== undefined) {
+				const moved: number[] = [];
+
+				for (let i = 0; i < ordered.length; i++) {
+					for (let j = 0; j < count; j++) {
+						if (builder.poolItem(pool, j) === ordered[i]) {
+							moved.push(parts[j]);
+							break;
+						}
+					}
+				}
+
+				this.#candidates.set(made, moved);
+			}
+
+			return made;
 		}
 
 		if ((shape & TYS_ANONYMOUS) === 0 || (flags & TYF_OBJECT) === 0) {

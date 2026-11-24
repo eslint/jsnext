@@ -527,9 +527,14 @@ template whose every placeholder is a literal type, `boolean`, or a
   parameter — where none is written: with `interface Box<T> { value: T;
 list: T[] }`, `Box<string>`'s `value` is `string` and its `list` is
   `string[]`. The rewrite reaches into unions, intersections, the
-  arguments of a reference, a tuple's elements, and the members of an
-  object type, and writes a new record only for what it changed; a
-  function type is left as declared. A parameter with neither an argument
+  arguments of a reference, a tuple's elements, the members of an object
+  type, and a function's parameters and return type — every signature of
+  an overloaded one, and what a type predicate asserts — and writes a new
+  record only for what it changed. So a method called through the
+  reference returns what its arguments make of its return type:
+  `Box<string>`'s `get(): T` returns `string`, and an overload is chosen
+  among the rewritten signatures. A function's own type parameters are
+  not the declaration's and stay as written. A parameter with neither an argument
   nor a default leaves a member that mentions it untyped. The same holds
   for a generic alias of an object type, for an index signature, for a
   base a class or an interface extends with arguments — `class D extends

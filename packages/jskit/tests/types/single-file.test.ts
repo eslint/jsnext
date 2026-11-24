@@ -2352,3 +2352,80 @@ const { a, b: second } = n; a; second;`);
 		});
 	});
 });
+
+describe("a method called through type arguments", () => {
+	const BOX = `interface Box<T> { get(): T; f: (x: T) => T; map(fn: (v: T) => T): Box<T>; is(x: unknown): x is T; pair(): [T, T]; opt?(): T;
+	over(x: string): T; over(x: number): T[]; same(x: string): T; same(x: number): T; own<U>(u: U): [T, U]; cb: () => () => T }
+declare const b: Box<string>;`;
+
+	it("returns what the arguments make of its return type", () => {
+		const types = statementTypes(`${BOX}
+b.get(); b.f; b.f("a"); b.map; b.map(x => x).get(); b.pair(); b.own; b.cb()(); b.opt; b.opt?.();
+declare const bb: Box<Box<number>>; bb.get; bb.get().get();
+declare const un: Box<string> | Box<number>; un.get();`);
+
+		expect(types).toEqual({
+			"b.get()": "string",
+			"b.f": "(string) => string",
+			'b.f("a")': "string",
+			"b.map": "((string) => string) => Box<string>",
+			"b.map(x => x).get()": "string",
+			"b.pair()": "[string, string]",
+			"b.own": "(U) => [string, U]",
+			"b.cb()()": "string",
+			"b.opt": "(() => string) | undefined",
+			"b.opt?.()": "string | undefined",
+			"bb.get": "() => Box<number>",
+			"bb.get().get()": "number",
+			"un.get()": "string | number",
+		});
+	});
+
+	it("chooses an overload among the rewritten signatures", () => {
+		const types = statementTypes(`${BOX}
+b.over; b.over("a"); b.over(1); b.same(1);`);
+
+		expect(types).toEqual({
+			"b.over": "{ (string): string; (number): string[]; }",
+			'b.over("a")': "string",
+			"b.over(1)": "string[]",
+			"b.same(1)": "string",
+		});
+	});
+
+	it("rewrites what a type predicate asserts", () => {
+		const code = `${BOX}
+b.is; b.is(1);`;
+		const parsed = parse(code, { source: true });
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" })),
+			parsed,
+		);
+		const body = toAST(parsed).body;
+		const read = (body[2] as unknown as { expression: never }).expression;
+		const predicate = queries.getTypePredicate(read);
+
+		expect(predicate?.parameterIndex).toBe(0);
+		expect(queries.typeToStringById(predicate?.typeId ?? 0)).toBe("string");
+		expect(statementTypes(code)["b.is(1)"]).toBe("boolean");
+	});
+
+	it("goes through a class, an accessor, an alias, and a base", () => {
+		const types =
+			statementTypes(`class C<T, U = number> { m(): [T, U] { return null!; } arrow = (): T => null!; get acc(): T { return null!; } }
+declare const c: C<boolean>; c.m(); c.m; c.arrow(); c.acc;
+type Fn<T> = { call: (a: T) => Promise<T> }; declare const fn: Fn<number>; fn.call(1);
+class D extends C<string> {} new D().m();
+declare const arr: Array<C<bigint>>; arr[0].m();`);
+
+		expect(types).toEqual({
+			"c.m()": "[boolean, number]",
+			"c.m": "() => [boolean, number]",
+			"c.arrow()": "boolean",
+			"c.acc": "boolean",
+			"fn.call(1)": "Promise<number>",
+			"new D().m()": "[string, number]",
+			"arr[0].m()": "[bigint, number]",
+		});
+	});
+});

@@ -3307,9 +3307,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// A type with some type parameters replaced, wherever it holds them: in
     /// a union or an intersection, in the arguments of a reference — an
-    /// array's element among them — in a tuple's elements, and in the
-    /// members of an object type. A type that holds none of them is
-    /// returned as it is, and so is one that is not read into. `TYPE_NONE`
+    /// array's element among them — in a tuple's elements, in the members
+    /// of an object type, and in a function's parameters and return type,
+    /// each signature of an overloaded one and what a type predicate
+    /// asserts included. A type that holds none of them is returned as it
+    /// is, and so is one that is not read into. `TYPE_NONE`
     /// when the type holds a parameter nothing stands in for, or is nested
     /// too deep to read.
     fn instantiate(&mut self, type_id: u32, from: &[u32], to: &[u32], depth: u32) -> u32 {
@@ -3329,7 +3331,31 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let shape = self.builder.type_field(type_id, TY_SHAPE);
         let pool = self.builder.type_field(type_id, TY_DATA0);
 
-        if (flags & (TYF_UNION | TYF_INTERSECTION)) != 0
+        if (shape & TYS_PREDICATE) != 0 {
+            let asserted = self.builder.type_field(type_id, TY_DATA1);
+            let next = self.instantiate(asserted, from, to, depth - 1);
+
+            if next == asserted {
+                return type_id;
+            }
+
+            if next == TYPE_NONE {
+                return TYPE_NONE;
+            }
+
+            // No node: the text written there names the parameter.
+            let symbol = self.builder.type_field(type_id, TY_SYMBOL);
+
+            return self
+                .builder
+                .add_type(flags, shape, symbol, pool, next, 0, 0, 0);
+        }
+
+        // A function's pool is its parameters, or its signatures.
+        let callable = (shape & (TYS_FUNCTION | TYS_CONSTRUCTOR)) == TYS_FUNCTION;
+
+        if callable
+            || (flags & (TYF_UNION | TYF_INTERSECTION)) != 0
             || (shape & (TYS_REFERENCE | TYS_TUPLE)) != 0
         {
             let count = if pool == 0 {
@@ -3352,6 +3378,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 parts.push(next);
             }
 
+            let mut second = self.builder.type_field(type_id, TY_DATA1);
+
+            if callable {
+                let returns = self.instantiate(second, from, to, depth - 1);
+
+                if returns == TYPE_NONE && second != TYPE_NONE {
+                    return TYPE_NONE;
+                }
+
+                changed |= returns != second;
+                second = returns;
+            }
+
             if !changed {
                 return type_id;
             }
@@ -3365,13 +3404,29 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             let symbol = self.builder.type_field(type_id, TY_SYMBOL);
-            let data1 = self.builder.type_field(type_id, TY_DATA1);
             let handle = self.builder.type_field(type_id, TY_NODE);
             let list = self.builder.pool_list(&parts);
-
-            return self
+            let made = self
                 .builder
-                .add_type(flags, shape, symbol, list, data1, 0, 0, handle);
+                .add_type(flags, shape, symbol, list, second, 0, 0, handle);
+
+            // The order overloads are tried in follows their signatures.
+            if let Some(ordered) = self.candidates.get(&type_id) {
+                let mut moved: Vec<u32> = Vec::new();
+
+                for &signature in ordered {
+                    for j in 0..count {
+                        if self.builder.pool_item(pool, j) == signature {
+                            moved.push(parts[j as usize]);
+                            break;
+                        }
+                    }
+                }
+
+                self.candidates.insert(made, moved);
+            }
+
+            return made;
         }
 
         if (shape & TYS_ANONYMOUS) == 0 || (flags & TYF_OBJECT) == 0 {
