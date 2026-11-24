@@ -2205,3 +2205,40 @@ const t8 = \`\${""}\`; t8;`);
 		expect(found).toEqual(["string", "string", "string"]);
 	});
 });
+
+describe("a readonly index signature", () => {
+	it("is rendered with the modifier, and read as before", () => {
+		const types =
+			statementTypes(`declare const a: { readonly [k: string]: number }; a; a.x; a["y"];
+declare const b: { readonly [n: number]: string; [s: string]: unknown }; b; b[0]; b.x;
+interface I { readonly [k: string]: boolean }
+declare const c: I; c.x;
+class K { readonly [k: string]: number; static readonly [k: string]: string }
+declare const d: K; d.x; K.y;`);
+
+		expect(types).toEqual({
+			a: "{ readonly [index]: number }",
+			"a.x": "number",
+			'a["y"]': "number",
+			b: "{ readonly [index]: string; [index]: unknown }",
+			"b[0]": "string",
+			"b.x": "unknown",
+			"c.x": "boolean",
+			"d.x": "number",
+			"K.y": "string",
+		});
+	});
+
+	it("records the flag on the member", () => {
+		const parsed = parse(
+			"interface I { readonly [k: string]: boolean; [n: number]: boolean }",
+			{ source: true },
+		);
+		const scope = analyze(parsed, { sourceType: "module" });
+		const tree = JSON.stringify(
+			toTypeTree(inferTypes(parsed, scope), parsed, scope),
+		);
+
+		expect(tree).toContain('"readonly"');
+	});
+});

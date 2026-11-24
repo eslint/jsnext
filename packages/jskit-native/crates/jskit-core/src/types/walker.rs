@@ -4821,19 +4821,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             if kind == N_TS_INDEX_SIGNATURE {
                 let type_id = self.annotated(ast.field(member, NODE_B));
-                let flags = self.index_kind_of(ast.field(member, NODE_A));
+                let index_kind = self.index_kind_of(ast.field(member, NODE_A));
 
                 // A signature keyed by anything but string or number - a
                 // symbol, a template pattern, a named type - covers keys no
                 // flag here describes, so it is left out and the type is
                 // inexact for it.
-                if flags == 0 {
+                if index_kind == 0 {
                     shape |= TYS_INEXACT;
                 } else {
                     entries.push(MemberEntry {
                         name: 0,
                         type_id,
-                        flags,
+                        flags: index_kind
+                            | (if (flags & NF_READONLY) != 0 { TMF_READONLY } else { 0 }),
                     });
                 }
 
@@ -5816,7 +5817,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     entries.push(MemberEntry {
                         name: 0,
                         type_id,
-                        flags: index_kind,
+                        flags: index_kind
+                            | (if (flags & NF_READONLY) != 0 { TMF_READONLY } else { 0 }),
                     });
                 } else if !is_static {
                     inexact = true;

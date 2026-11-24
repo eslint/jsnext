@@ -6000,7 +6000,13 @@ export class TypesWalker {
 				if (indexKind === 0) {
 					shape |= TYS_INEXACT;
 				} else {
-					entries.push({ name: 0, type, flags: indexKind });
+					entries.push({
+						name: 0,
+						type,
+						flags:
+							indexKind |
+							((flags & NF_READONLY) !== 0 ? TMF_READONLY : 0),
+					});
 				}
 
 				continue;
@@ -7091,7 +7097,13 @@ export class TypesWalker {
 				);
 
 				if (indexKind !== 0) {
-					entries.push({ name: 0, type, flags: indexKind });
+					entries.push({
+						name: 0,
+						type,
+						flags:
+							indexKind |
+							((flags & NF_READONLY) !== 0 ? TMF_READONLY : 0),
+					});
 				} else if (!isStatic) {
 					inexact = true;
 				}
