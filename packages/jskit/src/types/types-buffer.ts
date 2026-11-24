@@ -104,7 +104,9 @@ export const TY_NODE = 7; // node handle the type was read from, 0 for none
  * What the two data words hold, by kind:
  *
  * - union, intersection: `TY_DATA0` is the pool handle of the constituent
- *   type IDs, in source order, flattened and deduplicated.
+ *   type IDs, in source order, flattened and deduplicated. A union is also
+ *   reduced: it never holds a plain literal beside the primitive that
+ *   covers it, so `string | "a"` is recorded as `string`.
  * - reference (`TYS_REFERENCE`): `TY_DATA0` is the pool handle of the type
  *   argument IDs, `0` for none.
  * - tuple: `TY_DATA0` is the pool handle of the element type IDs.

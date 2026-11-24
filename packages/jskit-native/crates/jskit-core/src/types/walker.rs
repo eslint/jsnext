@@ -536,13 +536,45 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
-        let mut unique: Vec<u32> = Vec::new();
+        let mut distinct: Vec<u32> = Vec::new();
+
+        // Which literal flags a primitive keyword in the union makes
+        // redundant.
+        let mut covered: u32 = 0;
 
         for &id in &flat {
-            if !unique.contains(&id) {
-                unique.push(id);
+            if distinct.contains(&id) {
+                continue;
+            }
+
+            distinct.push(id);
+
+            match id {
+                TYPE_STRING => covered |= TYF_STRING_LITERAL | TYF_TEMPLATE_LITERAL,
+                TYPE_NUMBER => covered |= TYF_NUMBER_LITERAL,
+                TYPE_BIGINT => covered |= TYF_BIGINT_LITERAL,
+                TYPE_BOOLEAN => covered |= TYF_BOOLEAN_LITERAL,
+                _ => {}
             }
         }
+
+        // The checker's literal reduction: a plain literal is dropped when
+        // the union also holds the primitive it belongs to. The flags word
+        // has to be one covered literal bit and nothing else — an enum
+        // literal, or an intersection carrying its constituents' bits, is
+        // not a plain literal.
+        let unique: Vec<u32> = if covered == 0 {
+            distinct
+        } else {
+            distinct
+                .into_iter()
+                .filter(|&id| {
+                    let flags = builder.type_field(id, TY_FLAGS);
+
+                    (flags & covered) == 0 || (flags & !covered) != 0
+                })
+                .collect()
+        };
 
         if unique.is_empty() {
             return TYPE_NEVER;

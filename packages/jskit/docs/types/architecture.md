@@ -199,6 +199,13 @@ The rules are fixed and conservative. The ones worth knowing:
   recorded as an array, which the checker would contradict. A `let` bound
   to `"a" as const` is still widened to `string`, where the checker keeps
   the literal: a wider claim, not a wrong one.
+- **Unions are reduced the way the checker reduces them**: flattened,
+  deduplicated, and stripped of any plain literal the union's own
+  `string`, `number`, `bigint`, or `boolean` already covers — so
+  `string | "a"` is `string`, with no `TYF_UNION` and no
+  `TYF_STRING_LITERAL`. A template literal type counts as a string
+  literal. An enum member is kept beside `number`, where the checker drops
+  it: a wider union, never a wrong one.
 - **Loop variables** bind from what the loop iterates, which is typed
   first. A `for…of` declaration binds an array's element type, the union of
   what a tuple's positions hold (below), `string` for a string, `any` for

@@ -224,6 +224,7 @@ import {
 	TYF_BIGINT_LITERAL,
 	TYF_BOOLEAN,
 	TYF_BOOLEAN_LIKE,
+	TYF_BOOLEAN_LITERAL,
 	TYF_ENUM,
 	TYF_ENUM_LITERAL,
 	TYF_INTERSECTION,
@@ -894,9 +895,16 @@ export class TypesWalker {
 
 	/**
 	 * A union of already-built types: flattened one level, deduplicated,
-	 * collapsed when fewer than two constituents remain. The union record's
-	 * flags carry the OR of its constituents' flags, so classification stays
-	 * a single word read.
+	 * reduced, and collapsed when fewer than two constituents remain. The
+	 * union record's flags carry the OR of its constituents' flags, so
+	 * classification stays a single word read.
+	 *
+	 * The reduction is the checker's literal reduction: a literal type is
+	 * dropped when the union also holds the primitive it belongs to, so
+	 * `string | "a"` is `string` and `boolean | true` is `boolean`. Only a
+	 * plain literal is dropped. An enum member stays beside `number`, since
+	 * what an enum member's value is cannot always be read off its
+	 * initializer, and a reference stays whatever it names.
 	 * @param ids The constituent type IDs, in source order.
 	 * @param node The node index the union came from, or `0`.
 	 * @returns The type ID.
@@ -920,11 +928,54 @@ export class TypesWalker {
 			}
 		}
 
-		const unique: number[] = [];
+		const distinct: number[] = [];
+
+		// Which literal flags a primitive keyword in the union makes redundant.
+		let covered = 0;
 
 		for (let i = 0; i < flat.length; i++) {
-			if (unique.indexOf(flat[i]) === -1) {
-				unique.push(flat[i]);
+			const id = flat[i];
+
+			if (distinct.indexOf(id) !== -1) {
+				continue;
+			}
+
+			distinct.push(id);
+
+			switch (id) {
+				case TYPE_STRING:
+					covered |= TYF_STRING_LITERAL | TYF_TEMPLATE_LITERAL;
+					break;
+				case TYPE_NUMBER:
+					covered |= TYF_NUMBER_LITERAL;
+					break;
+				case TYPE_BIGINT:
+					covered |= TYF_BIGINT_LITERAL;
+					break;
+				case TYPE_BOOLEAN:
+					covered |= TYF_BOOLEAN_LITERAL;
+					break;
+				default:
+					break;
+			}
+		}
+
+		let unique = distinct;
+
+		if (covered !== 0) {
+			unique = [];
+
+			for (let i = 0; i < distinct.length; i++) {
+				const flags = builder.typeField(distinct[i], TY_FLAGS);
+
+				/*
+				 * The flags word has to be one covered literal bit and
+				 * nothing else: an enum literal, or an intersection carrying
+				 * its constituents' bits, is not a plain literal.
+				 */
+				if ((flags & covered) === 0 || (flags & ~covered) !== 0) {
+					unique.push(distinct[i]);
+				}
 			}
 		}
 

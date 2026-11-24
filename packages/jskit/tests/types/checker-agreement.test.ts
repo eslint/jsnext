@@ -492,3 +492,67 @@ describe("a union's flags", () => {
 		expect(fixture.queries.isTypeOf(use(code, "u;"), "string")).toBe(false);
 	});
 });
+
+describe("literals a union's base type covers", () => {
+	/**
+	 * The rendered type and flags of the binding `x` in a declaration.
+	 * @param annotation The type `x` is declared with.
+	 * @param prelude Declarations the annotation needs.
+	 * @returns The rendering and the flags word.
+	 */
+	function declared(annotation: string, prelude = ""): [string, number] {
+		const code = `${prelude}declare const x: ${annotation}; x;`;
+		const fixture = typesOf(code);
+
+		return [
+			fixture.queries.typeToString(use(code, "x;")),
+			fixture.queries.getTypeFlags(use(code, "x;")),
+		];
+	}
+
+	it("drops a string literal beside string", () => {
+		expect(declared('string | "a"')).toEqual(["string", TYF_STRING]);
+		expect(declared('"a" | string | "b"')).toEqual(["string", TYF_STRING]);
+		expect(declared("`a${string}` | string")).toEqual([
+			"string",
+			TYF_STRING,
+		]);
+	});
+
+	it("drops number, bigint, and boolean literals the same way", () => {
+		expect(declared("1 | number | -2")).toEqual(["number", TYF_NUMBER]);
+		expect(declared("1n | bigint")).toEqual(["bigint", TYF_BIGINT]);
+		expect(declared("true | boolean | false")[0]).toBe("boolean");
+	});
+
+	it("keeps the literals no constituent covers", () => {
+		expect(declared('string | 1 | "a" | null')[0]).toBe(
+			"string | 1 | null",
+		);
+		expect(declared('"a" | "b"')[0]).toBe('"a" | "b"');
+		expect(declared("true | false")[0]).toBe("true | false");
+	});
+
+	it("reduces through an alias written inline", () => {
+		expect(declared('(string | number) | ("a" | 1 | true)')[0]).toBe(
+			"string | number | true",
+		);
+	});
+
+	it("keeps what is not a plain literal", () => {
+		expect(declared("number | E.A", "enum E { A, B } ")[0]).toBe(
+			"number | E.A",
+		);
+		expect(declared('string | ("a" & { b: 1 })')[1] & TYF_UNION).toBe(
+			TYF_UNION,
+		);
+		expect(declared("string | S", 'type S = "a"; ')[0]).toBe("string | S");
+	});
+
+	it("reduces a union an expression builds", () => {
+		const code = `declare const s: string; declare const c: boolean; const v = c ? s : "a"; v;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.getTypeId(use(code, "v;"))).toBe(TYPE_STRING);
+	});
+});
