@@ -1202,3 +1202,124 @@ describe("template literal types", () => {
 		expect(queries.isTypeOf(use, "string")).toBe(true);
 	});
 });
+
+describe("type operators", () => {
+	/**
+	 * The type an annotation denotes, as text.
+	 * @param type The type as written.
+	 * @param prelude Declarations it needs.
+	 * @returns What `typeToString()` answers for a variable annotated so.
+	 */
+	function written(type: string, prelude = ""): string {
+		return statementTypes(`${prelude}declare const v: ${type}; v;`).v;
+	}
+
+	const A = 'type A = { a: 1; b?: string; 0: boolean; "x-y": bigint }; ';
+
+	it("evaluates keyof over a type literal and an alias of one", () => {
+		expect(written("keyof A", A)).toBe('"a" | "b" | 0 | "x-y"');
+		expect(written("keyof A & string", A)).toBe('"a" | "b" | "x-y"');
+		expect(written("keyof {}")).toBe("never");
+		expect(written("keyof { get g(): 1; set g(v: 1) }")).toBe('"g"');
+	});
+
+	it("evaluates keyof over an interface and its bases", () => {
+		const prelude =
+			"interface I { m(): void; n: number } interface J extends I { o: string } ";
+
+		expect(written("keyof I", prelude)).toBe('"m" | "n"');
+		expect(written("keyof J", prelude)).toBe('"o" | "m" | "n"');
+	});
+
+	it("reads an index signature as the keys it admits", () => {
+		expect(written("keyof { [k: string]: number; named: 1 }")).toBe(
+			"string | number",
+		);
+		expect(written("keyof { [i: number]: string }")).toBe("number");
+	});
+
+	it("defers keyof where the keys are not all stated", () => {
+		expect(
+			written("keyof C", 'class C { pub = 1; private priv = ""; } '),
+		).toBe("keyof C");
+		expect(
+			written("keyof Box<string>", "interface Box<T> { value: T } "),
+		).toBe("keyof Box<string>");
+		expect(
+			written(
+				"keyof M",
+				"interface M { one: 1 } interface M { two: 2 } ",
+			),
+		).toBe("keyof M");
+		expect(written("keyof Elsewhere")).toBe("keyof Elsewhere");
+		expect(written("keyof { [Symbol.iterator]: 1 }")).toBe(
+			"keyof { [Symbol.iterator]: 1 }",
+		);
+		expect(written("keyof { 1.5: 1 }")).toBe("keyof { 1.5: 1 }");
+		expect(
+			statementTypes(
+				"declare const v: keyof Later; interface Later { z: 1 } v;",
+			).v,
+		).toBe("keyof Later");
+		expect(statementTypes("function f<T>(k: keyof T) { k; }").k).toBe(
+			"keyof T",
+		);
+	});
+
+	it("evaluates an indexed access by a literal key", () => {
+		expect(written('A["a"]', A)).toBe("1");
+		expect(written('A["b"]', A)).toBe("string | undefined");
+		expect(written("A[0]", A)).toBe("boolean");
+		expect(written('A["x-y"]', A)).toBe("bigint");
+		expect(written("A[K]", `${A}type K = "a"; `)).toBe("1");
+		expect(written('{ deep: { er: bigint } }["deep"]["er"]')).toBe(
+			"bigint",
+		);
+	});
+
+	it("evaluates an indexed access by a union of keys", () => {
+		expect(written('A["a" | "b"]', A)).toBe("1 | string | undefined");
+		expect(written("A[keyof A]", A)).toBe(
+			"1 | string | undefined | boolean | bigint",
+		);
+	});
+
+	it("evaluates an indexed access through an index signature, an array, and a tuple", () => {
+		expect(written("{ [k: string]: number }[string]")).toBe("number");
+		expect(written("{ [i: number]: string }[number]")).toBe("string");
+		expect(written("string[][number]")).toBe("string");
+		expect(written("[number, string][0]")).toBe("number");
+		expect(written("[number, string][number]")).toBe("number | string");
+	});
+
+	it("defers an indexed access it cannot settle", () => {
+		expect(written('A["missing"]', A)).toBe('A["missing"]');
+		expect(
+			written('Box<string>["value"]', "interface Box<T> { value: T } "),
+		).toBe('Box<string>["value"]');
+		expect(written("A[Elsewhere]", A)).toBe("A[Elsewhere]");
+		expect(
+			statementTypes(
+				"function f<T, K extends keyof T>(o: T, k: K): T[K] { return o[k]; } f;",
+			).f,
+		).toBe("(T, K) => T[K]");
+	});
+
+	it("types unique symbol as a symbol of its own", () => {
+		const code =
+			"declare const a: unique symbol; declare const b: unique symbol; [a, b]; a;";
+		const parsed = parse(code, { source: true });
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" })),
+			parsed,
+		);
+		const body = toAST(parsed).body;
+		const use = (body[3] as unknown as { expression: never }).expression;
+
+		expect(queries.isTypeOf(use, "symbol")).toBe(true);
+		expect(queries.typeToString(use)).toBe("unique symbol");
+		expect(statementTypes(code)["[a, b]"]).toBe(
+			"(unique symbol | unique symbol)[]",
+		);
+	});
+});

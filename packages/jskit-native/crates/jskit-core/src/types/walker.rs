@@ -11,7 +11,7 @@ use crate::parse::slots::{SLOT_COUNT, SLOT_LIST, SLOT_NODE, SLOT_TABLE};
 use crate::parse::token_kinds::{
     T_AMP, T_ASSIGN, T_ASSIGN_AMPAMP, T_ASSIGN_PLUS, T_ASSIGN_QQ, T_CARET, T_DELETE, T_EQ_EQ,
     T_GT_EQ, T_IN, T_INSTANCEOF, T_MINUS, T_NOT, T_PERCENT, T_PIPE, T_PLUS, T_READONLY, T_SAR,
-    T_SHL, T_SHR, T_SLASH, T_STAR, T_STARSTAR, T_TILDE, T_TYPEOF, T_VOID,
+    T_KEYOF, T_SHL, T_SHR, T_SLASH, T_STAR, T_STARSTAR, T_TILDE, T_TYPEOF, T_UNIQUE, T_VOID,
 };
 use crate::parse::values::decode_escapes;
 use crate::scope::binary_ast::BinaryAst;
@@ -3515,11 +3515,44 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             // in which case it returns nothing at all.
             // `readonly` is the one type operator that is modeled: `keyof`
             // and `unique` compute a type, where `readonly` only marks one.
+            // `readonly` only marks a type. `keyof` computes one, which is
+            // done where the operand's members are all in this file, and
+            // `unique symbol` is a symbol type of the declaration's own.
             N_TS_TYPE_OPERATOR => {
-                if ast.field(node, NODE_B) == T_READONLY {
-                    self.readonly_type(node)
+                let operator = ast.field(node, NODE_B);
+
+                if operator == T_READONLY {
+                    return self.readonly_type(node);
+                }
+
+                if operator == T_UNIQUE {
+                    let handle = self.handle(node);
+
+                    return self
+                        .builder
+                        .add_type(TYF_UNIQUE_SYMBOL, 0, 0, 0, 0, 0, 0, handle);
+                }
+
+                let keys = if operator == T_KEYOF {
+                    self.keyof_type(node)
                 } else {
+                    TYPE_NONE
+                };
+
+                if keys == TYPE_NONE {
                     self.deferred(node)
+                } else {
+                    keys
+                }
+            }
+
+            N_TS_INDEXED_ACCESS_TYPE => {
+                let found = self.indexed_access_type(node);
+
+                if found == TYPE_NONE {
+                    self.deferred(node)
+                } else {
+                    found
                 }
             }
 
@@ -3535,6 +3568,193 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             // and `tuple_element()` unwraps them there; everything else
             // unmodeled defers.
             _ => self.deferred(node),
+        }
+    }
+
+    /// The type `keyof T` denotes: the union of the names `T` declares, each
+    /// as a literal type, and `TYPE_NONE` when the names are not all known.
+    fn keyof_type(&mut self, node: u32) -> u32 {
+        let operand = self.convert(self.ast.field(node, NODE_A));
+        let mut keys: Vec<u32> = Vec::new();
+
+        if !self.keys_of(operand, MEMBER_LOOKUP_DEPTH, &mut keys) {
+            return TYPE_NONE;
+        }
+
+        if keys.is_empty() {
+            TYPE_NEVER
+        } else {
+            self.union(&keys, node)
+        }
+    }
+
+    /// Collects the keys of an object type: a literal type for each named
+    /// member, `string | number` for a string index signature and `number`
+    /// for a number one, an interface's bases included. Only a type whose
+    /// members this file states in full answers — an exact type literal or
+    /// interface, by itself or behind a name with no type arguments. A
+    /// class does not: its private members are no keys, and no record says
+    /// which they are. `false` when the keys are not all known.
+    fn keys_of(&mut self, type_id: u32, depth: u32, keys: &mut Vec<u32>) -> bool {
+        if type_id == TYPE_NONE || depth == 0 {
+            return false;
+        }
+
+        let shape = self.builder.type_field(type_id, TY_SHAPE);
+
+        if self.builder.type_field(type_id, TY_FLAGS) != TYF_OBJECT {
+            return false;
+        }
+
+        if shape == TYS_REFERENCE {
+            if self.builder.type_field(type_id, TY_DATA0) != 0 {
+                return false;
+            }
+
+            // Every reference this walk writes carries a symbol.
+            let symbol = self.builder.type_field(type_id, TY_SYMBOL);
+            let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
+
+            if target == 0 {
+                return false;
+            }
+
+            let declared = self.declared_ahead(target - 1);
+
+            return self.keys_of(declared, depth - 1, keys);
+        }
+
+        if shape == TYS_INTERFACE {
+            // An interface declared more than once gains members until the
+            // declaration pass ends, which is after this is asked.
+            let symbol = self.builder.type_field(type_id, TY_SYMBOL);
+            let target = if symbol == 0 {
+                0
+            } else {
+                self.builder.symbol_field(symbol - 1, SY_TARGET)
+            };
+
+            if target == 0
+                || scope_list_count(
+                    self.scope_words,
+                    scope_symbol_field(self.scope_words, target - 1, V_DEFINITIONS),
+                ) != 1
+            {
+                return false;
+            }
+        } else if shape != TYS_ANONYMOUS {
+            return false;
+        }
+
+        let first = self.builder.type_field(type_id, TY_MEMBER_FIRST);
+        let count = self.builder.type_field(type_id, TY_MEMBER_COUNT);
+
+        for i in 0..count {
+            let flags = self.builder.member_field(first + i, TM_FLAGS);
+
+            if (flags & TMF_INDEX_STRING) != 0 {
+                keys.push(TYPE_STRING);
+                keys.push(TYPE_NUMBER);
+                continue;
+            }
+
+            if (flags & TMF_INDEX_NUMBER) != 0 {
+                keys.push(TYPE_NUMBER);
+                continue;
+            }
+
+            let name_id = self.builder.member_field(first + i, TM_NAME);
+            let name = self.builder.string_at(name_id);
+            let code = name.first().copied().unwrap_or(0);
+
+            // A key written as a number is the number it spells, which is
+            // read here only from an index's plain digits.
+            if index_of_name(name) != -1 {
+                keys.push(
+                    self.builder
+                        .intern_type(TYF_NUMBER_LITERAL, 0, 0, name_id, 0),
+                );
+            } else if (48..=57).contains(&code) || code == 46 {
+                return false;
+            } else {
+                keys.push(
+                    self.builder
+                        .intern_type(TYF_STRING_LITERAL, 0, 0, name_id, 0),
+                );
+            }
+        }
+
+        if shape == TYS_INTERFACE {
+            let pool = self.builder.type_field(type_id, TY_DATA0);
+            let bases = self.builder.pool_count(pool);
+
+            for i in 0..bases {
+                let base = self.builder.pool_item(pool, i);
+
+                if !self.keys_of(base, depth - 1, keys) {
+                    return false;
+                }
+            }
+        }
+
+        true
+    }
+
+    /// The type an indexed access type denotes, `T[K]`: what reading the
+    /// key off the object type gives, for a key that is one literal type, a
+    /// union of them, `string`, or `number`. `TYPE_NONE` when the read is
+    /// not settled here.
+    fn indexed_access_type(&mut self, node: u32) -> u32 {
+        let object = self.convert(self.ast.field(node, NODE_A));
+        let index = self.convert(self.ast.field(node, NODE_B));
+        let shape = self.builder.type_field(object, TY_SHAPE);
+
+        // Type arguments are not substituted into what a member holds.
+        if (shape & TYS_REFERENCE) != 0
+            && (shape & TYS_ARRAY) == 0
+            && self.builder.type_field(object, TY_DATA0) != 0
+        {
+            return TYPE_NONE;
+        }
+
+        let key = self.aliased_type(index);
+        let flags = self.builder.type_field(key, TY_FLAGS);
+
+        if (flags & TYF_UNION) == 0 {
+            return self.accessed_type(object, key);
+        }
+
+        let pool = self.builder.type_field(key, TY_DATA0);
+        let count = self.builder.pool_count(pool);
+        let mut parts: Vec<u32> = Vec::with_capacity(count as usize);
+
+        for i in 0..count {
+            let part = self.aliased_type(self.builder.pool_item(pool, i));
+            let found = self.accessed_type(object, part);
+
+            if found == TYPE_NONE {
+                return TYPE_NONE;
+            }
+
+            parts.push(found);
+        }
+
+        self.union(&parts, node)
+    }
+
+    /// What one key of an indexed access type reads; the key is no union
+    /// and no alias. `TYPE_NONE` for a key that settles nothing.
+    fn accessed_type(&mut self, object: u32, key: u32) -> u32 {
+        let flags = self.builder.type_field(key, TY_FLAGS);
+
+        if flags == TYF_STRING_LITERAL
+            || flags == TYF_NUMBER_LITERAL
+            || key == TYPE_STRING
+            || key == TYPE_NUMBER
+        {
+            self.keyed_member(object, key)
+        } else {
+            TYPE_NONE
         }
     }
 

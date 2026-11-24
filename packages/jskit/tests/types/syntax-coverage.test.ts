@@ -179,7 +179,7 @@ describe("annotation kinds", () => {
 			`type A<T> = T extends string ? 1 : 2;`,
 			`type B = { [K in "a" | "b"]: number };`,
 			`type C = keyof { a: 1 };`,
-			`let x: { a: 1 }["a"]; let y: typeof x; let z: import("./m.js").Thing;`,
+			`let x: Elsewhere["a"]; let y: typeof x; let z: import("./m.js").Thing;`,
 			`x; y; z;`,
 		].join("\n");
 		const fixture = typesOf(code);

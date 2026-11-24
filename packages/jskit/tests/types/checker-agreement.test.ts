@@ -143,12 +143,11 @@ first;`;
 	});
 
 	it("still defers the operators that compute a type", () => {
-		const code = `let k: keyof { a: 1 }; declare const u: unique symbol; k; u;`;
+		const code = `let k: keyof Elsewhere; k;`;
 		const fixture = typesOf(code);
 
 		expect(fixture.queries.isArray(use(code, "k;"))).toBe(false);
 		expect(fixture.queries.isTypeOf(use(code, "k;"), "string")).toBe(false);
-		expect(fixture.queries.isTypeOf(use(code, "u;"), "symbol")).toBe(false);
 	});
 });
 
@@ -915,7 +914,7 @@ describe("an intersection with a union constituent", () => {
 	});
 
 	it("is left whole past the cap, and beside a type not evaluated", () => {
-		const code = `type A = { a: 1 }; type B = { b: 1 }; type C = { c: 1 };
+		const code = `type A = { a: 1 }; type B = { b: 1 }; class C { c = 1 }
 declare const x: (1 | 2 | 3 | 4 | 5) & (1 | 2 | 3 | 4) & number;
 declare const y: (1 | 2 | 3 | 4) & (1 | 2 | 3 | 4) & number;
 declare const z: (A | B) & keyof C;
@@ -1066,7 +1065,9 @@ describe("an intersection with no union constituent", () => {
 		expect(plain('Tn & "v1"', "type Tn = `v${number}`; ")).toBe(
 			'Tn & "v1"',
 		);
-		expect(plain("keyof A & string", NAMES)).toBe("keyof A & string");
+		expect(plain("keyof K & string", "class K { a = 1 } ")).toBe(
+			"keyof K & string",
+		);
 	});
 
 	it("flattens an intersection written inside it", () => {
@@ -1347,10 +1348,10 @@ describe("literals a union's base type covers", () => {
 	});
 
 	it("keeps a deferred type, which only carries the unknown flag", () => {
-		expect(declared("keyof T | string", "type T = { a: 1 }; ")[0]).toBe(
+		expect(declared("keyof T | string", "class T { a = 1 } ")[0]).toBe(
 			"keyof T | string",
 		);
-		expect(declared("keyof T | never", "type T = { a: 1 }; ")[0]).toBe(
+		expect(declared("keyof T | never", "class T { a = 1 } ")[0]).toBe(
 			"keyof T",
 		);
 	});
@@ -2020,7 +2021,7 @@ describe("rendering a deferred type", () => {
 	}
 
 	it("prints the source text of a type operator", () => {
-		expect(rendered("keyof T", "type T = { a: 1; b: 2 }; ")).toBe(
+		expect(rendered("keyof T", "class T { a = 1; b = 2 } ")).toBe(
 			"keyof T",
 		);
 		expect(rendered("typeof y", "declare const y: number; ")).toBe(
@@ -2036,7 +2037,7 @@ describe("rendering a deferred type", () => {
 		expect(rendered("{ [K in 'a' | 'b']: K }")).toBe(
 			"{ [K in 'a' | 'b']: K }",
 		);
-		expect(rendered('T["a"]', "type T = { a: 1 }; ")).toBe('T["a"]');
+		expect(rendered('T["a"]', "class T { a = 1 } ")).toBe('T["a"]');
 	});
 
 	it("collapses the whitespace of a type written over several lines", () => {
@@ -2046,13 +2047,13 @@ describe("rendering a deferred type", () => {
 	});
 
 	it("prints it where it sits inside another type", () => {
-		expect(rendered("(keyof T)[] | null", "type T = { a: 1 }; ")).toBe(
+		expect(rendered("(keyof T)[] | null", "class T { a = 1 } ")).toBe(
 			"(keyof T)[] | null",
 		);
 		expect(rendered("Promise<typeof y>", "declare const y: 1; ")).toBe(
 			"Promise<typeof y>",
 		);
-		expect(rendered("{ k: keyof T }", "type T = { a: 1 }; ")).toBe(
+		expect(rendered("{ k: keyof T }", "class T { a = 1 } ")).toBe(
 			"{ k: keyof T }",
 		);
 	});
@@ -2062,7 +2063,7 @@ describe("rendering a deferred type", () => {
 	});
 
 	it("still claims nothing about the type", () => {
-		const code = `type T = { a: 1 }; declare const x: keyof T; x;`;
+		const code = `class T { a = 1 } declare const x: keyof T; x;`;
 		const fixture = typesOf(code);
 
 		expect(fixture.queries.isTypeOf(use(code, "x;"), "string")).toBe(false);
@@ -2070,7 +2071,7 @@ describe("rendering a deferred type", () => {
 	});
 
 	it("marks the gap when the source text is out of reach", () => {
-		const code = `type T = { a: 1 }; declare const x: (keyof T)[]; x;`;
+		const code = `class T { a = 1 } declare const x: (keyof T)[]; x;`;
 		const parsed = parse(code);
 		const types = inferTypes(
 			parsed,
@@ -2084,7 +2085,7 @@ describe("rendering a deferred type", () => {
 	});
 
 	it("prints it from the text it is handed", () => {
-		const code = `type T = { a: 1 }; declare const x: keyof T; x;`;
+		const code = `class T { a = 1 } declare const x: keyof T; x;`;
 		const parsed = parse(code);
 		const scope = analyze(parsed, { sourceType: "module" });
 		const types = inferTypes(parsed, scope);
@@ -2102,7 +2103,7 @@ describe("rendering a deferred type", () => {
 	});
 
 	it("takes the text as a fallback, never an override", () => {
-		const code = `type T = { a: 1 }; declare const x: keyof T; x;`;
+		const code = `class T { a = 1 } declare const x: keyof T; x;`;
 		const parsed = parse(code, { source: true });
 		const types = inferTypes(
 			parsed,

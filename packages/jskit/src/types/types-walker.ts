@@ -117,6 +117,7 @@ import {
 	N_TSEnumDeclaration,
 	N_TSEnumMember,
 	N_TSFunctionType,
+	N_TSIndexedAccessType,
 	N_TSIndexSignature,
 	N_TSInstantiationExpression,
 	N_TSInterfaceDeclaration,
@@ -187,8 +188,10 @@ import {
 	T_STAR,
 	T_STARSTAR,
 	T_TILDE,
+	T_keyof,
 	T_readonly,
 	T_typeof,
+	T_unique,
 	T_void,
 	decodeEscapes,
 } from "../parse/index.js";
@@ -262,6 +265,7 @@ import {
 	TYF_TYPE_PARAMETER,
 	TYF_UNDEFINED,
 	TYF_UNION,
+	TYF_UNIQUE_SYMBOL,
 	TYF_UNKNOWN,
 	TYF_VOID,
 	TYO_FILE,
@@ -4434,13 +4438,41 @@ export class TypesWalker {
 				return this.#typeReference(node);
 
 			/*
-			 * `readonly` is the one type operator that is modeled: `keyof`
-			 * and `unique` compute a type, where `readonly` only marks one.
+			 * `readonly` only marks a type. `keyof` computes one, which is
+			 * done where the operand's members are all in this file, and
+			 * `unique symbol` is a symbol type of the declaration's own.
 			 */
-			case N_TSTypeOperator:
-				return reader.field(node, NODE_B) === T_readonly
-					? this.#readonlyType(node)
-					: this.#deferred(node);
+			case N_TSTypeOperator: {
+				const operator = reader.field(node, NODE_B);
+
+				if (operator === T_readonly) {
+					return this.#readonlyType(node);
+				}
+
+				if (operator === T_unique) {
+					return this.#builder.addType(
+						TYF_UNIQUE_SYMBOL,
+						0,
+						0,
+						0,
+						0,
+						0,
+						0,
+						this.#handle(node),
+					);
+				}
+
+				const keys =
+					operator === T_keyof ? this.#keyofType(node) : TYPE_NONE;
+
+				return keys === TYPE_NONE ? this.#deferred(node) : keys;
+			}
+
+			case N_TSIndexedAccessType: {
+				const found = this.#indexedAccessType(node);
+
+				return found === TYPE_NONE ? this.#deferred(node) : found;
+			}
 
 			/*
 			 * A predicate signature returns a boolean — unless it asserts,
@@ -4459,6 +4491,209 @@ export class TypesWalker {
 			default:
 				return this.#deferred(node);
 		}
+	}
+
+	/**
+	 * The type `keyof T` denotes: the union of the names `T` declares, each
+	 * as a literal type.
+	 * @param node The `TSTypeOperator` node's index.
+	 * @returns The type ID, `TYPE_NONE` when the names are not all known.
+	 */
+	#keyofType(node: number): number {
+		const keys: number[] = [];
+
+		if (
+			!this.#keysOf(
+				this.#convert(this.#reader.field(node, NODE_A)),
+				MEMBER_LOOKUP_DEPTH,
+				keys,
+			)
+		) {
+			return TYPE_NONE;
+		}
+
+		return keys.length === 0 ? TYPE_NEVER : this.#union(keys, node);
+	}
+
+	/**
+	 * Collects the keys of an object type: a literal type for each named
+	 * member, `string | number` for a string index signature and `number`
+	 * for a number one, an interface's bases included. Only a type whose
+	 * members this file states in full answers — an exact type literal or
+	 * interface, by itself or behind a name with no type arguments. A
+	 * class does not: its private members are no keys, and no record says
+	 * which they are.
+	 * @param type The type ID.
+	 * @param depth How many names and bases remain to follow.
+	 * @param keys Where to add the key types.
+	 * @returns `false` when the keys are not all known.
+	 */
+	#keysOf(type: number, depth: number, keys: number[]): boolean {
+		if (type === TYPE_NONE || depth === 0) {
+			return false;
+		}
+
+		const builder = this.#builder;
+		const shape = builder.typeField(type, TY_SHAPE);
+
+		if (builder.typeField(type, TY_FLAGS) !== TYF_OBJECT) {
+			return false;
+		}
+
+		if (shape === TYS_REFERENCE) {
+			if (builder.typeField(type, TY_DATA0) !== 0) {
+				return false;
+			}
+
+			// Every reference this walk writes carries a symbol.
+			const target = builder.symbolField(
+				builder.typeField(type, TY_SYMBOL) - 1,
+				SY_TARGET,
+			);
+
+			return (
+				target !== 0 &&
+				this.#keysOf(this.#declaredAhead(target - 1), depth - 1, keys)
+			);
+		}
+
+		if (shape === TYS_INTERFACE) {
+			/*
+			 * An interface declared more than once gains members until the
+			 * declaration pass ends, which is after this is asked.
+			 */
+			const symbol = builder.typeField(type, TY_SYMBOL);
+			const target =
+				symbol === 0 ? 0 : builder.symbolField(symbol - 1, SY_TARGET);
+
+			if (
+				target === 0 ||
+				this.#scope.listItems(
+					this.#scope.symbolField(target - 1, V_DEFINITIONS),
+				).length !== 1
+			) {
+				return false;
+			}
+		} else if (shape !== TYS_ANONYMOUS) {
+			return false;
+		}
+
+		const first = builder.typeField(type, TY_MEMBER_FIRST);
+		const count = builder.typeField(type, TY_MEMBER_COUNT);
+
+		for (let i = 0; i < count; i++) {
+			const flags = builder.memberField(first + i, TM_FLAGS);
+
+			if ((flags & TMF_INDEX_STRING) !== 0) {
+				keys.push(TYPE_STRING, TYPE_NUMBER);
+				continue;
+			}
+
+			if ((flags & TMF_INDEX_NUMBER) !== 0) {
+				keys.push(TYPE_NUMBER);
+				continue;
+			}
+
+			const nameId = builder.memberField(first + i, TM_NAME);
+			const name = builder.stringAt(nameId);
+			const code = name.length === 0 ? 0 : name.charCodeAt(0);
+
+			/*
+			 * A key written as a number is the number it spells, which is
+			 * read here only from an index's plain digits.
+			 */
+			if (indexOfName(name) !== -1) {
+				keys.push(
+					builder.internType(TYF_NUMBER_LITERAL, 0, 0, nameId, 0),
+				);
+			} else if ((code >= 48 && code <= 57) || code === 46) {
+				return false;
+			} else {
+				keys.push(
+					builder.internType(TYF_STRING_LITERAL, 0, 0, nameId, 0),
+				);
+			}
+		}
+
+		if (shape === TYS_INTERFACE) {
+			const pool = builder.typeField(type, TY_DATA0);
+			const bases = builder.poolCount(pool);
+
+			for (let i = 0; i < bases; i++) {
+				if (!this.#keysOf(builder.poolItem(pool, i), depth - 1, keys)) {
+					return false;
+				}
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * The type an indexed access type denotes, `T[K]`: what reading the
+	 * key off the object type gives, for a key that is one literal type, a
+	 * union of them, `string`, or `number`.
+	 * @param node The `TSIndexedAccessType` node's index.
+	 * @returns The type ID, `TYPE_NONE` when the read is not settled here.
+	 */
+	#indexedAccessType(node: number): number {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const object = this.#convert(reader.field(node, NODE_A));
+		const index = this.#convert(reader.field(node, NODE_B));
+		const shape = builder.typeField(object, TY_SHAPE);
+
+		// Type arguments are not substituted into what a member holds.
+		if (
+			(shape & TYS_REFERENCE) !== 0 &&
+			(shape & TYS_ARRAY) === 0 &&
+			builder.typeField(object, TY_DATA0) !== 0
+		) {
+			return TYPE_NONE;
+		}
+
+		const key = this.#aliasedType(index);
+		const flags = builder.typeField(key, TY_FLAGS);
+
+		if ((flags & TYF_UNION) === 0) {
+			return this.#accessedType(object, key);
+		}
+
+		const pool = builder.typeField(key, TY_DATA0);
+		const count = builder.poolCount(pool);
+		const parts: number[] = [];
+
+		for (let i = 0; i < count; i++) {
+			const found = this.#accessedType(
+				object,
+				this.#aliasedType(builder.poolItem(pool, i)),
+			);
+
+			if (found === TYPE_NONE) {
+				return TYPE_NONE;
+			}
+
+			parts.push(found);
+		}
+
+		return this.#union(parts, node);
+	}
+
+	/**
+	 * What one key of an indexed access type reads.
+	 * @param object The object type's ID.
+	 * @param key The key's type ID, no union and no alias.
+	 * @returns The type ID, `TYPE_NONE` for a key that settles nothing.
+	 */
+	#accessedType(object: number, key: number): number {
+		const flags = this.#builder.typeField(key, TY_FLAGS);
+
+		return flags === TYF_STRING_LITERAL ||
+			flags === TYF_NUMBER_LITERAL ||
+			key === TYPE_STRING ||
+			key === TYPE_NUMBER
+			? this.#keyedMember(object, key)
+			: TYPE_NONE;
 	}
 
 	/**

@@ -60,6 +60,7 @@ import {
 	TYF_TYPE_PARAMETER,
 	TYF_UNDEFINED,
 	TYF_UNION,
+	TYF_UNIQUE_SYMBOL,
 	TYF_UNKNOWN,
 	TYF_VOID,
 	TYO_LIB,
@@ -1405,6 +1406,10 @@ export class Types<TNode extends number = number> {
 
 		if ((flags & TYF_TYPE_PARAMETER) !== 0) {
 			return this.typeNameById(type) ?? "T";
+		}
+
+		if ((flags & TYF_UNIQUE_SYMBOL) !== 0) {
+			return "unique symbol";
 		}
 
 		if ((flags & TYF_ENUM) !== 0) {

@@ -465,6 +465,20 @@ The rules are fixed and conservative. The ones worth knowing:
   `\`a${string}\` & "xy"`is`never`, and a union drops a literal its
   template already covers. A placeholder of any other type leaves the
   pattern undecided, and the intersection as written.
+- **Type operators** are evaluated where one file settles them, and
+  deferred everywhere else. `keyof T` is the union of the names `T`
+  declares, each a literal type — a name that spells an index is a number
+  — with `string | number` for a string index signature and `number` for
+  a number one, when `T` is an exact type literal or interface, an
+  interface's bases included, reached directly or through a name with no
+  type arguments. A class does not answer, since no record says which of
+  its members are private; neither does an interface declared more than
+  once, which is still gaining members when the question is asked, nor one
+  declared further down the file. `T[K]` reads the key off the object
+  type exactly as a computed read does, for a key that is one literal
+  type, a union of them, `string`, or `number`, and not through type
+  arguments, which are not substituted. `unique symbol` is a symbol type
+  of its declaration's own.
 - **Parameter properties** are instance members: `constructor(readonly
 x: string)` adds `x` to the class's member run where the constructor
   stands, typed by the parameter's annotation, optional when the parameter
@@ -607,10 +621,11 @@ Everything here is a _refusal to claim_, not an approximation. Anything the
 analysis records that is actually wrong is a bug; anything on this list is
 working as designed.
 
-1. **Unmodeled type syntax defers.** Conditional, mapped, indexed-access,
-   `keyof`, `unique symbol`, `typeof`, `infer`, `import()` types, `this`
-   types, and `intrinsic` become `TYS_DEFERRED` records with `unknown`
-   flags: they say where they came from and claim nothing. `typeToString()`
+1. **Unmodeled type syntax defers.** Conditional and mapped types,
+   `typeof`, `infer`, `import()` types, `this` types, and `intrinsic`
+   become `TYS_DEFERRED` records with `unknown` flags, and so do the
+   `keyof` and indexed-access types [one file does not
+   settle](#expressions): they say where they came from and claim nothing. `typeToString()`
    renders one as the text at `TY_NODE`, which is the only thing known
    about it. `readonly` is
    the one type operator that is modeled, because it computes nothing:
