@@ -3400,26 +3400,35 @@ export class TypesWalker {
 		}
 
 		const builder = this.#builder;
-		const flags = builder.typeField(type, TY_FLAGS);
+
+		// An alias is awaited as the type it names.
+		const named = this.#aliasedType(type);
+		const flags = builder.typeField(named, TY_FLAGS);
 
 		if ((flags & (TYF_ANY | TYF_UNKNOWN)) !== 0) {
 			return type;
 		}
 
 		if ((flags & TYF_UNION) !== 0) {
-			const pool = builder.typeField(type, TY_DATA0);
+			const pool = builder.typeField(named, TY_DATA0);
 			const count = builder.poolCount(pool);
 			const parts: number[] = [];
+			let changed = false;
 
 			for (let i = 0; i < count; i++) {
-				parts.push(this.#awaited(builder.poolItem(pool, i), node));
+				const part = builder.poolItem(pool, i);
+				const awaited = this.#awaited(part, node);
+
+				changed ||= awaited !== part;
+				parts.push(awaited);
 			}
 
-			return this.#union(parts, node);
+			// A name for a union with nothing to await stays the name.
+			return named !== type && !changed ? type : this.#union(parts, node);
 		}
 
-		if (this.#isPromiseReference(type)) {
-			const pool = builder.typeField(type, TY_DATA0);
+		if (this.#isPromiseReference(named)) {
+			const pool = builder.typeField(named, TY_DATA0);
 
 			return builder.poolCount(pool) > 0
 				? builder.poolItem(pool, 0)
@@ -3440,10 +3449,13 @@ export class TypesWalker {
 		}
 
 		const builder = this.#builder;
-		const flags = builder.typeField(type, TY_FLAGS);
+
+		// An alias loses what the type it names loses.
+		const named = this.#aliasedType(type);
+		const flags = builder.typeField(named, TY_FLAGS);
 
 		if ((flags & TYF_UNION) !== 0) {
-			const pool = builder.typeField(type, TY_DATA0);
+			const pool = builder.typeField(named, TY_DATA0);
 			const count = builder.poolCount(pool);
 			const kept: number[] = [];
 
@@ -3458,7 +3470,10 @@ export class TypesWalker {
 				kept.push(part);
 			}
 
-			return this.#union(kept, 0);
+			// A name for a union that loses nothing stays the name.
+			return named !== type && kept.length === count
+				? type
+				: this.#union(kept, 0);
 		}
 
 		if (flags !== 0 && (flags & ~TYF_NULLISH) === 0) {
@@ -9551,7 +9566,10 @@ export class TypesWalker {
 			return TYPE_NONE;
 		}
 
-		const flags = this.#builder.typeField(type, TY_FLAGS);
+		const flags = this.#builder.typeField(
+			this.#aliasedType(type),
+			TY_FLAGS,
+		);
 
 		return (flags & TYF_UNION) !== 0 && (flags & TYF_NULLISH) !== 0
 			? this.#nonNullable(type)

@@ -2697,3 +2697,31 @@ mb; o; b;`;
 		);
 	});
 });
+
+describe("await, ?. and ! through an alias", () => {
+	it("read the type the alias names", () => {
+		const types =
+			statementTypes(`type PN = Promise<number>; declare const pn: PN; type P<T> = Promise<T>; declare const p: P<string>;
+type PU = Promise<string> | number; declare const pu: PU; type SN = string | number; declare const sn: SN;
+type MU = string[] | undefined; declare const mu: MU; type Maybe<T> = T | undefined; declare const mg: Maybe<{ a: number }>;
+interface O { a: number } type MO = O | null; declare const mo: MO; type Nul = null; declare const nul: Nul;
+async function w() { const r = await pn; r; const s = await p; s; const u = await pu; u; const k = await sn; k; }
+mu?.[0]; mu?.length; mg?.a; mo?.a; mu![0]; mo!.a; mo!; sn!; nul!;`);
+
+		expect(types).toEqual({
+			r: "number",
+			s: "string",
+			u: "string | number",
+			k: "SN",
+			"mu?.[0]": "string | undefined",
+			"mu?.length": "number | undefined",
+			"mg?.a": "number | undefined",
+			"mo?.a": "number | undefined",
+			"mu![0]": "string",
+			"mo!.a": "number",
+			"mo!": "O",
+			"sn!": "SN",
+			"nul!": "never",
+		});
+	});
+});

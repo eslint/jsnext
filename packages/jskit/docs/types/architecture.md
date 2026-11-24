@@ -542,6 +542,11 @@ C<string>` — and for `new C<string>()`, which is recorded as the
   reference `C<string>` rather than as the class's instance type. An
   interface declared twice declares its parameters twice, and each list
   takes the same arguments.
+- **`await`, `?.` and `!` read through an alias.** With
+  `type PN = Promise<number>`, `await pn` is `number`; with
+  `type MO = O | null`, `mo!` is `O` and `mo?.a` is the member's type
+  beside `undefined`. An alias of a union that has nothing to await, or
+  nothing to lose, stays the name.
 - **A reference to a generic alias carries what its arguments make of
   the alias.** A reference with type arguments to an alias this file
   declares has, in `TY_DATA1`, the alias's target with each type parameter

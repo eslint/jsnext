@@ -2586,29 +2586,38 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return TYPE_NONE;
         }
 
-        let flags = self.builder.type_field(type_id, TY_FLAGS);
+        // An alias is awaited as the type it names.
+        let named = self.aliased_type(type_id);
+        let flags = self.builder.type_field(named, TY_FLAGS);
 
         if (flags & (TYF_ANY | TYF_UNKNOWN)) != 0 {
             return type_id;
         }
 
         if (flags & TYF_UNION) != 0 {
-            let pool = self.builder.type_field(type_id, TY_DATA0);
+            let pool = self.builder.type_field(named, TY_DATA0);
             let count = self.builder.pool_count(pool);
             let mut parts: Vec<u32> = Vec::new();
+            let mut changed = false;
 
             for i in 0..count {
                 let item = self.builder.pool_item(pool, i);
                 let awaited = self.awaited(item, node);
 
+                changed |= awaited != item;
                 parts.push(awaited);
+            }
+
+            // A name for a union with nothing to await stays the name.
+            if named != type_id && !changed {
+                return type_id;
             }
 
             return self.union(&parts, node);
         }
 
-        if self.is_promise_reference(type_id) {
-            let pool = self.builder.type_field(type_id, TY_DATA0);
+        if self.is_promise_reference(named) {
+            let pool = self.builder.type_field(named, TY_DATA0);
 
             return if self.builder.pool_count(pool) > 0 {
                 self.builder.pool_item(pool, 0)
@@ -2626,10 +2635,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return TYPE_NONE;
         }
 
-        let flags = self.builder.type_field(type_id, TY_FLAGS);
+        // An alias loses what the type it names loses.
+        let named = self.aliased_type(type_id);
+        let flags = self.builder.type_field(named, TY_FLAGS);
 
         if (flags & TYF_UNION) != 0 {
-            let pool = self.builder.type_field(type_id, TY_DATA0);
+            let pool = self.builder.type_field(named, TY_DATA0);
             let count = self.builder.pool_count(pool);
             let mut kept: Vec<u32> = Vec::new();
 
@@ -2642,6 +2653,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 }
 
                 kept.push(part);
+            }
+
+            // A name for a union that loses nothing stays the name.
+            if named != type_id && kept.len() as u32 == count {
+                return type_id;
             }
 
             return self.union(&kept, 0);
@@ -7992,7 +8008,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return TYPE_NONE;
         }
 
-        let flags = self.builder.type_field(type_id, TY_FLAGS);
+        let flags = self.builder.type_field(self.aliased_type(type_id), TY_FLAGS);
 
         if (flags & TYF_UNION) != 0 && (flags & TYF_NULLISH) != 0 {
             self.non_nullable(type_id)
