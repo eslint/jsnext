@@ -1847,3 +1847,66 @@ f;`),
 		expect(fixture.queries.typeToString(use(code, "f;"))).toBe("unknown");
 	});
 });
+
+describe("an array literal with a spread", () => {
+	/**
+	 * Renders the types of the bindings a program declares and then names.
+	 * @param code The program, ending in one `name;` per binding.
+	 * @param names The bindings to render.
+	 * @returns The rendered types, in order.
+	 */
+	function rendered(code: string, names: string[]): string[] {
+		const fixture = typesOf(code);
+
+		return names.map(name =>
+			fixture.queries.typeToString(use(code, `${name};`)),
+		);
+	}
+
+	const PRELUDE = `declare const s: Set<number>; declare const tp: [1, 2]; declare const to: [1, 2?]; declare const tr: [string, ...boolean[]];
+declare const xs: number[]; declare const str: string; declare const an: any; declare const us: string[] | Set<number>;`;
+
+	it("takes what iterating the spread value yields", () => {
+		const code = `${PRELUDE}
+const a = [...s]; const b = [...str]; const c = [...an]; const d = [...us]; const e = ["a", ...xs]; a; b; c; d; e;`;
+
+		expect(rendered(code, ["a", "b", "c", "d", "e"])).toEqual([
+			"number[]",
+			"string[]",
+			"any[]",
+			"(string | number)[]",
+			"(string | number)[]",
+		]);
+	});
+
+	it("takes a tuple's elements without widening them", () => {
+		const code = `${PRELUDE}
+const a = [...tp]; const b = [...to]; const c = [...tr]; let d = [...tp]; const e = [...tp, "x" as const]; a; b; c; d; e;`;
+
+		expect(rendered(code, ["a", "b", "c", "d", "e"])).toEqual([
+			"(1 | 2)[]",
+			"(1 | 2 | undefined)[]",
+			"(string | boolean)[]",
+			"(1 | 2)[]",
+			'(1 | 2 | "x")[]',
+		]);
+	});
+
+	it("widens the literals written beside the spread", () => {
+		const code = `${PRELUDE}
+const a = [1, ...tp]; const b = [1, ...s]; a; b;`;
+
+		expect(rendered(code, ["a", "b"])).toEqual(["number[]", "number[]"]);
+	});
+
+	it("claims nothing for a spread it cannot iterate", () => {
+		const code = `${PRELUDE} declare const n: number; declare function f(): Unknown;
+const a = [...n]; const b = [...f()]; const c = [1, ...missing]; a; b; c;`;
+
+		expect(rendered(code, ["a", "b", "c"])).toEqual([
+			"unknown[]",
+			"unknown[]",
+			"unknown[]",
+		]);
+	});
+});

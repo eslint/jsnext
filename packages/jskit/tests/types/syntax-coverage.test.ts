@@ -444,14 +444,16 @@ describe("expression rules", () => {
 		);
 	});
 
-	it("spreads arrays into array literals", () => {
-		const code = `const a: number[] = []; const b = [...a, 1]; const c = [..."chars"]; b; c;`;
+	it("spreads arrays and strings into array literals", () => {
+		const code = `const a: number[] = []; const b = [...a, 1]; const c = [..."chars"]; const d = [...missing]; b; c; d;`;
 		const fixture = typesOf(code);
 		const bUse = { type: "Identifier", start: code.lastIndexOf("b;") };
 		const cUse = { type: "Identifier", start: code.lastIndexOf("c;") };
+		const dUse = { type: "Identifier", start: code.lastIndexOf("d;") };
 
 		expect(fixture.queries.getElementTypeId(bUse)).toBe(TYPE_NUMBER);
-		expect(fixture.queries.getElementTypeId(cUse)).toBe(TYPE_UNKNOWN);
+		expect(fixture.queries.getElementTypeId(cUse)).toBe(TYPE_STRING);
+		expect(fixture.queries.getElementTypeId(dUse)).toBe(TYPE_UNKNOWN);
 	});
 
 	it("types empty and hole-carrying array literals conservatively", () => {

@@ -6371,7 +6371,10 @@ export class TypesWalker {
 	}
 
 	/**
-	 * Types an array literal as `Array<union of its widened elements>`.
+	 * Types an array literal as `Array<union of its widened elements>`. A
+	 * spread contributes what iterating it yields — an array's element, a
+	 * tuple's elements, a string's characters — which is not a literal
+	 * written here and so is not widened.
 	 *
 	 * An element an assertion produced is not a literal written bare, and
 	 * the checker keeps it: `["x" as const]` is `"x"[]`. It widens the whole
@@ -6400,26 +6403,15 @@ export class TypesWalker {
 			}
 
 			if (reader.kind(element) === N_SpreadElement) {
-				const spread = this.#express(reader.field(element, NODE_A));
-				const shape =
-					spread === TYPE_NONE
-						? 0
-						: this.#builder.typeField(spread, TY_SHAPE);
+				// Whatever iterating the spread value yields, as written.
+				const spread = this.#elementType(
+					this.#express(reader.field(element, NODE_A)),
+				);
 
-				if (
-					(shape & TYS_ARRAY) !== 0 &&
-					this.#builder.poolCount(
-						this.#builder.typeField(spread, TY_DATA0),
-					) > 0
-				) {
-					parts.push(
-						this.#builder.poolItem(
-							this.#builder.typeField(spread, TY_DATA0),
-							0,
-						),
-					);
-				} else {
+				if (spread === TYPE_NONE) {
 					unknown = true;
+				} else {
+					parts.push(spread);
 				}
 
 				continue;

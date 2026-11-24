@@ -5138,25 +5138,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             if ast.kind(element) == N_SPREAD_ELEMENT {
+                // Whatever iterating the spread value yields, as written.
                 let spread = self.express(ast.field(element, NODE_A));
-                let shape = if spread == TYPE_NONE {
-                    0
-                } else {
-                    self.builder.type_field(spread, TY_SHAPE)
-                };
+                let spread = self.element_type(spread);
 
-                if (shape & TYS_ARRAY) != 0
-                    && self
-                        .builder
-                        .pool_count(self.builder.type_field(spread, TY_DATA0))
-                        > 0
-                {
-                    let pool = self.builder.type_field(spread, TY_DATA0);
-                    let item = self.builder.pool_item(pool, 0);
-
-                    parts.push(item);
-                } else {
+                if spread == TYPE_NONE {
                     unknown = true;
+                } else {
+                    parts.push(spread);
                 }
 
                 continue;

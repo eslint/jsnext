@@ -293,8 +293,9 @@ The rules are fixed and conservative. The ones worth knowing:
   what a tuple's positions hold (below), `string` for a string, `any` for
   `any`, the first type argument of a standard-library `Set`,
   `ReadonlySet`, `Iterable`, `IterableIterator`, or `Generator`, and each
-  constituent's answer for a union; `for await` awaits it. A spread in a
-  const array literal reads the same answer for its rest element.
+  constituent's answer for a union; `for await` awaits it. A spread in an
+  array literal reads the same answer: for the rest element of a const
+  one, and for what an ordinary one adds to its element type, unwidened.
   A `for…in` declaration binds `string`. Neither widens, since the checker
   widens initializers and never iterated values. Each declines where the
   checker's answer is out of reach: an iterable it does not model (a
