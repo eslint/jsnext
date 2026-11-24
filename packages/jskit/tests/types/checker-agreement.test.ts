@@ -8,6 +8,12 @@ import { describe, expect, it } from "vitest";
 import {
 	TMF_READONLY,
 	TM_FLAGS,
+	TYF_ENUM,
+	TYF_NULL,
+	TYF_NUMBER,
+	TYF_OBJECT,
+	TYF_STRING,
+	TYF_UNION,
 	TYPE_NONE,
 	TYPE_NUMBER,
 	TYPE_STRING,
@@ -276,5 +282,69 @@ const a = [1, ...r] as const; const b = [1, , 2] as const; const c = [f().x] as 
 
 		expect(fixture.queries.getTypeId(use(code, "s;"))).toBe(TYPE_STRING);
 		expect(fixture.queries.getTypeId(use(code, "n;"))).toBe(TYPE_NUMBER);
+	});
+});
+
+describe("flags through a reference", () => {
+	it("answers with the flags of what a local name declares", () => {
+		const code = `enum E { A, B }
+type U = string | null;
+interface I { p: number }
+declare const e: E; declare const u: U; declare const i: I;
+e; u; i;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.getTypeFlags(use(code, "e;"))).toBe(TYF_OBJECT);
+		expect(
+			fixture.queries.getResolvedTypeFlags(use(code, "e;")) & TYF_ENUM,
+		).toBe(TYF_ENUM);
+		expect(fixture.queries.getResolvedTypeFlags(use(code, "u;"))).toBe(
+			TYF_UNION | TYF_STRING | TYF_NULL,
+		);
+		expect(fixture.queries.getResolvedTypeFlags(use(code, "i;"))).toBe(
+			TYF_OBJECT,
+		);
+	});
+
+	it("follows an alias of an alias", () => {
+		const code = `type A = number; type B = A; declare const b: B; b;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.getResolvedTypeFlags(use(code, "b;"))).toBe(
+			TYF_NUMBER,
+		);
+	});
+
+	it("answers as getTypeFlags() does for a type that is no reference", () => {
+		const code = `declare const s: "a" | 1; declare const o: { k: 1 }; s; o;`;
+		const fixture = typesOf(code);
+
+		for (const snippet of ["s;", "o;"]) {
+			expect(
+				fixture.queries.getResolvedTypeFlags(use(code, snippet)),
+			).toBe(fixture.queries.getTypeFlags(use(code, snippet)));
+		}
+	});
+
+	it("claims nothing for a reference it cannot follow", () => {
+		const code = `import type { X } from "x";
+declare const x: X; declare const p: Partial<string>; declare const g: Missing; declare const n: unknown[];
+function f() {}
+x; p; g; n; f();`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.getTypeFlags(use(code, "p;"))).toBe(TYF_OBJECT);
+		expect(fixture.queries.getResolvedTypeFlags(use(code, "x;"))).toBe(0);
+		expect(fixture.queries.getResolvedTypeFlags(use(code, "p;"))).toBe(0);
+		expect(fixture.queries.getResolvedTypeFlags(use(code, "g;"))).toBe(0);
+		expect(fixture.queries.getResolvedTypeFlags(use(code, "n;"))).toBe(
+			TYF_OBJECT,
+		);
+		expect(
+			fixture.queries.getResolvedTypeFlags(
+				nodeOf(fixture, "CallExpression"),
+			),
+		).toBe(0);
+		expect(fixture.queries.resolvedTypeFlagsById(TYPE_NONE)).toBe(0);
 	});
 });

@@ -303,6 +303,49 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
+	 * The `TYF_*` flags of the type a node's type resolves to: a reference
+	 * to a local alias, interface, class, or enum answers with the flags of
+	 * what it names, where `getTypeFlags()` answers with the reference's
+	 * own.
+	 * @param node The node index or reference.
+	 * @returns The flags, `0` when nothing was recorded or the type is a
+	 *      reference that resolves to nothing known.
+	 */
+	getResolvedTypeFlags(node: TNode | NodeRef): number {
+		return this.resolvedTypeFlagsById(this.getTypeId(node));
+	}
+
+	/**
+	 * The `TYF_*` flags of the type a type resolves to.
+	 *
+	 * A reference record is flagged `TYF_OBJECT` whatever it names, because
+	 * the record is written before its target is known — so the flags of an
+	 * enum-typed binding read through `typeFlagsById()` say "object" for a
+	 * value that is a number. This follows the reference first. One it
+	 * cannot follow — an imported name, an unresolved one, a library type
+	 * such as `Partial<T>` — answers `0`: its record's `TYF_OBJECT` says
+	 * only that it is a reference, and claims nothing about the value. An
+	 * array reference is the exception, since an array is an object whatever
+	 * its element.
+	 * @param type The type ID.
+	 * @returns The flags, `0` for `TYPE_NONE` or an unresolvable reference.
+	 */
+	resolvedTypeFlagsById(type: number): number {
+		if (type === TYPE_NONE) {
+			return 0;
+		}
+
+		const resolved = this.#resolved(type);
+		const shape = this.#buffer.typeField(resolved, TY_SHAPE);
+
+		if ((shape & TYS_REFERENCE) !== 0 && (shape & TYS_ARRAY) === 0) {
+			return 0;
+		}
+
+		return this.#buffer.typeField(resolved, TY_FLAGS);
+	}
+
+	/**
 	 * The constituents of a union or intersection type.
 	 * @param type The type ID.
 	 * @returns The constituent type IDs, or the type itself alone.

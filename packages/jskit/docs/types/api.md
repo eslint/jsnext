@@ -94,7 +94,12 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
     - `isAwaitable(node)` — a `Promise` or `PromiseLike` from the standard
       library, or a type carrying a `then` member.
     - `isArray(node)`, `isTuple(node)`, `isEnumLike(node)`
-    - `getTypeFlags(node)` — the `TYF_*` word; `getTypeName(node)` and
+    - `getTypeFlags(node)` — the `TYF_*` word of the recorded type, which
+      for a named type is the reference's own: `TYF_OBJECT`, whatever it
+      names. `getResolvedTypeFlags(node)` follows a reference to a local
+      declaration first, so an enum-typed binding answers with the enum's
+      flags and one typed by an alias of `string | null` with the union's;
+      a reference it cannot follow answers `0`. `getTypeName(node)` and
       `getTypeOrigin(node)` — the written name and where it was declared;
       `getPropertyTypeId(node, name)`; `getElementTypeId(node)`;
       `typeToString(node)` — a readable rendering for messages.
