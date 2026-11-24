@@ -542,6 +542,18 @@ C<string>` — and for `new C<string>()`, which is recorded as the
   reference `C<string>` rather than as the class's instance type. An
   interface declared twice declares its parameters twice, and each list
   takes the same arguments.
+- **The `this` type** is a type parameter of the class or interface that
+  writes it: a record with `TYF_TYPE_PARAMETER`, a symbol named `this`,
+  and the declaration's own type as its constraint, one record for every
+  `this` the declaration writes. A member read through a value has each
+  `this` type in it replaced by the type of that value, by the same
+  rewrite a type argument goes through: with `class A { self(): this }`
+  and `class B extends A`, `new B().self()` is `B`. Read through the
+  `this` of the code being typed, it stays `this`. A `this` type written
+  outside a class or an interface, in a type literal nested in one, or in
+  an annotation inside a method's body is deferred. The _expression_
+  `this` is still recorded as the class's instance type, where the
+  checker gives it the `this` type.
 - **A call through a union of functions** returns the union of what each
   constituent returns, when every one of them is a single signature with a
   return type; an overloaded constituent, or one with none, leaves the

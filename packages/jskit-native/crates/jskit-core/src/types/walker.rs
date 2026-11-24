@@ -580,6 +580,20 @@ pub struct TypesWalker<'a, 'b> {
     /// became, keyed by the reference and the type.
     applied_memo: HashMap<(u32, u32), u32>,
 
+    /// Every polymorphic `this` type written so far, one a declaration.
+    this_types: Vec<u32>,
+
+    /// What each type read through a value became once `this` in it was
+    /// that value's type, keyed by the value's type and the type.
+    received_memo: HashMap<(u32, u32), u32>,
+
+    /// The `this` type of the class or interface whose members are being
+    /// converted, `TYPE_NONE` until one of them writes it.
+    this_record: u32,
+
+    /// Whether the members of a class or an interface are being converted.
+    this_open: bool,
+
     /// The parameters written with a default and no annotation — each
     /// `AssignmentPattern` node — whose default has yet to be typed, and
     /// whether the parameter is a parameter property.
@@ -693,6 +707,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             enum_member_values: HashMap::new(),
             templates: HashMap::new(),
             applied_memo: HashMap::new(),
+            this_types: Vec::new(),
+            received_memo: HashMap::new(),
+            this_record: TYPE_NONE,
+            this_open: false,
             defaulted: HashMap::new(),
             free_function: 0,
             tagged_quasi: 0,
@@ -3994,6 +4012,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             N_TS_TYPE_REFERENCE => self.type_reference(node),
 
+            N_TS_THIS_TYPE => self.polymorphic_this(node),
+
             // A predicate signature returns a boolean — unless it asserts,
             // in which case it returns nothing at all.
             // `readonly` is the one type operator that is modeled: `keyof`
@@ -4992,7 +5012,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// `TYS_CALLABLE`, or both.
     fn signature_members(&mut self, list: u32) -> (u32, u32, u32) {
         let mut entries: Vec<MemberEntry> = Vec::new();
+
+        // A type literal's members are not the enclosing declaration's.
+        let open = self.this_open;
+
+        self.this_open = false;
+
         let shape = self.signature_entries(list, &mut entries, None);
+
+        self.this_open = open;
 
         self.merge_overloads(&mut entries, None);
 
@@ -5931,8 +5959,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             0,
             handle,
         );
+        let outer_this = self.this_record;
+        let outer_open = self.this_open;
+
+        self.this_record = TYPE_NONE;
+        self.this_open = true;
+
         let (first, count, inexact, static_first, static_count) =
             self.class_members(ast.field(node, NODE_C), instance);
+
+        self.close_this(instance, outer_this, outer_open);
 
         self.builder.patch_type(instance, TY_MEMBER_FIRST, first);
         self.builder.patch_type(instance, TY_MEMBER_COUNT, count);
@@ -6151,6 +6187,82 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// interface is declared twice, the first declaration's record is the
     /// type and the later ones add their members and bases to it.
     fn interface_type(&mut self, node: u32) {
+        let outer_this = self.this_record;
+        let outer_open = self.this_open;
+
+        self.this_record = TYPE_NONE;
+        self.this_open = true;
+
+        let type_id = self.interface_record(node);
+
+        self.close_this(type_id, outer_this, outer_open);
+    }
+
+    /// The `this` type of the declaration whose members are being
+    /// converted: a type parameter of its own, named `this`, that stands for
+    /// whatever type a member is read through. A deferred type outside a
+    /// class or an interface.
+    fn polymorphic_this(&mut self, node: u32) -> u32 {
+        if !self.this_open {
+            return self.deferred(node);
+        }
+
+        if self.this_record == TYPE_NONE {
+            let name = self.builder.intern_ascii("this");
+            let symbol = self.builder.intern_symbol(name, TYO_LOCAL, 0, 0, 0);
+            let handle = self.handle(node);
+
+            self.this_record = self.builder.add_type(
+                TYF_TYPE_PARAMETER,
+                0,
+                symbol + 1,
+                TYPE_NONE,
+                TYPE_NONE,
+                0,
+                0,
+                handle,
+            );
+            self.this_types.push(self.this_record);
+        }
+
+        self.this_record
+    }
+
+    /// Ends the conversion of a declaration's members: constrains the
+    /// `this` type they wrote, if any, to the declaration's own type.
+    fn close_this(&mut self, type_id: u32, outer_this: u32, outer_open: bool) {
+        if self.this_record != TYPE_NONE {
+            self.builder.patch_type(self.this_record, TY_DATA0, type_id);
+        }
+
+        self.this_record = outer_this;
+        self.this_open = outer_open;
+    }
+
+    /// What a type read through a value is once every `this` type in it is
+    /// the type of that value. Read through the `this` of the code being
+    /// typed it stays `this`, as it is to the checker.
+    fn received(&mut self, object: u32, found: u32) -> u32 {
+        if found < TYPE_INTRINSIC_COUNT || self.this_types.is_empty() || object == self.this_type
+        {
+            return found;
+        }
+
+        if let Some(&known) = self.received_memo.get(&(object, found)) {
+            return known;
+        }
+
+        let from = self.this_types.clone();
+        let to = vec![object; from.len()];
+        let type_id = self.instantiate(found, &from, &to, MEMBER_LOOKUP_DEPTH);
+
+        self.received_memo.insert((object, found), type_id);
+
+        type_id
+    }
+
+    /// Declares an interface, or adds a later declaration to the first.
+    fn interface_record(&mut self, node: u32) -> u32 {
         let ast = self.ast;
         let id = ast.field(node, NODE_A);
         let scope_symbol = self.declared_symbol(id);
@@ -6200,7 +6312,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             self.record(node, type_id);
             self.record(id, type_id);
-            return;
+
+            return type_id;
         }
 
         let mut bases: Vec<u32> = Vec::new();
@@ -6253,6 +6366,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         self.record(node, type_id);
         self.record(id, type_id);
+
+        type_id
     }
 
     /// Reads an interface declaration's `extends` clause onto `bases`.
@@ -8655,6 +8770,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             type_id = self.member_type(object, &name, MEMBER_LOOKUP_DEPTH);
         }
+
+        type_id = self.received(object, type_id);
 
         if type_id != TYPE_NONE && self.chain_short {
             type_id = self.union(&[type_id, TYPE_UNDEFINED], node);

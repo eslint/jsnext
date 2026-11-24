@@ -2478,3 +2478,91 @@ describe("the constraint of a type parameter", () => {
 		expect(queries.constrainedTypeIdById(0)).toBe(0);
 	});
 });
+
+describe("the polymorphic this type", () => {
+	it("is the type a member is read through", () => {
+		const types =
+			statementTypes(`class A { self(): this { return this; } me!: this; list(): this[] { return []; } cb(f: (x: this) => void): void {} }
+class B extends A { b = 1; }
+new B().self(); new B().self().b; new A().self();
+declare const a: A; declare const b: B;
+a.self(); b.self(); b.self; b.me; b.list(); b.cb; b.self().self().b; b["self"]();
+declare const opt: B | undefined; opt?.self();`);
+
+		expect(types).toEqual({
+			"new B().self()": "B",
+			"new B().self().b": "number",
+			"new A().self()": "A",
+			"a.self()": "A",
+			"b.self()": "B",
+			"b.self": "() => B",
+			"b.me": "B",
+			"b.list()": "B[]",
+			"b.cb": "((B) => void) => void",
+			"b.self().self().b": "number",
+			'b["self"]()': "B",
+			"opt?.self()": "B | undefined",
+		});
+	});
+
+	it("goes through an interface, its heritage, and type arguments", () => {
+		const types =
+			statementTypes(`interface Chain { next(): this; and(o: this): this }
+interface Sub extends Chain { extra: string }
+declare const ch: Chain; declare const sub: Sub;
+ch.next(); sub.next(); sub.next().extra; sub.and(sub).next();
+class Q<T> { where(): this { return this; } first(): T { return null!; } }
+declare const q: Q<string>; q.where(); q.where().first();`);
+
+		expect(types).toEqual({
+			"ch.next()": "Chain",
+			"sub.next()": "Sub",
+			"sub.next().extra": "string",
+			"sub.and(sub).next()": "Sub",
+			"q.where()": "Q<string>",
+			"q.where().first()": "string",
+		});
+	});
+
+	it("stays this inside the class, and constrained to it", () => {
+		const code =
+			"class A { self(): this { this.self(); this.self; return this; } }";
+		const types = statementTypes(code);
+
+		expect(types).toEqual({
+			"this.self()": "this",
+			"this.self": "() => this",
+		});
+
+		const parsed = parse(code, { source: true });
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" })),
+			parsed,
+		);
+		const method = (
+			toAST(parsed).body[0] as unknown as {
+				body: { body: { value: { body: { body: never[] } } }[] };
+			}
+		).body.body[0].value.body.body;
+		const call = (method[0] as { expression: never }).expression;
+
+		expect(
+			queries.typeToStringById(queries.getConstrainedTypeId(call)),
+		).toBe("A");
+		expect(queries.isTypeOf(call, "object")).toBe(false);
+		expect(
+			queries.isTypeOfById(queries.getConstrainedTypeId(call), "object"),
+		).toBe(true);
+	});
+
+	it("is deferred where no declaration owns it", () => {
+		const types =
+			statementTypes(`interface Lit { m: { inner: this } } declare const lit: Lit; lit.m.inner;
+function f(this: number): this { return this; } f;`);
+
+		expect(types).toEqual({
+			"lit.m.inner": "this",
+			f: "(number) => this",
+		});
+	});
+});

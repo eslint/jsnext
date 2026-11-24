@@ -142,6 +142,7 @@ import {
 	N_TSStringKeyword,
 	N_TSSymbolKeyword,
 	N_TSTemplateLiteralType,
+	N_TSThisType,
 	N_TSTupleType,
 	N_TSTypeLiteral,
 	N_TSTypeOperator,
@@ -1067,6 +1068,24 @@ export class TypesWalker {
 	 * member read twice is one type.
 	 */
 	readonly #appliedMemo = new Map<number, Map<number, number>>();
+
+	/** Every polymorphic `this` type written so far, one a declaration. */
+	readonly #thisTypes: number[] = [];
+
+	/**
+	 * What each type read through a value became once `this` in it was
+	 * that value's type, keyed by the value's type and then by the type.
+	 */
+	readonly #receivedMemo = new Map<number, Map<number, number>>();
+
+	/**
+	 * The `this` type of the class or interface whose members are being
+	 * converted, `TYPE_NONE` until one of them writes it.
+	 */
+	#thisRecord = TYPE_NONE;
+
+	/** Whether the members of a class or an interface are being converted. */
+	#thisOpen = false;
 
 	/** The definition type code of an import binding. */
 	readonly #importCode = codeOfDefinitionType(DEF_IMPORT_BINDING);
@@ -5016,6 +5035,9 @@ export class TypesWalker {
 			case N_TSTypeReference:
 				return this.#typeReference(node);
 
+			case N_TSThisType:
+				return this.#polymorphicThis(node);
+
 			/*
 			 * `readonly` only marks a type. `keyof` computes one, which is
 			 * done where the operand's members are all in this file, and
@@ -6197,7 +6219,15 @@ export class TypesWalker {
 	 */
 	#signatureMembers(list: number): [number, number, number] {
 		const entries: MemberEntry[] = [];
+
+		// A type literal's members are not the enclosing declaration's.
+		const open = this.#thisOpen;
+
+		this.#thisOpen = false;
+
 		const shape = this.#signatureEntries(list, entries, null);
+
+		this.#thisOpen = open;
 
 		this.#mergeOverloads(entries, null);
 
@@ -7250,8 +7280,16 @@ export class TypesWalker {
 			0,
 			this.#handle(node),
 		);
+		const outerThis = this.#thisRecord;
+		const outerOpen = this.#thisOpen;
+
+		this.#thisRecord = TYPE_NONE;
+		this.#thisOpen = true;
+
 		const [first, count, inexact, staticFirst, staticCount] =
 			this.#classMembers(reader.field(node, NODE_C), instance);
+
+		this.#closeThis(instance, outerThis, outerOpen);
 
 		builder.patchType(instance, TY_MEMBER_FIRST, first);
 		builder.patchType(instance, TY_MEMBER_COUNT, count);
@@ -7489,6 +7527,123 @@ export class TypesWalker {
 	 * @returns Nothing.
 	 */
 	#interfaceType(node: number): void {
+		const outerThis = this.#thisRecord;
+		const outerOpen = this.#thisOpen;
+
+		this.#thisRecord = TYPE_NONE;
+		this.#thisOpen = true;
+		this.#closeThis(this.#interfaceRecord(node), outerThis, outerOpen);
+	}
+
+	/**
+	 * The `this` type of the declaration whose members are being
+	 * converted: a type parameter of its own, named `this`, that stands for
+	 * whatever type a member is read through. One record serves every
+	 * `this` the declaration writes.
+	 * @param node The `TSThisType` node's index.
+	 * @returns The type ID; a deferred type outside a class or an interface.
+	 */
+	#polymorphicThis(node: number): number {
+		if (!this.#thisOpen) {
+			return this.#deferred(node);
+		}
+
+		if (this.#thisRecord === TYPE_NONE) {
+			const builder = this.#builder;
+
+			this.#thisRecord = builder.addType(
+				TYF_TYPE_PARAMETER,
+				0,
+				builder.internSymbol(
+					builder.intern("this"),
+					TYO_LOCAL,
+					0,
+					0,
+					0,
+				) + 1,
+				TYPE_NONE,
+				TYPE_NONE,
+				0,
+				0,
+				this.#handle(node),
+			);
+			this.#thisTypes.push(this.#thisRecord);
+		}
+
+		return this.#thisRecord;
+	}
+
+	/**
+	 * Ends the conversion of a declaration's members: constrains the `this`
+	 * type they wrote, if any, to the declaration's own type.
+	 * @param type The class's instance type, or the interface's type.
+	 * @param outerThis The enclosing declaration's `this` type.
+	 * @param outerOpen Whether an enclosing declaration is being converted.
+	 * @returns Nothing.
+	 */
+	#closeThis(type: number, outerThis: number, outerOpen: boolean): void {
+		if (this.#thisRecord !== TYPE_NONE) {
+			this.#builder.patchType(this.#thisRecord, TY_DATA0, type);
+		}
+
+		this.#thisRecord = outerThis;
+		this.#thisOpen = outerOpen;
+	}
+
+	/**
+	 * What a type read through a value is once every `this` type in it is
+	 * the type of that value: `self(): this` read through a `B` returns a
+	 * `B`. Read through the `this` of the code being typed it stays
+	 * `this`, as it is to the checker.
+	 * @param object The type ID of the value read through.
+	 * @param found The type read, or `TYPE_NONE`.
+	 * @returns The type ID, `TYPE_NONE` when the type cannot be rewritten.
+	 */
+	#received(object: number, found: number): number {
+		if (
+			found < TYPE_INTRINSIC_COUNT ||
+			this.#thisTypes.length === 0 ||
+			object === this.#thisType
+		) {
+			return found;
+		}
+
+		let memo = this.#receivedMemo.get(object);
+		const known = memo?.get(found);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		const to: number[] = [];
+
+		for (let i = 0; i < this.#thisTypes.length; i++) {
+			to.push(object);
+		}
+
+		const type = this.#instantiate(
+			found,
+			this.#thisTypes,
+			to,
+			MEMBER_LOOKUP_DEPTH,
+		);
+
+		if (memo === undefined) {
+			memo = new Map();
+			this.#receivedMemo.set(object, memo);
+		}
+
+		memo.set(found, type);
+
+		return type;
+	}
+
+	/**
+	 * Declares an interface, or adds a later declaration to the first.
+	 * @param node The `TSInterfaceDeclaration` node's index.
+	 * @returns The interface's type ID.
+	 */
+	#interfaceRecord(node: number): number {
 		const reader = this.#reader;
 		const builder = this.#builder;
 		const id = reader.field(node, NODE_A);
@@ -7527,7 +7682,8 @@ export class TypesWalker {
 			merge.extended ||= merge.bases.length !== known;
 			this.#record(node, merge.type);
 			this.#record(id, merge.type);
-			return;
+
+			return merge.type;
 		}
 
 		const bases: number[] = [];
@@ -7580,6 +7736,8 @@ export class TypesWalker {
 
 		this.#record(node, type);
 		this.#record(id, type);
+
+		return type;
 	}
 
 	/**
@@ -10337,6 +10495,8 @@ export class TypesWalker {
 				MEMBER_LOOKUP_DEPTH,
 			);
 		}
+
+		type = this.#received(object, type);
 
 		if (type !== TYPE_NONE && this.#chainShort) {
 			type = this.#union([type, TYPE_UNDEFINED], node);
