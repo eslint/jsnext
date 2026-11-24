@@ -115,6 +115,9 @@ struct InterfaceMerge {
 /// intersection is recorded as written.
 const INTERSECTION_ALTERNATIVES: usize = 16;
 
+/// How many names an intersection's constituent is followed through.
+const INTERSECTION_NAME_DEPTH: u32 = 8;
+
 /// An intersection constituent nothing is reduced against.
 const IK_OPAQUE: u32 = 0;
 
@@ -785,9 +788,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// common; a literal narrows the primitive it belongs to; `null` and
     /// `undefined` are no object; and `{}` adds nothing to a primitive or an
     /// object. The `object` keyword is kept beside an object, as the checker
-    /// keeps it, and a reference is left standing beside whatever it is
-    /// intersected with, since what it names is not read here.
-    fn reduce_intersection(&self, ids: &[u32]) -> Option<Vec<u32>> {
+    /// keeps it. A name is reduced by what it declares, where that is
+    /// already known, and otherwise left standing beside whatever it is
+    /// intersected with.
+    fn reduce_intersection(&mut self, ids: &[u32]) -> Option<Vec<u32>> {
         let mut kept: Vec<u32> = Vec::with_capacity(ids.len());
         let mut kinds: Vec<u32> = Vec::with_capacity(ids.len());
         let mut base = 0;
@@ -805,7 +809,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 continue;
             }
 
-            let kind = self.intersection_kind(id);
+            let kind = self.intersection_kind(id, INTERSECTION_NAME_DEPTH);
             let its_base = kind >> IK_BASE_SHIFT;
 
             if its_base != 0 {
@@ -875,7 +879,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// What a constituent of an intersection is, for reducing it: one of the
     /// `IK_*` kinds, with an `IB_*` base above `IK_BASE_SHIFT` for a
     /// primitive.
-    fn intersection_kind(&self, id: u32) -> u32 {
+    fn intersection_kind(&mut self, id: u32, depth: u32) -> u32 {
         match id {
             TYPE_STRING => return IK_KEYWORD | (IB_STRING << IK_BASE_SHIFT),
             TYPE_NUMBER => return IK_KEYWORD | (IB_NUMBER << IK_BASE_SHIFT),
@@ -931,16 +935,22 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return IK_OPAQUE;
         }
 
-        // A reference is whatever it names; only an array is known here.
         if (shape & TYS_REFERENCE) != 0 {
             return if (shape & TYS_ARRAY) != 0 {
                 IK_OBJECT
             } else {
-                IK_OPAQUE
+                self.named_kind(id, depth)
             };
         }
 
-        if (shape & (TYS_TUPLE | TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED | TYS_CALLABLE))
+        if (shape
+            & (TYS_CLASS
+                | TYS_INTERFACE
+                | TYS_TUPLE
+                | TYS_FUNCTION
+                | TYS_CONSTRUCTOR
+                | TYS_OVERLOADED
+                | TYS_CALLABLE))
             != 0
         {
             return IK_OBJECT;
@@ -954,6 +964,60 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             IK_EMPTY
         } else {
             IK_OBJECT
+        }
+    }
+
+    /// What a reference to a local name is, for reducing an intersection: an
+    /// interface or a class is an object, an enum is narrower than the base
+    /// its members share, and an alias is whatever it is an alias of.
+    ///
+    /// The reference stays the constituent, so a name for one value is only
+    /// known to be narrower than its primitive — never `IK_UNIT` — and
+    /// nothing is compared against it. A name declared further down the file
+    /// than the intersection is not known yet, an enum apart.
+    fn named_kind(&mut self, id: u32, depth: u32) -> u32 {
+        // Every reference this walk writes carries a symbol.
+        let symbol = self.builder.type_field(id, TY_SYMBOL);
+        let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
+
+        if target == 0 || depth == 0 {
+            return IK_OPAQUE;
+        }
+
+        let enum_type = self.enum_of(target - 1);
+
+        if enum_type != TYPE_NONE {
+            let first = self.builder.type_field(enum_type, TY_MEMBER_FIRST);
+            let count = self.builder.type_field(enum_type, TY_MEMBER_COUNT);
+            let mut kind = IK_OPAQUE;
+
+            for i in 0..count {
+                let member_type = self.builder.member_field(first + i, TM_TYPE);
+                let member = self.intersection_kind(member_type, depth - 1);
+
+                // A computed member, or one of another base than the rest.
+                if member == IK_OPAQUE || (i > 0 && member != kind) {
+                    return IK_OPAQUE;
+                }
+
+                kind = member;
+            }
+
+            return kind;
+        }
+
+        let declared = self.builder.declared_type(target - 1);
+
+        if declared == TYPE_NONE {
+            return IK_OPAQUE;
+        }
+
+        let kind = self.intersection_kind(declared, depth - 1);
+
+        if (kind & IK_MASK) == IK_UNIT {
+            (kind & !IK_MASK) | IK_NARROW
+        } else {
+            kind
         }
     }
 

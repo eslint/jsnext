@@ -500,18 +500,76 @@ describe("an intersection with a union constituent", () => {
 		]);
 	});
 
-	it("leaves a reference standing, since what it names is not read", () => {
-		expect(distributed("(string | A) & {}", OBJECTS)[0]).toBe(
-			"string | (A & {})",
-		);
-		expect(distributed("(A | null) & B", OBJECTS)[0]).toBe(
-			"(A & B) | (null & B)",
-		);
+	it("reduces a local name by what it declares", () => {
+		const code = `${OBJECTS}declare const x: (A | null) & B; x;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.typeToString(use(code, "x;"))).toBe("A & B");
+		expect(fixture.queries.mayBeNullish(use(code, "x;"))).toBe(false);
+		expect(distributed("(string | A) & {}", OBJECTS)[0]).toBe("string | A");
 		expect(distributed("(A | string) & A", OBJECTS)[0]).toBe(
 			"A | (string & A)",
 		);
+		expect(distributed("(I | null) & {}", "interface I { i: 1 } ")[0]).toBe(
+			"I",
+		);
+		expect(
+			distributed("(K | undefined) & {}", "class K { k = 1 } ")[0],
+		).toBe("K");
+		expect(distributed("(F | null) & {}", "type F = () => void; ")[0]).toBe(
+			"F",
+		);
+		expect(
+			distributed(
+				"(G<1> | null) & A",
+				`${OBJECTS}type G<T> = { g: T }; `,
+			)[0],
+		).toBe("G<1> & A");
+	});
+
+	it("follows an alias to a primitive, a literal, or an empty object", () => {
+		const prelude =
+			'type S = string; type L = "a"; type N = null; type Em = {}; type O = object; type A = { a: 1 }; type AA = A; ';
+
+		expect(distributed('("a" | 1) & S', prelude)[0]).toBe('"a"');
+		expect(distributed("(S | number) & L", prelude)[0]).toBe("L");
+		expect(distributed("(N | A) & {}", prelude)[0]).toBe("A");
+		expect(distributed("(string | null) & Em", prelude)[0]).toBe("string");
+		expect(distributed("(string | A) & O", prelude)[0]).toBe("A & O");
+		expect(distributed("(AA | null) & {}", prelude)[0]).toBe("AA");
+		expect(distributed("(S | null) & A", prelude)[0]).toBe("S & A");
+	});
+
+	it("reads an enum as narrower than the base its members share", () => {
 		expect(distributed("(E | string) & number", "enum E { X } ")[0]).toBe(
-			"E & number",
+			"E",
+		);
+		expect(distributed("(E | null) & {}", "enum E { X, Y } ")).toEqual([
+			"E",
+			"E.X",
+			"E.Y",
+		]);
+		expect(
+			distributed("(S | number) & string", 'enum S { P = "p" } ')[0],
+		).toBe("S");
+		expect(
+			distributed("(M | boolean) & number", 'enum M { A, B = "b" } ')[0],
+		).toBe("M & number");
+	});
+
+	it("leaves a name standing when what it declares is not known", () => {
+		expect(
+			distributed(
+				"(string | number) & U",
+				"type U = string | number; ",
+			)[0],
+		).toBe("(string & U) | (number & U)");
+		expect(distributed("(Late | null) & {}; type Late = { l: 1 }")[0]).toBe(
+			"Late & {}",
+		);
+		expect(distributed("(Missing | null) & {}")[0]).toBe("Missing & {}");
+		expect(distributed('(L | 1) & "b"', 'type L = "a"; ')[0]).toBe(
+			'L & "b"',
 		);
 		expect(distributed("(string | void) & {}")[0]).toBe(
 			"string | (void & {})",

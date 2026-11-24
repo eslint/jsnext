@@ -242,10 +242,17 @@ The rules are fixed and conservative. The ones worth knowing:
   narrows the primitive it belongs to; `null` and `undefined` are no
   object, not even `{}`; and `{}` adds nothing to a primitive or an
   object. So `(string | null) & {}` is `string`, with no `TYF_NULL`, and
-  `("a" | 1) & string` is `"a"`. A reference is left standing beside
-  whatever it is intersected with — `(A | null) & B` keeps `null & B`,
-  where the checker, knowing `B` is an object, drops it — since what a
-  name declares is read by `Types`, not baked in. The alternatives
+  `("a" | 1) & string` is `"a"`. A reference to a local name is reduced by
+  what the name declares: an interface or a class is an object, an alias
+  is whatever it is an alias of, and an enum is narrower than the base its
+  members share — so with `type B = { b: 1 }`, `(A | null) & B` is
+  `A & B`, with no `TYF_NULL`. The reference stays the constituent; its
+  target is not written in its place, so a name for one value,
+  `type L = "a"`, is only known to be narrower than `string` and nothing
+  is compared against it. A name the declaration pass has not reached yet
+  — an alias written further down the file — an import, and an alias of a
+  union are left standing beside whatever they are intersected with: a
+  wider type, never a wrong one. The alternatives
   multiply, so past sixteen the intersection is left as written, and so is
   one holding `any` or `unknown`. An intersection with no union
   constituent is never reduced: `string & {}` is what the program wrote,

@@ -548,6 +548,9 @@ function bigintLiteralValue(text: string): bigint | null {
  */
 const INTERSECTION_ALTERNATIVES = 16;
 
+/** How many names an intersection's constituent is followed through. */
+const INTERSECTION_NAME_DEPTH = 8;
+
 /** An intersection constituent nothing is reduced against. */
 const IK_OPAQUE = 0;
 
@@ -1367,9 +1370,9 @@ export class TypesWalker {
 	 * have no value in common; a literal narrows the primitive it belongs
 	 * to; `null` and `undefined` are no object; and `{}` adds nothing to
 	 * a primitive or an object. The `object` keyword is kept beside an
-	 * object, as the checker keeps it, and a reference is left standing
-	 * beside whatever it is intersected with, since what it names is not
-	 * read here.
+	 * object, as the checker keeps it. A name is reduced by what it
+	 * declares, where that is already known, and otherwise left standing
+	 * beside whatever it is intersected with.
 	 * @param ids The alternative's constituent type IDs, none of them unions.
 	 * @returns The constituents that remain, in order; `null` when the
 	 *      alternative is `never`.
@@ -1394,7 +1397,7 @@ export class TypesWalker {
 				continue;
 			}
 
-			const kind = this.#intersectionKind(id);
+			const kind = this.#intersectionKind(id, INTERSECTION_NAME_DEPTH);
 			const itsBase = kind >>> IK_BASE_SHIFT;
 
 			if (itsBase !== 0) {
@@ -1486,10 +1489,11 @@ export class TypesWalker {
 	 * primitive it belongs to, and whether it is the primitive itself, one
 	 * value of it, or a narrower type whose values are not known here.
 	 * @param id The constituent's type ID.
+	 * @param depth How many names remain to follow.
 	 * @returns One of the `IK_*` kinds, with an `IB_*` base above
 	 *      `IK_BASE_SHIFT` for a primitive.
 	 */
-	#intersectionKind(id: number): number {
+	#intersectionKind(id: number, depth: number): number {
 		switch (id) {
 			case TYPE_STRING:
 				return IK_KEYWORD | (IB_STRING << IK_BASE_SHIFT);
@@ -1550,14 +1554,17 @@ export class TypesWalker {
 			return IK_OPAQUE;
 		}
 
-		// A reference is whatever it names; only an array is known here.
 		if ((shape & TYS_REFERENCE) !== 0) {
-			return (shape & TYS_ARRAY) !== 0 ? IK_OBJECT : IK_OPAQUE;
+			return (shape & TYS_ARRAY) !== 0
+				? IK_OBJECT
+				: this.#namedKind(id, depth);
 		}
 
 		if (
 			(shape &
-				(TYS_TUPLE |
+				(TYS_CLASS |
+					TYS_INTERFACE |
+					TYS_TUPLE |
 					TYS_FUNCTION |
 					TYS_CONSTRUCTOR |
 					TYS_OVERLOADED |
@@ -1575,6 +1582,70 @@ export class TypesWalker {
 			builder.typeField(id, TY_MEMBER_COUNT) === 0
 			? IK_EMPTY
 			: IK_OBJECT;
+	}
+
+	/**
+	 * What a reference to a local name is, for reducing an intersection: an
+	 * interface or a class is an object, an enum is narrower than the base
+	 * its members share, and an alias is whatever it is an alias of.
+	 *
+	 * The reference stays the constituent — its target is not written in
+	 * its place — so a name for one value, `type L = "a"`, is only known to
+	 * be narrower than `string`: nothing is compared against it. A name
+	 * declared further down the file than the intersection is not known
+	 * yet, an enum apart, and is left alone.
+	 * @param id The reference's type ID.
+	 * @param depth How many names remain to follow.
+	 * @returns One of the `IK_*` kinds, never `IK_UNIT`.
+	 */
+	#namedKind(id: number, depth: number): number {
+		const builder = this.#builder;
+
+		// Every reference this walk writes carries a symbol.
+		const target = builder.symbolField(
+			builder.typeField(id, TY_SYMBOL) - 1,
+			SY_TARGET,
+		);
+
+		if (target === 0 || depth === 0) {
+			return IK_OPAQUE;
+		}
+
+		const enumType = this.#enumOf(target - 1);
+
+		if (enumType !== TYPE_NONE) {
+			const first = builder.typeField(enumType, TY_MEMBER_FIRST);
+			const count = builder.typeField(enumType, TY_MEMBER_COUNT);
+			let kind = IK_OPAQUE;
+
+			for (let i = 0; i < count; i++) {
+				const member = this.#intersectionKind(
+					builder.memberField(first + i, TM_TYPE),
+					depth - 1,
+				);
+
+				// A computed member, or one of another base than the rest.
+				if (member === IK_OPAQUE || (i > 0 && member !== kind)) {
+					return IK_OPAQUE;
+				}
+
+				kind = member;
+			}
+
+			return kind;
+		}
+
+		const declared = builder.declaredType(target - 1);
+
+		if (declared === TYPE_NONE) {
+			return IK_OPAQUE;
+		}
+
+		const kind = this.#intersectionKind(declared, depth - 1);
+
+		return (kind & IK_MASK) === IK_UNIT
+			? (kind & ~IK_MASK) | IK_NARROW
+			: kind;
 	}
 
 	/**
