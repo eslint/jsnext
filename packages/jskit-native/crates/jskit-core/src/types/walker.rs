@@ -1672,11 +1672,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         element != 0 && self.ast.kind(element) == N_TS_REST_TYPE
     }
 
-    /// Whether a tuple's element is optional: `T?`, or a label with `?`.
-    /// Only a tuple type can say so.
+    /// Whether a tuple's element is optional: `T?`, or a label with `?`, in
+    /// a tuple type, and the marker of one spread into an array literal.
     fn tuple_optional(&self, type_id: u32, list: u32, at: u32) -> bool {
-        if self.builder.type_field(type_id, TY_DATA1) != 0 {
-            return false;
+        let markers = self.builder.type_field(type_id, TY_DATA1);
+
+        if markers != 0 {
+            return self.builder.pool_item(markers, at) == TUPLE_ELEMENT_OPTIONAL;
         }
 
         let ast = self.ast;
@@ -4429,16 +4431,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     ///
     /// A literal with a spread no longer has one element per written
     /// position, so its record carries the rest markers itself, in
-    /// `TY_DATA1`. A spread of anything else, of a tuple with an optional
-    /// element, or an element nothing is known about leaves the literal
-    /// untyped.
+    /// `TY_DATA1`. A spread of anything else, or an element nothing is known
+    /// about, leaves the literal untyped.
     fn express_const_array(&mut self, node: u32) -> u32 {
         let ast = self.ast;
         let list = ast.field(node, NODE_A);
         let size = ast.raw_list_size(list);
         let mut elements: Vec<u32> = Vec::new();
 
-        // One marker per element: fixed, or the rest element.
+        // One `TUPLE_ELEMENT_*` marker per element.
         let mut markers: Vec<u32> = Vec::new();
         let mut known = true;
         let mut spread = false;
@@ -4551,14 +4552,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         for i in 0..size {
             let part = self.builder.pool_item(pool, i);
 
-            // An optional element makes the positions after it uncertain.
-            if part == TYPE_NONE || self.tuple_optional(type_id, list, i) {
+            if part == TYPE_NONE {
                 return false;
             }
 
             if !self.tuple_rest(type_id, list, i) {
                 elements.push(part);
-                markers.push(TUPLE_ELEMENT_FIXED);
+                markers.push(if self.tuple_optional(type_id, list, i) {
+                    TUPLE_ELEMENT_OPTIONAL
+                } else {
+                    TUPLE_ELEMENT_FIXED
+                });
                 continue;
             }
 
@@ -4596,29 +4600,51 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
     }
 
-    /// Merges every rest element of a tuple literal into one, as the checker
-    /// does: from the first rest to the last, the rests' element types and
-    /// the fixed elements written between them become the one rest
-    /// element's union.
+    /// Puts a tuple literal's elements in the one order the checker allows:
+    /// required elements, then optional ones, then a rest element, then
+    /// required ones again.
+    ///
+    /// An optional element with a required one after it cannot be left out,
+    /// so it becomes required and admits `undefined`. Every rest element is
+    /// merged into one: from the first rest to the last — or to the last
+    /// optional element after it, which cannot follow a rest — the rests'
+    /// element types and whatever is written between them become the one
+    /// rest element's union.
     fn merge_rests(&mut self, elements: &mut Vec<u32>, markers: &mut Vec<u32>, node: u32) {
+        if let Some(required) = markers.iter().rposition(|&m| m == TUPLE_ELEMENT_FIXED) {
+            for i in 0..required {
+                if markers[i] == TUPLE_ELEMENT_OPTIONAL {
+                    elements[i] = self.union(&[elements[i], TYPE_UNDEFINED], 0);
+                    markers[i] = TUPLE_ELEMENT_FIXED;
+                }
+            }
+        }
+
         let first = markers.iter().position(|&m| m == TUPLE_ELEMENT_REST);
-        let last = markers.iter().rposition(|&m| m == TUPLE_ELEMENT_REST);
+        let last = markers
+            .iter()
+            .rposition(|&m| m == TUPLE_ELEMENT_REST || m == TUPLE_ELEMENT_OPTIONAL);
 
         let (first, last) = match (first, last) {
-            (Some(first), Some(last)) if first != last => (first, last),
+            (Some(first), Some(last)) if first < last => (first, last),
             _ => return,
         };
 
-        let mut parts: Vec<u32> = Vec::with_capacity(last - first + 1);
+        let mut parts: Vec<u32> = Vec::with_capacity(last - first + 2);
 
         for i in first..=last {
-            parts.push(if markers[i] == TUPLE_ELEMENT_REST {
+            if markers[i] == TUPLE_ELEMENT_REST {
                 let pool = self.builder.type_field(elements[i], TY_DATA0);
 
-                self.builder.pool_item(pool, 0)
-            } else {
-                elements[i]
-            });
+                parts.push(self.builder.pool_item(pool, 0));
+                continue;
+            }
+
+            parts.push(elements[i]);
+
+            if markers[i] == TUPLE_ELEMENT_OPTIONAL {
+                parts.push(TYPE_UNDEFINED);
+            }
         }
 
         let union = self.union(&parts, 0);

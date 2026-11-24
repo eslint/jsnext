@@ -35,6 +35,7 @@ import {
 	TM_FLAGS,
 	TM_NAME,
 	TM_TYPE,
+	TUPLE_ELEMENT_OPTIONAL,
 	TUPLE_ELEMENT_REST,
 	TMF_INDEX_NUMBER,
 	TMF_INDEX_STRING,
@@ -1302,11 +1303,16 @@ export class Types<TNode extends number = number> {
 				const text = this.#render(buffer.listItem(pool, i), depth - 1);
 
 				if (markers !== 0) {
-					parts.push(
-						buffer.listItem(markers, i) === TUPLE_ELEMENT_REST
-							? `...${text}`
-							: text,
-					);
+					const marker = buffer.listItem(markers, i);
+
+					if (marker === TUPLE_ELEMENT_REST) {
+						parts.push(`...${text}`);
+					} else if (marker === TUPLE_ELEMENT_OPTIONAL) {
+						parts.push(`${text}?`);
+					} else {
+						parts.push(text);
+					}
+
 					continue;
 				}
 

@@ -148,6 +148,9 @@ pub const TUPLE_ELEMENT_FIXED: u32 = 0;
 /// A tuple's rest element; its entry is the array it spreads.
 pub const TUPLE_ELEMENT_REST: u32 = 1;
 
+/// A tuple element that may be absent; its entry is its type when present.
+pub const TUPLE_ELEMENT_OPTIONAL: u32 = 2;
+
 /// How many intrinsic types there are: every ID below it is one.
 pub const TYPE_INTRINSIC_COUNT: u32 = 15;
 

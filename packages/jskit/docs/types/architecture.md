@@ -216,10 +216,13 @@ The rules are fixed and conservative. The ones worth knowing:
   readonly. A literal with a spread no longer has one element per written
   position, so its record carries one `TUPLE_ELEMENT_*` marker per
   element in `TY_DATA1`, and the readers of tuple positions take those
-  over the syntax. An array literal with a spread of anything else, of a
-  tuple with an optional element, or with an untyped element is left
-  untyped rather than recorded as an array, which the checker would
-  contradict.
+  over the syntax. An optional element of a spread tuple
+  stays optional — its marker is `TUPLE_ELEMENT_OPTIONAL` — unless a
+  required element follows it, when it becomes required and admits
+  `undefined`, or a rest element precedes it, when it is merged into the
+  rest. An array literal with a spread of anything else, or with an
+  untyped element, is left untyped rather than recorded as an array, which
+  the checker would contradict.
 - **Unions are reduced the way the checker reduces them**: flattened,
   deduplicated, and stripped of any plain literal the union's own
   `string`, `number`, `bigint`, or `boolean` already covers — so

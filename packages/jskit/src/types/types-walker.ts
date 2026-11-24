@@ -219,6 +219,7 @@ import {
 	TMF_OPTIONAL,
 	TMF_READONLY,
 	TUPLE_ELEMENT_FIXED,
+	TUPLE_ELEMENT_OPTIONAL,
 	TUPLE_ELEMENT_REST,
 	TMF_SETTER,
 	TYF_ANY,
@@ -2424,16 +2425,20 @@ export class TypesWalker {
 	}
 
 	/**
-	 * Whether a tuple's element is optional: `T?`, or a label with `?`.
-	 * Only a tuple type can say so.
+	 * Whether a tuple's element is optional: `T?`, or a label with `?`, in
+	 * a tuple type, and the marker of one spread into an array literal.
 	 * @param type The tuple's type ID.
 	 * @param list The tuple's element list.
 	 * @param at The position.
 	 * @returns `true` for an optional element.
 	 */
 	#tupleOptional(type: number, list: number, at: number): boolean {
-		if (this.#builder.typeField(type, TY_DATA1) !== 0) {
-			return false;
+		const markers = this.#builder.typeField(type, TY_DATA1);
+
+		if (markers !== 0) {
+			return (
+				this.#builder.poolItem(markers, at) === TUPLE_ELEMENT_OPTIONAL
+			);
 		}
 
 		const reader = this.#reader;
@@ -5577,8 +5582,8 @@ export class TypesWalker {
 	 * A literal with a spread no longer has one element per written
 	 * position, so its record carries the rest markers itself, in
 	 * `TY_DATA1`, where a tuple type's are read off its syntax. A spread of
-	 * anything else, of a tuple with an optional element, or an element
-	 * nothing is known about leaves the literal untyped.
+	 * anything else, or an element nothing is known about, leaves the
+	 * literal untyped.
 	 * @param node The `ArrayExpression` node's index.
 	 * @returns The type ID, `TYPE_NONE` when nothing can be said.
 	 */
@@ -5589,7 +5594,7 @@ export class TypesWalker {
 		const builder = this.#builder;
 		const elements: number[] = [];
 
-		// One marker per element: `TUPLE_ELEMENT_FIXED` or `TUPLE_ELEMENT_REST`.
+		// One `TUPLE_ELEMENT_*` marker per element.
 		const markers: number[] = [];
 		let known = true;
 		let spread = false;
@@ -5708,14 +5713,17 @@ export class TypesWalker {
 		for (let i = 0; i < size; i++) {
 			let part = builder.poolItem(pool, i);
 
-			// An optional element makes the positions after it uncertain.
-			if (part === TYPE_NONE || this.#tupleOptional(type, list, i)) {
+			if (part === TYPE_NONE) {
 				return false;
 			}
 
 			if (!this.#tupleRest(type, list, i)) {
 				elements.push(part);
-				markers.push(TUPLE_ELEMENT_FIXED);
+				markers.push(
+					this.#tupleOptional(type, list, i)
+						? TUPLE_ELEMENT_OPTIONAL
+						: TUPLE_ELEMENT_FIXED,
+				);
 				continue;
 			}
 
@@ -5756,20 +5764,38 @@ export class TypesWalker {
 	}
 
 	/**
-	 * Merges, in place, every rest element of a tuple literal into one, as
-	 * the checker does: from the first rest to the last, the rests' element
-	 * types and the fixed elements written between them become the one rest
-	 * element's union.
+	 * Puts a tuple literal's elements in the one order the checker allows:
+	 * required elements, then optional ones, then a rest element, then
+	 * required ones again.
+	 *
+	 * An optional element with a required one after it cannot be left out,
+	 * so it becomes required and admits `undefined`. Every rest element is
+	 * merged into one: from the first rest to the last — or to the last
+	 * optional element after it, which cannot follow a rest — the rests'
+	 * element types and whatever is written between them become the one
+	 * rest element's union.
 	 * @param elements The element type IDs.
 	 * @param markers The element markers.
 	 * @param node The `ArrayExpression` node's index.
 	 * @returns Nothing.
 	 */
 	#mergeRests(elements: number[], markers: number[], node: number): void {
-		const first = markers.indexOf(TUPLE_ELEMENT_REST);
-		const last = markers.lastIndexOf(TUPLE_ELEMENT_REST);
+		const required = markers.lastIndexOf(TUPLE_ELEMENT_FIXED);
 
-		if (first === last) {
+		for (let i = 0; i < required; i++) {
+			if (markers[i] === TUPLE_ELEMENT_OPTIONAL) {
+				elements[i] = this.#union([elements[i], TYPE_UNDEFINED], 0);
+				markers[i] = TUPLE_ELEMENT_FIXED;
+			}
+		}
+
+		const first = markers.indexOf(TUPLE_ELEMENT_REST);
+		const last = Math.max(
+			markers.lastIndexOf(TUPLE_ELEMENT_REST),
+			markers.lastIndexOf(TUPLE_ELEMENT_OPTIONAL),
+		);
+
+		if (first === -1 || first >= last) {
 			return;
 		}
 
@@ -5777,14 +5803,21 @@ export class TypesWalker {
 		const parts: number[] = [];
 
 		for (let i = first; i <= last; i++) {
-			parts.push(
-				markers[i] === TUPLE_ELEMENT_REST
-					? builder.poolItem(
-							builder.typeField(elements[i], TY_DATA0),
-							0,
-						)
-					: elements[i],
-			);
+			if (markers[i] === TUPLE_ELEMENT_REST) {
+				parts.push(
+					builder.poolItem(
+						builder.typeField(elements[i], TY_DATA0),
+						0,
+					),
+				);
+				continue;
+			}
+
+			parts.push(elements[i]);
+
+			if (markers[i] === TUPLE_ELEMENT_OPTIONAL) {
+				parts.push(TYPE_UNDEFINED);
+			}
 		}
 
 		elements.splice(

@@ -386,12 +386,61 @@ const head = c[0]; const mid = c[1]; for (const item of c) { item; } b; c; g; h;
 		);
 	});
 
-	it("claims nothing for a tuple it cannot spell", () => {
-		const code = `declare const o: [1, 2?]; declare const s: Set<number>; declare function f(): any;
-const b = [0, ...o] as const; const c = [f().x] as const; const d = [...f()] as const; const e = [...s] as const; b; c; d; e;`;
+	it("keeps a spread tuple's optional element optional at the end", () => {
+		const code = `declare const o: [1, 2?]; declare const t: [1, 2?, 3?]; declare const n: [a: 1, b?: 2]; declare const r: number[];
+const a = [0, ...o] as const; const b = [...t] as const; const c = [...n] as const; const d = [...o, ...r] as const;
+const last = a[2]; for (const item of a) { item; } const again = [...a] as const; a; b; c; d; last; again;`;
 		const fixture = typesOf(code);
 
-		expect(fixture.queries.getTypeId(use(code, "b;"))).toBe(TYPE_NONE);
+		expect(fixture.queries.isTuple(use(code, "a;"))).toBe(true);
+		expect(fixture.queries.typeToString(use(code, "a;"))).toBe(
+			"readonly [0, 1, 2?]",
+		);
+		expect(fixture.queries.typeToString(use(code, "b;"))).toBe(
+			"readonly [1, 2?, 3?]",
+		);
+		expect(fixture.queries.typeToString(use(code, "c;"))).toBe(
+			"readonly [1, 2?]",
+		);
+		expect(fixture.queries.typeToString(use(code, "d;"))).toBe(
+			"readonly [1, 2?, ...number[]]",
+		);
+		expect(fixture.queries.typeToString(use(code, "last;"))).toBe(
+			"2 | undefined",
+		);
+		expect(fixture.queries.typeToString(use(code, "item;"))).toBe(
+			"0 | 1 | 2 | undefined",
+		);
+		expect(fixture.queries.typeToString(use(code, "again;"))).toBe(
+			"readonly [0, 1, 2?]",
+		);
+	});
+
+	it("makes an optional element required when one follows it", () => {
+		const code = `declare const o: [1, 2?]; declare const r: number[];
+const a = [0, ...o, 9] as const; const b = [...o, ...o] as const; const c = [...r, ...o] as const; const mid = a[2]; a; b; c; mid;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.typeToString(use(code, "a;"))).toBe(
+			"readonly [0, 1, 2 | undefined, 9]",
+		);
+		expect(fixture.queries.typeToString(use(code, "b;"))).toBe(
+			"readonly [1, 2 | undefined, 1, 2?]",
+		);
+		expect(fixture.queries.isArray(use(code, "c;"))).toBe(true);
+		expect(fixture.queries.typeToString(use(code, "c;"))).toBe(
+			"readonly (number | undefined)[]",
+		);
+		expect(fixture.queries.typeToString(use(code, "mid;"))).toBe(
+			"2 | undefined",
+		);
+	});
+
+	it("claims nothing for a tuple it cannot spell", () => {
+		const code = `declare const s: Set<number>; declare function f(): any;
+const c = [f().x] as const; const d = [...f()] as const; const e = [...s] as const; c; d; e;`;
+		const fixture = typesOf(code);
+
 		expect(fixture.queries.getTypeId(use(code, "c;"))).toBe(TYPE_NONE);
 		expect(fixture.queries.getTypeId(use(code, "d;"))).toBe(TYPE_NONE);
 		expect(fixture.queries.getTypeId(use(code, "e;"))).toBe(TYPE_NONE);

@@ -258,6 +258,9 @@ export const TUPLE_ELEMENT_FIXED = 0;
 /** A tuple's rest element; its entry is the array it spreads. */
 export const TUPLE_ELEMENT_REST = 1;
 
+/** A tuple element that may be absent; its entry is its type when present. */
+export const TUPLE_ELEMENT_OPTIONAL = 2;
+
 /** A tuple: `[A, B]`, `readonly [A, B]`. */
 export const TYS_TUPLE = 1 << 5;
 
