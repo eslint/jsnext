@@ -252,12 +252,15 @@ import {
 	TYF_BOOLEAN_LIKE,
 	TYF_BOOLEAN_LITERAL,
 	TYF_ENUM,
+	TYF_ENUM_LIKE,
 	TYF_ENUM_LITERAL,
 	TYF_INTERSECTION,
+	TYF_LITERAL,
 	TYF_NEVER,
 	TYF_NULL,
 	TYF_NULLISH,
 	TYF_NUMBER,
+	TYF_NUMBER_LIKE,
 	TYF_NUMBER_LITERAL,
 	TYF_OBJECT,
 	TYF_STRING,
@@ -319,6 +322,27 @@ import {
 	TY_SYMBOL,
 } from "./types-buffer.js";
 import { isWellKnownLibType } from "./well-known.js";
+
+/**
+ * What the arguments of one call say about the signature's own type
+ * parameters, each list indexed as the parameters are.
+ */
+interface Inference {
+	/** The type parameters' type IDs. */
+	from: number[];
+
+	/** One `TYPE_NONE` for each, to ask whether a type mentions any. */
+	none: number[];
+
+	/** What each was inferred to be, `TYPE_NONE` when no argument says. */
+	found: number[];
+
+	/** Whether any argument settled it from inside a type. */
+	nested: boolean[];
+
+	/** Whether every argument that settled it was a literal expression. */
+	fresh: boolean[];
+}
 
 /**
  * How many generic aliases are applied one inside another. An alias that
@@ -10456,6 +10480,15 @@ export class TypesWalker {
 
 				if ((shape & TYS_OVERLOADED) === 0) {
 					signature = callee;
+
+					// Its own type parameters are inferred from the arguments.
+					if (
+						type !== TYPE_NONE &&
+						reader.field(node, NODE_C) === 0 &&
+						this.#ownParameters(callee).length > 0
+					) {
+						types = [];
+					}
 				}
 			}
 		}
@@ -10468,11 +10501,13 @@ export class TypesWalker {
 			}
 		}
 
-		if (types !== null) {
+		// The arguments are kept for one signature too, to infer from.
+		if (types !== null && signature === TYPE_NONE) {
 			const chosen = this.#resolveOverload(callee, node, types);
 
 			if (chosen !== TYPE_NONE) {
 				type = this.#builder.typeField(chosen, TY_DATA1);
+				signature = chosen;
 			}
 		}
 
@@ -10481,6 +10516,8 @@ export class TypesWalker {
 
 			if (argsNode !== 0) {
 				type = this.#writtenArguments(signature, argsNode, type);
+			} else if (types !== null) {
+				type = this.#inferredArguments(signature, node, types, type);
 			}
 		}
 
@@ -10585,6 +10622,629 @@ export class TypesWalker {
 		}
 
 		return this.#instantiate(returns, from, to, MEMBER_LOOKUP_DEPTH);
+	}
+
+	/**
+	 * The parameter list of a signature of any written kind.
+	 * @param signature The signature's type ID.
+	 * @returns The list handle, `-1` for a signature read from no node
+	 *      that has one.
+	 */
+	#parameterList(signature: number): number {
+		const reader = this.#reader;
+		const handle = this.#builder.typeField(signature, TY_NODE);
+
+		if (handle === 0) {
+			return -1;
+		}
+
+		const node = typeNodeAtHandle(reader, handle);
+
+		switch (reader.kind(node)) {
+			case N_TSFunctionType:
+				return reader.field(node, NODE_A);
+
+			case N_FunctionDeclaration:
+			case N_FunctionExpression:
+			case N_ArrowFunctionExpression:
+			case N_TSDeclareFunction:
+			case N_TSEmptyBodyFunctionExpression:
+			case N_TSMethodSignature:
+			case N_TSCallSignatureDeclaration:
+				return reader.field(node, NODE_B);
+
+			default:
+				return -1;
+		}
+	}
+
+	/**
+	 * What a call returns once the signature's own type parameters are
+	 * inferred from the arguments: `id(s)` returns a `string` through
+	 * `function id<T>(x: T): T` when `s` is one.
+	 *
+	 * A parameter is inferred only where every argument that bears on it
+	 * says the same type. One no argument bears on takes its default, then
+	 * its constraint, then `unknown`. A literal type is kept or widened by
+	 * the checker's rule, and where that turns on something this analysis
+	 * does not track — whether a literal type came from a literal
+	 * expression — the parameter is left unknown. Whatever is left unknown
+	 * leaves a return type that mentions it untyped: the call never
+	 * returns the callee's own type parameter.
+	 * @param signature The signature's type ID.
+	 * @param call The `CallExpression` or `NewExpression` node's index.
+	 * @param args The arguments' type IDs, in order.
+	 * @param returns The signature's return type ID.
+	 * @returns The type ID, `TYPE_NONE` when the return type mentions a
+	 *      parameter that could not be inferred.
+	 */
+	#inferredArguments(
+		signature: number,
+		call: number,
+		args: number[],
+		returns: number,
+	): number {
+		const from = this.#ownParameters(signature);
+
+		if (from.length === 0) {
+			return returns;
+		}
+
+		const state: Inference = {
+			from,
+			none: [],
+			found: [],
+			nested: [],
+			fresh: [],
+		};
+
+		for (let i = 0; i < from.length; i++) {
+			state.none.push(TYPE_NONE);
+			state.found.push(TYPE_NONE);
+			state.nested.push(false);
+			state.fresh.push(true);
+		}
+
+		if (!this.#mentions(returns, state)) {
+			return returns;
+		}
+
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const params = this.#parameterList(signature);
+
+		if (params === -1) {
+			return TYPE_NONE;
+		}
+
+		const list = reader.field(call, NODE_B);
+		const size = reader.listSize(params);
+		const pool = builder.typeField(signature, TY_DATA0);
+		let start = 0;
+
+		// A `this` parameter takes no argument.
+		if (size > 0) {
+			const first = reader.listItem(params, 0);
+
+			if (
+				reader.kind(first) === N_Identifier &&
+				this.#ast.name(first) === "this"
+			) {
+				start = 1;
+			}
+		}
+
+		// The element a rest parameter collects, once one is reached.
+		let rest = TYPE_NONE;
+		let collecting = false;
+
+		for (let i = 0; i < args.length; i++) {
+			const arg = reader.listItem(list, i);
+			const kind = reader.kind(arg);
+
+			if (kind === N_SpreadElement) {
+				return TYPE_NONE;
+			}
+
+			const fresh =
+				kind === N_Literal ||
+				kind === N_TemplateLiteral ||
+				(kind === N_UnaryExpression &&
+					reader.kind(reader.field(arg, NODE_A)) === N_Literal);
+			let parameter = TYPE_NONE;
+
+			if (!collecting) {
+				if (start + i >= size) {
+					return TYPE_NONE;
+				}
+
+				let written = reader.listItem(params, start + i);
+
+				if (reader.kind(written) === N_TSParameterProperty) {
+					written = reader.field(written, NODE_A);
+				}
+
+				parameter = builder.poolItem(pool, start + i);
+
+				if (reader.kind(written) === N_RestElement) {
+					collecting = true;
+
+					const collected =
+						parameter === TYPE_NONE
+							? TYPE_NONE
+							: this.#aliasedType(parameter);
+
+					if (
+						collected !== TYPE_NONE &&
+						(builder.typeField(collected, TY_SHAPE) & TYS_ARRAY) !==
+							0
+					) {
+						rest = builder.poolItem(
+							builder.typeField(collected, TY_DATA0),
+							0,
+						);
+					} else if (this.#mentions(parameter, state)) {
+						return TYPE_NONE;
+					}
+				}
+			}
+
+			if (
+				!this.#infer(
+					collecting ? rest : parameter,
+					args[i],
+					state,
+					true,
+					fresh,
+				)
+			) {
+				return TYPE_NONE;
+			}
+		}
+
+		const to: number[] = [];
+
+		for (let i = 0; i < from.length; i++) {
+			const constraint =
+				from[i] === TYPE_NONE
+					? TYPE_NONE
+					: builder.typeField(from[i], TY_DATA0);
+			let value = state.found[i];
+
+			if (value === TYPE_NONE) {
+				const fallback =
+					from[i] === TYPE_NONE
+						? TYPE_NONE
+						: builder.typeField(from[i], TY_DATA1);
+
+				// No argument says: its default, its constraint, or unknown.
+				if (fallback !== TYPE_NONE || constraint !== TYPE_NONE) {
+					value = this.#instantiate(
+						fallback !== TYPE_NONE ? fallback : constraint,
+						from.slice(0, i),
+						to,
+						MEMBER_LOOKUP_DEPTH,
+					);
+				} else {
+					value = from[i] === TYPE_NONE ? TYPE_NONE : TYPE_UNKNOWN;
+				}
+			} else if (
+				(builder.typeField(value, TY_FLAGS) &
+					(TYF_LITERAL | TYF_ENUM_LITERAL)) !==
+					0 &&
+				!state.nested[i] &&
+				!this.#returnsDirectly(returns, from[i])
+			) {
+				/*
+				 * A literal inferred at the top of a parameter's type, for
+				 * a type parameter the return type only holds inside
+				 * another: the checker widens it when it came from a
+				 * literal expression, unless the constraint is a primitive.
+				 */
+				if (constraint === TYPE_NONE) {
+					value = state.fresh[i] ? this.#widen(value) : TYPE_NONE;
+				} else {
+					const flags = builder.typeField(constraint, TY_FLAGS);
+
+					if (
+						(flags & TYF_UNKNOWN) !== 0 ||
+						(flags &
+							(TYF_STRING_LIKE |
+								TYF_NUMBER_LIKE |
+								TYF_BIGINT_LIKE |
+								TYF_BOOLEAN_LIKE |
+								TYF_ENUM_LIKE)) ===
+							0
+					) {
+						value = TYPE_NONE;
+					}
+				}
+			}
+
+			to.push(value);
+		}
+
+		return this.#instantiate(returns, from, to, MEMBER_LOOKUP_DEPTH);
+	}
+
+	/**
+	 * Whether a type holds any of the type parameters being inferred.
+	 * @param type The type ID, or `TYPE_NONE`.
+	 * @param state The inference under way.
+	 * @returns `true` when it holds one, or is nested too deep to tell.
+	 */
+	#mentions(type: number, state: Inference): boolean {
+		return (
+			type !== TYPE_NONE &&
+			this.#instantiate(
+				type,
+				state.from,
+				state.none,
+				MEMBER_LOOKUP_DEPTH,
+			) === TYPE_NONE
+		);
+	}
+
+	/**
+	 * Whether a return type is a type parameter, or a union that holds it
+	 * as a constituent.
+	 * @param returns The return type ID.
+	 * @param parameter The type parameter's type ID.
+	 * @returns `true` when the parameter is at the top of the return type.
+	 */
+	#returnsDirectly(returns: number, parameter: number): boolean {
+		if (returns === parameter) {
+			return true;
+		}
+
+		const builder = this.#builder;
+
+		if ((builder.typeField(returns, TY_FLAGS) & TYF_UNION) === 0) {
+			return false;
+		}
+
+		const pool = builder.typeField(returns, TY_DATA0);
+		const count = builder.poolCount(pool);
+
+		for (let i = 0; i < count; i++) {
+			if (builder.poolItem(pool, i) === parameter) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Whether every element of a tuple is required and none is a rest.
+	 * @param type The tuple's type ID.
+	 * @returns `true` for a tuple of one fixed length.
+	 */
+	#tuplePlain(type: number): boolean {
+		const builder = this.#builder;
+		const size = this.#tupleSize(type);
+		let list = 0;
+
+		if (builder.typeField(type, TY_DATA1) === 0) {
+			if (builder.typeField(type, TY_NODE) === 0) {
+				return false;
+			}
+
+			list = this.#tupleList(type);
+		}
+
+		for (let i = 0; i < size; i++) {
+			if (
+				this.#tupleRest(type, list, i) ||
+				this.#tupleOptional(type, list, i)
+			) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Notes what one argument says a type parameter is.
+	 * @param at The parameter's position.
+	 * @param type What the argument says it is.
+	 * @param state The inference under way.
+	 * @param top Whether the parameter is at the top of the parameter's
+	 *      type, not inside another type.
+	 * @param fresh Whether the argument is a literal expression.
+	 * @returns `false` when another argument said a different type.
+	 */
+	#candidate(
+		at: number,
+		type: number,
+		state: Inference,
+		top: boolean,
+		fresh: boolean,
+	): boolean {
+		if (state.found[at] !== TYPE_NONE && state.found[at] !== type) {
+			return false;
+		}
+
+		state.found[at] = type;
+		state.nested[at] ||= !top;
+		state.fresh[at] &&= top && fresh;
+
+		return true;
+	}
+
+	/**
+	 * Reads what an argument's type says about the type parameters a
+	 * parameter's type holds, matching the two types part for part: a
+	 * parameter on its own takes the whole argument; beside `undefined` or
+	 * `null` it takes what is left of the argument without them; and
+	 * inside an array, a tuple, a reference of the same name, a function's
+	 * return type, or an object type's member, it is read from the same
+	 * place in the argument.
+	 * @param parameter The parameter's type ID, or `TYPE_NONE`.
+	 * @param arg The argument's type ID, or `TYPE_NONE`.
+	 * @param state The inference under way.
+	 * @param top Whether this is the whole of the parameter's type.
+	 * @param fresh Whether the argument is a literal expression.
+	 * @returns `false` when the two cannot be matched, or two arguments
+	 *      disagree: nothing is then known of the call.
+	 */
+	#infer(
+		parameter: number,
+		arg: number,
+		state: Inference,
+		top: boolean,
+		fresh: boolean,
+	): boolean {
+		if (parameter === TYPE_NONE) {
+			return true;
+		}
+
+		const at = state.from.indexOf(parameter);
+
+		if (at !== -1) {
+			return (
+				arg !== TYPE_NONE && this.#candidate(at, arg, state, top, fresh)
+			);
+		}
+
+		if (!this.#mentions(parameter, state)) {
+			return true;
+		}
+
+		if (arg === TYPE_NONE) {
+			return false;
+		}
+
+		// A generic alias is matched as what its arguments make it.
+		const target = this.#aliasedType(parameter);
+
+		if (target !== parameter) {
+			return this.#infer(target, arg, state, top, fresh);
+		}
+
+		const builder = this.#builder;
+		const flags = builder.typeField(parameter, TY_FLAGS);
+		const shape = builder.typeField(parameter, TY_SHAPE);
+		const pool = builder.typeField(parameter, TY_DATA0);
+		const actual = this.#aliasedType(arg);
+		const actualFlags = builder.typeField(actual, TY_FLAGS);
+		const actualShape = builder.typeField(actual, TY_SHAPE);
+		const actualPool = builder.typeField(actual, TY_DATA0);
+
+		if ((flags & TYF_UNION) !== 0) {
+			const count = builder.poolCount(pool);
+			let naked = -1;
+
+			// One parameter on its own, beside `undefined` and `null`.
+			for (let i = 0; i < count; i++) {
+				const part = builder.poolItem(pool, i);
+				const found = state.from.indexOf(part);
+
+				if (found !== -1) {
+					if (naked !== -1) {
+						return false;
+					}
+
+					naked = found;
+				} else if (
+					(builder.typeField(part, TY_FLAGS) & ~TYF_NULLISH) !==
+					0
+				) {
+					return false;
+				}
+			}
+
+			if (naked === -1) {
+				return false;
+			}
+
+			const left: number[] = [];
+
+			if ((actualFlags & TYF_UNION) !== 0) {
+				const actualCount = builder.poolCount(actualPool);
+
+				for (let i = 0; i < actualCount; i++) {
+					const part = builder.poolItem(actualPool, i);
+
+					if (
+						(builder.typeField(part, TY_FLAGS) & ~TYF_NULLISH) !==
+						0
+					) {
+						left.push(part);
+					}
+				}
+
+				if (left.length === actualCount) {
+					return this.#candidate(naked, arg, state, top, fresh);
+				}
+			} else if ((actualFlags & ~TYF_NULLISH) !== 0) {
+				return this.#candidate(naked, arg, state, top, fresh);
+			}
+
+			// An argument that is nothing but `null` says nothing here.
+			return (
+				left.length !== 0 &&
+				this.#candidate(
+					naked,
+					left.length === 1 ? left[0] : this.#union(left, 0),
+					state,
+					top,
+					fresh,
+				)
+			);
+		}
+
+		if ((flags & TYF_INTERSECTION) !== 0) {
+			return false;
+		}
+
+		if ((shape & TYS_REFERENCE) !== 0) {
+			if (
+				(actualShape & TYS_REFERENCE) === 0 ||
+				actualPool === 0 ||
+				((shape & actualShape & TYS_ARRAY) === 0 &&
+					builder.typeField(actual, TY_SYMBOL) !==
+						builder.typeField(parameter, TY_SYMBOL))
+			) {
+				return false;
+			}
+
+			const count = builder.poolCount(pool);
+
+			if (builder.poolCount(actualPool) !== count) {
+				return false;
+			}
+
+			for (let i = 0; i < count; i++) {
+				if (
+					!this.#infer(
+						builder.poolItem(pool, i),
+						builder.poolItem(actualPool, i),
+						state,
+						false,
+						false,
+					)
+				) {
+					return false;
+				}
+			}
+
+			return true;
+		}
+
+		if ((shape & TYS_TUPLE) !== 0) {
+			const count = builder.poolCount(pool);
+
+			if (
+				(actualShape & TYS_TUPLE) === 0 ||
+				builder.poolCount(actualPool) !== count ||
+				!this.#tuplePlain(parameter) ||
+				!this.#tuplePlain(actual)
+			) {
+				return false;
+			}
+
+			for (let i = 0; i < count; i++) {
+				if (
+					!this.#infer(
+						builder.poolItem(pool, i),
+						builder.poolItem(actualPool, i),
+						state,
+						false,
+						false,
+					)
+				) {
+					return false;
+				}
+			}
+
+			return true;
+		}
+
+		const single = TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED;
+
+		if ((shape & single) === TYS_FUNCTION) {
+			if (
+				(actualShape & single) !== TYS_FUNCTION ||
+				this.#ownParameters(actual).length > 0
+			) {
+				return false;
+			}
+
+			const count = builder.poolCount(pool);
+			const actualCount = builder.poolCount(actualPool);
+
+			/*
+			 * A parameter of the argument that states its type bears on
+			 * the inference the other way round, which is not followed.
+			 */
+			for (let i = 0; i < count; i++) {
+				if (
+					i < actualCount &&
+					builder.poolItem(actualPool, i) !== TYPE_NONE &&
+					this.#mentions(builder.poolItem(pool, i), state)
+				) {
+					return false;
+				}
+			}
+
+			const returns = builder.typeField(parameter, TY_DATA1);
+
+			return (
+				!this.#mentions(returns, state) ||
+				this.#infer(
+					returns,
+					builder.typeField(actual, TY_DATA1),
+					state,
+					false,
+					false,
+				)
+			);
+		}
+
+		if ((shape & TYS_ANONYMOUS) === 0 || (flags & TYF_OBJECT) === 0) {
+			return false;
+		}
+
+		const first = builder.typeField(parameter, TY_MEMBER_FIRST);
+		const count = builder.typeField(parameter, TY_MEMBER_COUNT);
+
+		for (let i = 0; i < count; i++) {
+			const member = builder.memberField(first + i, TM_TYPE);
+
+			if (!this.#mentions(member, state)) {
+				continue;
+			}
+
+			if (
+				(builder.memberField(first + i, TM_FLAGS) &
+					(TMF_INDEX_STRING | TMF_INDEX_NUMBER | TMF_OPTIONAL)) !==
+				0
+			) {
+				return false;
+			}
+
+			if (
+				!this.#infer(
+					member,
+					this.#memberType(
+						arg,
+						builder.stringAt(
+							builder.memberField(first + i, TM_NAME),
+						),
+						MEMBER_LOOKUP_DEPTH,
+					),
+					state,
+					false,
+					false,
+				)
+			) {
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	/**

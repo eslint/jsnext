@@ -569,6 +569,36 @@ T`, `id<string>("a")` is `string`. A parameter the call writes no
   argument for takes its default. This holds for a call through one
   signature; an overloaded callee is still left to the checker when the
   call writes type arguments.
+- **A call's type arguments are inferred from its arguments** when it
+  writes none and the signature it goes through — the one signature, or
+  the overload chosen — has type parameters of its own that its return
+  type mentions. Each parameter's type is matched against its argument's
+  part for part: a type parameter on its own takes the whole argument;
+  beside `undefined` or `null` it takes what is left of the argument
+  without them; and inside an array, a tuple of fixed length, a reference
+  of the same name, a function's return type, or an object type's member,
+  it is read from the same place in the argument. A rest parameter's
+  element is matched against each argument it collects. So with
+  `function id<T>(x: T): T` and `declare function first<T>(xs: T[]): T`,
+  `id(s)` and `first([s])` are `string` for a `string` `s`.
+
+    The inference is deliberately narrow. Every argument that bears on a
+    type parameter has to say the same type, or nothing is inferred — the
+    checker would look for a common supertype. Nothing is read from a
+    parameter of a function argument that states its type, from an
+    intersection, from a spread argument, or through a subclass. A type
+    parameter no argument bears on takes its default, then its constraint,
+    then `unknown`. A literal type follows the checker's rule: it is kept
+    when the return type is the type parameter itself or a union holding
+    it, when it was read from inside a type, or when the constraint is a
+    primitive, and is otherwise widened — which the checker does only to a
+    literal type that came from a literal expression, so here it is done
+    only when the argument _is_ a literal expression, and any other leaves
+    the type parameter unknown. Whenever a type parameter the return type
+    mentions is left unknown, the call records nothing: it never returns
+    the callee's own type parameter. A return type left unevaluated,
+    `T[K]`, is not read into and is returned as written.
+
 - **A member read through a type parameter** is read through its
   constraint: in `function f<T extends Box<string>>(t: T)`, `t.value` is
   `string`, and an index signature the constraint declares answers a
@@ -781,9 +811,9 @@ working as designed.
 3. **Generics are instantiated only where a member is read.**
    `Foo<string>` keeps its written arguments and stays a reference to the
    one declaration; nothing is instantiated ahead of a read. A type
-   argument is never inferred, so a function's own type parameter, or a
-   class's when `new` writes no arguments, answers with the parameter
-   record itself. Its constraint is stored on the record, not put in its
+   argument is inferred for a call from its arguments, by matching types
+   part for part and no further; a class's type parameter, when `new`
+   writes no arguments, answers with the parameter record itself. Its constraint is stored on the record, not put in its
    place: `Types`' `constrainedTypeIdById()` is the query that follows
    it.
 4. **Member lists can be inexact.** Spreads, computed keys, and call

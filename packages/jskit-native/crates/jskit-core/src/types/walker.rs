@@ -29,6 +29,25 @@ use super::buffer::*;
 use super::builder::TypesBuilder;
 use super::well_known::is_well_known_lib_type;
 
+/// What the arguments of one call say about the signature's own type
+/// parameters, each list indexed as the parameters are.
+struct Inference {
+    /// The type parameters' type IDs.
+    from: Vec<u32>,
+
+    /// One `TYPE_NONE` for each, to ask whether a type mentions any.
+    none: Vec<u32>,
+
+    /// What each was inferred to be, `TYPE_NONE` when no argument says.
+    found: Vec<u32>,
+
+    /// Whether any argument settled it from inside a type.
+    nested: Vec<bool>,
+
+    /// Whether every argument that settled it was a literal expression.
+    fresh: Vec<bool>,
+}
+
 /// How many generic aliases are applied one inside another. An alias that
 /// names itself with arguments of its own making never stops otherwise.
 const APPLIED_ALIAS_DEPTH: u32 = 4;
@@ -8730,6 +8749,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         // The one signature the call goes through, when it is known.
         let mut signature = TYPE_NONE;
+        let mut inferring = false;
 
         if callee != TYPE_NONE && (self.builder.type_field(callee, TY_FLAGS) & TYF_UNION) != 0 {
             type_id = self.union_return(callee);
@@ -8746,6 +8766,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 if (shape & TYS_OVERLOADED) == 0 {
                     signature = callee;
+
+                    // Its own type parameters are inferred from the arguments.
+                    inferring = type_id != TYPE_NONE
+                        && ast.field(node, NODE_C) == 0
+                        && !self.own_parameters(callee).is_empty();
                 }
             }
         }
@@ -8755,16 +8780,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         for i in 0..size {
             let arg = self.express_apart(ast.raw_list_item(args, i));
 
-            if resolving {
+            if resolving || inferring {
                 types.push(arg);
             }
         }
 
+        // The arguments are kept for one signature too, to infer from.
         if resolving {
             let chosen = self.resolve_overload(callee, node, &types);
 
             if chosen != TYPE_NONE {
                 type_id = self.builder.type_field(chosen, TY_DATA1);
+                signature = chosen;
             }
         }
 
@@ -8773,6 +8800,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             if args_node != 0 {
                 type_id = self.written_arguments(signature, args_node, type_id);
+            } else if resolving || inferring {
+                type_id = self.inferred_arguments(signature, node, &types, type_id);
             }
         }
 
@@ -8930,6 +8959,510 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         self.instantiate(returns, &from, &to, MEMBER_LOOKUP_DEPTH)
+    }
+
+    /// The parameter list of a signature of any written kind, `None` for a
+    /// signature read from no node that has one.
+    fn parameter_list(&self, signature: u32) -> Option<u32> {
+        let ast = self.ast;
+        let handle = self.builder.type_field(signature, TY_NODE);
+
+        if handle == 0 {
+            return None;
+        }
+
+        let node = ast.node_at_handle(handle);
+
+        match ast.kind(node) {
+            N_TS_FUNCTION_TYPE => Some(ast.field(node, NODE_A)),
+            N_FUNCTION_DECLARATION
+            | N_FUNCTION_EXPRESSION
+            | N_ARROW_FUNCTION_EXPRESSION
+            | N_TS_DECLARE_FUNCTION
+            | N_TS_EMPTY_BODY_FUNCTION_EXPRESSION
+            | N_TS_METHOD_SIGNATURE
+            | N_TS_CALL_SIGNATURE_DECLARATION => Some(ast.field(node, NODE_B)),
+            _ => None,
+        }
+    }
+
+    /// What a call returns once the signature's own type parameters are
+    /// inferred from the arguments. A parameter is inferred only where
+    /// every argument that bears on it says the same type. One no argument
+    /// bears on takes its default, then its constraint, then `unknown`. A
+    /// literal type is kept or widened by the checker's rule, and where
+    /// that turns on whether a literal type came from a literal expression,
+    /// which is not tracked, the parameter is left unknown. `TYPE_NONE`
+    /// when the return type mentions a parameter that could not be
+    /// inferred: the call never returns the callee's own type parameter.
+    fn inferred_arguments(&mut self, signature: u32, call: u32, args: &[u32], returns: u32) -> u32 {
+        let from = self.own_parameters(signature);
+
+        if from.is_empty() {
+            return returns;
+        }
+
+        let size_of = from.len();
+        let mut state = Inference {
+            from,
+            none: vec![TYPE_NONE; size_of],
+            found: vec![TYPE_NONE; size_of],
+            nested: vec![false; size_of],
+            fresh: vec![true; size_of],
+        };
+
+        if !self.mentions(returns, &state) {
+            return returns;
+        }
+
+        let ast = self.ast;
+        let params = match self.parameter_list(signature) {
+            Some(params) => params,
+            None => return TYPE_NONE,
+        };
+        let list = ast.field(call, NODE_B);
+        let size = ast.raw_list_size(params);
+        let pool = self.builder.type_field(signature, TY_DATA0);
+        let mut start = 0u32;
+
+        // A `this` parameter takes no argument.
+        if size > 0 {
+            let first = ast.raw_list_item(params, 0);
+
+            if ast.kind(first) == N_IDENTIFIER && ast.name(first) == [116, 104, 105, 115] {
+                start = 1;
+            }
+        }
+
+        // The element a rest parameter collects, once one is reached.
+        let mut rest = TYPE_NONE;
+        let mut collecting = false;
+
+        for i in 0..args.len() as u32 {
+            let arg = ast.raw_list_item(list, i);
+            let kind = ast.kind(arg);
+
+            if kind == N_SPREAD_ELEMENT {
+                return TYPE_NONE;
+            }
+
+            let fresh = kind == N_LITERAL
+                || kind == N_TEMPLATE_LITERAL
+                || (kind == N_UNARY_EXPRESSION && ast.kind(ast.field(arg, NODE_A)) == N_LITERAL);
+            let mut parameter = TYPE_NONE;
+
+            if !collecting {
+                if start + i >= size {
+                    return TYPE_NONE;
+                }
+
+                let mut written = ast.raw_list_item(params, start + i);
+
+                if ast.kind(written) == N_TS_PARAMETER_PROPERTY {
+                    written = ast.field(written, NODE_A);
+                }
+
+                parameter = self.builder.pool_item(pool, start + i);
+
+                if ast.kind(written) == N_REST_ELEMENT {
+                    collecting = true;
+
+                    let collected = if parameter == TYPE_NONE {
+                        TYPE_NONE
+                    } else {
+                        self.aliased_type(parameter)
+                    };
+
+                    if collected != TYPE_NONE
+                        && (self.builder.type_field(collected, TY_SHAPE) & TYS_ARRAY) != 0
+                    {
+                        rest = self
+                            .builder
+                            .pool_item(self.builder.type_field(collected, TY_DATA0), 0);
+                    } else if self.mentions(parameter, &state) {
+                        return TYPE_NONE;
+                    }
+                }
+            }
+
+            let against = if collecting { rest } else { parameter };
+
+            if !self.infer(against, args[i as usize], &mut state, true, fresh) {
+                return TYPE_NONE;
+            }
+        }
+
+        let mut to: Vec<u32> = Vec::new();
+
+        for i in 0..size_of {
+            let parameter = state.from[i];
+            let constraint = if parameter == TYPE_NONE {
+                TYPE_NONE
+            } else {
+                self.builder.type_field(parameter, TY_DATA0)
+            };
+            let mut value = state.found[i];
+
+            if value == TYPE_NONE {
+                let fallback = if parameter == TYPE_NONE {
+                    TYPE_NONE
+                } else {
+                    self.builder.type_field(parameter, TY_DATA1)
+                };
+
+                // No argument says: its default, its constraint, or unknown.
+                if fallback != TYPE_NONE || constraint != TYPE_NONE {
+                    let earlier = state.from[..i].to_vec();
+
+                    value = self.instantiate(
+                        if fallback != TYPE_NONE {
+                            fallback
+                        } else {
+                            constraint
+                        },
+                        &earlier,
+                        &to,
+                        MEMBER_LOOKUP_DEPTH,
+                    );
+                } else {
+                    value = if parameter == TYPE_NONE {
+                        TYPE_NONE
+                    } else {
+                        TYPE_UNKNOWN
+                    };
+                }
+            } else if (self.builder.type_field(value, TY_FLAGS) & (TYF_LITERAL | TYF_ENUM_LITERAL))
+                != 0
+                && !state.nested[i]
+                && !self.returns_directly(returns, parameter)
+            {
+                // A literal inferred at the top of a parameter's type, for
+                // a type parameter the return type only holds inside
+                // another: the checker widens it when it came from a
+                // literal expression, unless the constraint is a primitive.
+                if constraint == TYPE_NONE {
+                    value = if state.fresh[i] {
+                        self.widen(value)
+                    } else {
+                        TYPE_NONE
+                    };
+                } else {
+                    let flags = self.builder.type_field(constraint, TY_FLAGS);
+
+                    if (flags & TYF_UNKNOWN) != 0
+                        || (flags
+                            & (TYF_STRING_LIKE
+                                | TYF_NUMBER_LIKE
+                                | TYF_BIGINT_LIKE
+                                | TYF_BOOLEAN_LIKE
+                                | TYF_ENUM_LIKE))
+                            == 0
+                    {
+                        value = TYPE_NONE;
+                    }
+                }
+            }
+
+            to.push(value);
+        }
+
+        let from = state.from;
+
+        self.instantiate(returns, &from, &to, MEMBER_LOOKUP_DEPTH)
+    }
+
+    /// Whether a type holds any of the type parameters being inferred, or
+    /// is nested too deep to tell.
+    fn mentions(&mut self, type_id: u32, state: &Inference) -> bool {
+        type_id != TYPE_NONE
+            && self.instantiate(type_id, &state.from, &state.none, MEMBER_LOOKUP_DEPTH)
+                == TYPE_NONE
+    }
+
+    /// Whether a return type is a type parameter, or a union that holds it
+    /// as a constituent.
+    fn returns_directly(&self, returns: u32, parameter: u32) -> bool {
+        if returns == parameter {
+            return true;
+        }
+
+        if (self.builder.type_field(returns, TY_FLAGS) & TYF_UNION) == 0 {
+            return false;
+        }
+
+        let pool = self.builder.type_field(returns, TY_DATA0);
+        let count = self.builder.pool_count(pool);
+
+        for i in 0..count {
+            if self.builder.pool_item(pool, i) == parameter {
+                return true;
+            }
+        }
+
+        false
+    }
+
+    /// Whether every element of a tuple is required and none is a rest.
+    fn tuple_plain(&self, type_id: u32) -> bool {
+        let size = self.tuple_size(type_id);
+        let mut list = 0u32;
+
+        if self.builder.type_field(type_id, TY_DATA1) == 0 {
+            if self.builder.type_field(type_id, TY_NODE) == 0 {
+                return false;
+            }
+
+            list = self.tuple_list(type_id);
+        }
+
+        for i in 0..size {
+            if self.tuple_rest(type_id, list, i) || self.tuple_optional(type_id, list, i) {
+                return false;
+            }
+        }
+
+        true
+    }
+
+    /// Notes what one argument says a type parameter is: `false` when
+    /// another argument said a different type.
+    fn candidate(at: usize, type_id: u32, state: &mut Inference, top: bool, fresh: bool) -> bool {
+        if state.found[at] != TYPE_NONE && state.found[at] != type_id {
+            return false;
+        }
+
+        state.found[at] = type_id;
+        state.nested[at] |= !top;
+        state.fresh[at] &= top && fresh;
+
+        true
+    }
+
+    /// Reads what an argument's type says about the type parameters a
+    /// parameter's type holds, matching the two types part for part: a
+    /// parameter on its own takes the whole argument; beside `undefined` or
+    /// `null` it takes what is left of the argument without them; and
+    /// inside an array, a tuple, a reference of the same name, a function's
+    /// return type, or an object type's member, it is read from the same
+    /// place in the argument. `false` when the two cannot be matched, or
+    /// two arguments disagree: nothing is then known of the call.
+    fn infer(
+        &mut self,
+        parameter: u32,
+        arg: u32,
+        state: &mut Inference,
+        top: bool,
+        fresh: bool,
+    ) -> bool {
+        if parameter == TYPE_NONE {
+            return true;
+        }
+
+        if let Some(at) = state.from.iter().position(|&id| id == parameter) {
+            return arg != TYPE_NONE && Self::candidate(at, arg, state, top, fresh);
+        }
+
+        if !self.mentions(parameter, state) {
+            return true;
+        }
+
+        if arg == TYPE_NONE {
+            return false;
+        }
+
+        // A generic alias is matched as what its arguments make it.
+        let target = self.aliased_type(parameter);
+
+        if target != parameter {
+            return self.infer(target, arg, state, top, fresh);
+        }
+
+        let flags = self.builder.type_field(parameter, TY_FLAGS);
+        let shape = self.builder.type_field(parameter, TY_SHAPE);
+        let pool = self.builder.type_field(parameter, TY_DATA0);
+        let actual = self.aliased_type(arg);
+        let actual_flags = self.builder.type_field(actual, TY_FLAGS);
+        let actual_shape = self.builder.type_field(actual, TY_SHAPE);
+        let actual_pool = self.builder.type_field(actual, TY_DATA0);
+
+        if (flags & TYF_UNION) != 0 {
+            let count = self.builder.pool_count(pool);
+            let mut naked: Option<usize> = None;
+
+            // One parameter on its own, beside `undefined` and `null`.
+            for i in 0..count {
+                let part = self.builder.pool_item(pool, i);
+
+                if let Some(found) = state.from.iter().position(|&id| id == part) {
+                    if naked.is_some() {
+                        return false;
+                    }
+
+                    naked = Some(found);
+                } else if (self.builder.type_field(part, TY_FLAGS) & !TYF_NULLISH) != 0 {
+                    return false;
+                }
+            }
+
+            let naked = match naked {
+                Some(naked) => naked,
+                None => return false,
+            };
+            let mut left: Vec<u32> = Vec::new();
+
+            if (actual_flags & TYF_UNION) != 0 {
+                let actual_count = self.builder.pool_count(actual_pool);
+
+                for i in 0..actual_count {
+                    let part = self.builder.pool_item(actual_pool, i);
+
+                    if (self.builder.type_field(part, TY_FLAGS) & !TYF_NULLISH) != 0 {
+                        left.push(part);
+                    }
+                }
+
+                if left.len() as u32 == actual_count {
+                    return Self::candidate(naked, arg, state, top, fresh);
+                }
+            } else if (actual_flags & !TYF_NULLISH) != 0 {
+                return Self::candidate(naked, arg, state, top, fresh);
+            }
+
+            // An argument that is nothing but `null` says nothing here.
+            if left.is_empty() {
+                return false;
+            }
+
+            let remaining = if left.len() == 1 {
+                left[0]
+            } else {
+                self.union(&left, 0)
+            };
+
+            return Self::candidate(naked, remaining, state, top, fresh);
+        }
+
+        if (flags & TYF_INTERSECTION) != 0 {
+            return false;
+        }
+
+        if (shape & TYS_REFERENCE) != 0 {
+            if (actual_shape & TYS_REFERENCE) == 0
+                || actual_pool == 0
+                || ((shape & actual_shape & TYS_ARRAY) == 0
+                    && self.builder.type_field(actual, TY_SYMBOL)
+                        != self.builder.type_field(parameter, TY_SYMBOL))
+            {
+                return false;
+            }
+
+            let count = self.builder.pool_count(pool);
+
+            if self.builder.pool_count(actual_pool) != count {
+                return false;
+            }
+
+            for i in 0..count {
+                let one = self.builder.pool_item(pool, i);
+                let other = self.builder.pool_item(actual_pool, i);
+
+                if !self.infer(one, other, state, false, false) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        if (shape & TYS_TUPLE) != 0 {
+            let count = self.builder.pool_count(pool);
+
+            if (actual_shape & TYS_TUPLE) == 0
+                || self.builder.pool_count(actual_pool) != count
+                || !self.tuple_plain(parameter)
+                || !self.tuple_plain(actual)
+            {
+                return false;
+            }
+
+            for i in 0..count {
+                let one = self.builder.pool_item(pool, i);
+                let other = self.builder.pool_item(actual_pool, i);
+
+                if !self.infer(one, other, state, false, false) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        let single = TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED;
+
+        if (shape & single) == TYS_FUNCTION {
+            if (actual_shape & single) != TYS_FUNCTION || !self.own_parameters(actual).is_empty() {
+                return false;
+            }
+
+            let count = self.builder.pool_count(pool);
+            let actual_count = self.builder.pool_count(actual_pool);
+
+            // A parameter of the argument that states its type bears on
+            // the inference the other way round, which is not followed.
+            for i in 0..count {
+                if i < actual_count && self.builder.pool_item(actual_pool, i) != TYPE_NONE {
+                    let one = self.builder.pool_item(pool, i);
+
+                    if self.mentions(one, state) {
+                        return false;
+                    }
+                }
+            }
+
+            let returns = self.builder.type_field(parameter, TY_DATA1);
+
+            if !self.mentions(returns, state) {
+                return true;
+            }
+
+            let other = self.builder.type_field(actual, TY_DATA1);
+
+            return self.infer(returns, other, state, false, false);
+        }
+
+        if (shape & TYS_ANONYMOUS) == 0 || (flags & TYF_OBJECT) == 0 {
+            return false;
+        }
+
+        let first = self.builder.type_field(parameter, TY_MEMBER_FIRST);
+        let count = self.builder.type_field(parameter, TY_MEMBER_COUNT);
+
+        for i in 0..count {
+            let member = self.builder.member_field(first + i, TM_TYPE);
+
+            if !self.mentions(member, state) {
+                continue;
+            }
+
+            if (self.builder.member_field(first + i, TM_FLAGS)
+                & (TMF_INDEX_STRING | TMF_INDEX_NUMBER | TMF_OPTIONAL))
+                != 0
+            {
+                return false;
+            }
+
+            let name = self
+                .builder
+                .string_at(self.builder.member_field(first + i, TM_NAME))
+                .to_vec();
+            let found = self.member_type(arg, &name, MEMBER_LOOKUP_DEPTH);
+
+            if !self.infer(member, found, state, false, false) {
+                return false;
+            }
+        }
+
+        true
     }
 
     /// What `new` makes of a class written with type arguments: a reference

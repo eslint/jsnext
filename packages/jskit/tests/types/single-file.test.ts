@@ -2745,3 +2745,134 @@ declare const fd: Feed<bigint>; async function f() { for await (const y of fd) {
 		});
 	});
 });
+
+describe("type arguments inferred from a call's arguments", () => {
+	const DECLARED = `interface Box<T> { value: T; own<U>(u: U): [T, U]; map<U>(f: (v: T) => U): Box<U> }
+declare function id<T>(x: T): T;
+declare function wrap<T>(x: T): Box<T>;
+declare function arr<T>(x: T): T[];
+declare function strs<T extends string>(x: T): T[];
+declare function first<T>(xs: T[]): T;
+declare function dflt<T = string>(x?: T): T;
+declare function con<T extends number>(): T;
+declare function ret<T>(): T;
+declare function rest<T>(...xs: T[]): T[];
+declare function tup<A, B>(t: [A, B]): [B, A];
+declare function prom<T>(p: Promise<T>): T;
+declare function fnr<T>(f: () => T): T[];
+declare function fnp<T>(f: (x: T) => void, v: T): T;
+declare function ob<T>(o: { v: T }): T[];
+declare function nul<T>(x: T | null): T;
+declare function two<T>(a: T, b: T): T;
+declare function over<T>(x: T, y: string): T; declare function over<T>(x: T, y: number): T[];
+declare const s: string; declare const n: number; declare const lit: "a"; declare const b: Box<string>;
+declare const sn: string | null; declare const tu: [string, number]; declare const ps: Promise<number>; enum E { A, B }`;
+
+	it("reads a type parameter from the argument it stands for", () => {
+		const types = statementTypes(`${DECLARED}
+id(s); id(n); id(b); id([s]); id({ a: 1 }); first([s]); first([1, 2]); wrap(s); wrap(n).value;
+tup(tu); prom(ps); fnr(() => s); fnr(() => "a"); fnp(x => {}, s); ob({ v: s }); nul(sn); nul(s);
+rest(s); rest(s, s); two(s, s); over(s, "a"); over(s, 1); b.own(s); b.map(() => n);
+id(id(s)); wrap(wrap(n)).value.value; arr(arr(s));`);
+
+		expect(types).toEqual({
+			"id(s)": "string",
+			"id(n)": "number",
+			"id(b)": "Box<string>",
+			"id([s])": "string[]",
+			"id({ a: 1 })": "{ a: number }",
+			"first([s])": "string",
+			"first([1, 2])": "number",
+			"wrap(s)": "Box<string>",
+			"wrap(n).value": "number",
+			"tup(tu)": "[number, string]",
+			"prom(ps)": "number",
+			"fnr(() => s)": "string[]",
+			'fnr(() => "a")': "string[]",
+			"fnp(x => {}, s)": "string",
+			"ob({ v: s })": "string[]",
+			"nul(sn)": "string",
+			"nul(s)": "string",
+			"rest(s)": "string[]",
+			"rest(s, s)": "string[]",
+			"two(s, s)": "string",
+			'over(s, "a")': "string",
+			"over(s, 1)": "string[]",
+			"b.own(s)": "[string, string]",
+			"b.map(() => n)": "Box<number>",
+			"id(id(s))": "string",
+			"wrap(wrap(n)).value.value": "number",
+			"arr(arr(s))": "string[][]",
+		});
+	});
+
+	it("keeps or widens a literal as the checker does", () => {
+		const types = statementTypes(`${DECLARED}
+id("a"); id(1); id(true); id(null); id(lit); id(E.A); id(1n);
+wrap("a"); wrap(1); wrap(true); arr("a"); b.own(1); strs("a"); strs(lit);
+const kept = id("a"); kept; let widened = id("a"); widened;`);
+
+		expect(types).toEqual({
+			'id("a")': '"a"',
+			"id(1)": "1",
+			"id(true)": "true",
+			"id(null)": "null",
+			"id(lit)": '"a"',
+			"id(E.A)": "E.A",
+			"id(1n)": "1n",
+			'wrap("a")': "Box<string>",
+			"wrap(1)": "Box<number>",
+			"wrap(true)": "Box<boolean>",
+			'arr("a")': "string[]",
+			"b.own(1)": "[string, number]",
+			'strs("a")': '"a"[]',
+			"strs(lit)": '"a"[]',
+			kept: '"a"',
+			widened: "string",
+		});
+	});
+
+	it("falls back to a default, a constraint, and unknown", () => {
+		const types = statementTypes(`${DECLARED}
+dflt(); dflt(n); con(); ret(); rest();`);
+
+		expect(types).toEqual({
+			"dflt()": "string",
+			"dflt(n)": "number",
+			"con()": "number",
+			"ret()": "unknown",
+			"rest()": "unknown[]",
+		});
+	});
+
+	it("records nothing where the arguments do not settle it", () => {
+		const types = statementTypes(`${DECLARED}
+declare const anything: Elsewhere; declare const spread: string[];
+two(s, n); two(1, 2); wrap(lit); wrap(E.A); arr(lit); rest(...spread); tup([s, n]); nul(null);
+fnp((x: string) => {}, s); fnr(function () { return 1; }); b.map(v => v.length); id(undefined);`);
+
+		for (const [text, type] of Object.entries(types)) {
+			expect(type, text).toBe("unknown");
+		}
+	});
+
+	it("infers through a method, an arrow function, and an enclosing type parameter", () => {
+		const types = statementTypes(`${DECLARED}
+function inner<T>(x: T, y: T[]) { id(x); wrap(x); arr(y); first(y); }
+class K<T> { m<U>(u: U): [T, U] { return null!; } static of<V>(v: V): K<V> { return null!; } }
+declare const k: K<string>; k.m(n); k.m(k); K.of(s); K.of(s).m(n);
+const f2 = <T,>(x: T) => x; f2(s);`);
+
+		expect(types).toEqual({
+			"id(x)": "T",
+			"wrap(x)": "Box<T>",
+			"arr(y)": "T[][]",
+			"first(y)": "T",
+			"k.m(n)": "[string, number]",
+			"k.m(k)": "[string, K<string>]",
+			"K.of(s)": "K<string>",
+			"K.of(s).m(n)": "[string, number]",
+			"f2(s)": "string",
+		});
+	});
+});
