@@ -1517,6 +1517,15 @@ export class Types<TNode extends number = number> {
 		}
 
 		if ((shape & TYS_CONSTRUCTOR) !== 0) {
+			/*
+			 * A class's constructor is named by its class, as the checker
+			 * names it; only a constructor type written out has a
+			 * signature to spell.
+			 */
+			if (buffer.typeField(type, TY_SYMBOL) !== 0) {
+				return `typeof ${this.typeNameById(type) || "(Anonymous class)"}`;
+			}
+
 			return `new () => ${this.#renderStated(
 				buffer.typeField(type, TY_DATA1),
 				depth - 1,

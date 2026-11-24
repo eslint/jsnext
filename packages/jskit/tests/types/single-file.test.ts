@@ -1323,3 +1323,19 @@ describe("type operators", () => {
 		);
 	});
 });
+
+describe("rendering a class's constructor", () => {
+	it("names it by its class", () => {
+		const types = statementTypes(`class C { static s: number = 1; }
+const E = class {};
+declare const ctor: new () => C;
+C; E; ctor; [C];`);
+
+		expect(types).toEqual({
+			C: "typeof C",
+			E: "typeof (Anonymous class)",
+			ctor: "new () => C",
+			"[C]": "(typeof C)[]",
+		});
+	});
+});
