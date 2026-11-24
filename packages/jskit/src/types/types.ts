@@ -17,10 +17,14 @@ import {
 	AstReader,
 	NF_OPTIONAL,
 	NODE_A,
+	NODE_B,
 	NODE_KIND_NAMES,
+	N_Literal,
+	N_TSEnumMember,
 	N_TSNamedTupleMember,
 	N_TSOptionalType,
 	N_TSRestType,
+	N_UnaryExpression,
 } from "../parse/index.js";
 import { type NodeRef } from "../scope/index.js";
 import { typeNodeAtHandle, typeNodeHandle } from "./handles.js";
@@ -134,6 +138,9 @@ export class Types<TNode extends number = number> {
 
 	/** Typed nodes by start offset, built on the first `NodeRef` query. */
 	#handlesByStart: Map<number, number[]> | null = null;
+
+	/** Symbols of enums declared more than once, built on first use. */
+	#mergedEnums: Set<number> | null = null;
 
 	/**
 	 * Creates the query interface over a program's buffers.
@@ -383,8 +390,11 @@ export class Types<TNode extends number = number> {
 	 * The buffer records `boolean` as one type; the checker has no such
 	 * type, only the union `false | true`. So `boolean` is expanded to those
 	 * two here — on its own, and as a constituent of a union, where
-	 * `boolean | string` answers with three IDs. An intersection's
-	 * constituents are returned as recorded.
+	 * `boolean | string` answers with three IDs. An enum is the same story:
+	 * the checker's `E` is the union of its members, so an enum type — or a
+	 * reference to one — is expanded to its members' types, provided every
+	 * member's value is written as a literal. An intersection's constituents
+	 * are returned as recorded.
 	 * @param type The type ID.
 	 * @returns The constituent type IDs, or the type itself alone.
 	 */
@@ -411,7 +421,10 @@ export class Types<TNode extends number = number> {
 			const expanded = this.#expansion(recorded[i]);
 
 			if (expanded === null) {
-				parts.push(recorded[i]);
+				if (parts.indexOf(recorded[i]) === -1) {
+					parts.push(recorded[i]);
+				}
+
 				continue;
 			}
 
@@ -451,7 +464,112 @@ export class Types<TNode extends number = number> {
 	 */
 	#expansion(type: number): number[] | null {
 		// The checker's order: `false` is created before `true`.
-		return type === TYPE_BOOLEAN ? [TYPE_FALSE, TYPE_TRUE] : null;
+		if (type === TYPE_BOOLEAN) {
+			return [TYPE_FALSE, TYPE_TRUE];
+		}
+
+		const resolved = this.resolveTypeId(type);
+
+		return (this.#buffer.typeField(resolved, TY_FLAGS) & TYF_ENUM) !== 0
+			? this.#enumMembers(resolved)
+			: null;
+	}
+
+	/**
+	 * The member types of an enum, when the enum is the union of them.
+	 *
+	 * To the checker an enum is a union of its members only when every
+	 * member's value is a constant it can read; one computed member makes
+	 * the enum a single opaque type. The record does not say which kind it
+	 * is, so this reads the declaration: every initializer has to be absent
+	 * or a literal, signed or not. That is narrower than the checker's rule
+	 * — it also folds `1 << 2` and references to other members — so an enum
+	 * using those answers `null` here and stays one constituent.
+	 * @param type The enum type's ID.
+	 * @returns The members' type IDs in declaration order, or `null` for an
+	 *      enum with no members, with a member this cannot read, or declared
+	 *      more than once.
+	 */
+	#enumMembers(type: number): number[] | null {
+		const buffer = this.#buffer;
+		const reader = this.#reader;
+		const count = buffer.typeField(type, TY_MEMBER_COUNT);
+
+		if (count === 0 || this.#isMergedEnum(type)) {
+			return null;
+		}
+
+		const declaration = typeNodeAtHandle(
+			reader,
+			buffer.typeField(type, TY_NODE),
+		);
+		const list = reader.field(reader.field(declaration, NODE_B), NODE_A);
+		const size = reader.listSize(list);
+
+		for (let i = 0; i < size; i++) {
+			const member = reader.listItem(list, i);
+
+			if (reader.kind(member) !== N_TSEnumMember) {
+				return null;
+			}
+
+			let initializer = reader.field(member, NODE_B);
+
+			if (
+				initializer !== 0 &&
+				reader.kind(initializer) === N_UnaryExpression
+			) {
+				initializer = reader.field(initializer, NODE_A);
+			}
+
+			if (initializer !== 0 && reader.kind(initializer) !== N_Literal) {
+				return null;
+			}
+		}
+
+		const first = buffer.typeField(type, TY_MEMBER_FIRST);
+		const members: number[] = [];
+
+		for (let i = 0; i < count; i++) {
+			members.push(buffer.memberField(first + i, TM_TYPE));
+		}
+
+		return members;
+	}
+
+	/**
+	 * Whether an enum is declared more than once. Each declaration writes a
+	 * record of its own under the one symbol, and a name resolves to the
+	 * first, whose member run is then only part of the enum.
+	 * @param type The enum type's ID.
+	 * @returns `true` when another enum record shares the symbol.
+	 */
+	#isMergedEnum(type: number): boolean {
+		let merged = this.#mergedEnums;
+
+		if (merged === null) {
+			const seen = new Set<number>();
+
+			merged = new Set();
+
+			for (let id = 0; id < this.#buffer.typeCount; id++) {
+				if ((this.#buffer.typeField(id, TY_FLAGS) & TYF_ENUM) === 0) {
+					continue;
+				}
+
+				const symbol = this.#buffer.typeField(id, TY_SYMBOL);
+
+				if (seen.has(symbol)) {
+					merged.add(symbol);
+				} else {
+					seen.add(symbol);
+				}
+			}
+
+			this.#mergedEnums = merged;
+		}
+
+		return merged.has(this.#buffer.typeField(type, TY_SYMBOL));
 	}
 
 	//-------------------------------------------------------------------------

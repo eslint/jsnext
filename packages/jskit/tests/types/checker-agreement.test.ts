@@ -12,6 +12,7 @@ import {
 	TYF_BOOLEAN,
 	TYF_BOOLEAN_LITERAL,
 	TYF_ENUM,
+	TYF_ENUM_LITERAL,
 	TYF_INTERSECTION,
 	TYF_NULL,
 	TYF_NUMBER,
@@ -700,5 +701,104 @@ describe("boolean as a constituent", () => {
 		expect(fixture.queries.getTypeFlags(use(code, "x;"))).toBe(
 			TYF_UNION | TYF_BOOLEAN | TYF_STRING,
 		);
+	});
+});
+
+describe("an enum as a union of its members", () => {
+	/**
+	 * The rendered constituents of the type a binding `x` is declared with.
+	 * @param prelude The declarations the annotation needs.
+	 * @param annotation The type as written.
+	 * @returns One rendering per constituent.
+	 */
+	function members(prelude: string, annotation: string): string[] {
+		const code = `${prelude} declare const x: ${annotation}; x;`;
+		const fixture = typesOf(code);
+
+		return fixture.queries
+			.constituentTypeIds(fixture.queries.getTypeId(use(code, "x;")))
+			.map(id => fixture.queries.typeToStringById(id));
+	}
+
+	it("expands to its members' types", () => {
+		const code = `enum E { A, B } declare const x: E; x;`;
+		const fixture = typesOf(code);
+		const parts = fixture.queries.constituentTypeIds(
+			fixture.queries.getTypeId(use(code, "x;")),
+		);
+
+		expect(parts).toHaveLength(2);
+
+		for (const part of parts) {
+			expect(fixture.queries.typeFlagsById(part) & TYF_ENUM_LITERAL).toBe(
+				TYF_ENUM_LITERAL,
+			);
+		}
+
+		expect(parts.map(id => fixture.queries.typeToStringById(id))).toEqual([
+			"E.A",
+			"E.B",
+		]);
+	});
+
+	it("expands inside a union, beside what else is there", () => {
+		expect(members("enum E { A, B }", "E | string | boolean")).toEqual([
+			"E.A",
+			"E.B",
+			"string",
+			"false",
+			"true",
+		]);
+	});
+
+	it("reads literal initializers of every kind", () => {
+		expect(members('enum S { A = "a", B = "b" }', "S")).toEqual([
+			"S.A",
+			"S.B",
+		]);
+		expect(members("enum N { A = -1, B = 0x10, C }", "N")).toEqual([
+			"N.A",
+			"N.B",
+			"N.C",
+		]);
+		expect(members("declare const enum C { A = 1 }", "C")).toEqual(["C.A"]);
+	});
+
+	it("expands the enum type itself, not only a reference to it", () => {
+		const code = `enum E { A, B } declare const x: E; x;`;
+		const fixture = typesOf(code);
+		const enumType = fixture.queries.getResolvedTypeId(use(code, "x;"));
+
+		expect(fixture.queries.constituentTypeIds(enumType)).toHaveLength(2);
+	});
+
+	it("leaves an enum with a computed member whole", () => {
+		expect(
+			members("declare function f(): number; enum E { A = f(), B }", "E"),
+		).toEqual(["E"]);
+		expect(members("enum E { A = 1 << 2, B }", "E")).toEqual(["E"]);
+	});
+
+	it("leaves an enum declared twice, or with no members, whole", () => {
+		expect(members("enum E { A } enum E { B = 1 }", "E")).toEqual(["E"]);
+		expect(members("enum E {}", "E")).toEqual(["E"]);
+	});
+
+	it("leaves a member, and a value that is no enum, alone", () => {
+		const code = `enum E { A, B } const a = E.A; a;`;
+		const fixture = typesOf(code);
+		const member = fixture.queries.getTypeId(use(code, "a;"));
+
+		expect(fixture.queries.constituentTypeIds(member)).toEqual([member]);
+		expect(members("interface I { a: 1 }", "I")).toEqual(["I"]);
+	});
+
+	it("does not change how the enum classifies or renders", () => {
+		const code = `enum E { A, B } declare const x: E | null; x;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.typeToString(use(code, "x;"))).toBe("E | null");
+		expect(fixture.queries.isEnumLike(use(code, "x;"))).toBe(false);
+		expect(fixture.queries.mayBeNullish(use(code, "x;"))).toBe(true);
 	});
 });
