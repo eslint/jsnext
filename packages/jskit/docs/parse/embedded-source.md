@@ -125,8 +125,8 @@ because most buffers never need to be.
 
 One of those axes can be defended after the fact, and that is what the `text`
 option on every source-reading entry point — `validate()`, `toAST()`,
-`analyze()`, `Scopes`, `toScopeManager()`, `toScopeTree()`, `createGraph()` —
-exists for: the buffer has already crossed without its text, the receiver has
+`analyze()`, `Scopes`, `toScopeManager()`, `toScopeTree()`, `createGraph()`,
+`inferTypes()`, `Types`, `toTypeTree()` — exists for: the buffer has already crossed without its text, the receiver has
 the program anyway, and re-parsing to set a flag is the only alternative.
 
 ```js

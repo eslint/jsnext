@@ -41,6 +41,7 @@ import {
 	analyze,
 	inferTypes,
 	parse,
+	toTypeTree,
 } from "../../src/index.js";
 import { nodeOf, typesOf, type TypesFixture } from "./helpers.js";
 
@@ -1066,8 +1067,8 @@ describe("rendering a deferred type", () => {
 		expect(fixture.queries.mayBeNullish(use(code, "x;"))).toBe(true);
 	});
 
-	it("falls back to unknown when the source text is out of reach", () => {
-		const code = `type T = { a: 1 }; declare const x: keyof T; x;`;
+	it("marks the gap when the source text is out of reach", () => {
+		const code = `type T = { a: 1 }; declare const x: (keyof T)[]; x;`;
 		const parsed = parse(code);
 		const types = inferTypes(
 			parsed,
@@ -1076,8 +1077,40 @@ describe("rendering a deferred type", () => {
 		const copy = parsed.slice(0);
 		const queries = new Types(types, copy);
 
-		expect(queries.typeToString(use(code, "x;"))).toBe("unknown");
-		expect(queries.typeToString(use(code, "x;"))).toBe("unknown");
+		expect(queries.typeToString(use(code, "x;"))).toBe("?[]");
+		expect(queries.typeToString(use(code, "x;"))).toBe("?[]");
+	});
+
+	it("prints it from the text it is handed", () => {
+		const code = `type T = { a: 1 }; declare const x: keyof T; x;`;
+		const parsed = parse(code);
+		const scope = analyze(parsed, { sourceType: "module" });
+		const types = inferTypes(parsed, scope);
+		const queries = new Types(types, parsed.slice(0), { text: code });
+
+		expect(queries.typeToString(use(code, "x;"))).toBe("keyof T");
+		expect(() => new Types(types, parsed.slice(0), { text: "x" })).toThrow(
+			TypeError,
+		);
+		expect(
+			JSON.stringify(
+				toTypeTree(types, parsed.slice(0), scope, { text: code }),
+			),
+		).toContain("keyof T");
+	});
+
+	it("takes the text as a fallback, never an override", () => {
+		const code = `type T = { a: 1 }; declare const x: keyof T; x;`;
+		const parsed = parse(code, { source: true });
+		const types = inferTypes(
+			parsed,
+			analyze(parsed, { sourceType: "module" }),
+		);
+		const queries = new Types(types, parsed.slice(0), {
+			text: code.replace("keyof", "KEYOF"),
+		});
+
+		expect(queries.typeToString(use(code, "x;"))).toBe("keyof T");
 	});
 });
 

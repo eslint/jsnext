@@ -22,7 +22,7 @@ import { TypesBuilder } from "./types-builder.js";
 import { TypesWalker } from "./types-walker.js";
 
 export { TypesBufferReader } from "./types-buffer-reader.js";
-export { Types } from "./types.js";
+export { Types, type TypesOptions } from "./types.js";
 export type { TypeOfName, TypeOrigin } from "./types.js";
 export { toTypeTree } from "./to-type-tree.js";
 export type {

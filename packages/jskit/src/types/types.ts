@@ -22,6 +22,7 @@ import {
 	N_TSNamedTupleMember,
 	N_TSOptionalType,
 	N_TSRestType,
+	supplySource,
 } from "../parse/index.js";
 import { type NodeRef } from "../scope/index.js";
 import { typeNodeAtHandle, typeNodeHandle } from "./handles.js";
@@ -120,6 +121,20 @@ export interface TypeOrigin {
 }
 
 /**
+ * Options for `Types`.
+ */
+export interface TypesOptions {
+	/**
+	 * The program text the parse buffer was parsed from, for a buffer that
+	 * cannot otherwise reach it — one parsed without `{ source: true }` and
+	 * then read outside the process that parsed it. A fallback, never an
+	 * override. Only rendering reads text, and only for a type the analysis
+	 * defers on, which `typeToString()` spells as the program wrote it.
+	 */
+	text?: string;
+}
+
+/**
  * Classification queries over one program's type buffer.
  *
  * The parse buffer must be the one `inferTypes()` ran over: node references
@@ -143,10 +158,20 @@ export class Types<TNode extends number = number> {
 	 * Creates the query interface over a program's buffers.
 	 * @param types The type buffer returned by `inferTypes()`.
 	 * @param parsed The parse buffer the analysis ran over.
+	 * @param options How the program should be read.
 	 * @throws {TypeError} When either buffer is not what its parameter
-	 *      claims.
+	 *      claims, or `options.text` is not the text the buffer was parsed
+	 *      from.
 	 */
-	constructor(types: ArrayBufferLike, parsed: ArrayBufferLike) {
+	constructor(
+		types: ArrayBufferLike,
+		parsed: ArrayBufferLike,
+		options: TypesOptions = {},
+	) {
+		if (options.text !== undefined) {
+			supplySource(parsed, options.text);
+		}
+
 		this.#buffer = new TypesBufferReader(types);
 		this.#reader = new AstReader(parsed);
 	}
@@ -1140,8 +1165,10 @@ export class Types<TNode extends number = number> {
 	 *
 	 * A type the analysis defers on — `keyof T`, a conditional or mapped
 	 * type, `typeof x` — is rendered as the source text it was written
-	 * with, whitespace collapsed. That needs the parse buffer's source; a
-	 * buffer that cannot reach it renders such a type as `unknown`.
+	 * with, whitespace collapsed. That needs the program text; a parse
+	 * buffer that cannot reach it, read by a `Types` not handed the text
+	 * either, renders such a type as `?` — "not known here" — never
+	 * `unknown`, which would be a type the program wrote.
 	 *
 	 * A function is rendered by what its signature states, as
 	 * `(string) => number`. A parameter or a return with no annotation is
@@ -1408,15 +1435,14 @@ export class Types<TNode extends number = number> {
 	/**
 	 * Renders a type as the source text it was read from, on one line.
 	 * @param type The type ID.
-	 * @returns The text, or `"unknown"` — what a deferred record's flags
-	 *      say — when the record names no node or the parse buffer cannot
-	 *      reach its source.
+	 * @returns The text, or `"?"` when the record names no node or the
+	 *      program text is out of reach.
 	 */
 	#renderSource(type: number): string {
 		const handle = this.#buffer.typeField(type, TY_NODE);
 
 		if (handle === 0 || this.#sourceMissing) {
-			return "unknown";
+			return "?";
 		}
 
 		let text: string;
@@ -1426,12 +1452,13 @@ export class Types<TNode extends number = number> {
 		} catch {
 			/*
 			 * A buffer parsed without `{ source: true }` and read in
-			 * another process has no text. Rendering is for messages, so it
-			 * degrades rather than throws, and does not ask again.
+			 * another process has no text unless the `text` option
+			 * supplied it. Rendering is for messages, so it degrades rather
+			 * than throws, and does not ask again.
 			 */
 			this.#sourceMissing = true;
 
-			return "unknown";
+			return "?";
 		}
 
 		return text.replace(/\s+/gu, " ");

@@ -109,7 +109,13 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       `getPropertyTypeId(node, name)`; `getElementTypeId(node)`;
       `typeToString(node)` — a readable rendering for messages. A type
       the analysis defers on is rendered as the source text it was written
-      with — `keyof T`, not a guess at its structure — and a parameter or
+      with — `keyof T`, not a guess at its structure. That is the one
+      place `Types` reads program text, so a parse buffer that cannot
+      reach its text — parsed without `{ source: true }` and read in
+      another process — needs it handed over:
+      `new Types(types, parsed, { text })`, the same fallback every other
+      source-reading entry point takes. Without it such a type is rendered
+      `?`. A parameter or
       return type the program does not annotate is rendered `?`, so
       `function f(a: string) {}` is `(string) => ?`: the analysis infers no
       return types, and `unknown` there would claim one.

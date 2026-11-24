@@ -13,7 +13,7 @@ import { AstReader, NODE_KIND_NAMES } from "../parse/index.js";
 import { ScopeBufferReader, V_NAME } from "../scope/index.js";
 import { typeNodeAtHandle } from "./handles.js";
 import { TypesBufferReader } from "./types-buffer-reader.js";
-import { Types } from "./types.js";
+import { Types, type TypesOptions } from "./types.js";
 import {
 	NT_NODE,
 	NT_TYPE,
@@ -272,18 +272,22 @@ function namesOf(flags: number, table: readonly [number, string][]): string[] {
  * @param types The type buffer returned by `inferTypes()`.
  * @param parsed The parse buffer the analysis ran over.
  * @param scope The scope buffer the analysis ran over.
+ * @param options How the program should be read.
  * @returns The tree.
- * @throws {TypeError} When a buffer is not what its parameter claims.
+ * @throws {TypeError} When a buffer is not what its parameter claims, or
+ *      `options.text` is not the text the parse buffer was parsed from.
  */
 export function toTypeTree(
 	types: ArrayBufferLike,
 	parsed: ArrayBufferLike,
 	scope: ArrayBufferLike,
+	options: TypesOptions = {},
 ): TypeTree {
+	// First, so that every reader below finds the text it supplies.
+	const queries = new Types(types, parsed, options);
 	const buffer = new TypesBufferReader(types);
 	const reader = new AstReader(parsed);
 	const scopeReader = new ScopeBufferReader(scope);
-	const queries = new Types(types, parsed);
 
 	const nodeOf = (handle: number): TypeTreeNode | null => {
 		if (handle === 0) {
