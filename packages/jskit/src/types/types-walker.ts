@@ -164,15 +164,25 @@ import {
 	T_delete,
 	T_in,
 	T_instanceof,
+	T_AMP,
 	T_ASSIGN,
 	T_ASSIGN_AMPAMP,
 	T_ASSIGN_PLUS,
 	T_ASSIGN_QQ,
+	T_CARET,
 	T_EQ_EQ,
 	T_GT_EQ,
 	T_MINUS,
 	T_NOT,
+	T_PERCENT,
+	T_PIPE,
 	T_PLUS,
+	T_SAR,
+	T_SHL,
+	T_SHR,
+	T_SLASH,
+	T_STAR,
+	T_STARSTAR,
 	T_TILDE,
 	T_readonly,
 	T_typeof,
@@ -640,11 +650,20 @@ const IK_NON_PRIMITIVE = 5;
 /** A type whose values are objects: a literal, array, tuple, or function. */
 const IK_OBJECT = 6;
 
+/** An enum member whose value is stated: a unit type of its own. */
+const IK_MEMBER = 7;
+
+/** An enum whose members are all stated and share a base. */
+const IK_ENUM = 8;
+
+/** A constituent another one made redundant after it was kept. */
+const IK_DROPPED = 9;
+
 /** The bits of an intersection kind that hold the `IK_*` value. */
-const IK_MASK = 7;
+const IK_MASK = 15;
 
 /** How far above the kind its `IB_*` base sits. */
-const IK_BASE_SHIFT = 3;
+const IK_BASE_SHIFT = 4;
 
 const IB_STRING = 1;
 const IB_NUMBER = 2;
@@ -682,8 +701,137 @@ const ENUM_VALUE_UNKNOWN = 3;
 /** How many constants and enums an enum member's initializer is read through. */
 const ENUM_VALUE_DEPTH = 8;
 
+/** The largest whole number below which every whole number is exact. */
+const MAX_EXACT_INTEGER = 9007199254740992;
+
+/** The largest exponent `**` is folded for. */
+const MAX_FOLDED_EXPONENT = 1023;
+
+/** What an enum member's initializer folds to. */
+interface EnumFold {
+	/** One of the `ENUM_VALUE_*` kinds. */
+	readonly kind: number;
+
+	/** The value, when it is stated and folding it takes only arithmetic. */
+	readonly value: number | string | null;
+}
+
+/** A value only running the program produces. */
+const FOLD_COMPUTED: EnumFold = { kind: ENUM_VALUE_COMPUTED, value: null };
+
+/** A value that lies outside this file. */
+const FOLD_UNKNOWN: EnumFold = { kind: ENUM_VALUE_UNKNOWN, value: null };
+
+/** A number stated in a way this does not fold. */
+const FOLD_NUMBER: EnumFold = { kind: ENUM_VALUE_NUMBER, value: null };
+
+/** A string stated in a way this does not fold. */
+const FOLD_STRING: EnumFold = { kind: ENUM_VALUE_STRING, value: null };
+
 /** The members in scope where no enum's body is: none. */
-const NO_ENUM_VALUES = new Map<number, number>();
+const NO_ENUM_VALUES = new Map<number, EnumFold>();
+
+/**
+ * A folded number. `NaN` is known for a number and not by value: it is
+ * what an unreadable literal reads as, too.
+ * @param value The number.
+ * @returns What it folds to.
+ */
+function numberFold(value: number): EnumFold {
+	return Number.isNaN(value)
+		? FOLD_NUMBER
+		: { kind: ENUM_VALUE_NUMBER, value };
+}
+
+/**
+ * The text a folded value adds to a string it is joined into. A number is
+ * spelled only when it is a whole number an integer holds exactly, which
+ * every engine spells with the same digits.
+ * @param value The folded value.
+ * @returns The text, `null` when it is not known.
+ */
+function foldText(value: number | string | null): string | null {
+	if (typeof value !== "number") {
+		return value;
+	}
+
+	return Number.isInteger(value) && Math.abs(value) <= MAX_EXACT_INTEGER
+		? String(value)
+		: null;
+}
+
+/**
+ * Folds `**` over two whole numbers by multiplying, which is exact while
+ * the product is: any other power's last digit is the engine's own.
+ * @param base The base.
+ * @param exponent The exponent.
+ * @returns What the expression folds to.
+ */
+function powerFold(base: number, exponent: number): EnumFold {
+	if (
+		!Number.isInteger(base) ||
+		!Number.isInteger(exponent) ||
+		exponent < 0 ||
+		exponent > MAX_FOLDED_EXPONENT
+	) {
+		return FOLD_NUMBER;
+	}
+
+	let result = 1;
+
+	for (let i = 0; i < exponent; i++) {
+		result *= base;
+
+		if (Math.abs(result) > MAX_EXACT_INTEGER) {
+			return FOLD_NUMBER;
+		}
+	}
+
+	return numberFold(result);
+}
+
+/**
+ * Folds a binary operator over two numbers, the way the engine computes
+ * it.
+ * @param operator The operator's token kind.
+ * @param left The left operand.
+ * @param right The right operand.
+ * @returns What the expression folds to.
+ */
+function arithmeticFold(
+	operator: number,
+	left: number,
+	right: number,
+): EnumFold {
+	switch (operator) {
+		case T_PLUS:
+			return numberFold(left + right);
+		case T_MINUS:
+			return numberFold(left - right);
+		case T_STAR:
+			return numberFold(left * right);
+		case T_SLASH:
+			return numberFold(left / right);
+		case T_PERCENT:
+			return numberFold(left % right);
+		case T_PIPE:
+			return numberFold(left | right);
+		case T_AMP:
+			return numberFold(left & right);
+		case T_CARET:
+			return numberFold(left ^ right);
+		case T_SHL:
+			return numberFold(left << right);
+		case T_SAR:
+			return numberFold(left >> right);
+		case T_SHR:
+			return numberFold(left >>> right);
+		case T_STARSTAR:
+			return powerFold(left, right);
+		default:
+			return FOLD_NUMBER;
+	}
+}
 
 /**
  * Reads types out of the parse and scope buffers and records them into a
@@ -745,6 +893,13 @@ export class TypesWalker {
 	 * the rest of them is not even known for a number.
 	 */
 	readonly #unknownEnumMembers = new Set<number>();
+
+	/**
+	 * Enum member type ID to the value it folds to, for the members whose
+	 * value is known. Two members of one enum with one value share a type,
+	 * so two valued members with different IDs differ in value.
+	 */
+	readonly #enumMemberValues = new Map<number, EnumFold>();
 
 	/**
 	 * Class instance or interface type ID to what iterating it yields: the
@@ -1627,7 +1782,100 @@ export class TypesWalker {
 			);
 		}
 
+		this.#collapseEnums(alternatives);
+
 		return this.#union(alternatives, node);
+	}
+
+	/**
+	 * Puts an enum back where a distributed intersection left every one of
+	 * its members: all of an enum's members are the enum, and the checker
+	 * names it so.
+	 * @param ids The alternatives' type IDs, rewritten in place.
+	 * @returns Nothing.
+	 */
+	#collapseEnums(ids: number[]): void {
+		const builder = this.#builder;
+
+		for (let i = 0; i < ids.length; i++) {
+			const flags = builder.typeField(ids[i], TY_FLAGS);
+
+			if (
+				(flags & TYF_ENUM_LITERAL) === 0 ||
+				(flags & (TYF_UNION | TYF_INTERSECTION)) !== 0
+			) {
+				continue;
+			}
+
+			const symbol = builder.typeField(ids[i], TY_SYMBOL);
+
+			// Only an enum a reference can name is put back.
+			if (builder.symbolField(symbol - 1, SY_TARGET) === 0) {
+				continue;
+			}
+
+			const owner = builder.typeField(ids[i], TY_DATA1);
+			const first = builder.typeField(owner, TY_MEMBER_FIRST);
+			const count = builder.typeField(owner, TY_MEMBER_COUNT);
+			let complete = true;
+
+			for (let m = 0; m < count && complete; m++) {
+				complete =
+					ids.indexOf(builder.memberField(first + m, TM_TYPE)) !== -1;
+			}
+
+			if (!complete) {
+				continue;
+			}
+
+			for (let j = ids.length - 1; j > i; j--) {
+				const other = builder.typeField(ids[j], TY_FLAGS);
+
+				if (
+					(other & TYF_ENUM_LITERAL) !== 0 &&
+					(other & (TYF_UNION | TYF_INTERSECTION)) === 0 &&
+					builder.typeField(ids[j], TY_DATA1) === owner
+				) {
+					ids.splice(j, 1);
+				}
+			}
+
+			ids[i] = builder.internType(
+				TYF_OBJECT,
+				TYS_REFERENCE,
+				symbol,
+				0,
+				0,
+			);
+		}
+	}
+
+	/**
+	 * The enum a type is: an enum type itself, or a bare reference to one.
+	 * @param id The type ID.
+	 * @returns The enum type's ID, `TYPE_NONE` for anything else.
+	 */
+	#enumBehind(id: number): number {
+		const builder = this.#builder;
+
+		if ((builder.typeField(id, TY_FLAGS) & TYF_ENUM) !== 0) {
+			return id;
+		}
+
+		if (
+			builder.typeField(id, TY_SHAPE) !== TYS_REFERENCE ||
+			builder.typeField(id, TY_DATA0) !== 0
+		) {
+			return TYPE_NONE;
+		}
+
+		// A bare reference: every one this walk writes carries a symbol.
+		const target = builder.symbolField(
+			builder.typeField(id, TY_SYMBOL) - 1,
+			SY_TARGET,
+		);
+
+		return target === 0 ? TYPE_NONE : this.#enumOf(target - 1);
 	}
 
 	/**
@@ -1995,6 +2243,7 @@ export class TypesWalker {
 	 *      alternative is `never`.
 	 */
 	#reduceIntersection(ids: number[], keepEmpty: boolean): number[] | null {
+		const builder = this.#builder;
 		const kept: number[] = [];
 		const kinds: number[] = [];
 		let base = 0;
@@ -2030,6 +2279,14 @@ export class TypesWalker {
 			switch (kind & IK_MASK) {
 				case IK_UNIT:
 					for (let j = 0; j < kept.length; j++) {
+						// No literal is an enum member, whatever its value.
+						if (
+							(kinds[j] & IK_MASK) === IK_MEMBER ||
+							(kinds[j] & IK_MASK) === IK_ENUM
+						) {
+							return null;
+						}
+
 						if ((kinds[j] & IK_MASK) === IK_UNIT) {
 							const same = this.#sameUnit(kept[j], id);
 
@@ -2047,6 +2304,75 @@ export class TypesWalker {
 
 					narrowed = true;
 					break;
+				case IK_MEMBER: {
+					const owner = builder.typeField(id, TY_DATA1);
+
+					for (let j = 0; j < kept.length; j++) {
+						const other = kinds[j] & IK_MASK;
+
+						if (other === IK_UNIT) {
+							return null;
+						}
+
+						if (other === IK_MEMBER) {
+							/*
+							 * Members of two enums share no value, and neither
+							 * do two of one enum whose values are both known:
+							 * with one value they would be one type.
+							 */
+							if (
+								builder.typeField(kept[j], TY_DATA1) !==
+									owner ||
+								(this.#enumMemberValues.has(kept[j]) &&
+									this.#enumMemberValues.has(id))
+							) {
+								return null;
+							}
+						} else if (other === IK_ENUM) {
+							if (this.#enumBehind(kept[j]) !== owner) {
+								return null;
+							}
+
+							// The member narrows its own enum.
+							kinds[j] = IK_DROPPED;
+						}
+					}
+
+					narrowed = true;
+					break;
+				}
+
+				case IK_ENUM: {
+					const owner = this.#enumBehind(id);
+
+					for (let j = 0; j < kept.length; j++) {
+						const other = kinds[j] & IK_MASK;
+
+						if (other === IK_UNIT) {
+							return null;
+						}
+
+						if (other !== IK_MEMBER && other !== IK_ENUM) {
+							continue;
+						}
+
+						if (
+							(other === IK_MEMBER
+								? builder.typeField(kept[j], TY_DATA1)
+								: this.#enumBehind(kept[j])) !== owner
+						) {
+							return null;
+						}
+
+						// One of its members, or the enum under another name.
+						kinds.push(-1);
+						break;
+					}
+
+					narrowed = true;
+					break;
+				}
+
 				case IK_KEYWORD:
 					// A second name for a primitive already kept.
 					if (hasKeyword) {
@@ -2100,6 +2426,7 @@ export class TypesWalker {
 			const kind = kinds[i] & IK_MASK;
 
 			if (
+				kind === IK_DROPPED ||
 				// `string & "a"` is `"a"`.
 				(kind === IK_KEYWORD && narrowed) ||
 				// `{}` adds nothing to a primitive or to an object.
@@ -2168,7 +2495,7 @@ export class TypesWalker {
 			case TYF_TEMPLATE_LITERAL:
 				return IK_NARROW | (IB_STRING << IK_BASE_SHIFT);
 			case TYF_STRING_LITERAL | TYF_ENUM_LITERAL:
-				return IK_NARROW | (IB_STRING << IK_BASE_SHIFT);
+				return IK_MEMBER | (IB_STRING << IK_BASE_SHIFT);
 			case TYF_NUMBER_LITERAL | TYF_ENUM_LITERAL:
 				// A member a name from elsewhere initializes may be a string.
 				if (this.#unknownEnumMembers.has(id)) {
@@ -2182,7 +2509,7 @@ export class TypesWalker {
 				 */
 				return this.#computedEnumMembers.has(id)
 					? IK_OPAQUE | (IB_NUMBER << IK_BASE_SHIFT)
-					: IK_NARROW | (IB_NUMBER << IK_BASE_SHIFT);
+					: IK_MEMBER | (IB_NUMBER << IK_BASE_SHIFT);
 			case TYF_OBJECT:
 				break;
 			default:
@@ -2267,14 +2594,19 @@ export class TypesWalker {
 				);
 
 				// A computed member, or one of another base than the rest.
-				if (member === IK_OPAQUE || (i > 0 && member !== kind)) {
+				if (
+					(member & IK_MASK) !== IK_MEMBER ||
+					(i > 0 && member !== kind)
+				) {
 					return IK_OPAQUE;
 				}
 
 				kind = member;
 			}
 
-			return kind;
+			return kind === IK_OPAQUE
+				? IK_OPAQUE
+				: IK_ENUM | ((kind >>> IK_BASE_SHIFT) << IK_BASE_SHIFT);
 		}
 
 		const declared = this.#declaredAhead(target - 1);
@@ -5838,14 +6170,18 @@ export class TypesWalker {
 		const entries: MemberEntry[] = [];
 		const enumName = this.#ast.name(id);
 
-		// Member name ID to what its value is, for a later member naming it.
-		const values = new Map<number, number>();
+		// Member name ID to what it folds to, for a later member naming it.
+		const values = new Map<number, EnumFold>();
+
+		// The member types whose value is known, in the order declared.
+		const valued: number[] = [];
 
 		for (let d = 0; d < declarations.length; d++) {
 			const body = reader.field(declarations[d], NODE_B);
 			const list = reader.field(body, NODE_A);
 			const size = reader.listSize(list);
-			let previous = ENUM_VALUE_NUMBER;
+			// The first member of a declaration counts up from zero.
+			let previous: EnumFold = { kind: ENUM_VALUE_NUMBER, value: -1 };
 
 			for (let i = 0; i < size; i++) {
 				const member = reader.listItem(list, i);
@@ -5857,35 +6193,65 @@ export class TypesWalker {
 				const memberId = reader.field(member, NODE_A);
 				const nameId = this.#memberName(memberId);
 				const initializer = reader.field(member, NODE_B);
-				let value: number;
+				let fold: EnumFold;
 
 				if (initializer !== 0) {
-					value = this.#enumValue(
+					fold = this.#enumValue(
 						initializer,
 						values,
 						enumName,
 						ENUM_VALUE_DEPTH,
 					);
+				} else if (previous.kind !== ENUM_VALUE_NUMBER) {
+					fold = FOLD_COMPUTED;
 				} else {
 					// One more than the member before, when that is a number.
-					value =
-						previous === ENUM_VALUE_NUMBER
-							? ENUM_VALUE_NUMBER
-							: ENUM_VALUE_COMPUTED;
+					fold =
+						typeof previous.value === "number"
+							? numberFold(previous.value + 1)
+							: FOLD_NUMBER;
 				}
 
-				previous = value;
-				values.set(nameId, value);
+				previous = fold;
+				values.set(nameId, fold);
 
-				const memberType = builder.internType(
-					(value === ENUM_VALUE_STRING
-						? TYF_STRING_LITERAL
-						: TYF_NUMBER_LITERAL) | TYF_ENUM_LITERAL,
-					0,
-					symbol + 1,
-					nameId,
-					enumType,
-				);
+				const value = fold.kind;
+
+				/*
+				 * A member's type is its enum and its value, so a member
+				 * that states the value of an earlier one is that member's
+				 * type under another name.
+				 */
+				let memberType = TYPE_NONE;
+
+				if (fold.value !== null) {
+					for (let v = 0; v < valued.length; v++) {
+						if (
+							this.#enumMemberValues.get(valued[v])!.value ===
+							fold.value
+						) {
+							memberType = valued[v];
+							break;
+						}
+					}
+				}
+
+				if (memberType === TYPE_NONE) {
+					memberType = builder.internType(
+						(value === ENUM_VALUE_STRING
+							? TYF_STRING_LITERAL
+							: TYF_NUMBER_LITERAL) | TYF_ENUM_LITERAL,
+						0,
+						symbol + 1,
+						nameId,
+						enumType,
+					);
+
+					if (fold.value !== null) {
+						valued.push(memberType);
+						this.#enumMemberValues.set(memberType, fold);
+					}
+				}
 
 				if (
 					value === ENUM_VALUE_COMPUTED ||
@@ -5981,18 +6347,24 @@ export class TypesWalker {
 	 * whose own initializer folds. A call, or any other value only running
 	 * the program produces, is a number the checker cannot name. A name
 	 * whose value lies outside this file is not known to be any of those.
+	 *
+	 * The value itself is folded too where that takes no more than
+	 * arithmetic — it is what tells two members of one value apart from two
+	 * of different values. A number that is no whole number, joined into a
+	 * string or raised to a power, and a template with an escape or a
+	 * substitution are known for a string or a number and no further.
 	 * @param node The initializer expression's node index.
-	 * @param values Member name ID to the value of each member so far.
+	 * @param values Member name ID to what each member so far folds to.
 	 * @param enumName The enum's own name, `""` outside an enum's body.
 	 * @param depth How many constants and enums remain to read through.
-	 * @returns One of the `ENUM_VALUE_*` kinds.
+	 * @returns The kind and, where known, the value.
 	 */
 	#enumValue(
 		node: number,
-		values: Map<number, number>,
+		values: Map<number, EnumFold>,
 		enumName: string,
 		depth: number,
-	): number {
+	): EnumFold {
 		const reader = this.#reader;
 
 		switch (reader.kind(node)) {
@@ -6000,17 +6372,39 @@ export class TypesWalker {
 				const subtype = reader.field(node, NODE_A);
 
 				if (subtype === LIT_STRING) {
-					return ENUM_VALUE_STRING;
+					return {
+						kind: ENUM_VALUE_STRING,
+						value: this.#ast.literalString(node),
+					};
 				}
 
 				return subtype === LIT_NUMBER
-					? ENUM_VALUE_NUMBER
-					: ENUM_VALUE_COMPUTED;
+					? numberFold(numericLiteralValue(reader.text(node)))
+					: FOLD_COMPUTED;
 			}
 
 			// A template is only accepted here when it folds to a string.
-			case N_TemplateLiteral:
-				return ENUM_VALUE_STRING;
+			case N_TemplateLiteral: {
+				const quasis = reader.field(node, NODE_A);
+
+				if (
+					reader.listSize(quasis) !== 1 ||
+					reader.listSize(reader.field(node, NODE_B)) !== 0
+				) {
+					return FOLD_STRING;
+				}
+
+				const quasi = reader.listItem(quasis, 0);
+				const raw = reader.source.slice(
+					reader.field(quasi, NODE_A),
+					reader.field(quasi, NODE_B),
+				);
+
+				// An escape or a carriage return is not its own value.
+				return raw.indexOf("\\") === -1 && raw.indexOf("\r") === -1
+					? { kind: ENUM_VALUE_STRING, value: raw }
+					: FOLD_STRING;
+			}
 
 			case N_UnaryExpression: {
 				const operator = reader.field(node, NODE_B);
@@ -6021,16 +6415,30 @@ export class TypesWalker {
 					depth,
 				);
 
-				if (operand === ENUM_VALUE_UNKNOWN) {
-					return ENUM_VALUE_UNKNOWN;
+				if (operand.kind === ENUM_VALUE_UNKNOWN) {
+					return FOLD_UNKNOWN;
 				}
 
-				return (operator === T_PLUS ||
-					operator === T_MINUS ||
-					operator === T_TILDE) &&
-					operand === ENUM_VALUE_NUMBER
-					? ENUM_VALUE_NUMBER
-					: ENUM_VALUE_COMPUTED;
+				if (
+					operand.kind !== ENUM_VALUE_NUMBER ||
+					(operator !== T_PLUS &&
+						operator !== T_MINUS &&
+						operator !== T_TILDE)
+				) {
+					return FOLD_COMPUTED;
+				}
+
+				if (typeof operand.value !== "number") {
+					return FOLD_NUMBER;
+				}
+
+				if (operator === T_PLUS) {
+					return operand;
+				}
+
+				return numberFold(
+					operator === T_MINUS ? -operand.value : ~operand.value,
+				);
 			}
 
 			case N_BinaryExpression: {
@@ -6048,27 +6456,42 @@ export class TypesWalker {
 				);
 
 				if (
-					left === ENUM_VALUE_COMPUTED ||
-					right === ENUM_VALUE_COMPUTED
+					left.kind === ENUM_VALUE_COMPUTED ||
+					right.kind === ENUM_VALUE_COMPUTED
 				) {
-					return ENUM_VALUE_COMPUTED;
+					return FOLD_COMPUTED;
 				}
 
 				if (
-					left === ENUM_VALUE_UNKNOWN ||
-					right === ENUM_VALUE_UNKNOWN
+					left.kind === ENUM_VALUE_UNKNOWN ||
+					right.kind === ENUM_VALUE_UNKNOWN
 				) {
-					return ENUM_VALUE_UNKNOWN;
+					return FOLD_UNKNOWN;
 				}
 
-				if (left === ENUM_VALUE_NUMBER && right === ENUM_VALUE_NUMBER) {
-					return ENUM_VALUE_NUMBER;
+				const operator = reader.field(node, NODE_C);
+
+				if (
+					left.kind === ENUM_VALUE_NUMBER &&
+					right.kind === ENUM_VALUE_NUMBER
+				) {
+					return typeof left.value === "number" &&
+						typeof right.value === "number"
+						? arithmeticFold(operator, left.value, right.value)
+						: FOLD_NUMBER;
 				}
 
 				// Only concatenation takes a string operand.
-				return reader.field(node, NODE_C) === T_PLUS
-					? ENUM_VALUE_STRING
-					: ENUM_VALUE_COMPUTED;
+				if (operator !== T_PLUS) {
+					return FOLD_COMPUTED;
+				}
+
+				const before = foldText(left.value);
+				const after = foldText(right.value);
+
+				return before !== null && after !== null
+					? { kind: ENUM_VALUE_STRING, value: before + after }
+					: FOLD_STRING;
 			}
 
 			case N_Identifier: {
@@ -6085,14 +6508,18 @@ export class TypesWalker {
 					return this.#constantValue(symbol, node, depth);
 				}
 
-				if (name === "Infinity" || name === "NaN") {
-					return ENUM_VALUE_NUMBER;
+				if (name === "Infinity") {
+					return numberFold(Infinity);
+				}
+
+				if (name === "NaN") {
+					return FOLD_NUMBER;
 				}
 
 				// The library declares its values with a type, never a value.
 				return this.#isLibReference(node)
-					? ENUM_VALUE_COMPUTED
-					: ENUM_VALUE_UNKNOWN;
+					? FOLD_COMPUTED
+					: FOLD_UNKNOWN;
 			}
 
 			case N_MemberExpression: {
@@ -6102,7 +6529,7 @@ export class TypesWalker {
 
 				if ((reader.flags(node) & NF_COMPUTED) === 0) {
 					if (reader.kind(property) !== N_Identifier) {
-						return ENUM_VALUE_UNKNOWN;
+						return FOLD_UNKNOWN;
 					}
 
 					name = this.#ast.name(property);
@@ -6113,12 +6540,12 @@ export class TypesWalker {
 					name = this.#ast.literalString(property);
 				} else {
 					// `E[k]` is read while the program runs.
-					return ENUM_VALUE_COMPUTED;
+					return FOLD_COMPUTED;
 				}
 
 				// `A.B.C` may be a namespace's enum, which is not modeled.
 				if (reader.kind(object) !== N_Identifier) {
-					return ENUM_VALUE_UNKNOWN;
+					return FOLD_UNKNOWN;
 				}
 
 				const nameId = this.#builder.stringId(name);
@@ -6126,25 +6553,25 @@ export class TypesWalker {
 				if (this.#ast.name(object) === enumName) {
 					// A member named as the enum is hides the enum itself.
 					return values.has(this.#builder.stringId(enumName))
-						? ENUM_VALUE_UNKNOWN
-						: (values.get(nameId) ?? ENUM_VALUE_UNKNOWN);
+						? FOLD_UNKNOWN
+						: (values.get(nameId) ?? FOLD_UNKNOWN);
 				}
 
 				const symbol = this.#resolvedSymbol(object, RF_VALUE);
 
 				if (symbol === -1) {
 					return this.#isLibReference(object)
-						? ENUM_VALUE_COMPUTED
-						: ENUM_VALUE_UNKNOWN;
+						? FOLD_COMPUTED
+						: FOLD_UNKNOWN;
 				}
 
 				return depth === 0
-					? ENUM_VALUE_UNKNOWN
+					? FOLD_UNKNOWN
 					: this.#enumMemberValue(symbol, nameId);
 			}
 
 			default:
-				return ENUM_VALUE_COMPUTED;
+				return FOLD_COMPUTED;
 		}
 	}
 
@@ -6175,16 +6602,16 @@ export class TypesWalker {
 	 * @param symbol The scope symbol ID the name resolves to.
 	 * @param use The identifier node that names it.
 	 * @param depth How many constants and enums remain to read through.
-	 * @returns One of the `ENUM_VALUE_*` kinds.
+	 * @returns The kind and, where known, the value.
 	 */
-	#constantValue(symbol: number, use: number, depth: number): number {
+	#constantValue(symbol: number, use: number, depth: number): EnumFold {
 		const scope = this.#scope;
 		const reader = this.#reader;
 		const defs = scope.listItems(scope.symbolField(symbol, V_DEFINITIONS));
 
 		if (defs.length !== 1) {
 			// Declarations that merge: a namespace may be among them.
-			return defs.length === 0 ? ENUM_VALUE_COMPUTED : ENUM_VALUE_UNKNOWN;
+			return defs.length === 0 ? FOLD_COMPUTED : FOLD_UNKNOWN;
 		}
 
 		const code = scope.definitionField(defs[0], D_TYPE);
@@ -6194,11 +6621,11 @@ export class TypesWalker {
 			code === this.#moduleCode ||
 			code === this.#enumMemberCode
 		) {
-			return ENUM_VALUE_UNKNOWN;
+			return FOLD_UNKNOWN;
 		}
 
 		if (code !== this.#variableCode) {
-			return ENUM_VALUE_COMPUTED;
+			return FOLD_COMPUTED;
 		}
 
 		const declarator = this.#nodeAt(scope.definitionField(defs[0], D_NODE));
@@ -6210,7 +6637,7 @@ export class TypesWalker {
 			(reader.flags(this.#nodeAt(parent)) & DECL_MASK) >>> DECL_SHIFT !==
 				DECL_CONST
 		) {
-			return ENUM_VALUE_COMPUTED;
+			return FOLD_COMPUTED;
 		}
 
 		const id = reader.field(declarator, NODE_A);
@@ -6222,11 +6649,11 @@ export class TypesWalker {
 			init === 0 ||
 			reader.start(declarator) >= reader.start(use)
 		) {
-			return ENUM_VALUE_COMPUTED;
+			return FOLD_COMPUTED;
 		}
 
 		return depth === 0
-			? ENUM_VALUE_UNKNOWN
+			? FOLD_UNKNOWN
 			: this.#enumValue(init, NO_ENUM_VALUES, "", depth - 1);
 	}
 
@@ -6236,9 +6663,9 @@ export class TypesWalker {
 	 * @param symbol The scope symbol ID the object resolves to.
 	 * @param nameId The member name's string ID, `-1` for a name no type
 	 *      mentions.
-	 * @returns One of the `ENUM_VALUE_*` kinds.
+	 * @returns The kind and, where known, the value.
 	 */
-	#enumMemberValue(symbol: number, nameId: number): number {
+	#enumMemberValue(symbol: number, nameId: number): EnumFold {
 		const scope = this.#scope;
 		const builder = this.#builder;
 		const defs = scope.listItems(scope.symbolField(symbol, V_DEFINITIONS));
@@ -6249,21 +6676,26 @@ export class TypesWalker {
 
 			if (code === this.#enumCode) {
 				isEnum = true;
-			} else if (code === this.#importCode || code === this.#moduleCode) {
-				return ENUM_VALUE_UNKNOWN;
+			} else if (
+				code === this.#importCode ||
+				code === this.#moduleCode ||
+				// A member that hides an enum of its name, which `E.A` still means.
+				code === this.#enumMemberCode
+			) {
+				return FOLD_UNKNOWN;
 			}
 		}
 
 		// A property of a variable, a function, a class: read at run time.
 		if (!isEnum) {
-			return ENUM_VALUE_COMPUTED;
+			return FOLD_COMPUTED;
 		}
 
 		// `TYPE_NONE` for an enum that is being declared right now.
 		const enumType = this.#enumOf(symbol);
 
 		if (enumType === TYPE_NONE) {
-			return ENUM_VALUE_UNKNOWN;
+			return FOLD_UNKNOWN;
 		}
 
 		const first = builder.typeField(enumType, TY_MEMBER_FIRST);
@@ -6275,23 +6707,28 @@ export class TypesWalker {
 			}
 
 			const member = builder.memberField(first + i, TM_TYPE);
+			const valued = this.#enumMemberValues.get(member);
+
+			if (valued !== undefined) {
+				return valued;
+			}
 
 			if (this.#unknownEnumMembers.has(member)) {
-				return ENUM_VALUE_UNKNOWN;
+				return FOLD_UNKNOWN;
 			}
 
 			if (this.#computedEnumMembers.has(member)) {
-				return ENUM_VALUE_COMPUTED;
+				return FOLD_COMPUTED;
 			}
 
 			return (builder.typeField(member, TY_FLAGS) &
 				TYF_STRING_LITERAL) !==
 				0
-				? ENUM_VALUE_STRING
-				: ENUM_VALUE_NUMBER;
+				? FOLD_STRING
+				: FOLD_NUMBER;
 		}
 
-		return ENUM_VALUE_UNKNOWN;
+		return FOLD_UNKNOWN;
 	}
 
 	/**

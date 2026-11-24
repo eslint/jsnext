@@ -9,8 +9,9 @@ use std::collections::{HashMap, HashSet};
 use crate::parse::node_kinds::*;
 use crate::parse::slots::{SLOT_COUNT, SLOT_LIST, SLOT_NODE, SLOT_TABLE};
 use crate::parse::token_kinds::{
-    T_ASSIGN, T_ASSIGN_AMPAMP, T_ASSIGN_PLUS, T_ASSIGN_QQ, T_DELETE, T_EQ_EQ, T_GT_EQ, T_IN,
-    T_INSTANCEOF, T_MINUS, T_NOT, T_PLUS, T_READONLY, T_TILDE, T_TYPEOF, T_VOID,
+    T_AMP, T_ASSIGN, T_ASSIGN_AMPAMP, T_ASSIGN_PLUS, T_ASSIGN_QQ, T_CARET, T_DELETE, T_EQ_EQ,
+    T_GT_EQ, T_IN, T_INSTANCEOF, T_MINUS, T_NOT, T_PERCENT, T_PIPE, T_PLUS, T_READONLY, T_SAR,
+    T_SHL, T_SHR, T_SLASH, T_STAR, T_STARSTAR, T_TILDE, T_TYPEOF, T_VOID,
 };
 use crate::scope::binary_ast::BinaryAst;
 use crate::scope::buffer::{
@@ -191,11 +192,20 @@ const IK_NON_PRIMITIVE: u32 = 5;
 /// A type whose values are objects: a literal, array, tuple, or function.
 const IK_OBJECT: u32 = 6;
 
+/// An enum member whose value is stated: a unit type of its own.
+const IK_MEMBER: u32 = 7;
+
+/// An enum whose members are all stated and share a base.
+const IK_ENUM: u32 = 8;
+
+/// A constituent another one made redundant after it was kept.
+const IK_DROPPED: u32 = 9;
+
 /// The bits of an intersection kind that hold the `IK_*` value.
-const IK_MASK: u32 = 7;
+const IK_MASK: u32 = 15;
 
 /// How far above the kind its `IB_*` base sits.
-const IK_BASE_SHIFT: u32 = 3;
+const IK_BASE_SHIFT: u32 = 4;
 
 const IB_STRING: u32 = 1;
 const IB_NUMBER: u32 = 2;
@@ -230,6 +240,131 @@ const ENUM_VALUE_UNKNOWN: u8 = 3;
 
 /// How many constants and enums an enum member's initializer is read through.
 const ENUM_VALUE_DEPTH: u32 = 8;
+
+/// The value an enum member's initializer folds to, when it is stated and
+/// folding it takes only arithmetic.
+#[derive(Clone, PartialEq)]
+enum FoldValue {
+    /// Not folded.
+    None,
+    Number(f64),
+    Text(Vec<u16>),
+}
+
+/// What an enum member's initializer folds to.
+#[derive(Clone)]
+struct EnumFold {
+    /// One of the `ENUM_VALUE_*` kinds.
+    kind: u8,
+    value: FoldValue,
+}
+
+impl EnumFold {
+    /// A fold known for its kind and no further.
+    fn of(kind: u8) -> Self {
+        EnumFold {
+            kind,
+            value: FoldValue::None,
+        }
+    }
+}
+
+/// A folded number. `NaN` is known for a number and not by value: it is
+/// what an unreadable literal reads as, too.
+fn number_fold(value: f64) -> EnumFold {
+    if value.is_nan() {
+        EnumFold::of(ENUM_VALUE_NUMBER)
+    } else {
+        EnumFold {
+            kind: ENUM_VALUE_NUMBER,
+            value: FoldValue::Number(value),
+        }
+    }
+}
+
+/// The engine's `ToInt32`: the low thirty-two bits of a number's integer
+/// part, read as signed.
+fn to_int32(value: f64) -> i32 {
+    if !value.is_finite() {
+        return 0;
+    }
+
+    (value.trunc().rem_euclid(4_294_967_296.0) as u32) as i32
+}
+
+/// The largest whole number below which every whole number is exact.
+const MAX_EXACT_INTEGER: f64 = 9_007_199_254_740_992.0;
+
+/// The largest exponent `**` is folded for.
+const MAX_FOLDED_EXPONENT: f64 = 1023.0;
+
+/// Whether a number is a whole number.
+fn is_integer(value: f64) -> bool {
+    value.is_finite() && value.fract() == 0.0
+}
+
+/// The text a folded value adds to a string it is joined into. A number is
+/// spelled only when it is a whole number an integer holds exactly, which
+/// every engine spells with the same digits.
+fn fold_text(value: FoldValue) -> Option<Vec<u16>> {
+    match value {
+        FoldValue::None => None,
+        FoldValue::Text(text) => Some(text),
+        FoldValue::Number(number) => {
+            if is_integer(number) && number.abs() <= MAX_EXACT_INTEGER {
+                Some((number as i64).to_string().encode_utf16().collect())
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Folds `**` over two whole numbers by multiplying, which is exact while
+/// the product is: any other power's last digit is the engine's own.
+fn power_fold(base: f64, exponent: f64) -> EnumFold {
+    if !is_integer(base)
+        || !is_integer(exponent)
+        || exponent < 0.0
+        || exponent > MAX_FOLDED_EXPONENT
+    {
+        return EnumFold::of(ENUM_VALUE_NUMBER);
+    }
+
+    let mut result = 1.0;
+
+    for _ in 0..exponent as u32 {
+        result *= base;
+
+        if f64::abs(result) > MAX_EXACT_INTEGER {
+            return EnumFold::of(ENUM_VALUE_NUMBER);
+        }
+    }
+
+    number_fold(result)
+}
+
+/// Folds a binary operator over two numbers, the way the engine computes
+/// it.
+fn arithmetic_fold(operator: u32, left: f64, right: f64) -> EnumFold {
+    let shift = (to_int32(right) as u32) & 31;
+
+    match operator {
+        T_PLUS => number_fold(left + right),
+        T_MINUS => number_fold(left - right),
+        T_STAR => number_fold(left * right),
+        T_SLASH => number_fold(left / right),
+        T_PERCENT => number_fold(left % right),
+        T_PIPE => number_fold(f64::from(to_int32(left) | to_int32(right))),
+        T_AMP => number_fold(f64::from(to_int32(left) & to_int32(right))),
+        T_CARET => number_fold(f64::from(to_int32(left) ^ to_int32(right))),
+        T_SHL => number_fold(f64::from(to_int32(left).wrapping_shl(shift))),
+        T_SAR => number_fold(f64::from(to_int32(left) >> shift)),
+        T_SHR => number_fold(f64::from((to_int32(left) as u32) >> shift)),
+        T_STARSTAR => power_fold(left, right),
+        _ => EnumFold::of(ENUM_VALUE_NUMBER),
+    }
+}
 
 /// Reads types out of the parse and scope buffers and records them into a
 /// `TypesBuilder`.
@@ -284,6 +419,11 @@ pub struct TypesWalker<'a, 'b> {
     /// The same for `[Symbol.asyncIterator]()`, which `for await` reads.
     async_iterators: HashMap<u32, u32>,
     unknown_enum_members: HashSet<u32>,
+
+    /// Enum member type ID to the value it folds to, for the members whose
+    /// value is known. Two members of one enum with one value share a type,
+    /// so two valued members with different IDs differ in value.
+    enum_member_values: HashMap<u32, EnumFold>,
 }
 
 impl<'a, 'b> TypesWalker<'a, 'b> {
@@ -325,6 +465,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             iterators: HashMap::new(),
             async_iterators: HashMap::new(),
             unknown_enum_members: HashSet::new(),
+            enum_member_values: HashMap::new(),
         }
     }
 
@@ -969,7 +1110,88 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             alternatives.push(self.builder.add_type(flags, 0, 0, pool, 0, 0, 0, handle));
         }
 
+        self.collapse_enums(&mut alternatives);
+
         self.union(&alternatives, node)
+    }
+
+    /// Puts an enum back where a distributed intersection left every one of
+    /// its members: all of an enum's members are the enum, and the checker
+    /// names it so.
+    fn collapse_enums(&mut self, ids: &mut Vec<u32>) {
+        let mut i = 0;
+
+        while i < ids.len() {
+            let id = ids[i];
+            let flags = self.builder.type_field(id, TY_FLAGS);
+
+            i += 1;
+
+            if (flags & TYF_ENUM_LITERAL) == 0 || (flags & (TYF_UNION | TYF_INTERSECTION)) != 0 {
+                continue;
+            }
+
+            let symbol = self.builder.type_field(id, TY_SYMBOL);
+
+            // Only an enum a reference can name is put back.
+            if self.builder.symbol_field(symbol - 1, SY_TARGET) == 0 {
+                continue;
+            }
+
+            let owner = self.builder.type_field(id, TY_DATA1);
+            let first = self.builder.type_field(owner, TY_MEMBER_FIRST);
+            let count = self.builder.type_field(owner, TY_MEMBER_COUNT);
+            let complete =
+                (0..count).all(|m| ids.contains(&self.builder.member_field(first + m, TM_TYPE)));
+
+            if !complete {
+                continue;
+            }
+
+            let at = i - 1;
+            let mut j = ids.len() - 1;
+
+            while j > at {
+                let other = self.builder.type_field(ids[j], TY_FLAGS);
+
+                if (other & TYF_ENUM_LITERAL) != 0
+                    && (other & (TYF_UNION | TYF_INTERSECTION)) == 0
+                    && self.builder.type_field(ids[j], TY_DATA1) == owner
+                {
+                    ids.remove(j);
+                }
+
+                j -= 1;
+            }
+
+            ids[at] = self
+                .builder
+                .intern_type(TYF_OBJECT, TYS_REFERENCE, symbol, 0, 0);
+        }
+    }
+
+    /// The enum a type is: an enum type itself, or a bare reference to one.
+    /// `TYPE_NONE` for anything else.
+    fn enum_behind(&mut self, id: u32) -> u32 {
+        if (self.builder.type_field(id, TY_FLAGS) & TYF_ENUM) != 0 {
+            return id;
+        }
+
+        if self.builder.type_field(id, TY_SHAPE) != TYS_REFERENCE
+            || self.builder.type_field(id, TY_DATA0) != 0
+        {
+            return TYPE_NONE;
+        }
+
+        // A bare reference: every one this walk writes carries a symbol.
+        let symbol = self.builder.type_field(id, TY_SYMBOL);
+        let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
+
+        if target == 0 {
+            TYPE_NONE
+        } else {
+            self.enum_of(target - 1)
+        }
     }
 
     /// The alternatives one constituent of an intersection stands for: a
@@ -1331,6 +1553,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             match kind & IK_MASK {
                 IK_UNIT => {
                     for j in 0..kept.len() {
+                        // No literal is an enum member, whatever its value.
+                        if (kinds[j] & IK_MASK) == IK_MEMBER || (kinds[j] & IK_MASK) == IK_ENUM {
+                            return None;
+                        }
+
                         if (kinds[j] & IK_MASK) == IK_UNIT {
                             match self.same_unit(kept[j], id) {
                                 UNIT_DIFFERENT => return None,
@@ -1340,6 +1567,69 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                                 _ => {}
                             }
                         }
+                    }
+
+                    narrowed = true;
+                }
+                IK_MEMBER => {
+                    let owner = self.builder.type_field(id, TY_DATA1);
+
+                    for j in 0..kept.len() {
+                        let other = kinds[j] & IK_MASK;
+
+                        if other == IK_UNIT {
+                            return None;
+                        }
+
+                        if other == IK_MEMBER {
+                            // Members of two enums share no value, and
+                            // neither do two of one enum whose values are
+                            // both known: with one value they would be one
+                            // type.
+                            if self.builder.type_field(kept[j], TY_DATA1) != owner
+                                || (self.enum_member_values.contains_key(&kept[j])
+                                    && self.enum_member_values.contains_key(&id))
+                            {
+                                return None;
+                            }
+                        } else if other == IK_ENUM {
+                            if self.enum_behind(kept[j]) != owner {
+                                return None;
+                            }
+
+                            // The member narrows its own enum.
+                            kinds[j] = IK_DROPPED;
+                        }
+                    }
+
+                    narrowed = true;
+                }
+                IK_ENUM => {
+                    let owner = self.enum_behind(id);
+
+                    for j in 0..kept.len() {
+                        let other = kinds[j] & IK_MASK;
+
+                        if other == IK_UNIT {
+                            return None;
+                        }
+
+                        if other != IK_MEMBER && other != IK_ENUM {
+                            continue;
+                        }
+
+                        let its_owner = if other == IK_MEMBER {
+                            self.builder.type_field(kept[j], TY_DATA1)
+                        } else {
+                            self.enum_behind(kept[j])
+                        };
+
+                        if its_owner != owner {
+                            return None;
+                        }
+
+                        // One of its members, or the enum under another name.
+                        continue 'ids;
                     }
 
                     narrowed = true;
@@ -1386,7 +1676,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             // `string & "a"` is `"a"`, and `{}` adds nothing to a primitive
             // or to an object.
-            if (kind == IK_KEYWORD && narrowed)
+            if kind == IK_DROPPED
+                || (kind == IK_KEYWORD && narrowed)
                 || (kind == IK_EMPTY
                     && !keep_empty
                     && (base != 0 || has_object || has_non_primitive))
@@ -1436,8 +1727,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return IK_UNIT | (IB_BIGINT << IK_BASE_SHIFT);
         }
 
-        if flags == TYF_TEMPLATE_LITERAL || flags == (TYF_STRING_LITERAL | TYF_ENUM_LITERAL) {
+        if flags == TYF_TEMPLATE_LITERAL {
             return IK_NARROW | (IB_STRING << IK_BASE_SHIFT);
+        }
+
+        if flags == (TYF_STRING_LITERAL | TYF_ENUM_LITERAL) {
+            return IK_MEMBER | (IB_STRING << IK_BASE_SHIFT);
         }
 
         if flags == (TYF_NUMBER_LITERAL | TYF_ENUM_LITERAL) {
@@ -1452,7 +1747,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return if self.computed_enum_members.contains(&id) {
                 IK_OPAQUE | (IB_NUMBER << IK_BASE_SHIFT)
             } else {
-                IK_NARROW | (IB_NUMBER << IK_BASE_SHIFT)
+                IK_MEMBER | (IB_NUMBER << IK_BASE_SHIFT)
             };
         }
 
@@ -1528,14 +1823,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let member = self.intersection_kind(member_type, depth - 1);
 
                 // A computed member, or one of another base than the rest.
-                if member == IK_OPAQUE || (i > 0 && member != kind) {
+                if (member & IK_MASK) != IK_MEMBER || (i > 0 && member != kind) {
                     return IK_OPAQUE;
                 }
 
                 kind = member;
             }
 
-            return kind;
+            return if kind == IK_OPAQUE {
+                IK_OPAQUE
+            } else {
+                IK_ENUM | ((kind >> IK_BASE_SHIFT) << IK_BASE_SHIFT)
+            };
         }
 
         let declared = self.declared_ahead(target - 1);
@@ -4545,55 +4844,124 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// whose own initializer folds. A call, or any other value only running
     /// the program produces, is a number the checker cannot name. A name
     /// whose value lies outside this file is not known to be any of those.
+    ///
+    /// The value itself is folded too where that takes no more than
+    /// arithmetic — it is what tells two members of one value apart from two
+    /// of different values. A number that is no whole number, joined into a
+    /// string or raised to a power, and a template with an escape or a
+    /// substitution are known for a string or a number and no further.
     fn enum_value(
         &mut self,
         node: u32,
-        values: &HashMap<u32, u8>,
+        values: &HashMap<u32, EnumFold>,
         enum_name: &[u16],
         depth: u32,
-    ) -> u8 {
+    ) -> EnumFold {
         let ast = self.ast;
 
         match ast.kind(node) {
             N_LITERAL => match ast.field(node, NODE_A) {
-                LIT_STRING => ENUM_VALUE_STRING,
-                LIT_NUMBER => ENUM_VALUE_NUMBER,
-                _ => ENUM_VALUE_COMPUTED,
+                LIT_STRING => EnumFold {
+                    kind: ENUM_VALUE_STRING,
+                    value: FoldValue::Text(ast.literal_string(node)),
+                },
+                LIT_NUMBER => number_fold(numeric_literal_value(self.text(node))),
+                _ => EnumFold::of(ENUM_VALUE_COMPUTED),
             },
 
             // A template is only accepted here when it folds to a string.
-            N_TEMPLATE_LITERAL => ENUM_VALUE_STRING,
+            N_TEMPLATE_LITERAL => {
+                let quasis = ast.field(node, NODE_A);
+
+                if ast.raw_list_size(quasis) != 1
+                    || ast.raw_list_size(ast.field(node, NODE_B)) != 0
+                {
+                    return EnumFold::of(ENUM_VALUE_STRING);
+                }
+
+                let quasi = ast.raw_list_item(quasis, 0);
+                let raw = &ast.source
+                    [ast.field(quasi, NODE_A) as usize..ast.field(quasi, NODE_B) as usize];
+
+                // An escape or a carriage return is not its own value.
+                if raw.iter().any(|&unit| unit == 0x5c || unit == 0x0d) {
+                    EnumFold::of(ENUM_VALUE_STRING)
+                } else {
+                    EnumFold {
+                        kind: ENUM_VALUE_STRING,
+                        value: FoldValue::Text(raw.to_vec()),
+                    }
+                }
+            }
 
             N_UNARY_EXPRESSION => {
                 let operator = ast.field(node, NODE_B);
                 let operand = self.enum_value(ast.field(node, NODE_A), values, enum_name, depth);
 
-                if operand == ENUM_VALUE_UNKNOWN {
-                    ENUM_VALUE_UNKNOWN
-                } else if (operator == T_PLUS || operator == T_MINUS || operator == T_TILDE)
-                    && operand == ENUM_VALUE_NUMBER
-                {
-                    ENUM_VALUE_NUMBER
-                } else {
-                    ENUM_VALUE_COMPUTED
+                if operand.kind == ENUM_VALUE_UNKNOWN {
+                    return EnumFold::of(ENUM_VALUE_UNKNOWN);
                 }
+
+                if operand.kind != ENUM_VALUE_NUMBER
+                    || (operator != T_PLUS && operator != T_MINUS && operator != T_TILDE)
+                {
+                    return EnumFold::of(ENUM_VALUE_COMPUTED);
+                }
+
+                let value = match operand.value {
+                    FoldValue::Number(value) => value,
+                    _ => return EnumFold::of(ENUM_VALUE_NUMBER),
+                };
+
+                if operator == T_PLUS {
+                    return operand;
+                }
+
+                number_fold(if operator == T_MINUS {
+                    -value
+                } else {
+                    f64::from(!to_int32(value))
+                })
             }
 
             N_BINARY_EXPRESSION => {
                 let left = self.enum_value(ast.field(node, NODE_A), values, enum_name, depth);
                 let right = self.enum_value(ast.field(node, NODE_B), values, enum_name, depth);
 
-                if left == ENUM_VALUE_COMPUTED || right == ENUM_VALUE_COMPUTED {
-                    ENUM_VALUE_COMPUTED
-                } else if left == ENUM_VALUE_UNKNOWN || right == ENUM_VALUE_UNKNOWN {
-                    ENUM_VALUE_UNKNOWN
-                } else if left == ENUM_VALUE_NUMBER && right == ENUM_VALUE_NUMBER {
-                    ENUM_VALUE_NUMBER
-                } else if ast.field(node, NODE_C) == T_PLUS {
-                    // Only concatenation takes a string operand.
-                    ENUM_VALUE_STRING
-                } else {
-                    ENUM_VALUE_COMPUTED
+                if left.kind == ENUM_VALUE_COMPUTED || right.kind == ENUM_VALUE_COMPUTED {
+                    return EnumFold::of(ENUM_VALUE_COMPUTED);
+                }
+
+                if left.kind == ENUM_VALUE_UNKNOWN || right.kind == ENUM_VALUE_UNKNOWN {
+                    return EnumFold::of(ENUM_VALUE_UNKNOWN);
+                }
+
+                let operator = ast.field(node, NODE_C);
+
+                if left.kind == ENUM_VALUE_NUMBER && right.kind == ENUM_VALUE_NUMBER {
+                    return match (&left.value, &right.value) {
+                        (FoldValue::Number(left), FoldValue::Number(right)) => {
+                            arithmetic_fold(operator, *left, *right)
+                        }
+                        _ => EnumFold::of(ENUM_VALUE_NUMBER),
+                    };
+                }
+
+                // Only concatenation takes a string operand.
+                if operator != T_PLUS {
+                    return EnumFold::of(ENUM_VALUE_COMPUTED);
+                }
+
+                match (fold_text(left.value), fold_text(right.value)) {
+                    (Some(mut before), Some(after)) => {
+                        before.extend_from_slice(&after);
+
+                        EnumFold {
+                            kind: ENUM_VALUE_STRING,
+                            value: FoldValue::Text(before),
+                        }
+                    }
+                    _ => EnumFold::of(ENUM_VALUE_STRING),
                 }
             }
 
@@ -4602,8 +4970,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let id = self.builder.string_id(&name);
 
                 if id >= 0 {
-                    if let Some(&member) = values.get(&(id as u32)) {
-                        return member;
+                    if let Some(member) = values.get(&(id as u32)) {
+                        return member.clone();
                     }
                 }
 
@@ -4613,13 +4981,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     return self.constant_value(symbol as u32, node, depth);
                 }
 
-                if is_ascii_name(&name, "Infinity") || is_ascii_name(&name, "NaN") {
-                    ENUM_VALUE_NUMBER
+                if is_ascii_name(&name, "Infinity") {
+                    number_fold(f64::INFINITY)
+                } else if is_ascii_name(&name, "NaN") {
+                    EnumFold::of(ENUM_VALUE_NUMBER)
                 } else if self.is_lib_reference(node) {
                     // The library declares its values with a type, never a value.
-                    ENUM_VALUE_COMPUTED
+                    EnumFold::of(ENUM_VALUE_COMPUTED)
                 } else {
-                    ENUM_VALUE_UNKNOWN
+                    EnumFold::of(ENUM_VALUE_UNKNOWN)
                 }
             }
 
@@ -4628,7 +4998,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let property = ast.field(node, NODE_B);
                 let name = if (ast.flags(node) & NF_COMPUTED) == 0 {
                     if ast.kind(property) != N_IDENTIFIER {
-                        return ENUM_VALUE_UNKNOWN;
+                        return EnumFold::of(ENUM_VALUE_UNKNOWN);
                     }
 
                     ast.name(property)
@@ -4638,46 +5008,46 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     ast.literal_string(property)
                 } else {
                     // `E[k]` is read while the program runs.
-                    return ENUM_VALUE_COMPUTED;
+                    return EnumFold::of(ENUM_VALUE_COMPUTED);
                 };
 
                 // `A.B.C` may be a namespace's enum, which is not modeled.
                 if ast.kind(object) != N_IDENTIFIER {
-                    return ENUM_VALUE_UNKNOWN;
+                    return EnumFold::of(ENUM_VALUE_UNKNOWN);
                 }
 
                 let name_id = self.builder.string_id(&name);
 
                 if ast.name(object)[..] == *enum_name {
                     // A member named as the enum is hides the enum itself.
-                    return if self.names_member(values, enum_name) || name_id < 0 {
-                        ENUM_VALUE_UNKNOWN
-                    } else {
-                        values
-                            .get(&(name_id as u32))
-                            .copied()
-                            .unwrap_or(ENUM_VALUE_UNKNOWN)
+                    if self.names_member(values, enum_name) || name_id < 0 {
+                        return EnumFold::of(ENUM_VALUE_UNKNOWN);
+                    }
+
+                    return match values.get(&(name_id as u32)) {
+                        Some(member) => member.clone(),
+                        None => EnumFold::of(ENUM_VALUE_UNKNOWN),
                     };
                 }
 
                 let symbol = self.resolved_symbol(object, RF_VALUE);
 
                 if symbol == -1 {
-                    return if self.is_lib_reference(object) {
+                    return EnumFold::of(if self.is_lib_reference(object) {
                         ENUM_VALUE_COMPUTED
                     } else {
                         ENUM_VALUE_UNKNOWN
-                    };
+                    });
                 }
 
                 if depth == 0 {
-                    ENUM_VALUE_UNKNOWN
+                    EnumFold::of(ENUM_VALUE_UNKNOWN)
                 } else {
                     self.enum_member_value(symbol as u32, name_id)
                 }
             }
 
-            _ => ENUM_VALUE_COMPUTED,
+            _ => EnumFold::of(ENUM_VALUE_COMPUTED),
         }
     }
 
@@ -4700,29 +5070,29 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// checker folds a `const` variable declared before the use, with an
     /// initializer and no type annotation, and nothing else that holds a
     /// value: a function, a class, a `let`.
-    fn constant_value(&mut self, symbol: u32, use_node: u32, depth: u32) -> u8 {
+    fn constant_value(&mut self, symbol: u32, use_node: u32, depth: u32) -> EnumFold {
         let ast = self.ast;
         let defs_pool = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
         let count = scope_list_count(self.scope_words, defs_pool);
 
         if count != 1 {
             // Declarations that merge: a namespace may be among them.
-            return if count == 0 {
+            return EnumFold::of(if count == 0 {
                 ENUM_VALUE_COMPUTED
             } else {
                 ENUM_VALUE_UNKNOWN
-            };
+            });
         }
 
         let def = scope_list_item(self.scope_words, defs_pool, 0);
         let code = scope_definition_field(self.scope_words, def, D_TYPE);
 
         if code == DEF_CODE_IMPORT || code == DEF_CODE_MODULE || code == DEF_CODE_ENUM_MEMBER {
-            return ENUM_VALUE_UNKNOWN;
+            return EnumFold::of(ENUM_VALUE_UNKNOWN);
         }
 
         if code != DEF_CODE_VARIABLE {
-            return ENUM_VALUE_COMPUTED;
+            return EnumFold::of(ENUM_VALUE_COMPUTED);
         }
 
         let declarator = self.node_at(scope_definition_field(self.scope_words, def, D_NODE));
@@ -4732,7 +5102,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             || ast.kind(declarator) != N_VARIABLE_DECLARATOR
             || (ast.flags(self.node_at(parent)) & DECL_MASK) >> DECL_SHIFT != DECL_CONST
         {
-            return ENUM_VALUE_COMPUTED;
+            return EnumFold::of(ENUM_VALUE_COMPUTED);
         }
 
         let id = ast.field(declarator, NODE_A);
@@ -4743,11 +5113,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             || init == 0
             || ast.start(declarator) >= ast.start(use_node)
         {
-            return ENUM_VALUE_COMPUTED;
+            return EnumFold::of(ENUM_VALUE_COMPUTED);
         }
 
         if depth == 0 {
-            ENUM_VALUE_UNKNOWN
+            EnumFold::of(ENUM_VALUE_UNKNOWN)
         } else {
             self.enum_value(init, &HashMap::new(), &[], depth - 1)
         }
@@ -4756,7 +5126,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// What a member named on another local name is worth in an enum
     /// member's initializer: the member's own value when the name is an
     /// enum. The name ID is `-1` for a name no type mentions.
-    fn enum_member_value(&mut self, symbol: u32, name_id: i64) -> u8 {
+    fn enum_member_value(&mut self, symbol: u32, name_id: i64) -> EnumFold {
         let defs_pool = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
         let count = scope_list_count(self.scope_words, defs_pool);
         let mut is_enum = false;
@@ -4767,21 +5137,25 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             if code == DEF_CODE_ENUM {
                 is_enum = true;
-            } else if code == DEF_CODE_IMPORT || code == DEF_CODE_MODULE {
-                return ENUM_VALUE_UNKNOWN;
+            } else if code == DEF_CODE_IMPORT
+                || code == DEF_CODE_MODULE
+                // A member that hides an enum of its name, which `E.A` still means.
+                || code == DEF_CODE_ENUM_MEMBER
+            {
+                return EnumFold::of(ENUM_VALUE_UNKNOWN);
             }
         }
 
         // A property of a variable, a function, a class: read at run time.
         if !is_enum {
-            return ENUM_VALUE_COMPUTED;
+            return EnumFold::of(ENUM_VALUE_COMPUTED);
         }
 
         // `TYPE_NONE` for an enum that is being declared right now.
         let enum_type = self.enum_of(symbol);
 
         if enum_type == TYPE_NONE {
-            return ENUM_VALUE_UNKNOWN;
+            return EnumFold::of(ENUM_VALUE_UNKNOWN);
         }
 
         let first = self.builder.type_field(enum_type, TY_MEMBER_FIRST);
@@ -4794,7 +5168,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             let member = self.builder.member_field(first + i, TM_TYPE);
 
-            return if self.unknown_enum_members.contains(&member) {
+            if let Some(valued) = self.enum_member_values.get(&member) {
+                return valued.clone();
+            }
+
+            return EnumFold::of(if self.unknown_enum_members.contains(&member) {
                 ENUM_VALUE_UNKNOWN
             } else if self.computed_enum_members.contains(&member) {
                 ENUM_VALUE_COMPUTED
@@ -4802,14 +5180,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 ENUM_VALUE_STRING
             } else {
                 ENUM_VALUE_NUMBER
-            };
+            });
         }
 
-        ENUM_VALUE_UNKNOWN
+        EnumFold::of(ENUM_VALUE_UNKNOWN)
     }
 
     /// Whether a name is one of the members declared so far.
-    fn names_member(&self, values: &HashMap<u32, u8>, name: &[u16]) -> bool {
+    fn names_member(&self, values: &HashMap<u32, EnumFold>, name: &[u16]) -> bool {
         let id = self.builder.string_id(name);
 
         id >= 0 && values.contains_key(&(id as u32))
@@ -4854,14 +5232,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut entries: Vec<MemberEntry> = Vec::new();
         let enum_name = ast.name(id).to_vec();
 
-        // Member name ID to what its value is, for a later member naming it.
-        let mut values: HashMap<u32, u8> = HashMap::new();
+        // Member name ID to what it folds to, for a later member naming it.
+        let mut values: HashMap<u32, EnumFold> = HashMap::new();
+
+        // The member types whose value is known, in the order declared.
+        let mut valued: Vec<u32> = Vec::new();
 
         for &each in &declarations {
             let body = ast.field(each, NODE_B);
             let list = ast.field(body, NODE_A);
             let size = ast.raw_list_size(list);
-            let mut previous = ENUM_VALUE_NUMBER;
+            // The first member of a declaration counts up from zero.
+            let mut previous = number_fold(-1.0);
 
             for i in 0..size {
                 let member = ast.raw_list_item(list, i);
@@ -4873,29 +5255,54 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let member_id = ast.field(member, NODE_A);
                 let name_id = self.member_name(member_id);
                 let initializer = ast.field(member, NODE_B);
-                let value = if initializer != 0 {
+                let fold = if initializer != 0 {
                     self.enum_value(initializer, &values, &enum_name, ENUM_VALUE_DEPTH)
-                } else if previous == ENUM_VALUE_NUMBER {
+                } else if previous.kind != ENUM_VALUE_NUMBER {
+                    EnumFold::of(ENUM_VALUE_COMPUTED)
+                } else if let FoldValue::Number(before) = previous.value {
                     // One more than the member before, when that is a number.
-                    ENUM_VALUE_NUMBER
+                    number_fold(before + 1.0)
                 } else {
-                    ENUM_VALUE_COMPUTED
+                    EnumFold::of(ENUM_VALUE_NUMBER)
                 };
 
-                previous = value;
-                values.insert(name_id, value);
+                previous = fold.clone();
+                values.insert(name_id, fold.clone());
 
-                let member_type = self.builder.intern_type(
-                    (if value == ENUM_VALUE_STRING {
-                        TYF_STRING_LITERAL
-                    } else {
-                        TYF_NUMBER_LITERAL
-                    }) | TYF_ENUM_LITERAL,
-                    0,
-                    symbol + 1,
-                    name_id,
-                    enum_type,
-                );
+                let value = fold.kind;
+
+                // A member's type is its enum and its value, so a member
+                // that states the value of an earlier one is that member's
+                // type under another name.
+                let mut member_type = TYPE_NONE;
+
+                if fold.value != FoldValue::None {
+                    for &earlier in &valued {
+                        if self.enum_member_values[&earlier].value == fold.value {
+                            member_type = earlier;
+                            break;
+                        }
+                    }
+                }
+
+                if member_type == TYPE_NONE {
+                    member_type = self.builder.intern_type(
+                        (if value == ENUM_VALUE_STRING {
+                            TYF_STRING_LITERAL
+                        } else {
+                            TYF_NUMBER_LITERAL
+                        }) | TYF_ENUM_LITERAL,
+                        0,
+                        symbol + 1,
+                        name_id,
+                        enum_type,
+                    );
+
+                    if fold.value != FoldValue::None {
+                        valued.push(member_type);
+                        self.enum_member_values.insert(member_type, fold);
+                    }
+                }
 
                 if value == ENUM_VALUE_COMPUTED || value == ENUM_VALUE_UNKNOWN {
                     self.computed_enum_members.insert(member_type);

@@ -722,9 +722,13 @@ describe("an intersection with a union constituent", () => {
 			"M.C",
 		]);
 		expect(distributed("M & string", prelude)[0]).toBe("M.B");
-		expect(distributed("(M | null) & {}", prelude)[0]).toBe(
-			"M.A | M.B | M.C",
-		);
+		// Every member of an enum is the enum again.
+		expect(distributed("(M | null) & {}", prelude)).toEqual([
+			"M",
+			"M.A",
+			"M.B",
+			"M.C",
+		]);
 		expect(distributed("N & string", prelude)[0]).toBe("N.B");
 	});
 
@@ -1797,7 +1801,7 @@ describe("an enum as a union of its members", () => {
 				'enum E { A = "a" } enum E { B = "b" } enum E { C = A }',
 				"E",
 			),
-		).toEqual(["E.A", "E.B", "E.C"]);
+		).toEqual(["E.A", "E.B"]);
 
 		const code = `enum E { A } declare const x: E; declare const y: E.B | number; enum E { B = 1 } const b = E.B; x; y; b;`;
 		const fixture = typesOf(code);
@@ -1827,6 +1831,149 @@ describe("an enum as a union of its members", () => {
 		expect(fixture.queries.typeToString(use(code, "x;"))).toBe("E | null");
 		expect(fixture.queries.isEnumLike(use(code, "x;"))).toBe(false);
 		expect(fixture.queries.mayBeNullish(use(code, "x;"))).toBe(true);
+	});
+});
+
+describe("an enum member as a unit type", () => {
+	/**
+	 * Renders the type an annotation declares, then its constituents.
+	 * @param annotation The type annotation.
+	 * @param prelude Declarations the annotation refers to.
+	 * @returns The rendered type, then each constituent's.
+	 */
+	function unit(annotation: string, prelude: string): string[] {
+		const code = `${prelude}declare const x: ${annotation}; x;`;
+		const fixture = typesOf(code);
+
+		return [
+			fixture.queries.typeToString(use(code, "x;")),
+			...fixture.queries
+				.constituentTypeIds(fixture.queries.getTypeId(use(code, "x;")))
+				.map(id => fixture.queries.typeToStringById(id)),
+		];
+	}
+
+	const ENUMS =
+		'enum D { A = 1, B = 1, C = "c", D2 = "c", Z = 2 } enum E { X, Y } enum F { X, Y } enum S { Only = "o" } ';
+
+	it("gives two members that state one value one type", () => {
+		expect(unit("D", ENUMS)).toEqual(["D", "D.A", "D.C", "D.Z"]);
+		expect(unit("D.A | D.B", ENUMS)).toEqual(["D.A", "D.A"]);
+		expect(unit("D.B", ENUMS)[0]).toBe("D.A");
+		expect(unit("D | number", ENUMS)[0]).toBe("D.C | number");
+
+		const code = `${ENUMS}const b = D.B; const d = D.D2; b; d;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.typeToString(use(code, "b;"))).toBe("D.A");
+		expect(fixture.queries.typeToString(use(code, "d;"))).toBe("D.C");
+	});
+
+	it("folds the arithmetic that states a member's value", () => {
+		const prelude = `const k = 4; enum Two { V = 2 }
+enum Ar { A = 1 << 4, B = 16, C = 0x10, D = 2 ** 4, E = 32 >> 1, F = -16 >>> 28, G = 15, H = 5 % 3, I = 2, J = 7 / 2, K = 3.5, L = ~-17, M = 1_6, N = k * 4, O = Two.V + 14, P = (1 | 2) & 3, Q = 3, R = -1 >>> 0, S = 4294967295, T = 1 << 31, U = -2147483648, V = 0.1 + 0.2, W = 0.3, X = -0, Y = 0, Z = (-2) ** 3, AA = -8 } `;
+
+		expect(unit("Ar", prelude).slice(1)).toEqual([
+			"Ar.A",
+			"Ar.F",
+			"Ar.H",
+			"Ar.J",
+			"Ar.P",
+			"Ar.R",
+			"Ar.T",
+			"Ar.V",
+			"Ar.W",
+			"Ar.X",
+			"Ar.Z",
+		]);
+	});
+
+	it("counts up from the member before", () => {
+		const prelude = "enum Auto { A, B, C = 1, D, E = 5, F, G = F } ";
+
+		expect(unit("Auto", prelude).slice(1)).toEqual([
+			"Auto.A",
+			"Auto.B",
+			"Auto.D",
+			"Auto.E",
+			"Auto.F",
+		]);
+	});
+
+	it("folds the strings a member's value is joined from", () => {
+		const prelude =
+			'const ks = "s"; enum St { A = "a" + "b", B = "ab", C = ks + "x", D = "sx", E = `ab`, F = "a" + 1, G = "a1", H = 12 + "x", I = "12x" } ';
+
+		expect(unit("St", prelude).slice(1)).toEqual([
+			"St.A",
+			"St.C",
+			"St.F",
+			"St.H",
+		]);
+	});
+
+	it("keeps apart members whose value it does not fold", () => {
+		const prelude =
+			'enum St { A = "n" + 1.5, B = "n1.5", C = `a\\n`, D = "a\\n" } enum Big { A = 2 ** 60, B = 1152921504606846976 } ';
+
+		expect(unit("St", prelude).slice(1)).toEqual([
+			"St.A",
+			"St.B",
+			"St.C",
+			"St.D",
+		]);
+		expect(unit("Big", prelude).slice(1)).toEqual(["Big.A", "Big.B"]);
+
+		// Neither is known to differ, so neither is ruled out.
+		expect(unit("St.A & St.B", prelude)[0]).toBe("St.A & St.B");
+	});
+
+	it("shares no value between two members, or a member and a literal", () => {
+		expect(unit("D.A & D.Z", ENUMS)[0]).toBe("never");
+		expect(unit("E.X & E.Y", ENUMS)[0]).toBe("never");
+		expect(unit("E.X & F.X", ENUMS)[0]).toBe("never");
+		expect(unit("E.X & 0", ENUMS)[0]).toBe("never");
+		expect(unit('D.C & "c"', ENUMS)[0]).toBe("never");
+		expect(unit('(E.X | "s") & 0', ENUMS)[0]).toBe("never");
+		expect(unit('(D.A | "x") & D.Z', ENUMS)[0]).toBe("never");
+		expect(unit("D.A & D.B", ENUMS)[0]).toBe("D.A");
+		expect(unit("(D.A | null) & D.B", ENUMS)[0]).toBe("D.A");
+		expect(unit("E.X & E.X", ENUMS)[0]).toBe("E.X");
+	});
+
+	it("narrows an enum to the member it is intersected with", () => {
+		expect(unit("E & E.X", ENUMS)[0]).toBe("E.X");
+		expect(unit("E.Y & E", ENUMS)[0]).toBe("E.Y");
+		expect(unit('(E | "s") & E.Y', ENUMS)[0]).toBe("E.Y");
+		expect(unit("D & D.B", ENUMS)[0]).toBe("D.A");
+		expect(unit("E & E", ENUMS)[0]).toBe("E");
+		expect(unit("E & EE", `${ENUMS}type EE = E; `)[0]).toBe("E");
+	});
+
+	it("shares no value between an enum and a literal or another enum", () => {
+		expect(unit("E & 0", ENUMS)[0]).toBe("never");
+		expect(unit("E & F", ENUMS)[0]).toBe("never");
+		expect(unit("E & F.X", ENUMS)[0]).toBe("never");
+		expect(unit("D & 1", ENUMS)[0]).toBe("never");
+	});
+
+	it("names the enum where every member of it is left", () => {
+		expect(unit("(D | null) & {}", ENUMS)[0]).toBe("D");
+		expect(unit("S.Only & {}", ENUMS)[0]).toBe("S");
+		expect(unit("(D | boolean) & (number | string)", ENUMS)[0]).toBe("D");
+
+		// `string` covers the member that is one, so the enum is not whole.
+		expect(unit("(D | string) & (number | string)", ENUMS)[0]).toBe(
+			"D.A | D.Z | string",
+		);
+	});
+
+	it("leaves a member that hides an enum of its name unread", () => {
+		const prelude =
+			'enum Z { V = "v" } enum Sh { Z = 1, A = Z.V, B = "v" } ';
+
+		expect(unit("Sh.A & string", prelude)[0]).toBe("Sh.A & string");
+		expect(unit("Sh", prelude).slice(1)).toEqual(["Sh.Z", "Sh.A", "Sh.B"]);
 	});
 });
 

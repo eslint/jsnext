@@ -243,7 +243,15 @@ The rules are fixed and conservative. The ones worth knowing:
   with an initializer that folds and no annotation. A member whose value
   is computed — `A = f()` — is kept beside `number`, as the checker
   keeps it, and so is one whose initializer names a value this file does
-  not settle: an import, an undeclared global, a namespace's member. An enum is
+  not settle: an import, an undeclared global, a namespace's member. The
+  value itself is folded as well, wherever that takes only arithmetic,
+  because a member's type is its enum and its value: with
+  `enum D { A = 1, B = 1 }`, `D.B` is the type `D.A` under another name,
+  one record that two member entries point at, and `D` has one
+  constituent. A value that is not folded — a number that is no whole
+  number joined into a string or raised to a power, a template with an
+  escape — still tells a string from a number, and its member keeps a
+  type of its own. An enum is
   complete from its own syntax, so one used ahead of its declaration is
   declared on the spot; one declared more than once is a single record,
   whose `TY_NODE` is its first declaration, over one member run holding
@@ -276,7 +284,12 @@ The rules are fixed and conservative. The ones worth knowing:
   `type UN = string | null`, `UN & {}` is `string`. An enum that mixes strings and numbers is taken
   member by member the same way — with `enum M { A, B = "b" }`,
   `M & number` is `M.A` — where one whose members share a base is reduced
-  whole. A computed member is a number the checker cannot name, so it has
+  whole. A member whose value is stated is a unit type, so it has no value
+  in common with any other: a literal (`E.X & 0` is `never`, whatever
+  `E.X` is worth), a member of another enum, or another member of its own
+  whose value is also known. It narrows its own enum — `E & E.X` is
+  `E.X` — and where a distribution leaves every member of an enum, the
+  enum is named again. A computed member is a number the checker cannot name, so it has
   no value in common with a string and keeps `number` beside it: with
   `enum N { A = f(), B = 1 }`, `N & string` is `never` and `N & number`
   is `(N.A & number) | N.B`. An enum with a member that a name from

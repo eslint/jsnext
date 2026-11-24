@@ -565,7 +565,12 @@ export class Types<TNode extends number = number> {
 		const members: number[] = [];
 
 		for (let i = 0; i < count; i++) {
-			members.push(buffer.memberField(first + i, TM_TYPE));
+			const member = buffer.memberField(first + i, TM_TYPE);
+
+			// Two members that state one value are one type.
+			if (members.indexOf(member) === -1) {
+				members.push(member);
+			}
 		}
 
 		return members;
