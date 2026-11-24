@@ -838,9 +838,11 @@ working as designed.
    `Foo<string>` keeps its written arguments and stays a reference to the
    one declaration; nothing is instantiated ahead of a read. A type
    argument is inferred for a call, and for `new`, from its arguments, by
-   matching types part for part and no further; a generic class
-   constructed through an expression that is no declared class's name
-   still answers with its type parameter's own record. Its constraint is stored on the record, not put in its
+   matching types part for part and no further. Where nothing says what
+   a type parameter is — a call through a union that holds a generic
+   function, `new` of a generic class expression — a type that mentions
+   it is not recorded: a type parameter is answered with only inside the
+   declaration that owns it. Its constraint is stored on the record, not put in its
    place: `Types`' `constrainedTypeIdById()` is the query that follows
    it.
 4. **Member lists can be inexact.** Spreads, computed keys, and call

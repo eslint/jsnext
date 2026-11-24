@@ -3010,3 +3010,23 @@ function h(p: 2, q = 3) { let i = p; i; let j = q; j; }`);
 		});
 	});
 });
+
+describe("a type parameter outside its declaration", () => {
+	it("is never what a call or a member answers with", () => {
+		const types =
+			statementTypes(`declare const fu: (<T>(x: T) => T) | (() => string); fu(1);
+declare const fs: (<T>(x: T) => number) | (() => string); fs(1);
+const CE = class<T> { v!: T; n = 1; get(): T[] { this.v; return [this.v]; } };
+new CE().v; new CE().n; new CE().get(); new CE().get;`);
+
+		expect(types).toEqual({
+			"fu(1)": "unknown",
+			"fs(1)": "number | string",
+			"this.v": "T",
+			"new CE().v": "unknown",
+			"new CE().n": "number",
+			"new CE().get()": "unknown",
+			"new CE().get": "unknown",
+		});
+	});
+});

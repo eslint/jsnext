@@ -9669,6 +9669,16 @@ export class TypesWalker {
 				return TYPE_NONE;
 			}
 
+			// Its own type parameters would have to be inferred.
+			returns = this.#withoutParameters(
+				returns,
+				this.#ownParameters(part),
+			);
+
+			if (returns === TYPE_NONE) {
+				return TYPE_NONE;
+			}
+
 			// A predicate returns the plain value, as in any call.
 			if ((builder.typeField(returns, TY_SHAPE) & TYS_PREDICATE) !== 0) {
 				returns =
@@ -10743,6 +10753,26 @@ export class TypesWalker {
 	}
 
 	/**
+	 * A type, where it holds none of some type parameters.
+	 * @param type The type ID.
+	 * @param parameters The type parameters' type IDs.
+	 * @returns `type`, or `TYPE_NONE` when it mentions one of them.
+	 */
+	#withoutParameters(type: number, parameters: number[]): number {
+		if (parameters.length === 0) {
+			return type;
+		}
+
+		const none: number[] = [];
+
+		for (let i = 0; i < parameters.length; i++) {
+			none.push(TYPE_NONE);
+		}
+
+		return this.#instantiate(type, parameters, none, MEMBER_LOOKUP_DEPTH);
+	}
+
+	/**
 	 * The parameter list of a signature of any written kind.
 	 * @param signature The signature's type ID.
 	 * @returns The list handle, `-1` for a signature read from no node
@@ -11633,6 +11663,26 @@ export class TypesWalker {
 		}
 
 		type = this.#received(object, type);
+
+		/*
+		 * The instance type of a generic class, outside the class: one
+		 * made by `new` of a class expression, which no reference names.
+		 * Its type parameters mean nothing here.
+		 */
+		if (
+			type >= TYPE_INTRINSIC_COUNT &&
+			object !== this.#classInstance &&
+			(this.#builder.typeField(object, TY_SHAPE) & TYS_CLASS) !== 0
+		) {
+			type = this.#withoutParameters(
+				type,
+				this.#parameterTypes(
+					this.#typeParameters(
+						this.#nodeAt(this.#builder.typeField(object, TY_NODE)),
+					),
+				),
+			);
+		}
 
 		if (type !== TYPE_NONE && this.#chainShort) {
 			type = this.#union([type, TYPE_UNDEFINED], node);

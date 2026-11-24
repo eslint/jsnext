@@ -8098,6 +8098,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 return TYPE_NONE;
             }
 
+            // Its own type parameters would have to be inferred.
+            let own = self.own_parameters(part);
+
+            returns = self.without_parameters(returns, &own);
+
+            if returns == TYPE_NONE {
+                return TYPE_NONE;
+            }
+
             // A predicate returns the plain value, as in any call.
             if (self.builder.type_field(returns, TY_SHAPE) & TYS_PREDICATE) != 0 {
                 returns = if (self.builder.type_field(returns, TY_FLAGS) & TYF_VOID) != 0 {
@@ -9063,6 +9072,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         type_id
     }
 
+    /// A type, where it holds none of some type parameters: `TYPE_NONE`
+    /// when it mentions one of them.
+    fn without_parameters(&mut self, type_id: u32, parameters: &[u32]) -> u32 {
+        if parameters.is_empty() {
+            return type_id;
+        }
+
+        let none = vec![TYPE_NONE; parameters.len()];
+
+        self.instantiate(type_id, parameters, &none, MEMBER_LOOKUP_DEPTH)
+    }
+
     /// The parameter list of a signature of any written kind, `None` for a
     /// signature read from no node that has one.
     fn parameter_list(&self, signature: u32) -> Option<u32> {
@@ -9688,6 +9709,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         type_id = self.received(object, type_id);
+
+        // The instance type of a generic class, outside the class: one
+        // made by `new` of a class expression, which no reference names.
+        // Its type parameters mean nothing here.
+        if type_id >= TYPE_INTRINSIC_COUNT
+            && object != self.class_instance
+            && (self.builder.type_field(object, TY_SHAPE) & TYS_CLASS) != 0
+        {
+            let declaration = self.node_at(self.builder.type_field(object, TY_NODE));
+            let parameters = self.parameter_types(self.type_parameters(declaration));
+
+            type_id = self.without_parameters(type_id, &parameters);
+        }
 
         if type_id != TYPE_NONE && self.chain_short {
             type_id = self.union(&[type_id, TYPE_UNDEFINED], node);
