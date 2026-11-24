@@ -126,7 +126,9 @@ A class populates both — constructor type as value, instance type as
 declared — which is exactly the two-sided nature `class` has in the
 language. An enum does the same: its value is the object the declaration
 creates (`typeof E` answers `"object"`), its declared type the enum type a
-value of `E` inhabits, and both share one member run. The first binding wins
+value of `E` inhabits, and both share one member run. Only the object is
+flagged `TYF_OBJECT`; the enum type is `TYF_ENUM` and nothing else, since
+a value of it is a number or a string. The first binding wins
 everywhere (`setSymbolType` and `setDeclaredType` keep the first answer),
 which is what makes redeclaration and merging deterministic without modeling
 them — with two namespace carve-outs: a namespace never binds a declared

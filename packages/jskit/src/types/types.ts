@@ -648,10 +648,7 @@ export class Types<TNode extends number = number> {
 					return true;
 				}
 
-				if ((flags & TYF_ENUM) !== 0) {
-					return false;
-				}
-
+				// An enum type is not an object: a value of it is a member.
 				if ((flags & TYF_OBJECT) === 0) {
 					return (flags & TYF_NON_PRIMITIVE) !== 0;
 				}

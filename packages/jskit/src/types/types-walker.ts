@@ -4009,7 +4009,7 @@ export class TypesWalker {
 					)
 				: this.#symbolFor(scopeSymbol);
 		const enumType = builder.addType(
-			TYF_OBJECT | TYF_ENUM,
+			TYF_ENUM,
 			0,
 			symbol + 1,
 			0,

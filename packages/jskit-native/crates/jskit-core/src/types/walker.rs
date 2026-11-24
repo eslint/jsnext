@@ -3149,7 +3149,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let handle = self.handle(node);
         let enum_type = self
             .builder
-            .add_type(TYF_OBJECT | TYF_ENUM, 0, symbol + 1, 0, 0, 0, 0, handle);
+            .add_type(TYF_ENUM, 0, symbol + 1, 0, 0, 0, 0, handle);
         let mut entries: Vec<MemberEntry> = Vec::new();
         let enum_name = ast.name(id).to_vec();
 

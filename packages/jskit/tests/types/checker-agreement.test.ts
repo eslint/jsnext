@@ -368,6 +368,48 @@ const a = [...r, ...r] as const; const b = [1, ...t] as const; const c = [f().x]
 	});
 });
 
+describe("an enum's two records", () => {
+	it("flags the enum type as an enum and nothing else", () => {
+		const code = `enum E { A, B } enum S { X = "x" } declare const e: E; declare const s: S; declare const n: E | null; e; s; n;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.getResolvedTypeFlags(use(code, "e;"))).toBe(
+			TYF_ENUM,
+		);
+		expect(fixture.queries.getResolvedTypeFlags(use(code, "s;"))).toBe(
+			TYF_ENUM,
+		);
+		expect(fixture.queries.isTypeOf(use(code, "e;"), "number")).toBe(true);
+		expect(fixture.queries.isTypeOf(use(code, "e;"), "object")).toBe(false);
+		expect(fixture.queries.isTypeOf(use(code, "s;"), "string")).toBe(true);
+		expect(fixture.queries.isTypeOf(use(code, "n;"), "object")).toBe(false);
+		expect(fixture.queries.isEnumLike(use(code, "e;"))).toBe(true);
+	});
+
+	it("keeps the enum object an object", () => {
+		const code = `enum E { A, B } const v = E; const a = E.A; declare const x: E; v; a; x;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.getTypeFlags(use(code, "v;"))).toBe(TYF_OBJECT);
+		expect(fixture.queries.isTypeOf(use(code, "v;"), "object")).toBe(true);
+		expect(fixture.queries.isTypeOf(use(code, "v;"), "number")).toBe(false);
+		expect(fixture.queries.typeToString(use(code, "a;"))).toBe("E.A");
+		expect(
+			fixture.queries.typeToStringById(
+				fixture.queries.getPropertyTypeId(use(code, "v;"), "B"),
+			),
+		).toBe("E.B");
+		expect(
+			fixture.queries.typeToStringById(
+				fixture.queries.propertyTypeIdById(
+					fixture.queries.getResolvedTypeId(use(code, "x;")),
+					"B",
+				),
+			),
+		).toBe("E.B");
+	});
+});
+
 describe("flags through a reference", () => {
 	it("answers with the flags of what a local name declares", () => {
 		const code = `enum E { A, B }
@@ -378,9 +420,9 @@ e; u; i;`;
 		const fixture = typesOf(code);
 
 		expect(fixture.queries.getTypeFlags(use(code, "e;"))).toBe(TYF_OBJECT);
-		expect(
-			fixture.queries.getResolvedTypeFlags(use(code, "e;")) & TYF_ENUM,
-		).toBe(TYF_ENUM);
+		expect(fixture.queries.getResolvedTypeFlags(use(code, "e;"))).toBe(
+			TYF_ENUM,
+		);
 		expect(fixture.queries.getResolvedTypeFlags(use(code, "u;"))).toBe(
 			TYF_UNION | TYF_STRING | TYF_NULL,
 		);
