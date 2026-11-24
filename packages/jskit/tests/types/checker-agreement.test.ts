@@ -6,12 +6,17 @@
 
 import { describe, expect, it } from "vitest";
 import {
+	TMF_READONLY,
+	TM_FLAGS,
+	TYPE_NONE,
 	TYPE_NUMBER,
 	TYPE_STRING,
 	TYS_READONLY,
+	TY_MEMBER_COUNT,
+	TY_MEMBER_FIRST,
 	TY_SHAPE,
 } from "../../src/index.js";
-import { typesOf, type TypesFixture } from "./helpers.js";
+import { nodeOf, typesOf, type TypesFixture } from "./helpers.js";
 
 /**
  * A reference to the identifier a snippet starts at.
@@ -164,5 +169,112 @@ first; second; size;`;
 		expect(fixture.queries.typeToString(use(code, "item;"))).toBe(
 			"number | string | undefined",
 		);
+	});
+});
+
+describe("const assertions", () => {
+	it("keeps the type of the expression it wraps", () => {
+		const code = `const c = { k: "v" } as const; const k = c.k; c; k;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.getTypeName(use(code, "c;"))).toBe(null);
+		expect(fixture.queries.isTypeOf(use(code, "c;"), "object")).toBe(true);
+		expect(fixture.queries.isTypeOf(use(code, "k;"), "string")).toBe(true);
+		expect(fixture.queries.typeToString(use(code, "k;"))).toBe('"v"');
+		expect(
+			fixture.queries.typeToStringById(
+				fixture.queries.getPropertyTypeId(use(code, "c;"), "k"),
+			),
+		).toBe('"v"');
+	});
+
+	it("records nothing for the word const itself", () => {
+		const code = `const c = { k: 1 } as const;`;
+		const fixture = typesOf(code);
+
+		expect(() => nodeOf(fixture, "TSTypeReference")).not.toThrow();
+		expect(
+			fixture.queries.getTypeId(nodeOf(fixture, "TSTypeReference")),
+		).toBe(TYPE_NONE);
+	});
+
+	it("leaves properties unwidened and marks them readonly", () => {
+		const code = `const c = { a: 1, b: "x", n: { t: true } } as const; const w = { a: 1 }; c; w;`;
+		const fixture = typesOf(code);
+		const members = (snippet: string): number[] => {
+			const type = fixture.queries.getTypeId(use(code, snippet));
+			const first = fixture.reader.typeField(type, TY_MEMBER_FIRST);
+			const count = fixture.reader.typeField(type, TY_MEMBER_COUNT);
+			const flags: number[] = [];
+
+			for (let i = 0; i < count; i++) {
+				flags.push(fixture.reader.memberField(first + i, TM_FLAGS));
+			}
+
+			return flags;
+		};
+
+		expect(fixture.queries.typeToString(use(code, "c;"))).toBe(
+			'{ a: 1; b: "x"; n: { t: true } }',
+		);
+		expect(fixture.queries.typeToString(use(code, "w;"))).toBe(
+			"{ a: number }",
+		);
+		expect(members("c;").every(flags => (flags & TMF_READONLY) !== 0)).toBe(
+			true,
+		);
+		expect(members("w;").some(flags => (flags & TMF_READONLY) !== 0)).toBe(
+			false,
+		);
+	});
+
+	it("types an array literal as a readonly tuple", () => {
+		const code = `const t = [1, "a", [true]] as const; const head = t[0]; const size = t.length; t; head; size;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.isTuple(use(code, "t;"))).toBe(true);
+		expect(fixture.queries.isArray(use(code, "t;"))).toBe(false);
+		expect(shapeAt(fixture, code, "t;") & TYS_READONLY).toBe(TYS_READONLY);
+		expect(fixture.queries.typeToString(use(code, "t;"))).toBe(
+			'readonly [1, "a", readonly [true]]',
+		);
+		expect(fixture.queries.typeToString(use(code, "head;"))).toBe("1");
+		expect(fixture.queries.isTypeOf(use(code, "size;"), "number")).toBe(
+			true,
+		);
+	});
+
+	it("claims nothing for a tuple it cannot spell", () => {
+		const code = `declare const r: number[]; declare function f(): any;
+const a = [1, ...r] as const; const b = [1, , 2] as const; const c = [f().x] as const; a; b; c;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.getTypeId(use(code, "a;"))).toBe(TYPE_NONE);
+		expect(fixture.queries.getTypeId(use(code, "b;"))).toBe(TYPE_NONE);
+		expect(fixture.queries.getTypeId(use(code, "c;"))).toBe(TYPE_NONE);
+	});
+
+	it("reads the angle-bracket form the same way", () => {
+		const code = `const c = <const>{ k: "v" }; const k = c.k; k;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.typeToString(use(code, "k;"))).toBe('"v"');
+	});
+
+	it("stops at an expression that is not a literal", () => {
+		const code = `const c = { o: (0, [1]), p: [1] } as const; const o = c.o; const p = c.p; o; p;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.isArray(use(code, "o;"))).toBe(true);
+		expect(fixture.queries.typeToString(use(code, "o;"))).toBe("number[]");
+		expect(fixture.queries.isTuple(use(code, "p;"))).toBe(true);
+	});
+
+	it("still converts an ordinary assertion", () => {
+		const code = `declare const u: unknown; const s = u as string; const n = <number>u; s; n;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.getTypeId(use(code, "s;"))).toBe(TYPE_STRING);
+		expect(fixture.queries.getTypeId(use(code, "n;"))).toBe(TYPE_NUMBER);
 	});
 });

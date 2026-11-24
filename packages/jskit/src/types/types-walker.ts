@@ -3814,10 +3814,16 @@ export class TypesWalker {
 
 			case N_TSAsExpression:
 			case N_TSSatisfiesExpression: {
-				const inner = this.#express(reader.field(node, NODE_A));
+				const asserted = reader.field(node, NODE_B);
+				const isConst =
+					reader.kind(node) === N_TSAsExpression &&
+					this.#isConstAssertion(asserted);
+				const inner = isConst
+					? this.#expressConst(reader.field(node, NODE_A))
+					: this.#express(reader.field(node, NODE_A));
 				const type =
-					reader.kind(node) === N_TSAsExpression
-						? this.#convert(reader.field(node, NODE_B))
+					reader.kind(node) === N_TSAsExpression && !isConst
+						? this.#convert(asserted)
 						: inner;
 
 				this.#record(node, type);
@@ -3826,9 +3832,15 @@ export class TypesWalker {
 			}
 
 			case N_TSTypeAssertion: {
-				this.#express(reader.field(node, NODE_B));
+				const asserted = reader.field(node, NODE_A);
+				let type: number;
 
-				const type = this.#convert(reader.field(node, NODE_A));
+				if (this.#isConstAssertion(asserted)) {
+					type = this.#expressConst(reader.field(node, NODE_B));
+				} else {
+					this.#express(reader.field(node, NODE_B));
+					type = this.#convert(asserted);
+				}
 
 				this.#record(node, type);
 
@@ -3974,6 +3986,110 @@ export class TypesWalker {
 	}
 
 	/**
+	 * Whether the type an assertion names is `const`: `x as const`, or the
+	 * older `<const>x`. It names no type — it asks for the expression's own
+	 * type, read without widening — so it is never converted.
+	 * @param node The asserted type node's index.
+	 * @returns `true` for a `const` assertion.
+	 */
+	#isConstAssertion(node: number): boolean {
+		const reader = this.#reader;
+
+		if (
+			reader.kind(node) !== N_TSTypeReference ||
+			reader.field(node, NODE_B) !== 0
+		) {
+			return false;
+		}
+
+		const name = reader.field(node, NODE_A);
+
+		return (
+			reader.kind(name) === N_Identifier &&
+			this.#ast.name(name) === "const"
+		);
+	}
+
+	/**
+	 * Types an expression in a const context. The context reaches the
+	 * literals written directly under the assertion — an object literal's
+	 * property values and an array literal's elements, at any depth — and
+	 * nothing else: any other expression is typed as it always is.
+	 * @param node The expression node's index.
+	 * @returns The node's type ID, `TYPE_NONE` when nothing can be said.
+	 */
+	#expressConst(node: number): number {
+		switch (this.#reader.kind(node)) {
+			case N_ObjectExpression:
+				return this.#expressObject(node, true);
+			case N_ArrayExpression:
+				return this.#expressConstArray(node);
+			default:
+				return this.#express(node);
+		}
+	}
+
+	/**
+	 * Types an array literal in a const context as the readonly tuple of its
+	 * elements, each kept as written. The record's node is the literal, whose
+	 * element list stands where a tuple type's would. A hole, a spread, or
+	 * an element nothing is known about leaves the literal untyped: the
+	 * checker still calls it a tuple, but of a shape this record cannot
+	 * spell.
+	 * @param node The `ArrayExpression` node's index.
+	 * @returns The type ID, `TYPE_NONE` when nothing can be said.
+	 */
+	#expressConstArray(node: number): number {
+		const reader = this.#reader;
+		const list = reader.field(node, NODE_A);
+		const size = reader.listSize(list);
+		const elements: number[] = [];
+		let known = true;
+
+		for (let i = 0; i < size; i++) {
+			const element = reader.listItem(list, i);
+
+			if (element === 0) {
+				known = false;
+				continue;
+			}
+
+			if (reader.kind(element) === N_SpreadElement) {
+				this.#express(reader.field(element, NODE_A));
+				known = false;
+				continue;
+			}
+
+			const type = this.#expressConst(element);
+
+			if (type === TYPE_NONE) {
+				known = false;
+			} else {
+				elements.push(type);
+			}
+		}
+
+		if (!known) {
+			return TYPE_NONE;
+		}
+
+		const type = this.#builder.addType(
+			TYF_OBJECT,
+			TYS_TUPLE | TYS_READONLY,
+			0,
+			this.#builder.poolList(elements),
+			0,
+			0,
+			0,
+			this.#handle(node),
+		);
+
+		this.#record(node, type);
+
+		return type;
+	}
+
+	/**
 	 * Types an array literal as `Array<union of its widened elements>`.
 	 * @param node The `ArrayExpression` node's index.
 	 * @returns The type ID.
@@ -4037,11 +4153,13 @@ export class TypesWalker {
 
 	/**
 	 * Types an object literal as an anonymous object with the properties it
-	 * spells out.
+	 * spells out. In a const context each property is readonly and keeps its
+	 * value's type as written, where it would otherwise be widened.
 	 * @param node The `ObjectExpression` node's index.
+	 * @param constContext Whether a `const` assertion applies to the literal.
 	 * @returns The type ID.
 	 */
-	#expressObject(node: number): number {
+	#expressObject(node: number, constContext = false): number {
 		const reader = this.#reader;
 		const list = reader.field(node, NODE_A);
 		const size = reader.listSize(list);
@@ -4069,7 +4187,9 @@ export class TypesWalker {
 			}
 
 			const methodKind = (flags & MKIND_MASK) >>> MKIND_SHIFT;
-			const valueType = this.#express(value);
+			const valueType = constContext
+				? this.#expressConst(value)
+				: this.#express(value);
 			const name = this.#memberName(reader.field(property, NODE_A));
 
 			if (methodKind === MKIND_GET || methodKind === MKIND_SET) {
@@ -4082,8 +4202,10 @@ export class TypesWalker {
 
 			entries.push({
 				name,
-				type: this.#widen(valueType),
-				flags: (flags & NF_METHOD) !== 0 ? TMF_METHOD : 0,
+				type: constContext ? valueType : this.#widen(valueType),
+				flags:
+					((flags & NF_METHOD) !== 0 ? TMF_METHOD : 0) |
+					(constContext ? TMF_READONLY : 0),
 			});
 		}
 

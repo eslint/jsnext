@@ -189,6 +189,16 @@ The rules are fixed and conservative. The ones worth knowing:
   binding whose widened initializer is purely nullish — `let x = null` — is
   an _evolving_ binding the checker types by its later assignments, which
   one pass cannot see, so it stays untyped.
+- **`as const`** names no type: the assertion takes the type of the
+  expression it wraps, and puts the object and array literals written
+  directly under it — at any depth — in a const context. There an object
+  literal's properties are `TMF_READONLY` and keep their values' types
+  unwidened, and an array literal is a `TYS_TUPLE | TYS_READONLY` record of
+  its elements whose `TY_NODE` is the literal itself. An array literal with
+  a hole, a spread, or an untyped element is left untyped rather than
+  recorded as an array, which the checker would contradict. A `let` bound
+  to `"a" as const` is still widened to `string`, where the checker keeps
+  the literal: a wider claim, not a wrong one.
 - **Loop variables** bind from what the loop iterates, which is typed
   first. A `for…of` declaration binds an array's element type, the union of
   what a tuple's positions hold (below), `string` for a string, `any` for

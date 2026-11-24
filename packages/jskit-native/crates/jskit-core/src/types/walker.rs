@@ -2979,7 +2979,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             N_ARRAY_EXPRESSION => self.express_array(node),
 
-            N_OBJECT_EXPRESSION => self.express_object(node),
+            N_OBJECT_EXPRESSION => self.express_object(node, false),
 
             N_FUNCTION_EXPRESSION
             | N_ARROW_FUNCTION_EXPRESSION
@@ -3104,9 +3104,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             N_TS_AS_EXPRESSION | N_TS_SATISFIES_EXPRESSION => {
-                let inner = self.express(ast.field(node, NODE_A));
-                let type_id = if ast.kind(node) == N_TS_AS_EXPRESSION {
-                    self.convert(ast.field(node, NODE_B))
+                let asserted = ast.field(node, NODE_B);
+                let is_const =
+                    ast.kind(node) == N_TS_AS_EXPRESSION && self.is_const_assertion(asserted);
+                let inner = if is_const {
+                    self.express_const(ast.field(node, NODE_A))
+                } else {
+                    self.express(ast.field(node, NODE_A))
+                };
+                let type_id = if ast.kind(node) == N_TS_AS_EXPRESSION && !is_const {
+                    self.convert(asserted)
                 } else {
                     inner
                 };
@@ -3117,9 +3124,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             N_TS_TYPE_ASSERTION => {
-                self.express(ast.field(node, NODE_B));
-
-                let type_id = self.convert(ast.field(node, NODE_A));
+                let asserted = ast.field(node, NODE_A);
+                let type_id = if self.is_const_assertion(asserted) {
+                    self.express_const(ast.field(node, NODE_B))
+                } else {
+                    self.express(ast.field(node, NODE_B));
+                    self.convert(asserted)
+                };
 
                 self.record(node, type_id);
 
@@ -3248,6 +3259,85 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         type_id
     }
 
+    /// Whether the type an assertion names is `const`: `x as const`, or the
+    /// older `<const>x`. It names no type, so it is never converted.
+    fn is_const_assertion(&self, node: u32) -> bool {
+        let ast = self.ast;
+
+        if ast.kind(node) != N_TS_TYPE_REFERENCE || ast.field(node, NODE_B) != 0 {
+            return false;
+        }
+
+        let name = ast.field(node, NODE_A);
+
+        ast.kind(name) == N_IDENTIFIER && is_ascii_name(&ast.name(name), "const")
+    }
+
+    /// Types an expression in a const context, which reaches the object and
+    /// array literals written directly under the assertion and nothing else.
+    fn express_const(&mut self, node: u32) -> u32 {
+        match self.ast.kind(node) {
+            N_OBJECT_EXPRESSION => self.express_object(node, true),
+            N_ARRAY_EXPRESSION => self.express_const_array(node),
+            _ => self.express(node),
+        }
+    }
+
+    /// Types an array literal in a const context as the readonly tuple of
+    /// its elements, each kept as written. A hole, a spread, or an element
+    /// nothing is known about leaves the literal untyped.
+    fn express_const_array(&mut self, node: u32) -> u32 {
+        let ast = self.ast;
+        let list = ast.field(node, NODE_A);
+        let size = ast.raw_list_size(list);
+        let mut elements: Vec<u32> = Vec::new();
+        let mut known = true;
+
+        for i in 0..size {
+            let element = ast.raw_list_item(list, i);
+
+            if element == 0 {
+                known = false;
+                continue;
+            }
+
+            if ast.kind(element) == N_SPREAD_ELEMENT {
+                self.express(ast.field(element, NODE_A));
+                known = false;
+                continue;
+            }
+
+            let type_id = self.express_const(element);
+
+            if type_id == TYPE_NONE {
+                known = false;
+            } else {
+                elements.push(type_id);
+            }
+        }
+
+        if !known {
+            return TYPE_NONE;
+        }
+
+        let pool = self.builder.pool_list(&elements);
+        let handle = self.handle(node);
+        let type_id = self.builder.add_type(
+            TYF_OBJECT,
+            TYS_TUPLE | TYS_READONLY,
+            0,
+            pool,
+            0,
+            0,
+            0,
+            handle,
+        );
+
+        self.record(node, type_id);
+
+        type_id
+    }
+
     /// Types an array literal as `Array<union of its widened elements>`.
     fn express_array(&mut self, node: u32) -> u32 {
         let ast = self.ast;
@@ -3311,8 +3401,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         type_id
     }
 
-    /// Types an object literal as an anonymous object.
-    fn express_object(&mut self, node: u32) -> u32 {
+    /// Types an object literal as an anonymous object. In a const context
+    /// each property is readonly and keeps its value's type as written.
+    fn express_object(&mut self, node: u32, const_context: bool) -> u32 {
         let ast = self.ast;
         let list = ast.field(node, NODE_A);
         let size = ast.raw_list_size(list);
@@ -3340,7 +3431,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             let method_kind = (flags & MKIND_MASK) >> MKIND_SHIFT;
-            let value_type = self.express(value);
+            let value_type = if const_context {
+                self.express_const(value)
+            } else {
+                self.express(value)
+            };
             let name = self.member_name(ast.field(property, NODE_A));
 
             if method_kind == MKIND_GET || method_kind == MKIND_SET {
@@ -3349,12 +3444,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 continue;
             }
 
-            let widened = self.widen(value_type);
+            let member_type = if const_context {
+                value_type
+            } else {
+                self.widen(value_type)
+            };
 
             entries.push(MemberEntry {
                 name,
-                type_id: widened,
-                flags: if (flags & NF_METHOD) != 0 { TMF_METHOD } else { 0 },
+                type_id: member_type,
+                flags: (if (flags & NF_METHOD) != 0 { TMF_METHOD } else { 0 })
+                    | (if const_context { TMF_READONLY } else { 0 }),
             });
         }
 
