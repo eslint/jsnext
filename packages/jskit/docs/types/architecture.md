@@ -256,9 +256,9 @@ The rules are fixed and conservative. The ones worth knowing:
   is whatever it is an alias of, and an enum is narrower than the base its
   members share — so with `type B = { b: 1 }`, `(A | null) & B` is
   `A & B`, with no `TYF_NULL`. The reference stays the constituent; its
-  target is not written in its place, so a name for one value,
-  `type L = "a"`, is only known to be narrower than `string` and nothing
-  is compared against it. Where the name is written does not matter: an
+  target is not written in its place, though a name for one value,
+  `type L = "a"`, is compared by that value, so `(L | 1) & "b"` is
+  `never`. Where the name is written does not matter: an
   alias the declaration pass has not reached is declared on the spot, as
   an enum is, and an interface or a class is known for an object from the
   scope analysis alone. A name that is an alias of a union is

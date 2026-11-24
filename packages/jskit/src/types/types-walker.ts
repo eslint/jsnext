@@ -1768,14 +1768,14 @@ export class TypesWalker {
 	 * its members share, and an alias is whatever it is an alias of.
 	 *
 	 * The reference stays the constituent — its target is not written in
-	 * its place — so a name for one value, `type L = "a"`, is only known to
-	 * be narrower than `string`: nothing is compared against it. A name
+	 * its place — and a name for one value, `type L = "a"`, is compared by
+	 * that value all the same. A name
 	 * declared further down the file than the intersection is read all the
 	 * same: an alias and an enum are declared on the spot, and an interface
 	 * or a class is known for an object from the scope analysis.
 	 * @param id The reference's type ID.
 	 * @param depth How many names remain to follow.
-	 * @returns One of the `IK_*` kinds, never `IK_UNIT`.
+	 * @returns One of the `IK_*` kinds.
 	 */
 	#namedKind(id: number, depth: number): number {
 		const builder = this.#builder;
@@ -1820,17 +1820,50 @@ export class TypesWalker {
 			return this.#declaresObject(target - 1) ? IK_OBJECT : IK_OPAQUE;
 		}
 
-		const kind = this.#intersectionKind(declared, depth - 1);
-
-		return (kind & IK_MASK) === IK_UNIT
-			? (kind & ~IK_MASK) | IK_NARROW
-			: kind;
+		return this.#intersectionKind(declared, depth - 1);
 	}
 
 	/**
-	 * Whether two literal types of one primitive are one value. Their IDs
-	 * differ, which for a string or a boolean settles it; a number or a
-	 * bigint may be one value spelled twice.
+	 * The type a chain of bare references to local aliases ends at, for
+	 * comparing a name for one literal — `type L = "a"` — by its value.
+	 * @param id The type ID.
+	 * @returns The first type that is not such a reference.
+	 */
+	#aliasedType(id: number): number {
+		const builder = this.#builder;
+
+		for (let hop = 0; hop < INTERSECTION_NAME_DEPTH; hop++) {
+			if (
+				id < TYPE_INTRINSIC_COUNT ||
+				builder.typeField(id, TY_SHAPE) !== TYS_REFERENCE ||
+				builder.typeField(id, TY_DATA0) !== 0
+			) {
+				break;
+			}
+
+			// Every reference this walk writes carries a symbol.
+			const target = builder.symbolField(
+				builder.typeField(id, TY_SYMBOL) - 1,
+				SY_TARGET,
+			);
+			const declared =
+				target === 0 ? TYPE_NONE : builder.declaredType(target - 1);
+
+			if (declared === TYPE_NONE) {
+				break;
+			}
+
+			id = declared;
+		}
+
+		return id;
+	}
+
+	/**
+	 * Whether two literal types of one primitive are one value, each read
+	 * through any name it is written as. Two IDs that differ settle it for a
+	 * string or a boolean; a number or a bigint may be one value spelled
+	 * twice.
 	 * @param a One literal's type ID.
 	 * @param b The other's.
 	 * @returns `UNIT_SAME`, `UNIT_DIFFERENT`, or `UNIT_UNKNOWN` for a
@@ -1838,6 +1871,14 @@ export class TypesWalker {
 	 */
 	#sameUnit(a: number, b: number): number {
 		const builder = this.#builder;
+
+		a = this.#aliasedType(a);
+		b = this.#aliasedType(b);
+
+		if (a === b) {
+			return UNIT_SAME;
+		}
+
 		const flags = builder.typeField(a, TY_FLAGS);
 
 		if (flags === TYF_NUMBER_LITERAL) {

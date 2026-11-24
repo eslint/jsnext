@@ -696,11 +696,23 @@ describe("an intersection with a union constituent", () => {
 		);
 	});
 
+	it("compares a name for one literal by its value", () => {
+		const prelude =
+			'type L = "a"; type N1 = 1; type LL = L; type H = 0x10; type T = true; type Nu = null; ';
+
+		expect(distributed('(L | 1) & "b"', prelude)[0]).toBe("never");
+		expect(distributed('(L | 1) & "a"', prelude)[0]).toBe("L");
+		expect(distributed('(N1 | "x") & 1', prelude)[0]).toBe("N1");
+		expect(distributed('(N1 | "x") & 2', prelude)[0]).toBe("never");
+		expect(distributed("(L | N1) & LL", prelude)[0]).toBe("L");
+		expect(distributed("(H | 2) & 16", prelude)[0]).toBe("H");
+		expect(distributed("(T | 1) & false", prelude)[0]).toBe("never");
+		expect(distributed("(Nu | 1) & null", prelude)[0]).toBe("Nu");
+		expect(distributed("(Nu | 1) & undefined", prelude)[0]).toBe("never");
+	});
+
 	it("leaves a name standing when what it declares is not known", () => {
 		expect(distributed("(Missing | null) & {}")[0]).toBe("Missing & {}");
-		expect(distributed('(L | 1) & "b"', 'type L = "a"; ')[0]).toBe(
-			'L & "b"',
-		);
 		expect(distributed("(string | void) & {}")[0]).toBe(
 			"string | (void & {})",
 		);

@@ -1120,9 +1120,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// interface or a class is an object, an enum is narrower than the base
     /// its members share, and an alias is whatever it is an alias of.
     ///
-    /// The reference stays the constituent, so a name for one value is only
-    /// known to be narrower than its primitive — never `IK_UNIT` — and
-    /// nothing is compared against it. A name declared further down the file
+    /// The reference stays the constituent, and a name for one value is
+    /// compared by that value all the same. A name declared further down the file
     /// than the intersection is read all the same: an alias and an enum are
     /// declared on the spot, and an interface or a class is known for an
     /// object from the scope analysis.
@@ -1167,20 +1166,53 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             };
         }
 
-        let kind = self.intersection_kind(declared, depth - 1);
-
-        if (kind & IK_MASK) == IK_UNIT {
-            (kind & !IK_MASK) | IK_NARROW
-        } else {
-            kind
-        }
+        self.intersection_kind(declared, depth - 1)
     }
 
-    /// Whether two literal types of one primitive are one value. Their IDs
-    /// differ, which for a string or a boolean settles it; a number or a
-    /// bigint may be one value spelled twice, and a spelling that is not one
-    /// literal is `UNIT_UNKNOWN`.
+    /// The type a chain of bare references to local aliases ends at, for
+    /// comparing a name for one literal — `type L = "a"` — by its value.
+    fn aliased_type(&self, id: u32) -> u32 {
+        let mut id = id;
+
+        for _ in 0..INTERSECTION_NAME_DEPTH {
+            if id < TYPE_INTRINSIC_COUNT
+                || self.builder.type_field(id, TY_SHAPE) != TYS_REFERENCE
+                || self.builder.type_field(id, TY_DATA0) != 0
+            {
+                break;
+            }
+
+            // Every reference this walk writes carries a symbol.
+            let symbol = self.builder.type_field(id, TY_SYMBOL);
+            let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
+            let declared = if target == 0 {
+                TYPE_NONE
+            } else {
+                self.builder.declared_type(target - 1)
+            };
+
+            if declared == TYPE_NONE {
+                break;
+            }
+
+            id = declared;
+        }
+
+        id
+    }
+
+    /// Whether two literal types of one primitive are one value, each read
+    /// through any name it is written as. Two IDs that differ settle it for a
+    /// string or a boolean; a number or a bigint may be one value spelled
+    /// twice, and a spelling that is not one literal is `UNIT_UNKNOWN`.
     fn same_unit(&self, a: u32, b: u32) -> u32 {
+        let a = self.aliased_type(a);
+        let b = self.aliased_type(b);
+
+        if a == b {
+            return UNIT_SAME;
+        }
+
         let builder = &self.builder;
         let flags = builder.type_field(a, TY_FLAGS);
         let left = builder.string_at(builder.type_field(a, TY_DATA0));
