@@ -521,7 +521,14 @@ x: string)` adds `x` to the class's member run where the constructor
   value of a static member, and inside a static block, it is the class's
   constructor type, whose members are the static ones. Everywhere a
   function of its own rebinds it, it is nothing: a function declaration or
-  expression, an object literal's method, a namespace body.
+  expression, a namespace body. Inside a method, an accessor, or a
+  function-expression property of an object literal it is the literal's
+  own type — but only for a literal with nothing around it to say what
+  type it is to be, since that type is what `this` would be instead: the
+  initializer of a declaration with no annotation, and a literal that is
+  a property's value in one. Such a literal's members are collected
+  first, its functions by their signatures, and the functions' bodies are
+  typed once its record exists.
   A computed key and a decorator are evaluated outside the member, so
   `this` there is whatever it was around the class.
 - **`x!`** removes the all-nullish constituents of a union; an entirely

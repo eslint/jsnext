@@ -145,7 +145,7 @@ class B extends A { static m() { this.n; this.i; } }`);
 		const types = statementTypes(`class C {
 	x: string = "";
 	w = function () { this.x; };
-	m() { function g() { this; } const o = { k() { this.m; } }; }
+	m() { function g() { this; } const o: { k(): void } = { k() { this.m; } }; }
 }`);
 
 		expect(types).toEqual({
@@ -1656,5 +1656,68 @@ class B extends A { n = 2; r() { this.n; this.label; } }`);
 class C { n = 1; }`);
 
 		expect(types).toEqual({ "c.n": "unknown" });
+	});
+});
+
+describe("this inside an object literal", () => {
+	it("is the literal in a method, an accessor, and a function property", () => {
+		const types = statementTypes(`const o = {
+	n: 1,
+	m() { this.n; this.later; this.m2(); },
+	get g() { this.label; return 1; },
+	f: function () { this.m2; },
+	later: true,
+	label: "a",
+	m2(): bigint { return 1n; },
+};`);
+
+		expect(types).toEqual({
+			"this.n": "number",
+			"this.later": "boolean",
+			"this.m2()": "bigint",
+			"this.label": "string",
+			"this.m2": "() => bigint",
+		});
+	});
+
+	it("is the nested literal's own inside a nested literal", () => {
+		const types = statementTypes(
+			`let o = { n: 1, inner: { deep: "d", read() { this.deep; this.n; } } };`,
+		);
+
+		expect(types).toEqual({ "this.deep": "string", "this.n": "unknown" });
+	});
+
+	it("stays the outer this in an arrow function", () => {
+		const types = statementTypes(
+			`class K { v = 1; m() { const o = { w: "w", arrow: () => { this.v; }, read() { this.w; this.v; } }; } }`,
+		);
+
+		expect(types).toEqual({ "this.v": "unknown", "this.w": "string" });
+	});
+
+	it("is nothing where something else says what the literal is to be", () => {
+		const types =
+			statementTypes(`interface Shape { n: string | number; m(): void }
+const typed: Shape = { n: 1, m() { this.n; } };
+function take(v: Shape) {}
+take({ n: 2, m() { this.m; } });
+const frozen = { k: 1, read() { this.k; } } as const;
+const list = [{ j: 1, read() { this.j; } }];`);
+
+		expect(types).toEqual({
+			"this.n": "unknown",
+			"this.m": "unknown",
+			"take({ n: 2, m() { this.m; } })": "unknown",
+			"this.k": "unknown",
+			"this.j": "unknown",
+		});
+	});
+
+	it("reads only what the literal spells out", () => {
+		const types = statementTypes(`declare const base: { b: number };
+const o = { ...base, own: 1, read() { this.own; this.b; } };`);
+
+		expect(types).toEqual({ "this.own": "number", "this.b": "unknown" });
 	});
 });

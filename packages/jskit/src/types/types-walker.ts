@@ -9083,15 +9083,33 @@ export class TypesWalker {
 	 * spells out. In a const context each property is readonly and keeps its
 	 * value's type as written, where it would otherwise be widened — unless
 	 * the value is a type assertion, whose type the program stated.
+	 *
+	 * Inside a method of an object literal `this` is the literal — unless
+	 * something around the literal says what type it is to be, in which
+	 * case `this` is that type, which is the checker's to work out. So only
+	 * a literal with nothing around it to say so is typed that way: the
+	 * initializer of a declaration with no annotation, and a literal that
+	 * is a property's value in one. Its members are collected first, from
+	 * the signatures of its functions, and the bodies of those functions
+	 * are typed after its record exists.
 	 * @param node The `ObjectExpression` node's index.
 	 * @param constContext Whether a `const` assertion applies to the literal.
+	 * @param ownThis Whether `this` inside the literal's functions is the
+	 *      literal's own type.
 	 * @returns The type ID.
 	 */
-	#expressObject(node: number, constContext = false): number {
+	#expressObject(
+		node: number,
+		constContext = false,
+		ownThis = false,
+	): number {
 		const reader = this.#reader;
 		const list = reader.field(node, NODE_A);
 		const size = reader.listSize(list);
 		const entries: MemberEntry[] = [];
+
+		// The functions whose bodies wait for the literal's own type.
+		const waiting: number[] = [];
 		let inexact = false;
 
 		for (let i = 0; i < size; i++) {
@@ -9115,9 +9133,21 @@ export class TypesWalker {
 			}
 
 			const methodKind = (flags & MKIND_MASK) >>> MKIND_SHIFT;
-			const valueType = constContext
-				? this.#expressConst(value)
-				: this.#express(value);
+			const valueKind = reader.kind(value);
+			let valueType: number;
+
+			if (ownThis && valueKind === N_FunctionExpression) {
+				// Its signature is known; its body is typed below.
+				valueType = this.#functionType(value);
+				waiting.push(value);
+			} else if (ownThis && valueKind === N_ObjectExpression) {
+				valueType = this.#expressObject(value, false, true);
+			} else if (constContext) {
+				valueType = this.#expressConst(value);
+			} else {
+				valueType = this.#express(value);
+			}
+
 			const name = this.#memberName(reader.field(property, NODE_A));
 
 			if (methodKind === MKIND_GET || methodKind === MKIND_SET) {
@@ -9153,6 +9183,10 @@ export class TypesWalker {
 		);
 
 		this.#record(node, type);
+
+		for (let i = 0; i < waiting.length; i++) {
+			this.#expressFunction(waiting[i], type);
+		}
 
 		return type;
 	}
@@ -10099,12 +10133,22 @@ export class TypesWalker {
 				reader.field(id, NODE_B) === 0
 					? []
 					: null;
-			const expressed =
-				init === 0
-					? TYPE_NONE
-					: positions === null
-						? this.#express(init)
-						: this.#expressArray(init, positions);
+			let expressed = TYPE_NONE;
+
+			if (positions !== null) {
+				expressed = this.#expressArray(init, positions);
+			} else if (
+				init !== 0 &&
+				!loop &&
+				reader.kind(init) === N_ObjectExpression &&
+				reader.kind(id) === N_Identifier &&
+				reader.field(id, NODE_B) === 0
+			) {
+				// Nothing says what the literal is to be but the literal.
+				expressed = this.#expressObject(init, false, true);
+			} else if (init !== 0) {
+				expressed = this.#express(init);
+			}
 
 			/*
 			 * A loop head's own initializer — `for (var k = 0 in o)`, which

@@ -6602,7 +6602,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             N_ARRAY_EXPRESSION => self.express_array(node, None),
 
-            N_OBJECT_EXPRESSION => self.express_object(node, false),
+            N_OBJECT_EXPRESSION => self.express_object(node, false, false),
 
             // An arrow function keeps the `this` around it; no other does.
             N_ARROW_FUNCTION_EXPRESSION => self.express_function(node, self.this_type),
@@ -7277,7 +7277,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// array literals written directly under the assertion and nothing else.
     fn express_const(&mut self, node: u32) -> u32 {
         match self.ast.kind(node) {
-            N_OBJECT_EXPRESSION => self.express_object(node, true),
+            N_OBJECT_EXPRESSION => self.express_object(node, true, false),
             N_ARRAY_EXPRESSION => self.express_const_array(node),
             _ => self.express(node),
         }
@@ -7626,11 +7626,23 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// Types an object literal as an anonymous object. In a const context
     /// each property is readonly and keeps its value's type as written.
-    fn express_object(&mut self, node: u32, const_context: bool) -> u32 {
+    ///
+    /// Inside a method of an object literal `this` is the literal — unless
+    /// something around the literal says what type it is to be, in which
+    /// case `this` is that type, which is the checker's to work out. So only
+    /// a literal with nothing around it to say so is typed that way
+    /// (`own_this`): the initializer of a declaration with no annotation,
+    /// and a literal that is a property's value in one. Its members are
+    /// collected first, from the signatures of its functions, and the bodies
+    /// of those functions are typed after its record exists.
+    fn express_object(&mut self, node: u32, const_context: bool, own_this: bool) -> u32 {
         let ast = self.ast;
         let list = ast.field(node, NODE_A);
         let size = ast.raw_list_size(list);
         let mut entries: Vec<MemberEntry> = Vec::new();
+
+        // The functions whose bodies wait for the literal's own type.
+        let mut waiting: Vec<u32> = Vec::new();
         let mut inexact = false;
 
         for i in 0..size {
@@ -7654,7 +7666,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             let method_kind = (flags & MKIND_MASK) >> MKIND_SHIFT;
-            let value_type = if const_context {
+            let value_kind = ast.kind(value);
+            let value_type = if own_this && value_kind == N_FUNCTION_EXPRESSION {
+                // Its signature is known; its body is typed below.
+                waiting.push(value);
+                self.function_type(value)
+            } else if own_this && value_kind == N_OBJECT_EXPRESSION {
+                self.express_object(value, false, true)
+            } else if const_context {
                 self.express_const(value)
             } else {
                 self.express(value)
@@ -7695,6 +7714,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         );
 
         self.record(node, type_id);
+
+        for &function in &waiting {
+            self.express_function(function, type_id);
+        }
 
         type_id
     }
@@ -8132,6 +8155,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 TYPE_NONE
             } else if positions.is_some() {
                 self.express_array(init, positions.as_mut())
+            } else if !loop_head
+                && ast.kind(init) == N_OBJECT_EXPRESSION
+                && ast.kind(id) == N_IDENTIFIER
+                && ast.field(id, NODE_B) == 0
+            {
+                // Nothing says what the literal is to be but the literal.
+                self.express_object(init, false, true)
             } else {
                 self.express(init)
             };
