@@ -7235,6 +7235,46 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
     }
 
+    /// What a call through a union of functions returns: the union of what
+    /// each constituent returns, whichever of them the value turns out to
+    /// be. `TYPE_NONE` unless every constituent is one signature with a
+    /// return type.
+    fn union_return(&mut self, callee: u32) -> u32 {
+        let pool = self.builder.type_field(callee, TY_DATA0);
+        let count = self.builder.pool_count(pool);
+        let mut parts: Vec<u32> = Vec::with_capacity(count as usize);
+
+        for i in 0..count {
+            let part = self.aliased_type(self.builder.pool_item(pool, i));
+
+            if (self.builder.type_field(part, TY_SHAPE)
+                & (TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED))
+                != TYS_FUNCTION
+            {
+                return TYPE_NONE;
+            }
+
+            let mut returns = self.builder.type_field(part, TY_DATA1);
+
+            if returns == TYPE_NONE {
+                return TYPE_NONE;
+            }
+
+            // A predicate returns the plain value, as in any call.
+            if (self.builder.type_field(returns, TY_SHAPE) & TYS_PREDICATE) != 0 {
+                returns = if (self.builder.type_field(returns, TY_FLAGS) & TYF_VOID) != 0 {
+                    TYPE_VOID
+                } else {
+                    TYPE_BOOLEAN
+                };
+            }
+
+            parts.push(returns);
+        }
+
+        self.union(&parts, 0)
+    }
+
     /// Types an identifier read through its resolved symbol.
     fn express_identifier(&mut self, node: u32) -> u32 {
         let symbol = self.resolved_symbol(node, RF_VALUE);
@@ -7885,7 +7925,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut type_id = TYPE_NONE;
         let mut resolving = false;
 
-        if callee != TYPE_NONE {
+        if callee != TYPE_NONE && (self.builder.type_field(callee, TY_FLAGS) & TYF_UNION) != 0 {
+            type_id = self.union_return(callee);
+        } else if callee != TYPE_NONE {
             let shape = self.builder.type_field(callee, TY_SHAPE);
 
             if (shape & TYS_FUNCTION) != 0 && (shape & TYS_CONSTRUCTOR) == 0 {

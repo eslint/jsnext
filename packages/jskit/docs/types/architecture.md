@@ -496,6 +496,10 @@ template whose every placeholder is a literal type, `boolean`, or a
   type, a union of them, `string`, or `number`, and not through type
   arguments, which are not substituted. `unique symbol` is a symbol type
   of its declaration's own.
+- **A call through a union of functions** returns the union of what each
+  constituent returns, when every one of them is a single signature with a
+  return type; an overloaded constituent, or one with none, leaves the
+  call untyped.
 - **A call through a named function type** is typed as a call through
   the type the name stands for: with `type Fn = () => string`, a callee
   typed `Fn` returns `string`. `new` follows a name for a constructor

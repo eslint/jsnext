@@ -1851,3 +1851,32 @@ viaDyn; viaLet; rest;`);
 		});
 	});
 });
+
+describe("a call through a union of functions", () => {
+	it("returns the union of what each returns", () => {
+		const types = statementTypes(`type Fn = () => bigint;
+declare const f: (() => string) | ((n: number) => number);
+declare const g: Fn | (() => bigint) | undefined;
+declare const p: ((v: unknown) => v is string) | (() => number);
+declare const u: { k: () => string } | { k: () => null };
+f(); g?.(); p(1); u.k();`);
+
+		expect(types).toEqual({
+			"f()": "string | number",
+			"g?.()": "bigint | undefined",
+			"p(1)": "boolean | number",
+			"u.k()": "string | null",
+		});
+	});
+
+	it("is nothing when a constituent is no single signature with a return", () => {
+		const types = statementTypes(`declare function over(x: string): string;
+declare function over(x: number): number;
+declare const a: (() => string) | { n: 1 };
+declare const b: (() => string) | typeof over;
+declare const c: (() => string) | (new () => Date);
+a(); c();`);
+
+		expect(types).toEqual({ "a()": "unknown", "c()": "unknown" });
+	});
+});

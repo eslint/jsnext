@@ -8626,6 +8626,50 @@ export class TypesWalker {
 	}
 
 	/**
+	 * What a call through a union of functions returns: the union of what
+	 * each constituent returns, whichever of them the value turns out to be.
+	 * @param callee The callee's type ID, a union.
+	 * @returns The type ID, `TYPE_NONE` unless every constituent is one
+	 *      signature with a return type.
+	 */
+	#unionReturn(callee: number): number {
+		const builder = this.#builder;
+		const pool = builder.typeField(callee, TY_DATA0);
+		const count = builder.poolCount(pool);
+		const parts: number[] = [];
+
+		for (let i = 0; i < count; i++) {
+			const part = this.#aliasedType(builder.poolItem(pool, i));
+
+			if (
+				(builder.typeField(part, TY_SHAPE) &
+					(TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED)) !==
+				TYS_FUNCTION
+			) {
+				return TYPE_NONE;
+			}
+
+			let returns = builder.typeField(part, TY_DATA1);
+
+			if (returns === TYPE_NONE) {
+				return TYPE_NONE;
+			}
+
+			// A predicate returns the plain value, as in any call.
+			if ((builder.typeField(returns, TY_SHAPE) & TYS_PREDICATE) !== 0) {
+				returns =
+					(builder.typeField(returns, TY_FLAGS) & TYF_VOID) !== 0
+						? TYPE_VOID
+						: TYPE_BOOLEAN;
+			}
+
+			parts.push(returns);
+		}
+
+		return this.#union(parts, 0);
+	}
+
+	/**
 	 * Types an identifier read through its resolved symbol.
 	 * @param node The identifier node's index.
 	 * @returns The type ID.
@@ -9412,7 +9456,12 @@ export class TypesWalker {
 		let type = TYPE_NONE;
 		let types: number[] | null = null;
 
-		if (callee !== TYPE_NONE) {
+		if (
+			callee !== TYPE_NONE &&
+			(this.#builder.typeField(callee, TY_FLAGS) & TYF_UNION) !== 0
+		) {
+			type = this.#unionReturn(callee);
+		} else if (callee !== TYPE_NONE) {
 			const shape = this.#builder.typeField(callee, TY_SHAPE);
 
 			if (
