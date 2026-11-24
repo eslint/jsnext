@@ -835,6 +835,22 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.alternatives_of(behind, depth - 1, into);
         }
 
+        let applied = if depth == 0 {
+            None
+        } else {
+            self.applied_alias(id)
+        };
+
+        if let Some(parts) = applied {
+            for part in parts {
+                if !self.alternatives_of(part, depth - 1, into) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
         if let Some(members) = self.mixed_enum_members(id) {
             for member in members {
                 if !into.contains(&member) {
@@ -910,9 +926,188 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
     }
 
+    /// The constituents a reference to a generic alias stands for, each type
+    /// argument written where the alias's union names the parameter:
+    /// `G<string>` with `type G<T> = T | null` is `string` and `null`. A
+    /// parameter left without an argument takes its default.
+    ///
+    /// Only a parameter that is a constituent of its own is replaced. Type
+    /// arguments are not substituted into a type, so a union that holds a
+    /// parameter any deeper — `T[] | null` — is not read this way, and
+    /// neither is one holding anything not plainly free of them. `None`
+    /// when the type is no such reference, or the alias cannot be read.
+    fn applied_alias(&mut self, id: u32) -> Option<Vec<u32>> {
+        let args = self.builder.type_field(id, TY_DATA0);
+
+        if self.builder.type_field(id, TY_SHAPE) != TYS_REFERENCE {
+            return None;
+        }
+
+        // Every reference this walk writes carries a symbol.
+        let symbol = self.builder.type_field(id, TY_SYMBOL);
+        let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
+
+        if target == 0 {
+            return None;
+        }
+
+        let declared = self.declared_ahead(target - 1);
+
+        if declared == TYPE_NONE {
+            return None;
+        }
+
+        let parameters = self.alias_parameters(target - 1);
+
+        if parameters.is_empty() {
+            return None;
+        }
+
+        let flags = self.builder.type_field(declared, TY_FLAGS);
+        let mut parts: Vec<u32> = Vec::new();
+
+        if (flags & TYF_UNION) != 0 {
+            let pool = self.builder.type_field(declared, TY_DATA0);
+            let count = self.builder.pool_count(pool);
+
+            for i in 0..count {
+                parts.push(self.builder.pool_item(pool, i));
+            }
+        } else if parameters.contains(&declared) {
+            // `type Id<T> = T`.
+            parts.push(declared);
+        } else {
+            return None;
+        }
+
+        // Written bare, every parameter takes its default.
+        let given = if args == 0 {
+            0
+        } else {
+            self.builder.pool_count(args) as usize
+        };
+
+        // What stands in each parameter's place: its argument or default.
+        let mut values: Vec<u32> = Vec::with_capacity(parameters.len());
+
+        for i in 0..parameters.len() {
+            let mut value = if i < given {
+                self.builder.pool_item(args, i as u32)
+            } else {
+                self.builder.type_field(parameters[i], TY_DATA1)
+            };
+
+            if i >= given {
+                // A default may name a parameter before it: `U = T`.
+                if let Some(earlier) = parameters.iter().position(|&p| p == value) {
+                    value = if earlier < i {
+                        values[earlier]
+                    } else {
+                        TYPE_NONE
+                    };
+                } else if value != TYPE_NONE && !self.is_closed_type(value) {
+                    value = TYPE_NONE;
+                }
+            }
+
+            values.push(value);
+        }
+
+        for part in parts.iter_mut() {
+            if let Some(at) = parameters.iter().position(|&p| p == *part) {
+                if values[at] == TYPE_NONE {
+                    return None;
+                }
+
+                *part = values[at];
+            } else if !self.is_closed_type(*part) {
+                return None;
+            }
+        }
+
+        Some(parts)
+    }
+
+    /// The type parameters a local type alias declares, in order; empty
+    /// when the symbol is no generic alias.
+    fn alias_parameters(&self, symbol: u32) -> Vec<u32> {
+        let ast = self.ast;
+        let defs_pool = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
+        let count = scope_list_count(self.scope_words, defs_pool);
+        let mut parameters: Vec<u32> = Vec::new();
+
+        for i in 0..count {
+            let def = scope_list_item(self.scope_words, defs_pool, i);
+
+            if scope_definition_field(self.scope_words, def, D_TYPE) != DEF_CODE_TYPE {
+                continue;
+            }
+
+            let node = self.node_at(scope_definition_field(self.scope_words, def, D_NODE));
+
+            if ast.kind(node) != N_TS_TYPE_ALIAS_DECLARATION {
+                continue;
+            }
+
+            let declaration = ast.field(node, NODE_C);
+
+            if declaration == 0 {
+                continue;
+            }
+
+            let list = ast.field(declaration, NODE_A);
+            let size = ast.raw_list_size(list);
+
+            for j in 0..size {
+                let parameter = ast.raw_list_item(list, j);
+
+                if ast.kind(parameter) != N_TS_TYPE_PARAMETER {
+                    continue;
+                }
+
+                let name = self.declared_symbol(ast.field(parameter, NODE_A));
+
+                // A parameter with no symbol matches no constituent.
+                parameters.push(if name == -1 {
+                    TYPE_NONE
+                } else {
+                    self.builder.declared_type(name as u32)
+                });
+            }
+
+            break;
+        }
+
+        parameters
+    }
+
+    /// Whether a type plainly mentions no type parameter: a keyword, a
+    /// literal, an enum or one of its members, or a name with no type
+    /// arguments. Anything with a structure of its own — an object, an
+    /// array, a function, a reference with arguments — could hold one.
+    fn is_closed_type(&self, id: u32) -> bool {
+        if id < TYPE_INTRINSIC_COUNT {
+            return true;
+        }
+
+        let flags = self.builder.type_field(id, TY_FLAGS);
+
+        if flags == TYF_STRING_LITERAL
+            || flags == TYF_NUMBER_LITERAL
+            || flags == TYF_BIGINT_LITERAL
+            || (flags & (TYF_ENUM | TYF_ENUM_LITERAL)) != 0
+        {
+            return true;
+        }
+
+        flags == TYF_OBJECT
+            && self.builder.type_field(id, TY_SHAPE) == TYS_REFERENCE
+            && self.builder.type_field(id, TY_DATA0) == 0
+    }
+
     /// The union, or the further name, that a bare reference to a local type
     /// alias stands for; `TYPE_NONE` for anything else. A generic alias is
-    /// left alone, since its union may hold its parameters.
+    /// read by `applied_alias()` instead.
     fn union_behind(&mut self, id: u32) -> u32 {
         if self.builder.type_field(id, TY_SHAPE) != TYS_REFERENCE
             || self.builder.type_field(id, TY_DATA0) != 0
@@ -930,7 +1125,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         let declared = self.declared_ahead(target - 1);
 
-        if declared == TYPE_NONE {
+        // A generic alias's union may hold its parameters.
+        if declared == TYPE_NONE || !self.alias_parameters(target - 1).is_empty() {
             return TYPE_NONE;
         }
 

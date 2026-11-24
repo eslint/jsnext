@@ -793,9 +793,58 @@ describe("an intersection with a union constituent", () => {
 		);
 	});
 
-	it("leaves a generic alias of a union standing", () => {
-		expect(distributed("G<string> & {}", "type G<T> = T | null; ")[0]).toBe(
-			"G<string> & {}",
+	it("reads a generic alias of a union with its arguments in place", () => {
+		const prelude =
+			'type G<T> = T | null; type H<T, U = number> = T | U | undefined; type D<T, U = T> = T | U | null; type Id<T> = T; type W<T> = T | "w" | Late; interface Late { l: 1 } ';
+
+		expect(distributed("G<string> & {}", prelude)[0]).toBe("string");
+		expect(distributed("G<string | undefined> & {}", prelude)[0]).toBe(
+			"string",
+		);
+		expect(distributed("G<G<number>> & {}", prelude)[0]).toBe("number");
+		expect(distributed("H<string> & {}", prelude)[0]).toBe(
+			"string | number",
+		);
+		expect(distributed("D<string> & {}", prelude)[0]).toBe("string");
+		expect(distributed("Id<string | null> & {}", prelude)[0]).toBe(
+			"string",
+		);
+		expect(distributed("W<number> & {}", prelude)[0]).toBe(
+			'number | "w" | Late',
+		);
+		expect(distributed('(G<"a"> | 1) & string', prelude)[0]).toBe('"a"');
+		expect(
+			distributed("After<bigint> & {}; type After<T> = T | undefined")[0],
+		).toBe("bigint");
+
+		const code = `${prelude}declare const x: G<string> & {}; x;`;
+
+		expect(typesOf(code).queries.mayBeNullish(use(code, "x;"))).toBe(false);
+	});
+
+	it("leaves a generic alias it would have to substitute into", () => {
+		const prelude =
+			"type K<T> = T[] | null; type F<T> = ((x: T) => void) | null; type G<T> = T | null; type B<T> = { v: T }; type R<T, U = T[]> = T | U; type N<T> = T | null; ";
+
+		expect(distributed("K<string> & {}", prelude)[0]).toBe(
+			"K<string> & {}",
+		);
+		expect(distributed("F<string> & {}", prelude)[0]).toBe(
+			"F<string> & {}",
+		);
+		expect(distributed("R<string> & {}", prelude)[0]).toBe(
+			"R<string> & {}",
+		);
+		expect(distributed("(B<string> | null) & {}", prelude)[0]).toBe(
+			"B<string>",
+		);
+		expect(distributed("G<any> & {}", prelude)[0]).toBe("G<any> & {}");
+		expect(distributed("N & {}", prelude)[0]).toBe("N & {}");
+		expect(
+			distributed("Df & {}", "type Df<T = string> = T | null; ")[0],
+		).toBe("string");
+		expect(distributed("Missing<string> & {}", prelude)[0]).toBe(
+			"Missing<string> & {}",
 		);
 	});
 

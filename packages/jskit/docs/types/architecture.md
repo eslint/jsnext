@@ -276,10 +276,14 @@ The rules are fixed and conservative. The ones worth knowing:
   no value in common with a string and keeps `number` beside it: with
   `enum N { A = f(), B = 1 }`, `N & string` is `never` and `N & number`
   is `(N.A & number) | N.B`. An enum with a member that a name from
-  another file initializes is not read at all. An import and a
-  generic alias, whose union may hold its parameters, are left standing
-  beside whatever they are intersected with: a wider type, never a wrong
-  one. The alternatives
+  another file initializes is not read at all. A generic alias of a union is read with each type argument, or
+  the parameter's default, where the union names the parameter as a
+  constituent of its own: with `type G<T> = T | null`, `G<string> & {}`
+  is `string`. That is the one place a type argument is put in a
+  parameter's place — nothing is substituted _into_ a type, so an alias
+  whose union holds a parameter any deeper, `T[] | null`, is left
+  standing beside whatever it is intersected with, as an import is: a
+  wider type, never a wrong one. The alternatives
   multiply, so past sixteen the intersection is left as written, and so is
   one holding `any` or `unknown`. An intersection with no union
   constituent is never reduced: `string & {}` is what the program wrote,

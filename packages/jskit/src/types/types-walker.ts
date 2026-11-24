@@ -1419,7 +1419,8 @@ export class TypesWalker {
 	 * union's constituents, whether the union is written in place or behind
 	 * a name that is an alias of one; the members of an enum that mixes
 	 * strings and numbers; and otherwise the constituent alone. A generic
-	 * alias is left alone, since its union may hold its parameters.
+	 * alias of a union is read with its type arguments in its parameters'
+	 * places, where the union holds them as constituents of their own.
 	 * @param id The constituent's type ID.
 	 * @param depth How many names remain to follow.
 	 * @param into The alternatives, added to in order.
@@ -1456,6 +1457,18 @@ export class TypesWalker {
 
 		if (behind !== TYPE_NONE) {
 			return this.#alternativesOf(behind, depth - 1, into);
+		}
+
+		const applied = depth === 0 ? null : this.#appliedAlias(id);
+
+		if (applied !== null) {
+			for (let i = 0; i < applied.length; i++) {
+				if (!this.#alternativesOf(applied[i], depth - 1, into)) {
+					return false;
+				}
+			}
+
+			return true;
 		}
 
 		const members = this.#mixedEnumMembers(id);
@@ -1569,7 +1582,11 @@ export class TypesWalker {
 
 		const declared = this.#declaredAhead(target - 1);
 
-		if (declared === TYPE_NONE) {
+		// A generic alias's union may hold its parameters.
+		if (
+			declared === TYPE_NONE ||
+			this.#aliasParameters(target - 1).length > 0
+		) {
 			return TYPE_NONE;
 		}
 
@@ -1578,6 +1595,199 @@ export class TypesWalker {
 				builder.typeField(declared, TY_DATA0) === 0)
 			? declared
 			: TYPE_NONE;
+	}
+
+	/**
+	 * The constituents a reference to a generic alias stands for, each type
+	 * argument written where the alias's union names the parameter:
+	 * `G<string>` with `type G<T> = T | null` is `string` and `null`. A
+	 * parameter left without an argument takes its default.
+	 *
+	 * Only a parameter that is a constituent of its own is replaced. Type
+	 * arguments are not substituted into a type, so a union that holds a
+	 * parameter any deeper — `T[] | null` — is not read this way, and
+	 * neither is one holding anything not plainly free of them.
+	 * @param id The type ID.
+	 * @returns The constituents' type IDs; `null` when the type is no such
+	 *      reference, or the alias cannot be read this way.
+	 */
+	#appliedAlias(id: number): number[] | null {
+		const builder = this.#builder;
+		const args = builder.typeField(id, TY_DATA0);
+
+		if (builder.typeField(id, TY_SHAPE) !== TYS_REFERENCE) {
+			return null;
+		}
+
+		// Every reference this walk writes carries a symbol.
+		const target = builder.symbolField(
+			builder.typeField(id, TY_SYMBOL) - 1,
+			SY_TARGET,
+		);
+
+		if (target === 0) {
+			return null;
+		}
+
+		const declared = this.#declaredAhead(target - 1);
+
+		if (declared === TYPE_NONE) {
+			return null;
+		}
+
+		const parameters = this.#aliasParameters(target - 1);
+
+		if (parameters.length === 0) {
+			return null;
+		}
+
+		const flags = builder.typeField(declared, TY_FLAGS);
+		let parts: number[];
+
+		if ((flags & TYF_UNION) !== 0) {
+			const pool = builder.typeField(declared, TY_DATA0);
+			const count = builder.poolCount(pool);
+
+			parts = [];
+
+			for (let i = 0; i < count; i++) {
+				parts.push(builder.poolItem(pool, i));
+			}
+		} else if (parameters.indexOf(declared) !== -1) {
+			// `type Id<T> = T`.
+			parts = [declared];
+		} else {
+			return null;
+		}
+
+		// Written bare, every parameter takes its default.
+		const given = args === 0 ? 0 : builder.poolCount(args);
+
+		// What stands in each parameter's place: its argument or default.
+		const values: number[] = [];
+
+		for (let i = 0; i < parameters.length; i++) {
+			let value =
+				i < given
+					? builder.poolItem(args, i)
+					: builder.typeField(parameters[i], TY_DATA1);
+
+			if (i >= given) {
+				// A default may name a parameter before it: `U = T`.
+				const earlier = parameters.indexOf(value);
+
+				if (earlier !== -1) {
+					value = earlier < i ? values[earlier] : TYPE_NONE;
+				} else if (value !== TYPE_NONE && !this.#isClosedType(value)) {
+					value = TYPE_NONE;
+				}
+			}
+
+			values.push(value);
+		}
+
+		for (let i = 0; i < parts.length; i++) {
+			const at = parameters.indexOf(parts[i]);
+
+			if (at !== -1) {
+				if (values[at] === TYPE_NONE) {
+					return null;
+				}
+
+				parts[i] = values[at];
+			} else if (!this.#isClosedType(parts[i])) {
+				return null;
+			}
+		}
+
+		return parts;
+	}
+
+	/**
+	 * The type parameters a local type alias declares, in order.
+	 * @param symbol The alias's scope symbol ID.
+	 * @returns The parameters' type IDs; empty when the symbol is no generic
+	 *      alias.
+	 */
+	#aliasParameters(symbol: number): number[] {
+		const scope = this.#scope;
+		const reader = this.#reader;
+		const defs = scope.listItems(scope.symbolField(symbol, V_DEFINITIONS));
+		const parameters: number[] = [];
+
+		for (let i = 0; i < defs.length; i++) {
+			if (scope.definitionField(defs[i], D_TYPE) !== this.#typeCode) {
+				continue;
+			}
+
+			const node = this.#nodeAt(scope.definitionField(defs[i], D_NODE));
+
+			if (reader.kind(node) !== N_TSTypeAliasDeclaration) {
+				continue;
+			}
+
+			const declaration = reader.field(node, NODE_C);
+
+			if (declaration === 0) {
+				continue;
+			}
+
+			const list = reader.field(declaration, NODE_A);
+			const size = reader.listSize(list);
+
+			for (let j = 0; j < size; j++) {
+				const parameter = reader.listItem(list, j);
+
+				if (reader.kind(parameter) !== N_TSTypeParameter) {
+					continue;
+				}
+
+				const name = this.#declaredSymbol(
+					reader.field(parameter, NODE_A),
+				);
+
+				// A parameter with no symbol matches no constituent.
+				parameters.push(
+					name === -1 ? TYPE_NONE : this.#builder.declaredType(name),
+				);
+			}
+
+			break;
+		}
+
+		return parameters;
+	}
+
+	/**
+	 * Whether a type plainly mentions no type parameter: a keyword, a
+	 * literal, an enum or one of its members, or a name with no type
+	 * arguments. Anything with a structure of its own — an object, an
+	 * array, a function, a reference with arguments — could hold one.
+	 * @param id The type ID.
+	 * @returns `true` for a type known to be free of type parameters.
+	 */
+	#isClosedType(id: number): boolean {
+		if (id < TYPE_INTRINSIC_COUNT) {
+			return true;
+		}
+
+		const builder = this.#builder;
+		const flags = builder.typeField(id, TY_FLAGS);
+
+		if (
+			flags === TYF_STRING_LITERAL ||
+			flags === TYF_NUMBER_LITERAL ||
+			flags === TYF_BIGINT_LITERAL ||
+			(flags & (TYF_ENUM | TYF_ENUM_LITERAL)) !== 0
+		) {
+			return true;
+		}
+
+		return (
+			flags === TYF_OBJECT &&
+			builder.typeField(id, TY_SHAPE) === TYS_REFERENCE &&
+			builder.typeField(id, TY_DATA0) === 0
+		);
 	}
 
 	/**
