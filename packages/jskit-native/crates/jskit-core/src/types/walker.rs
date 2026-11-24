@@ -3793,6 +3793,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.builder.intern_type(TYF_TEMPLATE_LITERAL, 0, 0, 0, 0);
         }
 
+        let spelled = self.spell_template(&text_ids, &type_ids, node);
+
+        if spelled != TYPE_NONE {
+            return spelled;
+        }
+
         let key = (text_ids, type_ids);
 
         if let Some(&type_id) = self.templates.get(&key) {
@@ -3816,6 +3822,104 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.templates.insert(key, type_id);
 
         type_id
+    }
+
+    /// The union of string literals a template literal type spells out when
+    /// every placeholder is a literal type or a union of them. `TYPE_NONE`
+    /// when a placeholder is anything else or the strings are too many to
+    /// list.
+    fn spell_template(&mut self, text_ids: &[u32], type_ids: &[u32], node: u32) -> u32 {
+        let mut texts: Vec<Vec<u16>> = vec![self.builder.string_at(text_ids[0]).to_vec()];
+
+        for (i, &type_id) in type_ids.iter().enumerate() {
+            let type_id = self.aliased_type(type_id);
+            let mut spellings: Vec<Vec<u16>> = Vec::new();
+
+            if (self.builder.type_field(type_id, TY_FLAGS) & TYF_UNION) != 0 {
+                let pool = self.builder.type_field(type_id, TY_DATA0);
+                let count = self.builder.pool_count(pool);
+
+                for j in 0..count {
+                    let part = self.aliased_type(self.builder.pool_item(pool, j));
+
+                    match self.spelling(part) {
+                        Some(spelling) => spellings.push(spelling),
+                        None => return TYPE_NONE,
+                    }
+                }
+            } else if type_id == TYPE_BOOLEAN {
+                // `boolean` is `false | true`, in the checker's order.
+                spellings.push("false".encode_utf16().collect());
+                spellings.push("true".encode_utf16().collect());
+            } else {
+                match self.spelling(type_id) {
+                    Some(spelling) => spellings.push(spelling),
+                    None => return TYPE_NONE,
+                }
+            }
+
+            if texts.len() * spellings.len() > INTERSECTION_ALTERNATIVES {
+                return TYPE_NONE;
+            }
+
+            let after = self.builder.string_at(text_ids[i + 1]).to_vec();
+            let mut next: Vec<Vec<u16>> = Vec::with_capacity(texts.len() * spellings.len());
+
+            for text in &texts {
+                for spelling in &spellings {
+                    let mut joined = text.clone();
+
+                    joined.extend_from_slice(spelling);
+                    joined.extend_from_slice(&after);
+                    next.push(joined);
+                }
+            }
+
+            texts = next;
+        }
+
+        let mut parts: Vec<u32> = Vec::with_capacity(texts.len());
+
+        for text in &texts {
+            let value = self.builder.intern(text);
+
+            parts.push(
+                self.builder
+                    .intern_type(TYF_STRING_LITERAL, 0, 0, value, 0),
+            );
+        }
+
+        self.union(&parts, node)
+    }
+
+    /// How a literal type is spelled inside a template: a string as itself,
+    /// a whole number by its digits, `true` and `false` by name. `None`
+    /// for a type that spells no one string here — a number written any
+    /// other way among them.
+    fn spelling(&self, type_id: u32) -> Option<Vec<u16>> {
+        if type_id == TYPE_TRUE {
+            return Some("true".encode_utf16().collect());
+        }
+
+        if type_id == TYPE_FALSE {
+            return Some("false".encode_utf16().collect());
+        }
+
+        let flags = self.builder.type_field(type_id, TY_FLAGS);
+
+        if flags != TYF_STRING_LITERAL && flags != TYF_NUMBER_LITERAL {
+            return None;
+        }
+
+        let text = self
+            .builder
+            .string_at(self.builder.type_field(type_id, TY_DATA0));
+
+        if flags == TYF_STRING_LITERAL || index_of_name(text) != -1 {
+            Some(text.to_vec())
+        } else {
+            None
+        }
     }
 
     /// Whether a string is one a template literal type matches. Only a

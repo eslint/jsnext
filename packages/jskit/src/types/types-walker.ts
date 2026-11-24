@@ -4742,6 +4742,12 @@ export class TypesWalker {
 			return builder.internType(TYF_TEMPLATE_LITERAL, 0, 0, 0, 0);
 		}
 
+		const spelled = this.#spellTemplate(textIds, typeIds, node);
+
+		if (spelled !== TYPE_NONE) {
+			return spelled;
+		}
+
 		const key = `${textIds.join(",")};${typeIds.join(",")}`;
 		let type = this.#templates.get(key);
 
@@ -4760,6 +4766,116 @@ export class TypesWalker {
 		}
 
 		return type;
+	}
+
+	/**
+	 * The union of string literals a template literal type spells out when
+	 * every placeholder is a literal type or a union of them:
+	 * `\`x${"a" | "b"}\`` is `"xa" | "xb"`.
+	 * @param textIds The string IDs of the text parts.
+	 * @param typeIds The placeholders' type IDs, one fewer.
+	 * @param node The node the template was written at.
+	 * @returns The type ID, `TYPE_NONE` when a placeholder is anything
+	 *      else or the strings are too many to list.
+	 */
+	#spellTemplate(textIds: number[], typeIds: number[], node: number): number {
+		const builder = this.#builder;
+		let texts = [builder.stringAt(textIds[0])];
+
+		for (let i = 0; i < typeIds.length; i++) {
+			const type = this.#aliasedType(typeIds[i]);
+			const spellings: string[] = [];
+
+			if ((builder.typeField(type, TY_FLAGS) & TYF_UNION) !== 0) {
+				const pool = builder.typeField(type, TY_DATA0);
+				const count = builder.poolCount(pool);
+
+				for (let j = 0; j < count; j++) {
+					const spelling = this.#spelling(
+						this.#aliasedType(builder.poolItem(pool, j)),
+					);
+
+					if (spelling === null) {
+						return TYPE_NONE;
+					}
+
+					spellings.push(spelling);
+				}
+			} else if (type === TYPE_BOOLEAN) {
+				// `boolean` is `false | true`, in the checker's order.
+				spellings.push("false", "true");
+			} else {
+				const spelling = this.#spelling(type);
+
+				if (spelling === null) {
+					return TYPE_NONE;
+				}
+
+				spellings.push(spelling);
+			}
+
+			if (texts.length * spellings.length > INTERSECTION_ALTERNATIVES) {
+				return TYPE_NONE;
+			}
+
+			const after = builder.stringAt(textIds[i + 1]);
+			const next: string[] = [];
+
+			for (let j = 0; j < texts.length; j++) {
+				for (let k = 0; k < spellings.length; k++) {
+					next.push(texts[j] + spellings[k] + after);
+				}
+			}
+
+			texts = next;
+		}
+
+		const parts: number[] = [];
+
+		for (let i = 0; i < texts.length; i++) {
+			parts.push(
+				builder.internType(
+					TYF_STRING_LITERAL,
+					0,
+					0,
+					builder.intern(texts[i]),
+					0,
+				),
+			);
+		}
+
+		return this.#union(parts, node);
+	}
+
+	/**
+	 * How a literal type is spelled inside a template: a string as itself,
+	 * a whole number by its digits, `true` and `false` by name.
+	 * @param type The type ID, no alias.
+	 * @returns The text, or `null` for a type that spells no one string
+	 *      here — a number written any other way among them.
+	 */
+	#spelling(type: number): string | null {
+		const builder = this.#builder;
+
+		if (type === TYPE_TRUE) {
+			return "true";
+		}
+
+		if (type === TYPE_FALSE) {
+			return "false";
+		}
+
+		const flags = builder.typeField(type, TY_FLAGS);
+
+		if (flags !== TYF_STRING_LITERAL && flags !== TYF_NUMBER_LITERAL) {
+			return null;
+		}
+
+		const text = builder.stringAt(builder.typeField(type, TY_DATA0));
+
+		return flags === TYF_STRING_LITERAL || indexOfName(text) !== -1
+			? text
+			: null;
 	}
 
 	/**

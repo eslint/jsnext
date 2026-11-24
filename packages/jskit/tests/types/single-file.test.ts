@@ -1403,3 +1403,40 @@ g(); e();`);
 		expect(types).toEqual({ "g()": "unknown", "e()": "unknown" });
 	});
 });
+
+describe("a template literal type with literal placeholders", () => {
+	/**
+	 * The type an annotation denotes, as text.
+	 * @param type The type as written.
+	 * @param prelude Declarations it needs.
+	 * @returns What `typeToString()` answers for a variable annotated so.
+	 */
+	function written(type: string, prelude = ""): string {
+		return statementTypes(`${prelude}declare const v: ${type}; v;`).v;
+	}
+
+	const NAMES = 'type Side = "left" | "right"; type Size = 1 | 2; ';
+
+	it("is the union of the strings it spells", () => {
+		expect(written('`x${"a" | "b"}`')).toBe('"xa" | "xb"');
+		expect(written("`v${1}`")).toBe('"v1"');
+		expect(written("`${Side}-${Size}`", NAMES)).toBe(
+			'"left-1" | "left-2" | "right-1" | "right-2"',
+		);
+		expect(written("`is-${boolean}`")).toBe('"is-false" | "is-true"');
+		expect(written('`${"a"}${"b"}${"c"}`')).toBe('"abc"');
+	});
+
+	it("narrows like the literals it is", () => {
+		expect(written('`p${Side}` & "pleft"', NAMES)).toBe('"pleft"');
+		expect(written('`p${Side}` & "pup"', NAMES)).toBe("never");
+	});
+
+	it("stays a pattern beside any other placeholder, or past the cap", () => {
+		expect(written("`n${1.5}`")).toBe("`n${1.5}`");
+		expect(written("`${Side}${string}`", NAMES)).toBe("`${Side}${string}`");
+		expect(written("`${D}${D}`", "type D = 0 | 1 | 2 | 3 | 4; ")).toBe(
+			"`${D}${D}`",
+		);
+	});
+});

@@ -463,8 +463,12 @@ The rules are fixed and conservative. The ones worth knowing:
   one — it has to begin with the first part, end with the last, and hold
   the parts between in order — so `\`a${string}\` & "ab"` is `"ab"`,
   `\`a${string}\` & "xy"`is`never`, and a union drops a literal its
-  template already covers. A placeholder of any other type leaves the
-  pattern undecided, and the intersection as written.
+template already covers. A placeholder of any other type leaves the
+pattern undecided, and the intersection as written — except that a
+template whose every placeholder is a literal type, `boolean`, or a
+  union of literals is no pattern at all: it is the union of the strings
+  it spells, up to sixteen of them, with a number spelled only from plain
+  digits.
 - **Type operators** are evaluated where one file settles them, and
   deferred everywhere else. `keyof T` is the union of the names `T`
   declares, each a literal type — a name that spells an index is a number
