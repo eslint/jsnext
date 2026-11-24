@@ -496,6 +496,51 @@ function numericLiteralValue(text: string): number {
 	return negative ? -value : value;
 }
 
+/**
+ * The value a bigint literal type's text spells: a bigint literal token as
+ * written — separators, radix prefix, and the `n` — or one behind a `-`.
+ * @param text The literal's source text.
+ * @returns The value, or `null` — equal to nothing — for text that is not
+ *      one literal, such as a `-` with a comment after it.
+ */
+function bigintLiteralValue(text: string): bigint | null {
+	let at = 0;
+	let negative = false;
+
+	if (text.charCodeAt(0) === 45) {
+		negative = true;
+		at = 1;
+
+		while (at < text.length && text.charCodeAt(at) <= 32) {
+			at++;
+		}
+	}
+
+	let digits = "";
+
+	for (; at < text.length - 1; at++) {
+		const unit = text.charCodeAt(at);
+
+		// `_` separates digits and means nothing.
+		if (unit !== 95) {
+			digits += String.fromCharCode(unit);
+		}
+	}
+
+	// `BigInt("")` is zero, and what is left of a lone `n` is no literal.
+	if (digits === "" || text.charCodeAt(text.length - 1) !== 110) {
+		return null;
+	}
+
+	try {
+		const value = BigInt(digits);
+
+		return negative ? -value : value;
+	} catch {
+		return null;
+	}
+}
+
 /** An enum member whose value only running the program produces. */
 const ENUM_VALUE_COMPUTED = 0;
 
@@ -1245,22 +1290,41 @@ export class TypesWalker {
 	}
 
 	/**
-	 * Drops, in place, every number literal that spells the value of one
-	 * before it: `0x10 | 16` is one type to the checker, which keeps numbers
-	 * by value, and two records here, which keep them by source text.
+	 * Drops, in place, every number or bigint literal that spells the value
+	 * of one before it: `0x10 | 16` is one type to the checker, which keeps
+	 * numbers by value, and two records here, which keep them by source
+	 * text. `0x10n | 16n` is the same story.
 	 * @param ids The constituent type IDs, deduplicated by ID.
 	 * @returns Nothing.
 	 */
 	#dropEqualNumbers(ids: number[]): void {
 		const builder = this.#builder;
 		let values: number[] | null = null;
+		let bigints: bigint[] | null = null;
 		let kept = 0;
 
 		for (let i = 0; i < ids.length; i++) {
 			const id = ids[i];
+			const flags = builder.typeField(id, TY_FLAGS);
+
+			if (flags === TYF_BIGINT_LITERAL) {
+				const value = bigintLiteralValue(
+					builder.stringAt(builder.typeField(id, TY_DATA0)),
+				);
+
+				if (value !== null) {
+					if (bigints === null) {
+						bigints = [value];
+					} else if (bigints.indexOf(value) !== -1) {
+						continue;
+					} else {
+						bigints.push(value);
+					}
+				}
+			}
 
 			// An enum member carries the bit too, and its text is its name.
-			if (builder.typeField(id, TY_FLAGS) === TYF_NUMBER_LITERAL) {
+			if (flags === TYF_NUMBER_LITERAL) {
 				const value = numericLiteralValue(
 					builder.stringAt(builder.typeField(id, TY_DATA0)),
 				);
@@ -2019,9 +2083,17 @@ export class TypesWalker {
 		}
 
 		if (kind === N_UnaryExpression) {
-			// `-1` in type position: the literal is the whole written text.
+			/*
+			 * `-1` in type position: the literal is the whole written text,
+			 * and is a bigint when what the sign is written on is one.
+			 */
+			const operand = reader.field(literal, NODE_A);
+
 			return this.#builder.internType(
-				TYF_NUMBER_LITERAL,
+				reader.kind(operand) === N_Literal &&
+					reader.field(operand, NODE_A) === LIT_BIGINT
+					? TYF_BIGINT_LITERAL
+					: TYF_NUMBER_LITERAL,
 				0,
 				0,
 				this.#builder.intern(reader.text(literal)),

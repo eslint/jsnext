@@ -702,16 +702,32 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
     }
 
-    /// Drops every number literal that spells the value of one before it:
-    /// `0x10 | 16` is one type to the checker, which keeps numbers by value,
-    /// and two records here, which keep them by source text.
+    /// Drops every number or bigint literal that spells the value of one
+    /// before it: `0x10 | 16` is one type to the checker, which keeps
+    /// numbers by value, and two records here, which keep them by source
+    /// text. `0x10n | 16n` is the same story.
     fn drop_equal_numbers(builder: &TypesBuilder, ids: Vec<u32>) -> Vec<u32> {
         let mut values: Vec<f64> = Vec::new();
+        let mut bigints: Vec<(bool, Vec<u32>)> = Vec::new();
         let mut kept: Vec<u32> = Vec::with_capacity(ids.len());
 
         for id in ids {
+            let flags = builder.type_field(id, TY_FLAGS);
+
+            if flags == TYF_BIGINT_LITERAL {
+                if let Some(value) =
+                    bigint_literal_value(builder.string_at(builder.type_field(id, TY_DATA0)))
+                {
+                    if bigints.contains(&value) {
+                        continue;
+                    }
+
+                    bigints.push(value);
+                }
+            }
+
             // An enum member carries the bit too, and its text is its name.
-            if builder.type_field(id, TY_FLAGS) == TYF_NUMBER_LITERAL {
+            if flags == TYF_NUMBER_LITERAL {
                 let value =
                     numeric_literal_value(builder.string_at(builder.type_field(id, TY_DATA0)));
 
@@ -1348,13 +1364,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         if kind == N_UNARY_EXPRESSION {
-            // `-1` in type position: the literal is the whole written text.
+            // `-1` in type position: the literal is the whole written text,
+            // and is a bigint when what the sign is written on is one.
+            let operand = self.ast.field(literal, NODE_A);
+            let flags = if self.ast.kind(operand) == N_LITERAL
+                && self.ast.field(operand, NODE_A) == LIT_BIGINT
+            {
+                TYF_BIGINT_LITERAL
+            } else {
+                TYF_NUMBER_LITERAL
+            };
             let text = self.text(literal).to_vec();
             let value = self.builder.intern(&text);
 
-            return self
-                .builder
-                .intern_type(TYF_NUMBER_LITERAL, 0, 0, value, 0);
+            return self.builder.intern_type(flags, 0, 0, value, 0);
         }
 
         self.deferred(literal)
@@ -4266,6 +4289,88 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.record(id, final_type);
         }
     }
+}
+
+/// The value a bigint literal type's text spells: a bigint literal token as
+/// written — separators, radix prefix, and the `n` — or one behind a `-`.
+/// Text that is not one literal is `None`, equal to nothing.
+///
+/// The value is its sign and its magnitude in base 2^32, least significant
+/// limb first with no leading zero limb, so two spellings of one integer are
+/// one value whatever radix each was written in. Zero has no sign.
+fn bigint_literal_value(text: &[u16]) -> Option<(bool, Vec<u32>)> {
+    let mut at = 0;
+    let mut negative = false;
+
+    if text.first() == Some(&45) {
+        negative = true;
+        at = 1;
+
+        while at < text.len() && text[at] <= 32 {
+            at += 1;
+        }
+    }
+
+    if text.last() != Some(&110) {
+        return None;
+    }
+
+    // `_` separates digits and means nothing.
+    let digits: Vec<u16> = text[at..text.len() - 1]
+        .iter()
+        .copied()
+        .filter(|&unit| unit != 95)
+        .collect();
+    let mut radix: u64 = 10;
+    let mut from = 0;
+
+    if digits.len() > 1 && digits[0] == 48 {
+        match digits[1] | 32 {
+            120 => radix = 16,
+            111 => radix = 8,
+            98 => radix = 2,
+            _ => {}
+        }
+
+        if radix != 10 {
+            from = 2;
+        }
+    }
+
+    if from >= digits.len() {
+        return None;
+    }
+
+    let mut limbs: Vec<u32> = Vec::new();
+
+    for &unit in &digits[from..] {
+        let digit = if (48..=57).contains(&unit) {
+            u64::from(unit - 48)
+        } else if (97..=102).contains(&(unit | 32)) {
+            u64::from((unit | 32) - 87)
+        } else {
+            return None;
+        };
+
+        if digit >= radix {
+            return None;
+        }
+
+        let mut carry = digit;
+
+        for limb in &mut limbs {
+            let wide = u64::from(*limb) * radix + carry;
+
+            *limb = wide as u32;
+            carry = wide >> 32;
+        }
+
+        if carry != 0 {
+            limbs.push(carry as u32);
+        }
+    }
+
+    Some((negative && !limbs.is_empty(), limbs))
 }
 
 /// The value a number literal type's text spells, for telling two spellings

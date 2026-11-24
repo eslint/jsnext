@@ -9,6 +9,7 @@ import {
 	TMF_READONLY,
 	TM_FLAGS,
 	TYF_BIGINT,
+	TYF_BIGINT_LITERAL,
 	TYF_BOOLEAN,
 	TYF_BOOLEAN_LITERAL,
 	TYF_ENUM,
@@ -753,6 +754,38 @@ describe("number literals of one value", () => {
 		expect(rendered("0x20000000000001 | 0x20000000000000")).toBe(
 			"0x20000000000001",
 		);
+	});
+
+	it("are one bigint constituent, whatever the radix", () => {
+		const code = `declare const x: 0x10n | 16n; x;`;
+		const fixture = typesOf(code);
+		const type = fixture.queries.getTypeId(use(code, "x;"));
+
+		expect(fixture.queries.constituentTypeIds(type)).toHaveLength(1);
+		expect(fixture.queries.getTypeFlags(use(code, "x;"))).toBe(
+			TYF_BIGINT_LITERAL,
+		);
+		expect(rendered("0x10n | 16n")).toBe("0x10n");
+		expect(rendered("1_0n | 10n | 0b1010n | 0o12n | 0XAn | 11n")).toBe(
+			"1_0n | 11n",
+		);
+		expect(
+			rendered(
+				"0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFn | 87112285931760246646623899502532662132735n | 1n",
+			),
+		).toBe("0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFn | 1n");
+	});
+
+	it("tell a negative bigint from a positive one, and from a number", () => {
+		expect(rendered("-1n | - 0x1n | 1n")).toBe("-1n | 1n");
+		expect(rendered("-0n | 0n")).toBe("-0n");
+		expect(rendered("1n | 1 | 0x1n")).toBe("1n | 1");
+
+		const code = `declare const x: -1n; x;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.isTypeOf(use(code, "x;"), "bigint")).toBe(true);
+		expect(fixture.queries.isTypeOf(use(code, "x;"), "number")).toBe(false);
 	});
 
 	it("leave an enum member beside the number it equals", () => {

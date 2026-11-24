@@ -221,10 +221,10 @@ The rules are fixed and conservative. The ones worth knowing:
   whole where the checker would list the members left over. An enum is
   complete from its own syntax, so one used ahead of its declaration is
   declared on the spot, and `E.A` in type position is the member's own
-  type rather than a deferred qualified name. Number literals are deduplicated by
-  value, not by spelling — `0x10 | 16` is the one literal `0x10`, kept as
-  first written — though each spelling is still its own record outside a
-  union. Bigint literals are compared by spelling only.
+  type rather than a deferred qualified name. Number and bigint literals are
+  deduplicated by value, not by spelling — `0x10 | 16` is the one literal
+  `0x10` and `0x10n | 16n` the one literal `0x10n`, each kept as first
+  written — though each spelling is still its own record outside a union.
 - **Loop variables** bind from what the loop iterates, which is typed
   first. A `for…of` declaration binds an array's element type, the union of
   what a tuple's positions hold (below), `string` for a string, `any` for
