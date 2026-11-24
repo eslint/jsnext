@@ -708,23 +708,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut total: usize = 1;
 
         for &part in parts {
-            let flags = self.builder.type_field(part, TY_FLAGS);
-
-            if (flags & (TYF_ANY | TYF_UNKNOWN)) != 0 {
-                return TYPE_NONE;
-            }
-
             let mut choice: Vec<u32> = Vec::new();
 
-            if (flags & TYF_UNION) != 0 {
-                let pool = self.builder.type_field(part, TY_DATA0);
-                let count = self.builder.pool_count(pool);
-
-                for j in 0..count {
-                    choice.push(self.builder.pool_item(pool, j));
-                }
-            } else {
-                choice.push(part);
+            if !self.alternatives_of(part, INTERSECTION_NAME_DEPTH, &mut choice) {
+                return TYPE_NONE;
             }
 
             total *= choice.len();
@@ -734,6 +721,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             choices.push(choice);
+        }
+
+        // No constituent is a union: there is nothing to distribute over.
+        if total == 1 {
+            return TYPE_NONE;
         }
 
         let mut alternatives: Vec<u32> = Vec::new();
@@ -784,6 +776,83 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         self.union(&alternatives, node)
+    }
+
+    /// The alternatives one constituent of an intersection stands for: a
+    /// union's constituents, whether the union is written in place or behind
+    /// a name that is an alias of one, and otherwise the constituent alone.
+    /// `false` when the constituent holds `any` or `unknown`.
+    fn alternatives_of(&mut self, id: u32, depth: u32, into: &mut Vec<u32>) -> bool {
+        let flags = self.builder.type_field(id, TY_FLAGS);
+
+        if (flags & (TYF_ANY | TYF_UNKNOWN)) != 0 {
+            return false;
+        }
+
+        if (flags & TYF_UNION) != 0 {
+            let pool = self.builder.type_field(id, TY_DATA0);
+            let count = self.builder.pool_count(pool);
+
+            for i in 0..count {
+                let item = self.builder.pool_item(pool, i);
+
+                if !self.alternatives_of(item, depth, into) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        let behind = if depth == 0 {
+            TYPE_NONE
+        } else {
+            self.union_behind(id)
+        };
+
+        if behind != TYPE_NONE {
+            return self.alternatives_of(behind, depth - 1, into);
+        }
+
+        if !into.contains(&id) {
+            into.push(id);
+        }
+
+        true
+    }
+
+    /// The union, or the further name, that a bare reference to a local type
+    /// alias stands for; `TYPE_NONE` for anything else. A generic alias is
+    /// left alone, since its union may hold its parameters.
+    fn union_behind(&mut self, id: u32) -> u32 {
+        if self.builder.type_field(id, TY_SHAPE) != TYS_REFERENCE
+            || self.builder.type_field(id, TY_DATA0) != 0
+        {
+            return TYPE_NONE;
+        }
+
+        // Every reference this walk writes carries a symbol.
+        let symbol = self.builder.type_field(id, TY_SYMBOL);
+        let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
+
+        if target == 0 {
+            return TYPE_NONE;
+        }
+
+        let declared = self.declared_ahead(target - 1);
+
+        if declared == TYPE_NONE {
+            return TYPE_NONE;
+        }
+
+        if (self.builder.type_field(declared, TY_FLAGS) & TYF_UNION) != 0
+            || (self.builder.type_field(declared, TY_SHAPE) == TYS_REFERENCE
+                && self.builder.type_field(declared, TY_DATA0) == 0)
+        {
+            declared
+        } else {
+            TYPE_NONE
+        }
     }
 
     /// One alternative of a distributed intersection, reduced the way the
@@ -1747,7 +1816,6 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let size = ast.raw_list_size(list);
                 let mut parts: Vec<u32> = Vec::new();
                 let mut flags = TYF_INTERSECTION;
-                let mut distributes = false;
 
                 // The flags are the OR of the constituents', but never
                 // `TYF_UNION`, which a union constituent carries: `(A | B) & C`
@@ -1756,22 +1824,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 for i in 0..size {
                     let item = ast.raw_list_item(list, i);
                     let part = self.convert(item);
-                    let part_flags = self.builder.type_field(part, TY_FLAGS);
 
                     parts.push(part);
-                    flags |= part_flags & !TYF_UNION;
-
-                    if (part_flags & TYF_UNION) != 0 {
-                        distributes = true;
-                    }
+                    flags |= self.builder.type_field(part, TY_FLAGS) & !TYF_UNION;
                 }
 
-                if distributes {
-                    let distributed = self.distribute(&parts, node);
+                let distributed = self.distribute(&parts, node);
 
-                    if distributed != TYPE_NONE {
-                        return distributed;
-                    }
+                if distributed != TYPE_NONE {
+                    return distributed;
                 }
 
                 let pool = self.builder.pool_list(&parts);

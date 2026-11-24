@@ -1275,7 +1275,8 @@ export class TypesWalker {
 	 * The alternatives multiply — two unions of four make sixteen — so past
 	 * `INTERSECTION_ALTERNATIVES` the intersection is left as written,
 	 * which claims less and is never wrong. So is one holding `any` or
-	 * `unknown`, which absorb or vanish rather than distribute.
+	 * `unknown`, which absorb or vanish rather than distribute, and one
+	 * with no union to distribute over at all.
 	 * @param parts The intersection's constituent type IDs, in source order.
 	 * @param node The `TSIntersectionType` node's index.
 	 * @returns The type ID, `TYPE_NONE` to leave the intersection whole.
@@ -1286,23 +1287,12 @@ export class TypesWalker {
 		let total = 1;
 
 		for (let i = 0; i < parts.length; i++) {
-			const flags = builder.typeField(parts[i], TY_FLAGS);
-
-			if ((flags & (TYF_ANY | TYF_UNKNOWN)) !== 0) {
-				return TYPE_NONE;
-			}
-
 			const choice: number[] = [];
 
-			if ((flags & TYF_UNION) !== 0) {
-				const pool = builder.typeField(parts[i], TY_DATA0);
-				const count = builder.poolCount(pool);
-
-				for (let j = 0; j < count; j++) {
-					choice.push(builder.poolItem(pool, j));
-				}
-			} else {
-				choice.push(parts[i]);
+			if (
+				!this.#alternativesOf(parts[i], INTERSECTION_NAME_DEPTH, choice)
+			) {
+				return TYPE_NONE;
 			}
 
 			total *= choice.length;
@@ -1312,6 +1302,11 @@ export class TypesWalker {
 			}
 
 			choices.push(choice);
+		}
+
+		// No constituent is a union: there is nothing to distribute over.
+		if (total === 1) {
+			return TYPE_NONE;
 		}
 
 		const alternatives: number[] = [];
@@ -1373,6 +1368,97 @@ export class TypesWalker {
 		}
 
 		return this.#union(alternatives, node);
+	}
+
+	/**
+	 * The alternatives one constituent of an intersection stands for: a
+	 * union's constituents, whether the union is written in place or behind
+	 * a name that is an alias of one, and otherwise the constituent alone.
+	 * A generic alias is left alone, since its union may hold its
+	 * parameters.
+	 * @param id The constituent's type ID.
+	 * @param depth How many names remain to follow.
+	 * @param into The alternatives, added to in order.
+	 * @returns `false` when the constituent holds `any` or `unknown`.
+	 */
+	#alternativesOf(id: number, depth: number, into: number[]): boolean {
+		const builder = this.#builder;
+		const flags = builder.typeField(id, TY_FLAGS);
+
+		if ((flags & (TYF_ANY | TYF_UNKNOWN)) !== 0) {
+			return false;
+		}
+
+		if ((flags & TYF_UNION) !== 0) {
+			const pool = builder.typeField(id, TY_DATA0);
+			const count = builder.poolCount(pool);
+
+			for (let i = 0; i < count; i++) {
+				if (
+					!this.#alternativesOf(
+						builder.poolItem(pool, i),
+						depth,
+						into,
+					)
+				) {
+					return false;
+				}
+			}
+
+			return true;
+		}
+
+		const behind = depth === 0 ? TYPE_NONE : this.#unionBehind(id);
+
+		if (behind !== TYPE_NONE) {
+			return this.#alternativesOf(behind, depth - 1, into);
+		}
+
+		if (into.indexOf(id) === -1) {
+			into.push(id);
+		}
+
+		return true;
+	}
+
+	/**
+	 * The union, or the further name, that a bare reference to a local type
+	 * alias stands for.
+	 * @param id The type ID.
+	 * @returns The declared type's ID when it is a union or another bare
+	 *      reference; `TYPE_NONE` for anything else.
+	 */
+	#unionBehind(id: number): number {
+		const builder = this.#builder;
+
+		if (
+			builder.typeField(id, TY_SHAPE) !== TYS_REFERENCE ||
+			builder.typeField(id, TY_DATA0) !== 0
+		) {
+			return TYPE_NONE;
+		}
+
+		// Every reference this walk writes carries a symbol.
+		const target = builder.symbolField(
+			builder.typeField(id, TY_SYMBOL) - 1,
+			SY_TARGET,
+		);
+
+		if (target === 0) {
+			return TYPE_NONE;
+		}
+
+		const declared = this.#declaredAhead(target - 1);
+
+		if (declared === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		return (builder.typeField(declared, TY_FLAGS) & TYF_UNION) !== 0 ||
+			(builder.typeField(declared, TY_SHAPE) === TYS_REFERENCE &&
+				builder.typeField(declared, TY_DATA0) === 0)
+			? declared
+			: TYPE_NONE;
 	}
 
 	/**
@@ -2539,8 +2625,6 @@ export class TypesWalker {
 				const parts: number[] = [];
 				let flags = TYF_INTERSECTION;
 
-				let distributes = false;
-
 				/*
 				 * The flags are the OR of the constituents', as a union's
 				 * are — but never `TYF_UNION`, which a union constituent
@@ -2550,22 +2634,16 @@ export class TypesWalker {
 				 */
 				for (let i = 0; i < size; i++) {
 					const part = this.#convert(reader.listItem(list, i));
-					const partFlags = this.#builder.typeField(part, TY_FLAGS);
 
 					parts.push(part);
-					flags |= partFlags & ~TYF_UNION;
-
-					if ((partFlags & TYF_UNION) !== 0) {
-						distributes = true;
-					}
+					flags |=
+						this.#builder.typeField(part, TY_FLAGS) & ~TYF_UNION;
 				}
 
-				if (distributes) {
-					const distributed = this.#distribute(parts, node);
+				const distributed = this.#distribute(parts, node);
 
-					if (distributed !== TYPE_NONE) {
-						return distributed;
-					}
+				if (distributed !== TYPE_NONE) {
+					return distributed;
 				}
 
 				return this.#builder.addType(

@@ -601,7 +601,7 @@ describe("an intersection with a union constituent", () => {
 		expect(distributed("(N | A) & {}", prelude)[0]).toBe("A");
 		expect(distributed("(string | null) & Em", prelude)[0]).toBe("string");
 		expect(distributed("(string | A) & O", prelude)[0]).toBe("A & O");
-		expect(distributed("(AA | null) & {}", prelude)[0]).toBe("AA");
+		expect(distributed("(AA | null) & {}", prelude)[0]).toBe("A");
 		expect(distributed("(S | null) & A", prelude)[0]).toBe("S & A");
 	});
 
@@ -639,7 +639,7 @@ describe("an intersection with a union constituent", () => {
 			distributed(
 				"(L2 | null) & {}; type L2 = L1; type L1 = { l: 1 }",
 			)[0],
-		).toBe("L2");
+		).toBe("L1");
 	});
 
 	it("survives an alias that names itself", () => {
@@ -650,13 +650,37 @@ describe("an intersection with a union constituent", () => {
 		).toBe("R1 & {}");
 	});
 
+	it("distributes over a name that is an alias of a union", () => {
+		const prelude =
+			"type U = string | number; type UN = string | null; type U2 = U; ";
+		const code = `${prelude}declare const x: UN & {}; x;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.getTypeId(use(code, "x;"))).toBe(TYPE_STRING);
+		expect(fixture.queries.mayBeNullish(use(code, "x;"))).toBe(false);
+		expect(distributed("(string | number) & U", prelude)[0]).toBe(
+			"string | number",
+		);
+		expect(distributed("U & string", prelude)[0]).toBe("string");
+		expect(distributed("(U | boolean) & (UN | 1)", prelude)[0]).toBe(
+			"string | 1",
+		);
+		expect(distributed("U2 & number", prelude)[0]).toBe("number");
+		expect(distributed("U & { brand: 1 }", prelude)[0]).toBe(
+			"(string & { brand: 1 }) | (number & { brand: 1 })",
+		);
+		expect(distributed("Fw & {}; type Fw = number | undefined")[0]).toBe(
+			"number",
+		);
+	});
+
+	it("leaves a generic alias of a union standing", () => {
+		expect(distributed("G<string> & {}", "type G<T> = T | null; ")[0]).toBe(
+			"G<string> & {}",
+		);
+	});
+
 	it("leaves a name standing when what it declares is not known", () => {
-		expect(
-			distributed(
-				"(string | number) & U",
-				"type U = string | number; ",
-			)[0],
-		).toBe("(string & U) | (number & U)");
 		expect(distributed("(Missing | null) & {}")[0]).toBe("Missing & {}");
 		expect(distributed('(L | 1) & "b"', 'type L = "a"; ')[0]).toBe(
 			'L & "b"',

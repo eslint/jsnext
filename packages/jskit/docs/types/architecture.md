@@ -261,9 +261,12 @@ The rules are fixed and conservative. The ones worth knowing:
   is compared against it. Where the name is written does not matter: an
   alias the declaration pass has not reached is declared on the spot, as
   an enum is, and an interface or a class is known for an object from the
-  scope analysis alone. An import and an alias of a union are left
-  standing beside whatever they are intersected with: a wider type, never
-  a wrong one. The alternatives
+  scope analysis alone. A name that is an alias of a union is
+  distributed over like a union written in place, so with
+  `type UN = string | null`, `UN & {}` is `string`. An import and a
+  generic alias, whose union may hold its parameters, are left standing
+  beside whatever they are intersected with: a wider type, never a wrong
+  one. The alternatives
   multiply, so past sixteen the intersection is left as written, and so is
   one holding `any` or `unknown`. An intersection with no union
   constituent is never reduced: `string & {}` is what the program wrote,
