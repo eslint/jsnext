@@ -375,6 +375,10 @@ The rules are fixed and conservative. The ones worth knowing:
   first type argument, distributes over unions, passes `any`/`unknown` and
   non-thenables through.
 - **Optional chaining** unions `undefined` into a known member or call type.
+- **Parameter properties** are instance members: `constructor(readonly
+x: string)` adds `x` to the class's member run where the constructor
+  stands, typed by the parameter's annotation, optional when the parameter
+  is and readonly when it says so.
 - **Static members** are the member run of the class's constructor type,
   read exactly as an instance member is: `A.make()` is the return type
   `make` is annotated with. A static member is inherited through the base
@@ -531,8 +535,8 @@ working as designed.
    arguments, but member lookups through it see the declared, uninstantiated
    member types; a type parameter reference answers with the parameter
    record itself (its constraint is stored, not substituted).
-4. **Member lists can be inexact.** Spreads, computed keys, call signatures,
-   and parameter properties mark a type `TYS_INEXACT` or are skipped; a missing member on an inexact type proves nothing, and lookups
+4. **Member lists can be inexact.** Spreads, computed keys, and call
+   signatures mark a type `TYS_INEXACT` or are skipped; a missing member on an inexact type proves nothing, and lookups
    return `TYPE_NONE` rather than "not present". A call or construct
    signature additionally marks the type `TYS_CALLABLE` — its structure is
    not recorded, but callability is, because it decides `typeof`.

@@ -5631,9 +5631,8 @@ export class TypesWalker {
 
 	/**
 	 * Declares a class: its instance type with the instance members, and
-	 * its constructor type with the static ones. Parameter properties are
-	 * not modeled; a constructor with parameter properties marks the
-	 * instance inexact.
+	 * its constructor type with the static ones. A constructor's parameter
+	 * properties are instance members too.
 	 * @param node The class node's index.
 	 * @returns The constructor type's ID.
 	 */
@@ -5768,12 +5767,13 @@ export class TypesWalker {
 				const value = reader.field(member, NODE_B);
 
 				if (methodKind === MKIND_CONSTRUCTOR) {
-					if (this.#hasParameterProperties(value)) {
+					// The signature still binds its annotated parameters.
+					this.#functionType(value);
+
+					if (!this.#parameterProperties(value, instanceEntries)) {
 						inexact = true;
 					}
 
-					// The signature still binds its annotated parameters.
-					this.#functionType(value);
 					continue;
 				}
 
@@ -5859,25 +5859,52 @@ export class TypesWalker {
 	}
 
 	/**
-	 * Whether a constructor declares parameter properties.
+	 * Adds a constructor's parameter properties to the instance members:
+	 * `constructor(readonly x: string)` declares `x` as surely as a field
+	 * does. The type is the parameter's annotation, read after the
+	 * signature converted it.
 	 * @param value The constructor's function node index.
-	 * @returns `true` when any parameter is a `TSParameterProperty`.
+	 * @param entries The instance members, to add to.
+	 * @returns `false` when a parameter property has no name to record.
 	 */
-	#hasParameterProperties(value: number): boolean {
+	#parameterProperties(value: number, entries: MemberEntry[]): boolean {
 		const reader = this.#reader;
 		const params = reader.field(value, NODE_B);
 		const size = reader.listSize(params);
+		let named = true;
 
 		for (let i = 0; i < size; i++) {
-			if (
-				reader.kind(reader.listItem(params, i)) ===
-				N_TSParameterProperty
-			) {
-				return true;
+			const parameter = reader.listItem(params, i);
+
+			if (reader.kind(parameter) !== N_TSParameterProperty) {
+				continue;
 			}
+
+			let binding = reader.field(parameter, NODE_A);
+
+			if (reader.kind(binding) === N_AssignmentPattern) {
+				binding = reader.field(binding, NODE_A);
+			}
+
+			if (reader.kind(binding) !== N_Identifier) {
+				named = false;
+				continue;
+			}
+
+			entries.push({
+				name: this.#memberName(binding),
+				type: this.#annotated(reader.field(binding, NODE_B)),
+				flags:
+					((reader.flags(binding) & NF_OPTIONAL) !== 0
+						? TMF_OPTIONAL
+						: 0) |
+					((reader.flags(parameter) & NF_READONLY) !== 0
+						? TMF_READONLY
+						: 0),
+			});
 		}
 
-		return false;
+		return named;
 	}
 
 	/**

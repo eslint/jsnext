@@ -265,14 +265,12 @@ describe("declaration forms", () => {
 		expect(atUse(fixture, code, "size")).toBe(TYPE_NUMBER);
 	});
 
-	it("marks a class with parameter properties inexact", () => {
+	it("keeps a class with parameter properties exact", () => {
 		const code = `class C { constructor(private size: number) {} } const c = new C(); c;`;
 		const fixture = typesOf(code);
 		const type = atUse(fixture, code, "c");
 
-		expect(fixture.reader.typeField(type, TY_SHAPE) & TYS_INEXACT).not.toBe(
-			0,
-		);
+		expect(fixture.reader.typeField(type, TY_SHAPE) & TYS_INEXACT).toBe(0);
 	});
 
 	it("types a catch parameter through its annotation", () => {

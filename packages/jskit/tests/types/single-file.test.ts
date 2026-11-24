@@ -7,7 +7,14 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { analyze, inferTypes, parse, toAST, Types } from "../../src/index.js";
+import {
+	analyze,
+	inferTypes,
+	parse,
+	toAST,
+	toTypeTree,
+	Types,
+} from "../../src/index.js";
 
 /**
  * The type of every expression statement in a program, as text.
@@ -269,5 +276,51 @@ A.k; A.u; A.name; A.prototype; ctor.n;`);
 			"A.prototype": "unknown",
 			"ctor.n": "unknown",
 		});
+	});
+});
+
+describe("constructor parameter properties", () => {
+	it("are instance members, typed by their annotations", () => {
+		const types = statementTypes(`class P {
+	constructor(readonly x: string, public y: number, z: boolean, private w?: bigint, protected v: string = "") {}
+	m() { this.w; this.v; this.z; }
+}
+declare const p: P;
+p.x; p.y; new P("", 1, true).x;`);
+
+		expect(types).toEqual({
+			"this.w": "bigint | undefined",
+			"this.v": "string",
+			"this.z": "unknown",
+			"p.x": "string",
+			"p.y": "number",
+			'new P("", 1, true).x': "string",
+		});
+	});
+
+	it("are inherited", () => {
+		const types =
+			statementTypes(`class P { constructor(readonly x: string) {} }
+class Q extends P { m() { this.x; } }`);
+
+		expect(types).toEqual({ "this.x": "string" });
+	});
+
+	it("leave the class exact", () => {
+		const parsed = parse("class P { constructor(readonly x: string) {} }");
+		const scope = analyze(parsed, { sourceType: "module" });
+		const tree = JSON.stringify(
+			toTypeTree(inferTypes(parsed, scope), parsed, scope),
+		);
+
+		expect(tree).not.toContain("inexact");
+	});
+
+	it("claim nothing for one with no annotation", () => {
+		const types = statementTypes(`class P { constructor(public u = 1) {} }
+declare const p: P;
+p.u;`);
+
+		expect(types).toEqual({ "p.u": "unknown" });
 	});
 });

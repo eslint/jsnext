@@ -4625,12 +4625,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let value = ast.field(member, NODE_B);
 
                 if method_kind == MKIND_CONSTRUCTOR {
-                    if self.has_parameter_properties(value) {
+                    // The signature still binds its annotated parameters.
+                    self.function_type(value);
+
+                    if !self.parameter_properties(value, &mut instance_entries) {
                         inexact = true;
                     }
 
-                    // The signature still binds its annotated parameters.
-                    self.function_type(value);
                     continue;
                 }
 
@@ -4707,18 +4708,54 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         (first, count, inexact, static_first, static_count)
     }
 
-    /// Whether a constructor declares parameter properties.
-    fn has_parameter_properties(&self, value: u32) -> bool {
-        let params = self.ast.field(value, NODE_B);
-        let size = self.ast.raw_list_size(params);
+    /// Adds a constructor's parameter properties to the instance members:
+    /// `constructor(readonly x: string)` declares `x` as surely as a field
+    /// does. The type is the parameter's annotation, read after the
+    /// signature converted it. Returns `false` when a parameter property
+    /// has no name to record.
+    fn parameter_properties(&mut self, value: u32, entries: &mut Vec<MemberEntry>) -> bool {
+        let ast = self.ast;
+        let params = ast.field(value, NODE_B);
+        let size = ast.raw_list_size(params);
+        let mut named = true;
 
         for i in 0..size {
-            if self.ast.kind(self.ast.raw_list_item(params, i)) == N_TS_PARAMETER_PROPERTY {
-                return true;
+            let parameter = ast.raw_list_item(params, i);
+
+            if ast.kind(parameter) != N_TS_PARAMETER_PROPERTY {
+                continue;
             }
+
+            let mut binding = ast.field(parameter, NODE_A);
+
+            if ast.kind(binding) == N_ASSIGNMENT_PATTERN {
+                binding = ast.field(binding, NODE_A);
+            }
+
+            if ast.kind(binding) != N_IDENTIFIER {
+                named = false;
+                continue;
+            }
+
+            let name = self.member_name(binding);
+            let type_id = self.annotated(ast.field(binding, NODE_B));
+
+            entries.push(MemberEntry {
+                name,
+                type_id,
+                flags: (if (ast.flags(binding) & NF_OPTIONAL) != 0 {
+                    TMF_OPTIONAL
+                } else {
+                    0
+                }) | (if (ast.flags(parameter) & NF_READONLY) != 0 {
+                    TMF_READONLY
+                } else {
+                    0
+                }),
+            });
         }
 
-        false
+        named
     }
 
     /// Declares an interface: its symbol, heritage, and members. When an
