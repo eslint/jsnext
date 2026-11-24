@@ -68,6 +68,7 @@ import {
 	N_AssignmentPattern,
 	N_AwaitExpression,
 	N_BinaryExpression,
+	N_BlockStatement,
 	N_CallExpression,
 	N_CatchClause,
 	N_ChainExpression,
@@ -7681,7 +7682,58 @@ export class TypesWalker {
 			}
 		}
 
-		this.#expressWithThis(node, false, thisType);
+		const body = reader.field(node, NODE_C);
+
+		/*
+		 * An arrow function with an expression for a body returns that
+		 * expression, so one with no return annotation is given the body's
+		 * type as its return type once the body has been typed, wrapped in
+		 * a `Promise` when the function is `async`. One literal is widened
+		 * as an initializer's is; a union of them is returned as it stands,
+		 * which is where the checker stops widening too. A call typed
+		 * before this point has already seen the signature without it.
+		 */
+		if (
+			reader.kind(node) !== N_ArrowFunctionExpression ||
+			body === 0 ||
+			reader.kind(body) === N_BlockStatement ||
+			reader.field(node, NODE_E) !== 0
+		) {
+			this.#expressWithThis(node, false, thisType);
+			this.#record(node, type);
+
+			return type;
+		}
+
+		const outer = this.#thisType;
+
+		this.#thisType = thisType;
+
+		// What follows the body in the node is type syntax, never expressed.
+		this.#eachChild(node, child => {
+			if (child !== body) {
+				this.#express(child);
+			}
+		});
+
+		const returned = this.#express(body);
+
+		this.#thisType = outer;
+
+		if (returned !== TYPE_NONE) {
+			let returns =
+				this.#isAssertion(body) ||
+				(this.#builder.typeField(returned, TY_FLAGS) & TYF_UNION) !== 0
+					? returned
+					: this.#widen(returned);
+
+			if ((reader.flags(node) & NF_ASYNC) !== 0) {
+				returns = this.#promiseType(this.#awaited(returns, node), node);
+			}
+
+			this.#builder.patchType(type, TY_DATA1, returns);
+		}
+
 		this.#record(node, type);
 
 		return type;

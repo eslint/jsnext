@@ -438,6 +438,14 @@ The rules are fixed and conservative. The ones worth knowing:
   its first element; a key of type `string` or `number` is read through
   an index signature; a tuple is read by position through a number
   literal, and an array by element through anything that is not a string.
+- **An arrow function with an expression body** returns that expression,
+  so one with no return annotation takes the body's type as its return
+  type once the expression pass has typed the body: one literal widened as
+  an initializer's is, a union of literals as it stands, and the whole
+  wrapped in a `Promise` of what awaiting it gives when the function is
+  `async`. The signature record is patched in place, so a call typed
+  earlier in the pass — from a function declared above the arrow — has
+  already seen it without a return type and records nothing.
 - **Parameter properties** are instance members: `constructor(readonly
 x: string)` adds `x` to the class's member run where the constructor
   stands, typed by the parameter's annotation, optional when the parameter
@@ -591,9 +599,10 @@ working as designed.
    abbreviates, with `TYS_READONLY` set beside `TYS_ARRAY`, and
    `readonly [A, B]` as the tuple with the same bit set.
 2. **No inference beyond single expressions.** Function return types come
-   from annotations (plus the `async` `Promise` wrapper); unannotated
-   returns, generator types, and assignments to unannotated uninitialized
-   variables record nothing.
+   from annotations (plus the `async` `Promise` wrapper), and from the
+   one body that is a single expression: an arrow function's. A block
+   body's `return` statements, generator types, and assignments to
+   unannotated uninitialized variables record nothing.
 3. **Generics are not instantiated.** `Foo<string>` keeps its written
    arguments, but member lookups through it see the declared, uninstantiated
    member types; a type parameter reference answers with the parameter

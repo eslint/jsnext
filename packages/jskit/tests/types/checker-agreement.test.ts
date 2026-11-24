@@ -2124,7 +2124,7 @@ describe("rendering what a signature does not state", () => {
 
 	it("does not claim a return type that was not written", () => {
 		expect(rendered(`function f(a: string) {} f;`)).toBe("(string) => ?");
-		expect(rendered(`const f = (a: number) => a; f;`)).toBe(
+		expect(rendered(`const f = (a: number) => { return a; }; f;`)).toBe(
 			"(number) => ?",
 		);
 		expect(rendered(`function f(a: string) {} f;`)).not.toContain(
@@ -2161,7 +2161,7 @@ f;`),
 	});
 
 	it("marks the gap in a method and a nested function type", () => {
-		const code = `const o = { m(a: string) {}, n: (b) => 1 }; o;`;
+		const code = `const o = { m(a: string) {}, n: (b) => { return 1; } }; o;`;
 		const fixture = typesOf(code);
 
 		expect(fixture.queries.typeToString(use(code, "o;"))).toBe(

@@ -6379,7 +6379,55 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
-        self.express_with_this(node, false, this_type);
+        let body = ast.field(node, NODE_C);
+
+        // An arrow function with an expression for a body returns that
+        // expression, so one with no return annotation is given the body's
+        // type as its return type once the body has been typed, wrapped in
+        // a `Promise` when the function is `async`. One literal is widened
+        // as an initializer's is; a union of them is returned as it stands,
+        // which is where the checker stops widening too. A call typed
+        // before this point has already seen the signature without it.
+        if ast.kind(node) != N_ARROW_FUNCTION_EXPRESSION
+            || body == 0
+            || ast.kind(body) == N_BLOCK_STATEMENT
+            || ast.field(node, NODE_E) != 0
+        {
+            self.express_with_this(node, false, this_type);
+            self.record(node, type_id);
+
+            return type_id;
+        }
+
+        let outer = self.this_type;
+
+        self.this_type = this_type;
+
+        // What follows the body in the node is type syntax, never expressed.
+        self.express_children_except(node, body);
+
+        let returned = self.express(body);
+
+        self.this_type = outer;
+
+        if returned != TYPE_NONE {
+            let mut returns = if self.is_assertion(body)
+                || (self.builder.type_field(returned, TY_FLAGS) & TYF_UNION) != 0
+            {
+                returned
+            } else {
+                self.widen(returned)
+            };
+
+            if (ast.flags(node) & NF_ASYNC) != 0 {
+                let awaited = self.awaited(returns, node);
+
+                returns = self.promise_type(awaited, node);
+            }
+
+            self.builder.patch_type(type_id, TY_DATA1, returns);
+        }
+
         self.record(node, type_id);
 
         type_id

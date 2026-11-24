@@ -937,3 +937,78 @@ if (f) { f(1); }`);
 		});
 	});
 });
+
+describe("an arrow function's inferred return type", () => {
+	it("is the type of its expression body, one literal widened", () => {
+		const types = statementTypes(`const f = () => 1;
+const g = (x: number) => x > 1;
+const lit = () => "a" as const;
+const obj = () => ({ a: 1 });
+const nul = () => null;
+const tpl = (n: number) => \`n\${n}\`;
+f(); f; g(2); lit(); obj().a; nul(); tpl(1);`);
+
+		expect(types).toEqual({
+			"f()": "number",
+			f: "() => number",
+			"g(2)": "boolean",
+			"lit()": '"a"',
+			"obj().a": "number",
+			"nul()": "null",
+			"tpl(1)": "string",
+		});
+	});
+
+	it("keeps a union of literals as it stands", () => {
+		const types = statementTypes(`const u = (c: boolean) => (c ? 1 : "a");
+u(true);`);
+
+		expect(types).toEqual({ "u(true)": '1 | "a"' });
+	});
+
+	it("wraps an async arrow's in a Promise", () => {
+		const types = statementTypes(`const a = async () => 1;
+const b = async (p: Promise<string>) => p;
+declare const p: Promise<string>;
+a(); b(p);`);
+
+		expect(types).toEqual({
+			"a()": "Promise<number>",
+			"b(p)": "Promise<string>",
+		});
+	});
+
+	it("reaches a nested arrow, a property, and a call in place", () => {
+		const types = statementTypes(`const nested = () => () => 1n;
+const o = { m: () => true };
+nested()(); o.m(); ((a: number) => a + 1)(2);`);
+
+		expect(types).toEqual({
+			"nested()()": "bigint",
+			"o.m()": "boolean",
+			"((a: number) => a + 1)(2)": "number",
+		});
+	});
+
+	it("leaves an annotation, a block body, and an annotated variable alone", () => {
+		const types =
+			statementTypes(`const annotated = (): string | number => 1;
+const block = () => { return 1; };
+const ctx: () => string | number = () => 1;
+annotated(); block(); ctx();`);
+
+		expect(types).toEqual({
+			"annotated()": "string | number",
+			"block()": "unknown",
+			"ctx()": "string | number",
+		});
+	});
+
+	it("is not known to a call typed before the arrow", () => {
+		const types = statementTypes(`function early() { late(); }
+const late = () => 1;
+late();`);
+
+		expect(types).toEqual({ "late()": "number" });
+	});
+});
