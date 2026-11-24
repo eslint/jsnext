@@ -4518,13 +4518,13 @@ export class TypesWalker {
 	/**
 	 * Collects the keys of an object type: a literal type for each named
 	 * member, `string | number` for a string index signature and `number`
-	 * for a number one, an interface's bases included. Only a type whose
-	 * members this file states in full answers — an exact type literal or
-	 * interface, by itself or behind a name with no type arguments. A
-	 * class does not: its private members are no keys, and no record says
-	 * which they are.
+	 * for a number one. Only a type whose members are stated in full and
+	 * for good answers: an exact type literal, by itself or behind a name
+	 * with no type arguments. An interface does not, since any other
+	 * declaration of it — in another file, too — adds to its keys; nor
+	 * does a class, whose private members are no keys.
 	 * @param type The type ID.
-	 * @param depth How many names and bases remain to follow.
+	 * @param depth How many names remain to follow.
 	 * @param keys Where to add the key types.
 	 * @returns `false` when the keys are not all known.
 	 */
@@ -4557,24 +4557,12 @@ export class TypesWalker {
 			);
 		}
 
-		if (shape === TYS_INTERFACE) {
-			/*
-			 * An interface declared more than once gains members until the
-			 * declaration pass ends, which is after this is asked.
-			 */
-			const symbol = builder.typeField(type, TY_SYMBOL);
-			const target =
-				symbol === 0 ? 0 : builder.symbolField(symbol - 1, SY_TARGET);
-
-			if (
-				target === 0 ||
-				this.#scope.listItems(
-					this.#scope.symbolField(target - 1, V_DEFINITIONS),
-				).length !== 1
-			) {
-				return false;
-			}
-		} else if (shape !== TYS_ANONYMOUS) {
+		/*
+		 * Only a type literal is closed. An interface can be added to by
+		 * another declaration of it, in this file or in any other, and a
+		 * class's private members are no keys.
+		 */
+		if (shape !== TYS_ANONYMOUS) {
 			return false;
 		}
 
@@ -4612,17 +4600,6 @@ export class TypesWalker {
 				keys.push(
 					builder.internType(TYF_STRING_LITERAL, 0, 0, nameId, 0),
 				);
-			}
-		}
-
-		if (shape === TYS_INTERFACE) {
-			const pool = builder.typeField(type, TY_DATA0);
-			const bases = builder.poolCount(pool);
-
-			for (let i = 0; i < bases; i++) {
-				if (!this.#keysOf(builder.poolItem(pool, i), depth - 1, keys)) {
-					return false;
-				}
 			}
 		}
 

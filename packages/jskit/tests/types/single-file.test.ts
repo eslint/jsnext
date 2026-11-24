@@ -1223,12 +1223,12 @@ describe("type operators", () => {
 		expect(written("keyof { get g(): 1; set g(v: 1) }")).toBe('"g"');
 	});
 
-	it("evaluates keyof over an interface and its bases", () => {
+	it("leaves keyof an interface deferred, since another file can add to it", () => {
 		const prelude =
 			"interface I { m(): void; n: number } interface J extends I { o: string } ";
 
-		expect(written("keyof I", prelude)).toBe('"m" | "n"');
-		expect(written("keyof J", prelude)).toBe('"o" | "m" | "n"');
+		expect(written("keyof I", prelude)).toBe("keyof I");
+		expect(written("keyof J", prelude)).toBe("keyof J");
 	});
 
 	it("reads an index signature as the keys it admits", () => {

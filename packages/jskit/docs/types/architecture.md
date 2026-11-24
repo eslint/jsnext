@@ -473,12 +473,12 @@ template whose every placeholder is a literal type, `boolean`, or a
   deferred everywhere else. `keyof T` is the union of the names `T`
   declares, each a literal type — a name that spells an index is a number
   — with `string | number` for a string index signature and `number` for
-  a number one, when `T` is an exact type literal or interface, an
-  interface's bases included, reached directly or through a name with no
-  type arguments. A class does not answer, since no record says which of
-  its members are private; neither does an interface declared more than
-  once, which is still gaining members when the question is asked, nor one
-  declared further down the file. `T[K]` reads the key off the object
+  a number one, when `T` is an exact type literal, reached directly or
+  through a name with no type arguments. A type literal is closed; an
+  interface is not — any other declaration of it, in this file or in
+  another, adds to its keys — so `keyof` an interface stays deferred, and
+  so does `keyof` a class, since no record says which of its members are
+  private. `T[K]` reads the key off the object
   type exactly as a computed read does, for a key that is one literal
   type, a union of them, `string`, or `number`, and not through type
   arguments, which are not substituted. `unique symbol` is a symbol type

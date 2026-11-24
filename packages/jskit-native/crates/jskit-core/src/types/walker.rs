@@ -3590,11 +3590,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// Collects the keys of an object type: a literal type for each named
     /// member, `string | number` for a string index signature and `number`
-    /// for a number one, an interface's bases included. Only a type whose
-    /// members this file states in full answers — an exact type literal or
-    /// interface, by itself or behind a name with no type arguments. A
-    /// class does not: its private members are no keys, and no record says
-    /// which they are. `false` when the keys are not all known.
+    /// for a number one. Only a type whose members are stated in full and
+    /// for good answers: an exact type literal, by itself or behind a name
+    /// with no type arguments. An interface does not, since any other
+    /// declaration of it — in another file, too — adds to its keys; nor
+    /// does a class, whose private members are no keys. `false` when the
+    /// keys are not all known.
     fn keys_of(&mut self, type_id: u32, depth: u32, keys: &mut Vec<u32>) -> bool {
         if type_id == TYPE_NONE || depth == 0 {
             return false;
@@ -3624,25 +3625,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.keys_of(declared, depth - 1, keys);
         }
 
-        if shape == TYS_INTERFACE {
-            // An interface declared more than once gains members until the
-            // declaration pass ends, which is after this is asked.
-            let symbol = self.builder.type_field(type_id, TY_SYMBOL);
-            let target = if symbol == 0 {
-                0
-            } else {
-                self.builder.symbol_field(symbol - 1, SY_TARGET)
-            };
-
-            if target == 0
-                || scope_list_count(
-                    self.scope_words,
-                    scope_symbol_field(self.scope_words, target - 1, V_DEFINITIONS),
-                ) != 1
-            {
-                return false;
-            }
-        } else if shape != TYS_ANONYMOUS {
+        // Only a type literal is closed. An interface can be added to by
+        // another declaration of it, in this file or in any other, and a
+        // class's private members are no keys.
+        if shape != TYS_ANONYMOUS {
             return false;
         }
 
@@ -3681,19 +3667,6 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     self.builder
                         .intern_type(TYF_STRING_LITERAL, 0, 0, name_id, 0),
                 );
-            }
-        }
-
-        if shape == TYS_INTERFACE {
-            let pool = self.builder.type_field(type_id, TY_DATA0);
-            let bases = self.builder.pool_count(pool);
-
-            for i in 0..bases {
-                let base = self.builder.pool_item(pool, i);
-
-                if !self.keys_of(base, depth - 1, keys) {
-                    return false;
-                }
             }
         }
 
