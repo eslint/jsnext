@@ -908,11 +908,11 @@ describe("an intersection with a union constituent", () => {
 		);
 	});
 
-	it("is left whole past the cap, and beside any or unknown", () => {
+	it("is left whole past the cap, and beside a type not evaluated", () => {
 		const code = `type A = { a: 1 }; type B = { b: 1 }; type C = { c: 1 };
 declare const x: (1 | 2 | 3 | 4 | 5) & (1 | 2 | 3 | 4) & number;
 declare const y: (1 | 2 | 3 | 4) & (1 | 2 | 3 | 4) & number;
-declare const z: (A | B) & (C | any);
+declare const z: (A | B) & keyof C;
 x; y; z;`;
 		const fixture = typesOf(code);
 		const flags = fixture.queries.getTypeFlags(use(code, "x;"));
@@ -935,6 +935,25 @@ x; y; z;`;
 		).toBe(TYF_INTERSECTION);
 	});
 
+	it("is any beside any, and loses an unknown", () => {
+		expect(distributed("any & {}")[0]).toBe("any");
+		expect(distributed("(A | B) & (C | any)", OBJECTS)[0]).toBe("any");
+		expect(distributed("unknown & string")[0]).toBe("string");
+		expect(distributed("unknown & {}")[0]).toBe("{}");
+		expect(distributed("unknown & unknown")[0]).toBe("unknown");
+		expect(distributed("unknown & (string | null)")[0]).toBe(
+			"string | null",
+		);
+		expect(distributed("A & unknown & B", OBJECTS)[0]).toBe("A & B");
+		expect(distributed("(unknown | string) & number")[0]).toBe("number");
+	});
+
+	it("is never beside never, whatever else it holds", () => {
+		expect(distributed("any & never")[0]).toBe("never");
+		expect(distributed("string & never")[0]).toBe("never");
+		expect(distributed("(A | B) & never", OBJECTS)[0]).toBe("never");
+	});
+
 	it("is bracketed inside a union, and not flattened into it", () => {
 		const code = `${OBJECTS}declare const u: string | ({ a: 1 } & { b: 1 }); declare const x: string | ((A | B) & C); u; x;`;
 		const fixture = typesOf(code);
@@ -955,6 +974,98 @@ x; y; z;`;
 			'("a" & B) | ("b" & B)',
 		);
 		expect(fixture.queries.typeToString(use(code, "y;"))).toBe('"a" & B');
+	});
+});
+
+describe("an intersection with no union constituent", () => {
+	/**
+	 * Renders the type an annotation declares.
+	 * @param annotation The type annotation.
+	 * @param prelude Declarations the annotation refers to.
+	 * @returns The rendered type.
+	 */
+	function plain(annotation: string, prelude = ""): string {
+		const code = `${prelude}declare const x: ${annotation}; x;`;
+
+		return typesOf(code).queries.typeToString(use(code, "x;"));
+	}
+
+	const NAMES =
+		'type A = { a: 1 }; type B = { b: 1 }; interface I { i: 1 } class C { c = 1 } type L = "a"; type Tm = `a${string}`; enum E { X, Y } ';
+
+	it("is never when two constituents share no value", () => {
+		expect(plain("string & number")).toBe("never");
+		expect(plain("1 & 2")).toBe("never");
+		expect(plain("symbol & string")).toBe("never");
+		expect(plain("string & object")).toBe("never");
+		expect(plain("null & {}")).toBe("never");
+		expect(plain("undefined & {}")).toBe("never");
+		expect(plain("C & null", NAMES)).toBe("never");
+		expect(plain("string & {} & number")).toBe("never");
+	});
+
+	it("is the literal when a literal narrows its primitive", () => {
+		expect(plain('"a" & string')).toBe('"a"');
+		expect(plain("true & boolean")).toBe("true");
+		expect(plain('"a" & "a"')).toBe('"a"');
+		expect(plain("Tm & string", NAMES)).toBe("Tm");
+		expect(plain("E & number", NAMES)).toBe("E");
+		expect(plain("E.X & number", NAMES)).toBe("E.X");
+	});
+
+	it("drops an empty object that adds nothing", () => {
+		expect(plain('"a" & {}')).toBe('"a"');
+		expect(plain("A & {}", NAMES)).toBe("A");
+		expect(plain("I & {}", NAMES)).toBe("I");
+		expect(plain("L & {}", NAMES)).toBe("L");
+		expect(plain("E & {}", NAMES)).toBe("E");
+		expect(plain("symbol & {}")).toBe("symbol");
+		expect(plain("boolean & {}")).toBe("boolean");
+		expect(plain("object & {}")).toBe("object");
+		expect(plain("{} & {}")).toBe("{}");
+		expect(plain("string & {} & A", NAMES)).toBe("string & A");
+		expect(plain("string & {} & {}")).toBe("string");
+		expect(plain("string & {} & string")).toBe("string");
+	});
+
+	it("keeps the empty object in the forms the checker keeps it in", () => {
+		expect(plain("string & {}")).toBe("string & {}");
+		expect(plain("{} & string")).toBe("{} & string");
+		expect(plain("number & {}")).toBe("number & {}");
+		expect(plain("bigint & {}")).toBe("bigint & {}");
+		expect(plain("Tm & {}", NAMES)).toBe("Tm & {}");
+		expect(plain("S & {}", "type S = string; ")).toBe("S & {}");
+		expect(plain("(string & {}) | null")).toBe("(string & {}) | null");
+
+		// The `{}` has to be written as one, not named.
+		expect(plain("string & Em", "type Em = {}; ")).toBe("string");
+
+		const code = "declare const x: string & {}; x;";
+		const fixture = typesOf(code);
+
+		expect(
+			fixture.queries.getTypeFlags(use(code, "x;")) & TYF_INTERSECTION,
+		).toBe(TYF_INTERSECTION);
+		expect(
+			fixture.queries.constituentTypeIds(
+				fixture.queries.getTypeId(use(code, "x;")),
+			),
+		).toHaveLength(2);
+	});
+
+	it("keeps what no rule reduces", () => {
+		expect(plain("A & B", NAMES)).toBe("A & B");
+		expect(plain("A & object", NAMES)).toBe("A & object");
+		expect(plain("void & {}")).toBe("void & {}");
+		expect(plain('Tm & "ab"', NAMES)).toBe('Tm & "ab"');
+		expect(plain("keyof A & string", NAMES)).toBe("keyof A & string");
+	});
+
+	it("flattens an intersection written inside it", () => {
+		expect(plain("(string & {}) & (number | string)")).toBe("string");
+		expect(plain("(A & B) & {}", NAMES)).toBe("A & B");
+		expect(plain("(A & B) & (I & A)", NAMES)).toBe("A & B & I");
+		expect(plain('("a" & string) & {}')).toBe('"a"');
 	});
 });
 

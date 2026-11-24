@@ -780,15 +780,126 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             .add_type(flags, 0, 0, pool, 0, 0, 0, handle)
     }
 
-    /// An intersection with a union among its constituents, distributed the
-    /// way the checker distributes it: `(A | B) & C` is the union of `A & C`
-    /// and `B & C`, each alternative then reduced.
+    /// An intersection of already-built types, reduced the way the checker
+    /// reduces one. An intersection nested in it is flattened into it;
+    /// `never` makes the whole `never` and `any` makes it `any`; `unknown`
+    /// adds nothing and is dropped; and what is left is distributed over its
+    /// unions and reduced (`distribute()`).
+    ///
+    /// The flags of a record left an intersection are the OR of its
+    /// constituents', but never `TYF_UNION`, which a union constituent
+    /// carries: `(A | B) & C` left as written is an intersection, and a
+    /// reader that tests the union bit first would walk its two parts as
+    /// alternatives. `keep_empty` is whether `{}` stays beside a
+    /// primitive, as it does in the type written `string & {}`.
+    fn intersection(&mut self, written: &[u32], node: u32, keep_empty: bool) -> u32 {
+        let mut parts: Vec<u32> = Vec::with_capacity(written.len());
+        let mut any = false;
+
+        for &id in written {
+            let flags = self.builder.type_field(id, TY_FLAGS);
+
+            if (flags & TYF_INTERSECTION) == 0 || (flags & TYF_UNION) != 0 {
+                parts.push(id);
+                continue;
+            }
+
+            let pool = self.builder.type_field(id, TY_DATA0);
+            let count = self.builder.pool_count(pool);
+
+            for j in 0..count {
+                parts.push(self.builder.pool_item(pool, j));
+            }
+        }
+
+        let mut known: Vec<u32> = Vec::with_capacity(parts.len());
+
+        for &part in &parts {
+            match part {
+                TYPE_NEVER => return TYPE_NEVER,
+                TYPE_ANY => any = true,
+                TYPE_UNKNOWN => {}
+                _ => known.push(part),
+            }
+        }
+
+        if any {
+            return TYPE_ANY;
+        }
+
+        if known.is_empty() {
+            return TYPE_UNKNOWN;
+        }
+
+        if known.len() == 1 {
+            return known[0];
+        }
+
+        let distributed = self.distribute(&known, node, keep_empty);
+
+        if distributed != TYPE_NONE {
+            return distributed;
+        }
+
+        let mut flags = TYF_INTERSECTION;
+
+        for &id in &known {
+            flags |= self.builder.type_field(id, TY_FLAGS) & !TYF_UNION;
+        }
+
+        let pool = self.builder.pool_list(&known);
+        let handle = self.handle(node);
+
+        self.builder.add_type(flags, 0, 0, pool, 0, 0, 0, handle)
+    }
+
+    /// Whether an intersection is one of the forms the checker leaves its
+    /// `{}` in: exactly two types written, one of them the literal `{}`
+    /// and the other `string`, `number`, `bigint`, or a template literal
+    /// type — `string & {}`, the idiom for a string that is not widened
+    /// away. The other type may be named through an alias; the `{}` may not.
+    fn keeps_empty_object(&self, list: u32, parts: &[u32]) -> bool {
+        if parts.len() != 2 {
+            return false;
+        }
+
+        let ast = self.ast;
+        let mut other = TYPE_NONE;
+
+        for i in 0..2u32 {
+            let item = ast.raw_list_item(list, i);
+
+            if ast.kind(item) == N_TS_TYPE_LITERAL
+                && ast.raw_list_size(ast.field(item, NODE_A)) == 0
+            {
+                other = parts[1 - i as usize];
+                break;
+            }
+        }
+
+        if other == TYPE_NONE {
+            return false;
+        }
+
+        let other = self.aliased_type(other);
+
+        other == TYPE_STRING
+            || other == TYPE_NUMBER
+            || other == TYPE_BIGINT
+            || self.builder.type_field(other, TY_FLAGS) == TYF_TEMPLATE_LITERAL
+    }
+
+    /// An intersection distributed the way the checker distributes it over
+    /// the unions among its constituents: `(A | B) & C` is the union of
+    /// `A & C` and `B & C`, each alternative then reduced. With no union
+    /// among them there is one alternative, the intersection itself, reduced
+    /// the same way: `"a" & {}` is `"a"`.
     ///
     /// The alternatives multiply, so past `INTERSECTION_ALTERNATIVES` the
     /// intersection is left as written — `TYPE_NONE` here — which claims
-    /// less and is never wrong. So is one holding `any` or `unknown`, which
-    /// absorb or vanish rather than distribute.
-    fn distribute(&mut self, parts: &[u32], node: u32) -> u32 {
+    /// less and is never wrong. So is one holding a type that is not
+    /// evaluated, whose record carries the unknown flag.
+    fn distribute(&mut self, parts: &[u32], node: u32, keep_empty: bool) -> u32 {
         let mut choices: Vec<Vec<u32>> = Vec::with_capacity(parts.len());
         let mut total: usize = 1;
 
@@ -808,12 +919,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             choices.push(choice);
         }
 
-        // No constituent is a union: there is nothing to distribute over.
-        if total == 1 {
-            return TYPE_NONE;
-        }
-
         let mut alternatives: Vec<u32> = Vec::new();
+
+        // The one alternative of an intersection with no union is its record.
+        let handle = if total == 1 { self.handle(node) } else { 0 };
 
         // The constituent sets already written, each sorted.
         let mut written: Vec<Vec<u32>> = Vec::new();
@@ -828,7 +937,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 rest /= choice.len();
             }
 
-            let reduced = match self.reduce_intersection(&picked) {
+            let reduced = match self.reduce_intersection(&picked, keep_empty) {
                 Some(reduced) => reduced,
                 None => continue,
             };
@@ -857,7 +966,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             let pool = self.builder.pool_list(&reduced);
 
-            alternatives.push(self.builder.add_type(flags, 0, 0, pool, 0, 0, 0, 0));
+            alternatives.push(self.builder.add_type(flags, 0, 0, pool, 0, 0, 0, handle));
         }
 
         self.union(&alternatives, node)
@@ -1188,7 +1297,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// keeps it. A name is reduced by what it declares, where that is
     /// already known, and otherwise left standing beside whatever it is
     /// intersected with.
-    fn reduce_intersection(&mut self, ids: &[u32]) -> Option<Vec<u32>> {
+    fn reduce_intersection(&mut self, ids: &[u32], keep_empty: bool) -> Option<Vec<u32>> {
         let mut kept: Vec<u32> = Vec::with_capacity(ids.len());
         let mut kinds: Vec<u32> = Vec::with_capacity(ids.len());
         let mut base = 0;
@@ -1244,7 +1353,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     has_keyword = true;
                 }
                 IK_NARROW => narrowed = true,
-                IK_EMPTY => has_empty = true,
+                IK_EMPTY => {
+                    // A second `{}` beside one already kept.
+                    if has_empty {
+                        continue 'ids;
+                    }
+
+                    has_empty = true;
+                }
                 IK_OBJECT => has_object = true,
                 IK_NON_PRIMITIVE => has_non_primitive = true,
                 _ => {}
@@ -1271,7 +1387,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             // `string & "a"` is `"a"`, and `{}` adds nothing to a primitive
             // or to an object.
             if (kind == IK_KEYWORD && narrowed)
-                || (kind == IK_EMPTY && (base != 0 || has_object || has_non_primitive))
+                || (kind == IK_EMPTY
+                    && !keep_empty
+                    && (base != 0 || has_object || has_non_primitive))
             {
                 continue;
             }
@@ -2525,30 +2643,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let list = ast.field(node, NODE_A);
                 let size = ast.raw_list_size(list);
                 let mut parts: Vec<u32> = Vec::new();
-                let mut flags = TYF_INTERSECTION;
 
-                // The flags are the OR of the constituents', but never
-                // `TYF_UNION`, which a union constituent carries: `(A | B) & C`
-                // is an intersection, and a reader that tests the union bit
-                // first would walk its two parts as alternatives.
                 for i in 0..size {
                     let item = ast.raw_list_item(list, i);
-                    let part = self.convert(item);
 
-                    parts.push(part);
-                    flags |= self.builder.type_field(part, TY_FLAGS) & !TYF_UNION;
+                    parts.push(self.convert(item));
                 }
 
-                let distributed = self.distribute(&parts, node);
+                let keep_empty = self.keeps_empty_object(list, &parts);
 
-                if distributed != TYPE_NONE {
-                    return distributed;
-                }
-
-                let pool = self.builder.pool_list(&parts);
-                let handle = self.handle(node);
-
-                self.builder.add_type(flags, 0, 0, pool, 0, 0, 0, handle)
+                self.intersection(&parts, node, keep_empty)
             }
 
             N_TS_ARRAY_TYPE => {

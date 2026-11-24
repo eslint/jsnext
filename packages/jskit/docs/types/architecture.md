@@ -289,9 +289,14 @@ The rules are fixed and conservative. The ones worth knowing:
   standing beside whatever it is intersected with, as an import is: a
   wider type, never a wrong one. The alternatives
   multiply, so past sixteen the intersection is left as written, and so is
-  one holding `any` or `unknown`. An intersection with no union
-  constituent is never reduced: `string & {}` is what the program wrote,
-  and the checker keeps it too.
+  one holding a type that is not evaluated. Before any of that an
+  intersection written inside another is flattened into it, `never` makes
+  the whole `never`, `any` makes it `any`, and `unknown` is dropped. An
+  intersection with no union constituent is its own one alternative and
+  is reduced the same way, so `"a" & {}` is `"a"` and `string & number`
+  is `never` — with the one exception the checker makes: the `{}` stays
+  in a type written as exactly `string & {}`, `number & {}`,
+  `bigint & {}`, or a template literal type and `{}`.
 - **Loop variables** bind from what the loop iterates, which is typed
   first. A `for…of` declaration binds an array's element type, the union of
   what a tuple's positions hold (below), `string` for a string, `any` for

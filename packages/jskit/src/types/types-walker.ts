@@ -1390,21 +1390,160 @@ export class TypesWalker {
 	}
 
 	/**
-	 * An intersection with a union among its constituents, distributed the
-	 * way the checker distributes it: `(A | B) & C` is the union of
+	 * An intersection of already-built types, reduced the way the checker
+	 * reduces one. An intersection nested in it is flattened into it;
+	 * `never` makes the whole `never` and `any` makes it `any`; `unknown`
+	 * adds nothing and is dropped; and what is left is distributed over its
+	 * unions and reduced (`#distribute()`).
+	 *
+	 * The flags of a record left an intersection are the OR of its
+	 * constituents', as a union's are — but never `TYF_UNION`, which a
+	 * union constituent carries: `(A | B) & C` left as written is an
+	 * intersection, and a reader that tests the union bit first would walk
+	 * its two parts as alternatives.
+	 * @param written The constituent type IDs, in source order.
+	 * @param node The `TSIntersectionType` node's index.
+	 * @param keepEmpty Whether `{}` stays beside a primitive, as it does
+	 *      in the type written `string & {}`.
+	 * @returns The type ID.
+	 */
+	#intersection(written: number[], node: number, keepEmpty: boolean): number {
+		const builder = this.#builder;
+		const parts: number[] = [];
+		let any = false;
+
+		for (let i = 0; i < written.length; i++) {
+			const id = written[i];
+			const flags = builder.typeField(id, TY_FLAGS);
+
+			if ((flags & TYF_INTERSECTION) === 0 || (flags & TYF_UNION) !== 0) {
+				parts.push(id);
+				continue;
+			}
+
+			const pool = builder.typeField(id, TY_DATA0);
+			const count = builder.poolCount(pool);
+
+			for (let j = 0; j < count; j++) {
+				parts.push(builder.poolItem(pool, j));
+			}
+		}
+
+		const known: number[] = [];
+
+		for (let i = 0; i < parts.length; i++) {
+			switch (parts[i]) {
+				case TYPE_NEVER:
+					return TYPE_NEVER;
+				case TYPE_ANY:
+					any = true;
+					break;
+				case TYPE_UNKNOWN:
+					break;
+				default:
+					known.push(parts[i]);
+					break;
+			}
+		}
+
+		if (any) {
+			return TYPE_ANY;
+		}
+
+		if (known.length === 0) {
+			return TYPE_UNKNOWN;
+		}
+
+		if (known.length === 1) {
+			return known[0];
+		}
+
+		const distributed = this.#distribute(known, node, keepEmpty);
+
+		if (distributed !== TYPE_NONE) {
+			return distributed;
+		}
+
+		let flags = TYF_INTERSECTION;
+
+		for (let i = 0; i < known.length; i++) {
+			flags |= builder.typeField(known[i], TY_FLAGS) & ~TYF_UNION;
+		}
+
+		return builder.addType(
+			flags,
+			0,
+			0,
+			builder.poolList(known),
+			0,
+			0,
+			0,
+			this.#handle(node),
+		);
+	}
+
+	/**
+	 * Whether an intersection is one of the forms the checker leaves its
+	 * `{}` in: exactly two types written, one of them the literal `{}`
+	 * and the other `string`, `number`, `bigint`, or a template literal
+	 * type — `string & {}`, the idiom for a string that is not widened
+	 * away. The other type may be named through an alias; the `{}` may not.
+	 * @param list The intersection's list of type nodes.
+	 * @param parts The types those nodes convert to, in order.
+	 * @returns `true` when `{}` is to stay beside the primitive.
+	 */
+	#keepsEmptyObject(list: number, parts: number[]): boolean {
+		if (parts.length !== 2) {
+			return false;
+		}
+
+		const reader = this.#reader;
+		let other = TYPE_NONE;
+
+		for (let i = 0; i < 2; i++) {
+			const item = reader.listItem(list, i);
+
+			if (
+				reader.kind(item) === N_TSTypeLiteral &&
+				reader.listSize(reader.field(item, NODE_A)) === 0
+			) {
+				other = parts[1 - i];
+				break;
+			}
+		}
+
+		if (other === TYPE_NONE) {
+			return false;
+		}
+
+		other = this.#aliasedType(other);
+
+		return (
+			other === TYPE_STRING ||
+			other === TYPE_NUMBER ||
+			other === TYPE_BIGINT ||
+			this.#builder.typeField(other, TY_FLAGS) === TYF_TEMPLATE_LITERAL
+		);
+	}
+
+	/**
+	 * An intersection distributed the way the checker distributes it over
+	 * the unions among its constituents: `(A | B) & C` is the union of
 	 * `A & C` and `B & C`. Each alternative is then reduced, so
 	 * `(string | null) & {}` is `string` and `("a" | 1) & string` is `"a"`.
+	 * With no union among them there is one alternative, the intersection
+	 * itself, reduced the same way: `"a" & {}` is `"a"`.
 	 *
 	 * The alternatives multiply — two unions of four make sixteen — so past
 	 * `INTERSECTION_ALTERNATIVES` the intersection is left as written,
-	 * which claims less and is never wrong. So is one holding `any` or
-	 * `unknown`, which absorb or vanish rather than distribute, and one
-	 * with no union to distribute over at all.
+	 * which claims less and is never wrong. So is one holding a type that
+	 * is not evaluated, whose record carries the unknown flag.
 	 * @param parts The intersection's constituent type IDs, in source order.
 	 * @param node The `TSIntersectionType` node's index.
+	 * @param keepEmpty Whether `{}` stays beside a primitive.
 	 * @returns The type ID, `TYPE_NONE` to leave the intersection whole.
 	 */
-	#distribute(parts: number[], node: number): number {
+	#distribute(parts: number[], node: number, keepEmpty: boolean): number {
 		const builder = this.#builder;
 		const choices: number[][] = [];
 		let total = 1;
@@ -1427,12 +1566,10 @@ export class TypesWalker {
 			choices.push(choice);
 		}
 
-		// No constituent is a union: there is nothing to distribute over.
-		if (total === 1) {
-			return TYPE_NONE;
-		}
-
 		const alternatives: number[] = [];
+
+		// The one alternative of an intersection with no union is its record.
+		const handle = total === 1 ? this.#handle(node) : 0;
 
 		// The constituent sets already written, each sorted, as a key.
 		const written: string[] = [];
@@ -1447,7 +1584,7 @@ export class TypesWalker {
 				rest = Math.floor(rest / choices[i].length);
 			}
 
-			const reduced = this.#reduceIntersection(picked);
+			const reduced = this.#reduceIntersection(picked, keepEmpty);
 
 			if (reduced === null) {
 				continue;
@@ -1485,7 +1622,7 @@ export class TypesWalker {
 					0,
 					0,
 					0,
-					0,
+					handle,
 				),
 			);
 		}
@@ -1853,10 +1990,11 @@ export class TypesWalker {
 	 * declares, where that is already known, and otherwise left standing
 	 * beside whatever it is intersected with.
 	 * @param ids The alternative's constituent type IDs, none of them unions.
+	 * @param keepEmpty Whether `{}` stays beside a primitive.
 	 * @returns The constituents that remain, in order; `null` when the
 	 *      alternative is `never`.
 	 */
-	#reduceIntersection(ids: number[]): number[] | null {
+	#reduceIntersection(ids: number[], keepEmpty: boolean): number[] | null {
 		const kept: number[] = [];
 		const kinds: number[] = [];
 		let base = 0;
@@ -1921,6 +2059,11 @@ export class TypesWalker {
 					narrowed = true;
 					break;
 				case IK_EMPTY:
+					// A second `{}` beside one already kept.
+					if (hasEmpty) {
+						kinds.push(-1);
+					}
+
 					hasEmpty = true;
 					break;
 				case IK_OBJECT:
@@ -1961,6 +2104,7 @@ export class TypesWalker {
 				(kind === IK_KEYWORD && narrowed) ||
 				// `{}` adds nothing to a primitive or to an object.
 				(kind === IK_EMPTY &&
+					!keepEmpty &&
 					(base !== 0 || hasObject || hasNonPrimitive))
 			) {
 				continue;
@@ -3430,38 +3574,15 @@ export class TypesWalker {
 				const list = reader.field(node, NODE_A);
 				const size = reader.listSize(list);
 				const parts: number[] = [];
-				let flags = TYF_INTERSECTION;
 
-				/*
-				 * The flags are the OR of the constituents', as a union's
-				 * are — but never `TYF_UNION`, which a union constituent
-				 * carries: `(A | B) & C` is an intersection, and a reader
-				 * that tests the union bit first would walk its two parts
-				 * as alternatives.
-				 */
 				for (let i = 0; i < size; i++) {
-					const part = this.#convert(reader.listItem(list, i));
-
-					parts.push(part);
-					flags |=
-						this.#builder.typeField(part, TY_FLAGS) & ~TYF_UNION;
+					parts.push(this.#convert(reader.listItem(list, i)));
 				}
 
-				const distributed = this.#distribute(parts, node);
-
-				if (distributed !== TYPE_NONE) {
-					return distributed;
-				}
-
-				return this.#builder.addType(
-					flags,
-					0,
-					0,
-					this.#builder.poolList(parts),
-					0,
-					0,
-					0,
-					this.#handle(node),
+				return this.#intersection(
+					parts,
+					node,
+					this.#keepsEmptyObject(list, parts),
 				);
 			}
 
