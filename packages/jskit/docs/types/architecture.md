@@ -609,6 +609,16 @@ T`, `id<string>("a")` is `string`. A parameter the call writes no
     the callee's own type parameter. A return type left unevaluated,
     `T[K]`, is not read into and is returned as written.
 
+- **A mutable binding keeps a literal type it takes from an annotated
+  name.** A `let` or a `var` widens the literal type of its initializer,
+  as the checker widens one that came from a literal expression. One
+  that came from a declaration does not widen, so with
+  `declare const lit: "a"`, `let y = lit` makes `y` the type `"a"`. Only
+  the certain case is read this way: an initializer that is a name with
+  one declaration, written with a type annotation. A literal type that
+  reaches a `let` any other way — through a member, a call, a `const`
+  initialized with `as const` — is still widened, which is wider than
+  the checker and never wrong.
 - **A tagged template** is what its tag returns, when the tag is one
   function, or an overloaded one whose signatures all return the same
   type. Type arguments written after the tag stand in for the tag's own

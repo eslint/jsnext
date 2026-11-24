@@ -9728,10 +9728,46 @@ export class TypesWalker {
 	}
 
 	/**
-	 * Whether an expression is a type assertion, `x as T` or `<T>x`. Its
-	 * type is one the program stated, so it is not widened the way a literal
-	 * written bare is.
+	 * Whether an expression is a name whose one declaration states its
+	 * type: a variable or a parameter written with an annotation. The type
+	 * read from it is the one the program stated, so a literal type it
+	 * carries did not come from a literal expression and is not widened.
 	 * @param node The expression node's index.
+	 * @returns `true` for such a name.
+	 */
+	#isAnnotatedName(node: number): boolean {
+		const reader = this.#reader;
+
+		if (reader.kind(node) !== N_Identifier) {
+			return false;
+		}
+
+		const symbol = this.#resolvedSymbol(node, RF_VALUE);
+
+		if (symbol === -1) {
+			return false;
+		}
+
+		const scope = this.#scope;
+		const defs = scope.listItems(scope.symbolField(symbol, V_DEFINITIONS));
+
+		if (defs.length !== 1) {
+			return false;
+		}
+
+		const name = this.#nodeAt(scope.definitionField(defs[0], D_NAME));
+
+		return (
+			reader.kind(name) === N_Identifier &&
+			reader.field(name, NODE_B) !== 0
+		);
+	}
+
+	/**
+	 * Whether an expression is a type assertion, `x as T` or `<T>x`. Its
+	 * type is one the program stated, so it is not widened the way a
+	 * literal written bare is.
+	 * @param node The expression's node index.
 	 * @returns `true` for an assertion.
 	 */
 	#isAssertion(node: number): boolean {
@@ -12412,7 +12448,11 @@ export class TypesWalker {
 				 * program stated, which the checker keeps on a mutable
 				 * binding too, and which is never an evolving one.
 				 */
-				const kept = isConst || (!loop && this.#isAssertion(init));
+				const kept =
+					isConst ||
+					(!loop &&
+						(this.#isAssertion(init) ||
+							this.#isAnnotatedName(init)));
 				const bound = kept ? initType : this.#widen(initType);
 				const valueFlags =
 					this.#builder.typeField(bound, TY_FLAGS) &

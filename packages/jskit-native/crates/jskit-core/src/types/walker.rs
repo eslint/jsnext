@@ -8142,6 +8142,36 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         ast.kind(name) == N_IDENTIFIER && is_ascii_name(&ast.name(name), "const")
     }
 
+    /// Whether an expression is a name whose one declaration states its
+    /// type: a variable or a parameter written with an annotation. The
+    /// type read from it is the one the program stated, so a literal type
+    /// it carries did not come from a literal expression and is not
+    /// widened.
+    fn is_annotated_name(&self, node: u32) -> bool {
+        let ast = self.ast;
+
+        if ast.kind(node) != N_IDENTIFIER {
+            return false;
+        }
+
+        let symbol = self.resolved_symbol(node, RF_VALUE);
+
+        if symbol == -1 {
+            return false;
+        }
+
+        let defs_pool = scope_symbol_field(self.scope_words, symbol as u32, V_DEFINITIONS);
+
+        if scope_list_count(self.scope_words, defs_pool) != 1 {
+            return false;
+        }
+
+        let def = scope_list_item(self.scope_words, defs_pool, 0);
+        let name = self.node_at(scope_definition_field(self.scope_words, def, D_NAME));
+
+        ast.kind(name) == N_IDENTIFIER && ast.field(name, NODE_B) != 0
+    }
+
     /// Whether an expression is a type assertion, `x as T` or `<T>x`. Its
     /// type is one the program stated, so it is not widened the way a
     /// literal written bare is.
@@ -9840,7 +9870,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 // produced — `"a" as const`, `"a" as "a"` — is a type the
                 // program stated, which the checker keeps on a mutable
                 // binding too, and which is never an evolving one.
-                let kept = is_const || (!loop_head && self.is_assertion(init));
+                let kept = is_const
+                    || (!loop_head && (self.is_assertion(init) || self.is_annotated_name(init)));
                 let stored = if kept {
                     init_type
                 } else {

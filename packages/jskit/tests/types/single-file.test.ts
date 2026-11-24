@@ -2987,3 +2987,26 @@ const made = tag\`b\`; made;`);
 		});
 	});
 });
+
+describe("a let initialized from an annotated name", () => {
+	it("keeps the literal type the name was declared with", () => {
+		const types =
+			statementTypes(`declare const lit: "a"; declare const lits: "a" | 1; declare const yes: true;
+const inferred = "a"; const asserted = "a" as const;
+let a = lit; a; let b = lits; b; let c = yes; c; var d = lit; d;
+let e = inferred; e; let f = asserted; f; let g = "a"; g;
+function h(p: 2, q = 3) { let i = p; i; let j = q; j; }`);
+
+		expect(types).toEqual({
+			a: '"a"',
+			b: '"a" | 1',
+			c: "true",
+			d: '"a"',
+			e: "string",
+			f: "string",
+			g: "string",
+			i: "2",
+			j: "number",
+		});
+	});
+});
