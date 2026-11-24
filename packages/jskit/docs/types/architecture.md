@@ -259,10 +259,12 @@ The rules are fixed and conservative. The ones worth knowing:
   `enum D { A = 1, B = 1 }`, `D.B` is the type `D.A` under another name,
   one record that two member entries point at, and `D` has one
   constituent. A number joined into a string is spelled as the language spells it, and
-  a template with no substitution is read with its escapes resolved. A
+  a template is read with its escapes resolved and each substitution
+  folded in turn. A
   value that is not folded — a power that multiplying whole numbers does
   not reach exactly, whose last digit is the engine's own, or a template
-  with a substitution — still tells a string from a number, and its
+  with a substitution that does not fold — still tells a string from a
+  number, and its
   member keeps a type of its own. An enum is
   complete from its own syntax, so one used ahead of its declaration is
   declared on the spot; one declared more than once is a single record,
@@ -478,6 +480,17 @@ The rules are fixed and conservative. The ones worth knowing:
   `void`; nothing narrows by the predicate, which is the narrowing pass's
   to use. A predicate about a name that is no parameter of its signature
   is left as the bare value.
+- **A template literal expression** is the string it spells when every
+  substitution folds by the rules an enum member's initializer is folded
+  by — literals, the operators over them, an enum's members, a `const`
+  declared above it with an initializer that folds and no annotation —
+  so `const t = \`a${1}\``makes`t`the type`"a1"`, and a `let`widens
+it to`string`as it widens any string literal. Any other is`string`: a substitution of a boolean, a bigint, `null`, or a name
+with an annotation folds nowhere in the checker either. Two cases
+follow the checker's own exceptions — a template with a substitution
+that spells the empty string is `string`, and so is the template a
+tag is applied to. A `const`declared below the template is not read,
+which the checker does read; that one is`string` here.
 - **A template literal type** keeps its pattern: the text parts around
   its placeholders, escapes resolved, and the placeholders' types. One
   with no placeholder is the string literal it spells, and one pattern

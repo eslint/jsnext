@@ -157,6 +157,7 @@ import {
 	N_TSUnionType,
 	N_TSUnknownKeyword,
 	N_TSVoidKeyword,
+	N_TaggedTemplateExpression,
 	N_TemplateLiteral,
 	N_UnaryExpression,
 	N_UpdateExpression,
@@ -1006,6 +1007,13 @@ export class TypesWalker {
 	 * a default says nothing certain about those.
 	 */
 	#freeFunction = 0;
+
+	/**
+	 * The template a tag is applied to, about to be typed. Its text is
+	 * handed to the tag in pieces, and the checker gives it no literal
+	 * type.
+	 */
+	#taggedQuasi = 0;
 
 	/**
 	 * `AssignmentPattern` node to the type of its default, for the ones a
@@ -7708,8 +7716,11 @@ export class TypesWalker {
 	 * The value itself is folded too where that takes no more than
 	 * arithmetic — it is what tells two members of one value apart from two
 	 * of different values. A power that multiplying whole numbers does not
-	 * reach exactly, and a template with a substitution, are known for a
-	 * number or a string and no further.
+	 * reach exactly, and a template with a substitution that does not fold,
+	 * are known for a number or a string and no further.
+	 *
+	 * A template literal expression anywhere is folded by the same rules,
+	 * with no enum's members in scope.
 	 * @param node The initializer expression's node index.
 	 * @param values Member name ID to what each member so far folds to.
 	 * @param enumName The enum's own name, `""` outside an enum's body.
@@ -7740,29 +7751,53 @@ export class TypesWalker {
 					: FOLD_COMPUTED;
 			}
 
-			// A template is only accepted here when it folds to a string.
+			/*
+			 * A template is a string whatever it holds, and the string it
+			 * spells when every substitution folds.
+			 */
 			case N_TemplateLiteral: {
 				const quasis = reader.field(node, NODE_A);
+				const holes = reader.field(node, NODE_B);
+				const count = reader.listSize(holes);
 
-				if (
-					reader.listSize(quasis) !== 1 ||
-					reader.listSize(reader.field(node, NODE_B)) !== 0
-				) {
+				if (reader.listSize(quasis) !== count + 1) {
 					return FOLD_STRING;
 				}
 
-				const quasi = reader.listItem(quasis, 0);
+				let text = "";
 
-				return {
-					kind: ENUM_VALUE_STRING,
-					value: decodeEscapes(
+				for (let i = 0; i <= count; i++) {
+					const quasi = reader.listItem(quasis, i);
+
+					text += decodeEscapes(
 						reader.source.slice(
 							reader.field(quasi, NODE_A),
 							reader.field(quasi, NODE_B),
 						),
 						true,
-					),
-				};
+					);
+
+					if (i === count) {
+						break;
+					}
+
+					const part = foldText(
+						this.#enumValue(
+							reader.listItem(holes, i),
+							values,
+							enumName,
+							depth,
+						).value,
+					);
+
+					if (part === null) {
+						return FOLD_STRING;
+					}
+
+					text += part;
+				}
+
+				return { kind: ENUM_VALUE_STRING, value: text };
 			}
 
 			case N_UnaryExpression: {
@@ -8149,11 +8184,56 @@ export class TypesWalker {
 				return type;
 			}
 
-			case N_TemplateLiteral: {
-				this.#eachChild(node, child => this.#express(child));
-				this.#record(node, TYPE_STRING);
+			case N_TaggedTemplateExpression: {
+				const typeArguments = reader.field(node, NODE_C);
 
-				return TYPE_STRING;
+				this.#express(reader.field(node, NODE_A));
+				this.#taggedQuasi = reader.field(node, NODE_B);
+				this.#express(reader.field(node, NODE_B));
+
+				if (typeArguments !== 0) {
+					this.#express(typeArguments);
+				}
+
+				return TYPE_NONE;
+			}
+
+			case N_TemplateLiteral: {
+				const isTagged = this.#taggedQuasi === node;
+
+				this.#taggedQuasi = 0;
+				this.#eachChild(node, child => this.#express(child));
+
+				/*
+				 * A template whose substitutions all fold is the string it
+				 * spells, as the checker types one — though the checker
+				 * leaves one with a substitution a `string` when what it
+				 * spells is empty.
+				 */
+				const fold = isTagged
+					? FOLD_STRING
+					: this.#enumValue(
+							node,
+							NO_ENUM_VALUES,
+							"",
+							ENUM_VALUE_DEPTH,
+						);
+				const type =
+					typeof fold.value === "string" &&
+					(fold.value !== "" ||
+						reader.listSize(reader.field(node, NODE_B)) === 0)
+						? this.#builder.internType(
+								TYF_STRING_LITERAL,
+								0,
+								0,
+								this.#builder.intern(fold.value),
+								0,
+							)
+						: TYPE_STRING;
+
+				this.#record(node, type);
+
+				return type;
 			}
 
 			case N_Identifier:

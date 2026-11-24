@@ -2096,3 +2096,112 @@ m.a; m.b;`);
 		expect(types).toEqual({ "m.a": "number | undefined", "m.b": "string" });
 	});
 });
+
+describe("a template literal expression", () => {
+	it("is the string it spells when every substitution folds", () => {
+		const types = statementTypes(`const t1 = \`a\${1}\`; t1;
+const t2 = \`plain\`; t2;
+const t3 = \`a\${1.5}\${-1}\${0x10}\`; t3;
+const t4 = \`a\${t1}\`; t4;
+const t5 = \`a\${\`b\${1}\`}\`; t5;
+const t6 = \`a\${1 + 1}\${"x" + 2}\`; t6;
+enum E { A, B = "b" }
+const t7 = \`a\${E.A}\${E.B}\`; t7;
+const t8 = true ? \`a\${1}\` : \`b\${2}\`; t8;
+const t9 = \`\`; t9;
+const t10 = \`a\${-0}\${1e21}\${1 / 3}\`; t10;`);
+
+		expect(types).toEqual({
+			t1: '"a1"',
+			t2: '"plain"',
+			t3: '"a1.5-116"',
+			t4: '"aa1"',
+			t5: '"ab1"',
+			t6: '"a2x2"',
+			t7: '"a0b"',
+			t8: '"a1" | "b2"',
+			t9: '""',
+			t10: '"a01e+210.3333333333333333"',
+		});
+	});
+
+	it("widens where a string literal widens", () => {
+		const types = statementTypes(`let t1 = \`a\${1}\`; t1;
+var t2 = \`a\${1}\`; t2;
+const t3 = [\`a\${1}\`, \`b\`]; t3;
+const t4 = { p: \`a\${1}\` }; t4.p;
+const t5 = () => \`a\${1}\`; t5();
+class K { f = \`a\${1}\`; readonly g = \`a\${1}\`; }
+declare const k: K; k.f; k.g;`);
+
+		expect(types).toEqual({
+			t1: "string",
+			t2: "string",
+			t3: "string[]",
+			"t4.p": "string",
+			"t5()": "string",
+			"k.f": "string",
+			"k.g": '"a1"',
+		});
+	});
+
+	it("is a string when a substitution does not fold", () => {
+		const types = statementTypes(`declare const s: string;
+const c: "q" = "q";
+let l = 1;
+const t1 = \`a\${s}\`; t1;
+const t2 = \`a\${c}\`; t2;
+const t3 = \`a\${l}\`; t3;
+const t4 = \`a\${true}\`; t4;
+const t5 = \`a\${1n}\`; t5;
+const t6 = \`a\${null}\${undefined}\`; t6;
+const t7 = \`a\${later}\`; t7;
+const later = 1;
+const t8 = \`\${""}\`; t8;`);
+
+		expect(types).toEqual({
+			t1: "string",
+			t2: "string",
+			t3: "string",
+			t4: "string",
+			t5: "string",
+			t6: "string",
+			t7: "string",
+			t8: "string",
+		});
+	});
+
+	it("is a string under a tag", () => {
+		const parsed = parse(
+			"declare function tag(s: TemplateStringsArray, ...v: unknown[]): number;\ntag`a${1}`; (tag`x`)`y${2}`;",
+			{ source: true },
+		);
+		const types = inferTypes(
+			parsed,
+			analyze(parsed, { sourceType: "module" }),
+		);
+		const queries = new Types(types, parsed);
+		const found: string[] = [];
+
+		(function visit(value: unknown): void {
+			if (value === null || typeof value !== "object") {
+				return;
+			}
+
+			if (Array.isArray(value)) {
+				value.forEach(visit);
+				return;
+			}
+
+			const node = value as { type?: string };
+
+			if (node.type === "TemplateLiteral") {
+				found.push(queries.typeToString(node as never));
+			}
+
+			Object.values(value).forEach(visit);
+		})(toAST(parsed));
+
+		expect(found).toEqual(["string", "string", "string"]);
+	});
+});

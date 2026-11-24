@@ -589,6 +589,11 @@ pub struct TypesWalker<'a, 'b> {
     /// a default says nothing certain about those.
     free_function: u32,
 
+    /// The template a tag is applied to, about to be typed. Its text is
+    /// handed to the tag in pieces, and the checker gives it no literal
+    /// type.
+    tagged_quasi: u32,
+
     /// `AssignmentPattern` node to the type of its default, for the ones a
     /// destructuring pattern holds: the pattern is bound after its defaults
     /// are typed, and a name that may be missing takes its default's type
@@ -685,6 +690,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             templates: HashMap::new(),
             defaulted: HashMap::new(),
             free_function: 0,
+            tagged_quasi: 0,
             default_types: HashMap::new(),
             bind_widens: false,
             this_type: TYPE_NONE,
@@ -6165,8 +6171,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// The value itself is folded too where that takes no more than
     /// arithmetic — it is what tells two members of one value apart from two
     /// of different values. A power that multiplying whole numbers does not
-    /// reach exactly, and a template with a substitution, are known for a
-    /// number or a string and no further.
+    /// reach exactly, and a template with a substitution that does not
+    /// fold, are known for a number or a string and no further.
+    ///
+    /// A template literal expression anywhere is folded by the same rules,
+    /// with no enum's members in scope.
     fn enum_value(
         &mut self,
         node: u32,
@@ -6186,23 +6195,42 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 _ => EnumFold::of(ENUM_VALUE_COMPUTED),
             },
 
-            // A template is only accepted here when it folds to a string.
+            // A template is a string whatever it holds, and the string it
+            // spells when every substitution folds.
             N_TEMPLATE_LITERAL => {
                 let quasis = ast.field(node, NODE_A);
+                let holes = ast.field(node, NODE_B);
+                let count = ast.raw_list_size(holes);
 
-                if ast.raw_list_size(quasis) != 1
-                    || ast.raw_list_size(ast.field(node, NODE_B)) != 0
-                {
+                if ast.raw_list_size(quasis) != count + 1 {
                     return EnumFold::of(ENUM_VALUE_STRING);
                 }
 
-                let quasi = ast.raw_list_item(quasis, 0);
-                let raw = &ast.source
-                    [ast.field(quasi, NODE_A) as usize..ast.field(quasi, NODE_B) as usize];
+                let mut text: Vec<u16> = Vec::new();
+
+                for i in 0..=count {
+                    let quasi = ast.raw_list_item(quasis, i);
+                    let raw = &ast.source
+                        [ast.field(quasi, NODE_A) as usize..ast.field(quasi, NODE_B) as usize];
+
+                    text.extend(template_text(raw));
+
+                    if i == count {
+                        break;
+                    }
+
+                    let hole =
+                        self.enum_value(ast.raw_list_item(holes, i), values, enum_name, depth);
+
+                    match fold_text(hole.value) {
+                        Some(part) => text.extend(part),
+                        None => return EnumFold::of(ENUM_VALUE_STRING),
+                    }
+                }
 
                 EnumFold {
                     kind: ENUM_VALUE_STRING,
-                    value: FoldValue::Text(template_text(raw)),
+                    value: FoldValue::Text(text),
                 }
             }
 
@@ -6789,11 +6817,51 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 type_id
             }
 
-            N_TEMPLATE_LITERAL => {
-                self.express_children(node);
-                self.record(node, TYPE_STRING);
+            N_TAGGED_TEMPLATE_EXPRESSION => {
+                let type_arguments = ast.field(node, NODE_C);
 
-                TYPE_STRING
+                self.express(ast.field(node, NODE_A));
+                self.tagged_quasi = ast.field(node, NODE_B);
+                self.express(ast.field(node, NODE_B));
+
+                if type_arguments != 0 {
+                    self.express(type_arguments);
+                }
+
+                TYPE_NONE
+            }
+
+            N_TEMPLATE_LITERAL => {
+                let is_tagged = self.tagged_quasi == node;
+
+                self.tagged_quasi = 0;
+                self.express_children(node);
+
+                // A template whose substitutions all fold is the string it
+                // spells, as the checker types one — though the checker
+                // leaves one with a substitution a `string` when what it
+                // spells is empty.
+                let fold = if is_tagged {
+                    EnumFold::of(ENUM_VALUE_STRING)
+                } else {
+                    self.enum_value(node, &HashMap::new(), &[], ENUM_VALUE_DEPTH)
+                };
+                let type_id = match fold.value {
+                    FoldValue::Text(text)
+                        if !text.is_empty()
+                            || ast.raw_list_size(ast.field(node, NODE_B)) == 0 =>
+                    {
+                        let value = self.builder.intern(&text);
+
+                        self.builder
+                            .intern_type(TYF_STRING_LITERAL, 0, 0, value, 0)
+                    }
+                    _ => TYPE_STRING,
+                };
+
+                self.record(node, type_id);
+
+                type_id
             }
 
             N_IDENTIFIER => self.express_identifier(node),

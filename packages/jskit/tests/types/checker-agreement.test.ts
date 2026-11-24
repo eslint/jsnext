@@ -1944,9 +1944,16 @@ enum Ar { A = 1 << 4, B = 16, C = 0x10, D = 2 ** 4, E = 32 >> 1, F = -16 >>> 28,
 		expect(unit("Tp", prelude).slice(1)).toEqual(["Tp.A", "Tp.C", "Tp.E"]);
 	});
 
+	it("folds a template whose substitutions fold", () => {
+		const prelude =
+			'const s = "s"; enum St { A = `x${s}`, B = "xs", C = `n${1 + 1}${St.A}`, D = "n2xs", E = `${""}`, F = "" } ';
+
+		expect(unit("St", prelude).slice(1)).toEqual(["St.A", "St.C", "St.E"]);
+	});
+
 	it("keeps apart members whose value it does not fold", () => {
 		const prelude =
-			'const s = "s"; enum St { A = `x${s}`, B = "xs" } enum Big { A = 2 ** 60, B = 1152921504606846976, C = 2 ** 0.5, D = 1.4142135623730951 } ';
+			'declare const s: string; enum St { A = `x${s}`, B = "xs" } enum Big { A = 2 ** 60, B = 1152921504606846976, C = 2 ** 0.5, D = 1.4142135623730951 } ';
 
 		expect(unit("St", prelude).slice(1)).toEqual(["St.A", "St.B"]);
 		expect(unit("Big", prelude).slice(1)).toEqual([
