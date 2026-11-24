@@ -183,7 +183,10 @@ Every symbol records where its name came from, the split
 The rules are fixed and conservative. The ones worth knowing:
 
 - **Widening**: a `let`/`var` initializer widens literal types to their
-  bases; `const` keeps them. A union widens constituent by constituent —
+  bases; `const` keeps them, and so does an initializer that is a type
+  assertion — `let x = "a" as const` and `let x = "a" as "a"` are both
+  `"a"`, since an asserted type is one the program stated rather than a
+  literal's own. A union widens constituent by constituent —
   the union branch runs _first_, because a union's flags word carries the OR
   of its constituents and would otherwise satisfy a literal test. A mutable
   binding whose widened initializer is purely nullish — `let x = null` — is
@@ -201,10 +204,7 @@ The rules are fixed and conservative. The ones worth knowing:
   marker a tuple type spells `...` — and a literal that is nothing but one
   such spread is that array made readonly. An array literal with a spread
   of anything else, a second spread, or an untyped element is left untyped
-  rather than recorded as an array, which the checker would contradict. A
-  `let` bound
-  to `"a" as const` is still widened to `string`, where the checker keeps
-  the literal: a wider claim, not a wrong one.
+  rather than recorded as an array, which the checker would contradict.
 - **Unions are reduced the way the checker reduces them**: flattened,
   deduplicated, and stripped of any plain literal the union's own
   `string`, `number`, `bigint`, or `boolean` already covers — so

@@ -330,6 +330,17 @@ const a = [...r, ...r] as const; const b = [1, ...t] as const; const c = [f().x]
 		expect(fixture.queries.getTypeId(use(code, "d;"))).toBe(TYPE_NONE);
 	});
 
+	it("keeps the asserted literal on a mutable binding", () => {
+		const code = `let a = "a" as const; var b = <const>1; let c = "c" as "c"; let d = null as null; let w = "w"; a; b; c; d; w;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.typeToString(use(code, "a;"))).toBe('"a"');
+		expect(fixture.queries.typeToString(use(code, "b;"))).toBe("1");
+		expect(fixture.queries.typeToString(use(code, "c;"))).toBe('"c"');
+		expect(fixture.queries.isNullish(use(code, "d;"))).toBe(true);
+		expect(fixture.queries.typeToString(use(code, "w;"))).toBe("string");
+	});
+
 	it("reads the angle-bracket form the same way", () => {
 		const code = `const c = <const>{ k: "v" }; const k = c.k; k;`;
 		const fixture = typesOf(code);

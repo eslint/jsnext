@@ -4976,7 +4976,18 @@ export class TypesWalker {
 				this.#builder.symbolType(symbol) === TYPE_NONE &&
 				initType !== TYPE_NONE
 			) {
-				const bound = isConst ? initType : this.#widen(initType);
+				/*
+				 * Only a literal written bare is widened. One an assertion
+				 * produced — `"a" as const`, `"a" as "a"` — is a type the
+				 * program stated, which the checker keeps on a mutable
+				 * binding too, and which is never an evolving one.
+				 */
+				const kept =
+					isConst ||
+					(!loop &&
+						(reader.kind(init) === N_TSAsExpression ||
+							reader.kind(init) === N_TSTypeAssertion));
+				const bound = kept ? initType : this.#widen(initType);
 				const valueFlags =
 					this.#builder.typeField(bound, TY_FLAGS) &
 					~(TYF_UNION | TYF_INTERSECTION);
@@ -4990,7 +5001,7 @@ export class TypesWalker {
 				 * untyped.
 				 */
 				if (
-					isConst ||
+					kept ||
 					valueFlags === 0 ||
 					(valueFlags & ~TYF_NULLISH) !== 0
 				) {

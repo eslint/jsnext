@@ -3984,7 +3984,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             if self.builder.symbol_type(symbol as u32) == TYPE_NONE && init_type != TYPE_NONE {
-                let stored = if is_const {
+                // Only a literal written bare is widened. One an assertion
+                // produced — `"a" as const`, `"a" as "a"` — is a type the
+                // program stated, which the checker keeps on a mutable
+                // binding too, and which is never an evolving one.
+                let kept = is_const
+                    || (!loop_head
+                        && (ast.kind(init) == N_TS_AS_EXPRESSION
+                            || ast.kind(init) == N_TS_TYPE_ASSERTION));
+                let stored = if kept {
                     init_type
                 } else {
                     self.widen(init_type)
@@ -3998,7 +4006,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 // type at every use would be wrong the moment anything is
                 // assigned. A mutable nullish-initialized binding stays
                 // untyped.
-                if is_const || value_flags == 0 || (value_flags & !TYF_NULLISH) != 0 {
+                if kept || value_flags == 0 || (value_flags & !TYF_NULLISH) != 0 {
                     self.builder.set_symbol_type(symbol as u32, stored);
                 }
             }
