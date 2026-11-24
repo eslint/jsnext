@@ -253,6 +253,7 @@ import {
 	TYPE_BIGINT,
 	TYPE_BOOLEAN,
 	TYPE_FALSE,
+	TYPE_INTRINSIC_COUNT,
 	TYPE_NEVER,
 	TYPE_NONE,
 	TYPE_NULL,
@@ -540,6 +541,56 @@ function bigintLiteralValue(text: string): bigint | null {
 		return null;
 	}
 }
+
+/**
+ * The most alternatives an intersection is distributed into. Past it the
+ * intersection is recorded as written.
+ */
+const INTERSECTION_ALTERNATIVES = 16;
+
+/** An intersection constituent nothing is reduced against. */
+const IK_OPAQUE = 0;
+
+/** A primitive's keyword: `string`. */
+const IK_KEYWORD = 1;
+
+/** One value of a primitive: `"a"`, `1`, `true`, `null`. */
+const IK_UNIT = 2;
+
+/** A type narrower than its primitive, of values not known here. */
+const IK_NARROW = 3;
+
+/** The empty object type, `{}`. */
+const IK_EMPTY = 4;
+
+/** The `object` keyword. */
+const IK_NON_PRIMITIVE = 5;
+
+/** A type whose values are objects: a literal, array, tuple, or function. */
+const IK_OBJECT = 6;
+
+/** The bits of an intersection kind that hold the `IK_*` value. */
+const IK_MASK = 7;
+
+/** How far above the kind its `IB_*` base sits. */
+const IK_BASE_SHIFT = 3;
+
+const IB_STRING = 1;
+const IB_NUMBER = 2;
+const IB_BIGINT = 3;
+const IB_BOOLEAN = 4;
+const IB_SYMBOL = 5;
+const IB_NULL = 6;
+const IB_UNDEFINED = 7;
+
+/** Two literal types that are one value. */
+const UNIT_SAME = 0;
+
+/** Two literal types that are different values. */
+const UNIT_DIFFERENT = 1;
+
+/** Two literal types whose values could not both be read. */
+const UNIT_UNKNOWN = 2;
 
 /** An enum member whose value only running the program produces. */
 const ENUM_VALUE_COMPUTED = 0;
@@ -1184,6 +1235,378 @@ export class TypesWalker {
 			0,
 			node === 0 ? 0 : this.#handle(node),
 		);
+	}
+
+	/**
+	 * An intersection with a union among its constituents, distributed the
+	 * way the checker distributes it: `(A | B) & C` is the union of
+	 * `A & C` and `B & C`. Each alternative is then reduced, so
+	 * `(string | null) & {}` is `string` and `("a" | 1) & string` is `"a"`.
+	 *
+	 * The alternatives multiply — two unions of four make sixteen — so past
+	 * `INTERSECTION_ALTERNATIVES` the intersection is left as written,
+	 * which claims less and is never wrong. So is one holding `any` or
+	 * `unknown`, which absorb or vanish rather than distribute.
+	 * @param parts The intersection's constituent type IDs, in source order.
+	 * @param node The `TSIntersectionType` node's index.
+	 * @returns The type ID, `TYPE_NONE` to leave the intersection whole.
+	 */
+	#distribute(parts: number[], node: number): number {
+		const builder = this.#builder;
+		const choices: number[][] = [];
+		let total = 1;
+
+		for (let i = 0; i < parts.length; i++) {
+			const flags = builder.typeField(parts[i], TY_FLAGS);
+
+			if ((flags & (TYF_ANY | TYF_UNKNOWN)) !== 0) {
+				return TYPE_NONE;
+			}
+
+			const choice: number[] = [];
+
+			if ((flags & TYF_UNION) !== 0) {
+				const pool = builder.typeField(parts[i], TY_DATA0);
+				const count = builder.poolCount(pool);
+
+				for (let j = 0; j < count; j++) {
+					choice.push(builder.poolItem(pool, j));
+				}
+			} else {
+				choice.push(parts[i]);
+			}
+
+			total *= choice.length;
+
+			if (total > INTERSECTION_ALTERNATIVES) {
+				return TYPE_NONE;
+			}
+
+			choices.push(choice);
+		}
+
+		const alternatives: number[] = [];
+
+		// The constituent sets already written, each sorted, as a key.
+		const written: string[] = [];
+
+		// The checker's order: the first union's constituents vary fastest.
+		for (let n = 0; n < total; n++) {
+			const picked: number[] = [];
+			let rest = n;
+
+			for (let i = 0; i < choices.length; i++) {
+				picked.push(choices[i][rest % choices[i].length]);
+				rest = Math.floor(rest / choices[i].length);
+			}
+
+			const reduced = this.#reduceIntersection(picked);
+
+			if (reduced === null) {
+				continue;
+			}
+
+			if (reduced.length === 1) {
+				alternatives.push(reduced[0]);
+				continue;
+			}
+
+			// `A & B` and `B & A` are one type, written once.
+			const key = reduced
+				.slice()
+				.sort((a, b) => a - b)
+				.join(",");
+
+			if (written.indexOf(key) !== -1) {
+				continue;
+			}
+
+			written.push(key);
+
+			let flags = TYF_INTERSECTION;
+
+			for (let i = 0; i < reduced.length; i++) {
+				flags |= builder.typeField(reduced[i], TY_FLAGS) & ~TYF_UNION;
+			}
+
+			alternatives.push(
+				builder.addType(
+					flags,
+					0,
+					0,
+					builder.poolList(reduced),
+					0,
+					0,
+					0,
+					0,
+				),
+			);
+		}
+
+		return this.#union(alternatives, node);
+	}
+
+	/**
+	 * One alternative of a distributed intersection, reduced the way the
+	 * checker reduces it. Only what the constituents themselves settle is
+	 * reduced: two different primitives, or two different literals of one,
+	 * have no value in common; a literal narrows the primitive it belongs
+	 * to; `null` and `undefined` are no object; and `{}` adds nothing to
+	 * a primitive or an object. The `object` keyword is kept beside an
+	 * object, as the checker keeps it, and a reference is left standing
+	 * beside whatever it is intersected with, since what it names is not
+	 * read here.
+	 * @param ids The alternative's constituent type IDs, none of them unions.
+	 * @returns The constituents that remain, in order; `null` when the
+	 *      alternative is `never`.
+	 */
+	#reduceIntersection(ids: number[]): number[] | null {
+		const kept: number[] = [];
+		const kinds: number[] = [];
+		let base = 0;
+		let narrowed = false;
+		let hasEmpty = false;
+		let hasObject = false;
+		let hasNonPrimitive = false;
+
+		for (let i = 0; i < ids.length; i++) {
+			const id = ids[i];
+
+			if (id === TYPE_NEVER) {
+				return null;
+			}
+
+			if (kept.indexOf(id) !== -1) {
+				continue;
+			}
+
+			const kind = this.#intersectionKind(id);
+			const itsBase = kind >>> IK_BASE_SHIFT;
+
+			if (itsBase !== 0) {
+				// Two different primitives share no value.
+				if (base !== 0 && base !== itsBase) {
+					return null;
+				}
+
+				base = itsBase;
+			}
+
+			switch (kind & IK_MASK) {
+				case IK_UNIT:
+					for (let j = 0; j < kept.length; j++) {
+						if ((kinds[j] & IK_MASK) === IK_UNIT) {
+							const same = this.#sameUnit(kept[j], id);
+
+							if (same === UNIT_DIFFERENT) {
+								return null;
+							}
+
+							if (same === UNIT_SAME) {
+								// A second spelling of a value already kept.
+								kinds.push(-1);
+								break;
+							}
+						}
+					}
+
+					narrowed = true;
+					break;
+				case IK_NARROW:
+					narrowed = true;
+					break;
+				case IK_EMPTY:
+					hasEmpty = true;
+					break;
+				case IK_OBJECT:
+					hasObject = true;
+					break;
+				case IK_NON_PRIMITIVE:
+					hasNonPrimitive = true;
+					break;
+				default:
+					break;
+			}
+
+			if (kinds.length > kept.length) {
+				kinds.pop();
+				continue;
+			}
+
+			kept.push(id);
+			kinds.push(kind);
+		}
+
+		if (base !== 0) {
+			const nullish = base === IB_NULL || base === IB_UNDEFINED;
+
+			// A primitive is no object, and a nullish one not even `{}`.
+			if (hasNonPrimitive || (nullish && (hasEmpty || hasObject))) {
+				return null;
+			}
+		}
+
+		const reduced: number[] = [];
+
+		for (let i = 0; i < kept.length; i++) {
+			const kind = kinds[i] & IK_MASK;
+
+			if (
+				// `string & "a"` is `"a"`.
+				(kind === IK_KEYWORD && narrowed) ||
+				// `{}` adds nothing to a primitive or to an object.
+				(kind === IK_EMPTY &&
+					(base !== 0 || hasObject || hasNonPrimitive))
+			) {
+				continue;
+			}
+
+			reduced.push(kept[i]);
+		}
+
+		return reduced;
+	}
+
+	/**
+	 * What a constituent of an intersection is, for reducing it: which
+	 * primitive it belongs to, and whether it is the primitive itself, one
+	 * value of it, or a narrower type whose values are not known here.
+	 * @param id The constituent's type ID.
+	 * @returns One of the `IK_*` kinds, with an `IB_*` base above
+	 *      `IK_BASE_SHIFT` for a primitive.
+	 */
+	#intersectionKind(id: number): number {
+		switch (id) {
+			case TYPE_STRING:
+				return IK_KEYWORD | (IB_STRING << IK_BASE_SHIFT);
+			case TYPE_NUMBER:
+				return IK_KEYWORD | (IB_NUMBER << IK_BASE_SHIFT);
+			case TYPE_BIGINT:
+				return IK_KEYWORD | (IB_BIGINT << IK_BASE_SHIFT);
+			case TYPE_BOOLEAN:
+				return IK_KEYWORD | (IB_BOOLEAN << IK_BASE_SHIFT);
+			case TYPE_SYMBOL:
+				return IK_KEYWORD | (IB_SYMBOL << IK_BASE_SHIFT);
+			case TYPE_TRUE:
+			case TYPE_FALSE:
+				return IK_UNIT | (IB_BOOLEAN << IK_BASE_SHIFT);
+			case TYPE_NULL:
+				return IK_UNIT | (IB_NULL << IK_BASE_SHIFT);
+			case TYPE_UNDEFINED:
+				return IK_UNIT | (IB_UNDEFINED << IK_BASE_SHIFT);
+			case TYPE_OBJECT:
+				return IK_NON_PRIMITIVE;
+			default:
+				break;
+		}
+
+		// `void` and the rest: nothing is reduced against them.
+		if (id < TYPE_INTRINSIC_COUNT) {
+			return IK_OPAQUE;
+		}
+
+		const builder = this.#builder;
+		const flags = builder.typeField(id, TY_FLAGS);
+
+		switch (flags) {
+			case TYF_STRING_LITERAL:
+				return IK_UNIT | (IB_STRING << IK_BASE_SHIFT);
+			case TYF_NUMBER_LITERAL:
+				return IK_UNIT | (IB_NUMBER << IK_BASE_SHIFT);
+			case TYF_BIGINT_LITERAL:
+				return IK_UNIT | (IB_BIGINT << IK_BASE_SHIFT);
+			case TYF_TEMPLATE_LITERAL:
+				return IK_NARROW | (IB_STRING << IK_BASE_SHIFT);
+			case TYF_STRING_LITERAL | TYF_ENUM_LITERAL:
+				return IK_NARROW | (IB_STRING << IK_BASE_SHIFT);
+			case TYF_NUMBER_LITERAL | TYF_ENUM_LITERAL:
+				// A computed member's base is not read off its syntax.
+				return this.#computedEnumMembers.has(id)
+					? IK_OPAQUE
+					: IK_NARROW | (IB_NUMBER << IK_BASE_SHIFT);
+			case TYF_OBJECT:
+				break;
+			default:
+				return IK_OPAQUE;
+		}
+
+		const shape = builder.typeField(id, TY_SHAPE);
+
+		if ((shape & (TYS_DEFERRED | TYS_UNRESOLVED | TYS_FOREIGN)) !== 0) {
+			return IK_OPAQUE;
+		}
+
+		// A reference is whatever it names; only an array is known here.
+		if ((shape & TYS_REFERENCE) !== 0) {
+			return (shape & TYS_ARRAY) !== 0 ? IK_OBJECT : IK_OPAQUE;
+		}
+
+		if (
+			(shape &
+				(TYS_TUPLE |
+					TYS_FUNCTION |
+					TYS_CONSTRUCTOR |
+					TYS_OVERLOADED |
+					TYS_CALLABLE)) !==
+			0
+		) {
+			return IK_OBJECT;
+		}
+
+		if ((shape & TYS_ANONYMOUS) === 0) {
+			return IK_OPAQUE;
+		}
+
+		return shape === TYS_ANONYMOUS &&
+			builder.typeField(id, TY_MEMBER_COUNT) === 0
+			? IK_EMPTY
+			: IK_OBJECT;
+	}
+
+	/**
+	 * Whether two literal types of one primitive are one value. Their IDs
+	 * differ, which for a string or a boolean settles it; a number or a
+	 * bigint may be one value spelled twice.
+	 * @param a One literal's type ID.
+	 * @param b The other's.
+	 * @returns `UNIT_SAME`, `UNIT_DIFFERENT`, or `UNIT_UNKNOWN` for a
+	 *      spelling that is not one literal.
+	 */
+	#sameUnit(a: number, b: number): number {
+		const builder = this.#builder;
+		const flags = builder.typeField(a, TY_FLAGS);
+
+		if (flags === TYF_NUMBER_LITERAL) {
+			const left = numericLiteralValue(
+				builder.stringAt(builder.typeField(a, TY_DATA0)),
+			);
+			const right = numericLiteralValue(
+				builder.stringAt(builder.typeField(b, TY_DATA0)),
+			);
+
+			if (Number.isNaN(left) || Number.isNaN(right)) {
+				return UNIT_UNKNOWN;
+			}
+
+			return left === right ? UNIT_SAME : UNIT_DIFFERENT;
+		}
+
+		if (flags === TYF_BIGINT_LITERAL) {
+			const left = bigintLiteralValue(
+				builder.stringAt(builder.typeField(a, TY_DATA0)),
+			);
+			const right = bigintLiteralValue(
+				builder.stringAt(builder.typeField(b, TY_DATA0)),
+			);
+
+			if (left === null || right === null) {
+				return UNIT_UNKNOWN;
+			}
+
+			return left === right ? UNIT_SAME : UNIT_DIFFERENT;
+		}
+
+		return UNIT_DIFFERENT;
 	}
 
 	/**
@@ -1972,6 +2395,8 @@ export class TypesWalker {
 				const parts: number[] = [];
 				let flags = TYF_INTERSECTION;
 
+				let distributes = false;
+
 				/*
 				 * The flags are the OR of the constituents', as a union's
 				 * are — but never `TYF_UNION`, which a union constituent
@@ -1981,10 +2406,22 @@ export class TypesWalker {
 				 */
 				for (let i = 0; i < size; i++) {
 					const part = this.#convert(reader.listItem(list, i));
+					const partFlags = this.#builder.typeField(part, TY_FLAGS);
 
 					parts.push(part);
-					flags |=
-						this.#builder.typeField(part, TY_FLAGS) & ~TYF_UNION;
+					flags |= partFlags & ~TYF_UNION;
+
+					if ((partFlags & TYF_UNION) !== 0) {
+						distributes = true;
+					}
+				}
+
+				if (distributes) {
+					const distributed = this.#distribute(parts, node);
+
+					if (distributed !== TYPE_NONE) {
+						return distributed;
+					}
 				}
 
 				return this.#builder.addType(

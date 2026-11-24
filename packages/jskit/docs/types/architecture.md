@@ -229,6 +229,23 @@ The rules are fixed and conservative. The ones worth knowing:
   deduplicated by value, not by spelling — `0x10 | 16` is the one literal
   `0x10` and `0x10n | 16n` the one literal `0x10n`, each kept as first
   written — though each spelling is still its own record outside a union.
+- **An intersection is distributed over a union the way the checker
+  distributes it**: `(A | B) & C` is recorded as the union of `A & C` and
+  `B & C`, the first union's constituents varying fastest. Each
+  alternative is then reduced by what its constituents settle on their
+  own: two different primitives, or two different literals of one, have no
+  value in common, so the alternative is `never` and is dropped; a literal
+  narrows the primitive it belongs to; `null` and `undefined` are no
+  object, not even `{}`; and `{}` adds nothing to a primitive or an
+  object. So `(string | null) & {}` is `string`, with no `TYF_NULL`, and
+  `("a" | 1) & string` is `"a"`. A reference is left standing beside
+  whatever it is intersected with — `(A | null) & B` keeps `null & B`,
+  where the checker, knowing `B` is an object, drops it — since what a
+  name declares is read by `Types`, not baked in. The alternatives
+  multiply, so past sixteen the intersection is left as written, and so is
+  one holding `any` or `unknown`. An intersection with no union
+  constituent is never reduced: `string & {}` is what the program wrote,
+  and the checker keeps it too.
 - **Loop variables** bind from what the loop iterates, which is typed
   first. A `for…of` declaration binds an array's element type, the union of
   what a tuple's positions hold (below), `string` for a string, `any` for

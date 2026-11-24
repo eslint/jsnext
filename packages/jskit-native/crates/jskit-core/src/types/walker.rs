@@ -111,6 +111,54 @@ struct InterfaceMerge {
     extended: bool,
 }
 
+/// The most alternatives an intersection is distributed into. Past it the
+/// intersection is recorded as written.
+const INTERSECTION_ALTERNATIVES: usize = 16;
+
+/// An intersection constituent nothing is reduced against.
+const IK_OPAQUE: u32 = 0;
+
+/// A primitive's keyword: `string`.
+const IK_KEYWORD: u32 = 1;
+
+/// One value of a primitive: `"a"`, `1`, `true`, `null`.
+const IK_UNIT: u32 = 2;
+
+/// A type narrower than its primitive, of values not known here.
+const IK_NARROW: u32 = 3;
+
+/// The empty object type, `{}`.
+const IK_EMPTY: u32 = 4;
+
+/// The `object` keyword.
+const IK_NON_PRIMITIVE: u32 = 5;
+
+/// A type whose values are objects: a literal, array, tuple, or function.
+const IK_OBJECT: u32 = 6;
+
+/// The bits of an intersection kind that hold the `IK_*` value.
+const IK_MASK: u32 = 7;
+
+/// How far above the kind its `IB_*` base sits.
+const IK_BASE_SHIFT: u32 = 3;
+
+const IB_STRING: u32 = 1;
+const IB_NUMBER: u32 = 2;
+const IB_BIGINT: u32 = 3;
+const IB_BOOLEAN: u32 = 4;
+const IB_SYMBOL: u32 = 5;
+const IB_NULL: u32 = 6;
+const IB_UNDEFINED: u32 = 7;
+
+/// Two literal types that are one value.
+const UNIT_SAME: u32 = 0;
+
+/// Two literal types that are different values.
+const UNIT_DIFFERENT: u32 = 1;
+
+/// Two literal types whose values could not both be read.
+const UNIT_UNKNOWN: u32 = 2;
+
 /// An enum member whose value only running the program produces.
 const ENUM_VALUE_COMPUTED: u8 = 0;
 
@@ -623,6 +671,310 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         self.builder
             .add_type(flags, 0, 0, pool, 0, 0, 0, handle)
+    }
+
+    /// An intersection with a union among its constituents, distributed the
+    /// way the checker distributes it: `(A | B) & C` is the union of `A & C`
+    /// and `B & C`, each alternative then reduced.
+    ///
+    /// The alternatives multiply, so past `INTERSECTION_ALTERNATIVES` the
+    /// intersection is left as written — `TYPE_NONE` here — which claims
+    /// less and is never wrong. So is one holding `any` or `unknown`, which
+    /// absorb or vanish rather than distribute.
+    fn distribute(&mut self, parts: &[u32], node: u32) -> u32 {
+        let mut choices: Vec<Vec<u32>> = Vec::with_capacity(parts.len());
+        let mut total: usize = 1;
+
+        for &part in parts {
+            let flags = self.builder.type_field(part, TY_FLAGS);
+
+            if (flags & (TYF_ANY | TYF_UNKNOWN)) != 0 {
+                return TYPE_NONE;
+            }
+
+            let mut choice: Vec<u32> = Vec::new();
+
+            if (flags & TYF_UNION) != 0 {
+                let pool = self.builder.type_field(part, TY_DATA0);
+                let count = self.builder.pool_count(pool);
+
+                for j in 0..count {
+                    choice.push(self.builder.pool_item(pool, j));
+                }
+            } else {
+                choice.push(part);
+            }
+
+            total *= choice.len();
+
+            if total > INTERSECTION_ALTERNATIVES {
+                return TYPE_NONE;
+            }
+
+            choices.push(choice);
+        }
+
+        let mut alternatives: Vec<u32> = Vec::new();
+
+        // The constituent sets already written, each sorted.
+        let mut written: Vec<Vec<u32>> = Vec::new();
+
+        // The checker's order: the first union's constituents vary fastest.
+        for n in 0..total {
+            let mut picked: Vec<u32> = Vec::with_capacity(choices.len());
+            let mut rest = n;
+
+            for choice in &choices {
+                picked.push(choice[rest % choice.len()]);
+                rest /= choice.len();
+            }
+
+            let reduced = match self.reduce_intersection(&picked) {
+                Some(reduced) => reduced,
+                None => continue,
+            };
+
+            if reduced.len() == 1 {
+                alternatives.push(reduced[0]);
+                continue;
+            }
+
+            // `A & B` and `B & A` are one type, written once.
+            let mut key = reduced.clone();
+
+            key.sort_unstable();
+
+            if written.contains(&key) {
+                continue;
+            }
+
+            written.push(key);
+
+            let mut flags = TYF_INTERSECTION;
+
+            for &id in &reduced {
+                flags |= self.builder.type_field(id, TY_FLAGS) & !TYF_UNION;
+            }
+
+            let pool = self.builder.pool_list(&reduced);
+
+            alternatives.push(self.builder.add_type(flags, 0, 0, pool, 0, 0, 0, 0));
+        }
+
+        self.union(&alternatives, node)
+    }
+
+    /// One alternative of a distributed intersection, reduced the way the
+    /// checker reduces it; `None` when the alternative is `never`. Only
+    /// what the constituents themselves settle is reduced: two different
+    /// primitives, or two different literals of one, have no value in
+    /// common; a literal narrows the primitive it belongs to; `null` and
+    /// `undefined` are no object; and `{}` adds nothing to a primitive or an
+    /// object. The `object` keyword is kept beside an object, as the checker
+    /// keeps it, and a reference is left standing beside whatever it is
+    /// intersected with, since what it names is not read here.
+    fn reduce_intersection(&self, ids: &[u32]) -> Option<Vec<u32>> {
+        let mut kept: Vec<u32> = Vec::with_capacity(ids.len());
+        let mut kinds: Vec<u32> = Vec::with_capacity(ids.len());
+        let mut base = 0;
+        let mut narrowed = false;
+        let mut has_empty = false;
+        let mut has_object = false;
+        let mut has_non_primitive = false;
+
+        'ids: for &id in ids {
+            if id == TYPE_NEVER {
+                return None;
+            }
+
+            if kept.contains(&id) {
+                continue;
+            }
+
+            let kind = self.intersection_kind(id);
+            let its_base = kind >> IK_BASE_SHIFT;
+
+            if its_base != 0 {
+                // Two different primitives share no value.
+                if base != 0 && base != its_base {
+                    return None;
+                }
+
+                base = its_base;
+            }
+
+            match kind & IK_MASK {
+                IK_UNIT => {
+                    for j in 0..kept.len() {
+                        if (kinds[j] & IK_MASK) == IK_UNIT {
+                            match self.same_unit(kept[j], id) {
+                                UNIT_DIFFERENT => return None,
+
+                                // A second spelling of a value already kept.
+                                UNIT_SAME => continue 'ids,
+                                _ => {}
+                            }
+                        }
+                    }
+
+                    narrowed = true;
+                }
+                IK_NARROW => narrowed = true,
+                IK_EMPTY => has_empty = true,
+                IK_OBJECT => has_object = true,
+                IK_NON_PRIMITIVE => has_non_primitive = true,
+                _ => {}
+            }
+
+            kept.push(id);
+            kinds.push(kind);
+        }
+
+        if base != 0 {
+            let nullish = base == IB_NULL || base == IB_UNDEFINED;
+
+            // A primitive is no object, and a nullish one not even `{}`.
+            if has_non_primitive || (nullish && (has_empty || has_object)) {
+                return None;
+            }
+        }
+
+        let mut reduced: Vec<u32> = Vec::with_capacity(kept.len());
+
+        for i in 0..kept.len() {
+            let kind = kinds[i] & IK_MASK;
+
+            // `string & "a"` is `"a"`, and `{}` adds nothing to a primitive
+            // or to an object.
+            if (kind == IK_KEYWORD && narrowed)
+                || (kind == IK_EMPTY && (base != 0 || has_object || has_non_primitive))
+            {
+                continue;
+            }
+
+            reduced.push(kept[i]);
+        }
+
+        Some(reduced)
+    }
+
+    /// What a constituent of an intersection is, for reducing it: one of the
+    /// `IK_*` kinds, with an `IB_*` base above `IK_BASE_SHIFT` for a
+    /// primitive.
+    fn intersection_kind(&self, id: u32) -> u32 {
+        match id {
+            TYPE_STRING => return IK_KEYWORD | (IB_STRING << IK_BASE_SHIFT),
+            TYPE_NUMBER => return IK_KEYWORD | (IB_NUMBER << IK_BASE_SHIFT),
+            TYPE_BIGINT => return IK_KEYWORD | (IB_BIGINT << IK_BASE_SHIFT),
+            TYPE_BOOLEAN => return IK_KEYWORD | (IB_BOOLEAN << IK_BASE_SHIFT),
+            TYPE_SYMBOL => return IK_KEYWORD | (IB_SYMBOL << IK_BASE_SHIFT),
+            TYPE_TRUE | TYPE_FALSE => return IK_UNIT | (IB_BOOLEAN << IK_BASE_SHIFT),
+            TYPE_NULL => return IK_UNIT | (IB_NULL << IK_BASE_SHIFT),
+            TYPE_UNDEFINED => return IK_UNIT | (IB_UNDEFINED << IK_BASE_SHIFT),
+            TYPE_OBJECT => return IK_NON_PRIMITIVE,
+            _ => {}
+        }
+
+        // `void` and the rest: nothing is reduced against them.
+        if id < TYPE_INTRINSIC_COUNT {
+            return IK_OPAQUE;
+        }
+
+        let flags = self.builder.type_field(id, TY_FLAGS);
+
+        if flags == TYF_STRING_LITERAL {
+            return IK_UNIT | (IB_STRING << IK_BASE_SHIFT);
+        }
+
+        if flags == TYF_NUMBER_LITERAL {
+            return IK_UNIT | (IB_NUMBER << IK_BASE_SHIFT);
+        }
+
+        if flags == TYF_BIGINT_LITERAL {
+            return IK_UNIT | (IB_BIGINT << IK_BASE_SHIFT);
+        }
+
+        if flags == TYF_TEMPLATE_LITERAL || flags == (TYF_STRING_LITERAL | TYF_ENUM_LITERAL) {
+            return IK_NARROW | (IB_STRING << IK_BASE_SHIFT);
+        }
+
+        if flags == (TYF_NUMBER_LITERAL | TYF_ENUM_LITERAL) {
+            // A computed member's base is not read off its syntax.
+            return if self.computed_enum_members.contains(&id) {
+                IK_OPAQUE
+            } else {
+                IK_NARROW | (IB_NUMBER << IK_BASE_SHIFT)
+            };
+        }
+
+        if flags != TYF_OBJECT {
+            return IK_OPAQUE;
+        }
+
+        let shape = self.builder.type_field(id, TY_SHAPE);
+
+        if (shape & (TYS_DEFERRED | TYS_UNRESOLVED | TYS_FOREIGN)) != 0 {
+            return IK_OPAQUE;
+        }
+
+        // A reference is whatever it names; only an array is known here.
+        if (shape & TYS_REFERENCE) != 0 {
+            return if (shape & TYS_ARRAY) != 0 {
+                IK_OBJECT
+            } else {
+                IK_OPAQUE
+            };
+        }
+
+        if (shape & (TYS_TUPLE | TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED | TYS_CALLABLE))
+            != 0
+        {
+            return IK_OBJECT;
+        }
+
+        if (shape & TYS_ANONYMOUS) == 0 {
+            return IK_OPAQUE;
+        }
+
+        if shape == TYS_ANONYMOUS && self.builder.type_field(id, TY_MEMBER_COUNT) == 0 {
+            IK_EMPTY
+        } else {
+            IK_OBJECT
+        }
+    }
+
+    /// Whether two literal types of one primitive are one value. Their IDs
+    /// differ, which for a string or a boolean settles it; a number or a
+    /// bigint may be one value spelled twice, and a spelling that is not one
+    /// literal is `UNIT_UNKNOWN`.
+    fn same_unit(&self, a: u32, b: u32) -> u32 {
+        let builder = &self.builder;
+        let flags = builder.type_field(a, TY_FLAGS);
+        let left = builder.string_at(builder.type_field(a, TY_DATA0));
+        let right = builder.string_at(builder.type_field(b, TY_DATA0));
+
+        if flags == TYF_NUMBER_LITERAL {
+            let left = numeric_literal_value(left);
+            let right = numeric_literal_value(right);
+
+            return if left.is_nan() || right.is_nan() {
+                UNIT_UNKNOWN
+            } else if left == right {
+                UNIT_SAME
+            } else {
+                UNIT_DIFFERENT
+            };
+        }
+
+        if flags == TYF_BIGINT_LITERAL {
+            return match (bigint_literal_value(left), bigint_literal_value(right)) {
+                (Some(left), Some(right)) if left == right => UNIT_SAME,
+                (Some(_), Some(_)) => UNIT_DIFFERENT,
+                _ => UNIT_UNKNOWN,
+            };
+        }
+
+        UNIT_DIFFERENT
     }
 
     /// Whether a union constituent is an enum member, or a whole enum, that
@@ -1263,6 +1615,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let size = ast.raw_list_size(list);
                 let mut parts: Vec<u32> = Vec::new();
                 let mut flags = TYF_INTERSECTION;
+                let mut distributes = false;
 
                 // The flags are the OR of the constituents', but never
                 // `TYF_UNION`, which a union constituent carries: `(A | B) & C`
@@ -1271,9 +1624,22 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 for i in 0..size {
                     let item = ast.raw_list_item(list, i);
                     let part = self.convert(item);
+                    let part_flags = self.builder.type_field(part, TY_FLAGS);
 
                     parts.push(part);
-                    flags |= self.builder.type_field(part, TY_FLAGS) & !TYF_UNION;
+                    flags |= part_flags & !TYF_UNION;
+
+                    if (part_flags & TYF_UNION) != 0 {
+                        distributes = true;
+                    }
+                }
+
+                if distributes {
+                    let distributed = self.distribute(&parts, node);
+
+                    if distributed != TYPE_NONE {
+                        return distributed;
+                    }
                 }
 
                 let pool = self.builder.pool_list(&parts);

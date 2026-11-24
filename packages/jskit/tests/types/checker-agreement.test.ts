@@ -369,50 +369,188 @@ const a = [...r, ...r] as const; const b = [1, ...t] as const; const c = [f().x]
 });
 
 describe("an intersection with a union constituent", () => {
-	it("is an intersection, not a union", () => {
-		const code = `type A = { a: 1 }; type B = { b: 1 }; type C = { c: 1 }; declare const x: (A | B) & C; x;`;
+	/**
+	 * The rendering of the type a binding `x` is declared with, and its
+	 * constituents'.
+	 * @param annotation The type as written.
+	 * @param prelude Declarations the annotation needs.
+	 * @returns The rendering, then each constituent's.
+	 */
+	function distributed(annotation: string, prelude = ""): string[] {
+		const code = `${prelude}declare const x: ${annotation}; x;`;
 		const fixture = typesOf(code);
-		const type = fixture.queries.getTypeId(use(code, "x;"));
+
+		return [
+			fixture.queries.typeToString(use(code, "x;")),
+			...fixture.queries
+				.constituentTypeIds(fixture.queries.getTypeId(use(code, "x;")))
+				.map(id => fixture.queries.typeToStringById(id)),
+		];
+	}
+
+	const OBJECTS = "type A = { a: 1 }; type B = { b: 1 }; type C = { c: 1 }; ";
+
+	it("is the union of each alternative intersected", () => {
+		const code = `${OBJECTS}declare const x: (A | B) & C; x;`;
+		const fixture = typesOf(code);
+		const flags = fixture.queries.getTypeFlags(use(code, "x;"));
+
+		expect(flags & TYF_UNION).toBe(TYF_UNION);
+		expect(distributed("(A | B) & C", OBJECTS)).toEqual([
+			"(A & C) | (B & C)",
+			"A & C",
+			"B & C",
+		]);
+		expect(fixture.queries.isTypeOf(use(code, "x;"), "object")).toBe(true);
+	});
+
+	it("varies the first union fastest, as the checker does", () => {
+		expect(
+			distributed("(A | B) & (C | D)", `${OBJECTS}type D = { d: 1 }; `),
+		).toEqual([
+			"(A & C) | (B & C) | (A & D) | (B & D)",
+			"A & C",
+			"B & C",
+			"A & D",
+			"B & D",
+		]);
+	});
+
+	it("drops an alternative that is never", () => {
+		const code = `declare const x: (string | null) & {}; declare const y: ("a" | 1) & string; x; y;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.getTypeId(use(code, "x;"))).toBe(TYPE_STRING);
+		expect(fixture.queries.mayBeNullish(use(code, "x;"))).toBe(false);
+		expect(fixture.queries.typeToString(use(code, "y;"))).toBe('"a"');
+		expect(fixture.queries.isTypeOf(use(code, "y;"), "string")).toBe(true);
+		expect(distributed("(string | number) & (number | boolean)")).toEqual([
+			"number",
+			"number",
+		]);
+		expect(distributed("(string | null) & object")).toEqual([
+			"never",
+			"never",
+		]);
+		expect(distributed("(null | { a: 1 }) & { b: 1 }")[0]).toBe(
+			"{ a: 1 } & { b: 1 }",
+		);
+	});
+
+	it("narrows a primitive by a literal of it", () => {
+		expect(distributed('("a" | "b") & ("b" | "c")')[0]).toBe('"b"');
+		expect(distributed('(1 | 2 | "x") & number')[0]).toBe("1 | 2");
+		expect(distributed("(true | 1) & boolean")[0]).toBe("true");
+		expect(distributed("(boolean | string) & true")[0]).toBe("true");
+		expect(distributed("(1n | 1) & bigint")[0]).toBe("1n");
+		expect(distributed("(symbol | 1) & symbol")[0]).toBe("symbol");
+		expect(distributed("(`a${string}` | 1) & string")[0]).toBe("string");
+	});
+
+	it("compares number and bigint literals by value", () => {
+		expect(distributed("(0x10 | 2) & (16 | 3)")[0]).toBe("0x10");
+		expect(distributed("(0x10n | 2n) & (16n | 3n)")[0]).toBe("0x10n");
+	});
+
+	it("drops {} beside a primitive or an object", () => {
+		expect(distributed("(boolean | 1) & {}")[0]).toBe("boolean | 1");
+		expect(distributed("(string | { a: 1 }) & {}")[0]).toBe(
+			"string | { a: 1 }",
+		);
+		expect(distributed("(string | number[]) & {}")[0]).toBe(
+			"string | number[]",
+		);
+		expect(distributed("({} | null) & object")[0]).toBe("object");
+	});
+
+	it("keeps object beside an object, as the checker does", () => {
+		expect(distributed("(string | number[]) & object")[0]).toBe(
+			"number[] & object",
+		);
+	});
+
+	it("keeps a brand beside the primitive it brands", () => {
+		expect(distributed("(string | number) & { brand: 1 }")).toEqual([
+			"(string & { brand: 1 }) | (number & { brand: 1 })",
+			"string & { brand: 1 }",
+			"number & { brand: 1 }",
+		]);
+	});
+
+	it("leaves a reference standing, since what it names is not read", () => {
+		expect(distributed("(string | A) & {}", OBJECTS)[0]).toBe(
+			"string | (A & {})",
+		);
+		expect(distributed("(A | null) & B", OBJECTS)[0]).toBe(
+			"(A & B) | (null & B)",
+		);
+		expect(distributed("(A | string) & A", OBJECTS)[0]).toBe(
+			"A | (string & A)",
+		);
+		expect(distributed("(E | string) & number", "enum E { X } ")[0]).toBe(
+			"E & number",
+		);
+		expect(distributed("(string | void) & {}")[0]).toBe(
+			"string | (void & {})",
+		);
+	});
+
+	it("writes one alternative once", () => {
+		expect(distributed("(A | B) & (A | B)", OBJECTS)).toEqual([
+			"A | (B & A) | B",
+			"A",
+			"B & A",
+			"B",
+		]);
+	});
+
+	it("reduces an enum member by its base", () => {
+		const prelude =
+			'declare function g(): number; enum E { X, S = "s", C = g() } ';
+
+		expect(distributed("(E.X | string) & number", prelude)[0]).toBe("E.X");
+		expect(distributed("(E.S | number) & string", prelude)[0]).toBe("E.S");
+		expect(distributed("(E.C | string) & number", prelude)[0]).toBe(
+			"E.C & number",
+		);
+	});
+
+	it("is left whole past the cap, and beside any or unknown", () => {
+		const code = `type A = { a: 1 }; type B = { b: 1 }; type C = { c: 1 };
+declare const x: (1 | 2 | 3 | 4 | 5) & (1 | 2 | 3 | 4) & number;
+declare const y: (1 | 2 | 3 | 4) & (1 | 2 | 3 | 4) & number;
+declare const z: (A | B) & (C | any);
+x; y; z;`;
+		const fixture = typesOf(code);
 		const flags = fixture.queries.getTypeFlags(use(code, "x;"));
 
 		expect(flags & TYF_INTERSECTION).toBe(TYF_INTERSECTION);
 		expect(flags & TYF_UNION).toBe(0);
 		expect(fixture.queries.typeToString(use(code, "x;"))).toBe(
-			"(A | B) & C",
+			"(1 | 2 | 3 | 4 | 5) & (1 | 2 | 3 | 4) & number",
 		);
 		expect(
-			fixture.queries
-				.constituentTypeIds(type)
-				.map(id => fixture.queries.typeToStringById(id)),
-		).toEqual(["A | B", "C"]);
+			fixture.queries.constituentTypeIds(
+				fixture.queries.getTypeId(use(code, "x;")),
+			),
+		).toHaveLength(3);
+		expect(fixture.queries.typeToString(use(code, "y;"))).toBe(
+			"1 | 2 | 3 | 4",
+		);
+		expect(
+			fixture.queries.getTypeFlags(use(code, "z;")) & TYF_INTERSECTION,
+		).toBe(TYF_INTERSECTION);
 	});
 
-	it("renders primitives and literals the same way", () => {
-		const code = `declare const n: (string | null) & {}; declare const s: ("a" | 1) & string; declare const u: string | ({ a: 1 } & { b: 1 }); n; s; u;`;
+	it("is bracketed inside a union, and not flattened into it", () => {
+		const code = `${OBJECTS}declare const u: string | ({ a: 1 } & { b: 1 }); declare const x: string | ((A | B) & C); u; x;`;
 		const fixture = typesOf(code);
 
-		expect(fixture.queries.typeToString(use(code, "n;"))).toBe(
-			"(string | null) & {}",
-		);
-		expect(fixture.queries.typeToString(use(code, "s;"))).toBe(
-			'("a" | 1) & string',
-		);
 		expect(fixture.queries.typeToString(use(code, "u;"))).toBe(
 			"string | ({ a: 1 } & { b: 1 })",
 		);
-		expect(fixture.queries.getTypeFlags(use(code, "u;")) & TYF_UNION).toBe(
-			TYF_UNION,
-		);
-	});
-
-	it("is not flattened into a union that holds it", () => {
-		const code = `type A = { a: 1 }; type B = { b: 1 }; type C = { c: 1 }; declare const x: string | ((A | B) & C); x;`;
-		const fixture = typesOf(code);
-		const type = fixture.queries.getTypeId(use(code, "x;"));
-
-		expect(fixture.queries.constituentTypeIds(type)).toHaveLength(2);
 		expect(fixture.queries.typeToString(use(code, "x;"))).toBe(
-			"string | ((A | B) & C)",
+			"string | (A & C) | (B & C)",
 		);
 	});
 
@@ -421,7 +559,7 @@ describe("an intersection with a union constituent", () => {
 		const fixture = typesOf(code);
 
 		expect(fixture.queries.typeToString(use(code, "x;"))).toBe(
-			'("a" | "b") & B',
+			'("a" & B) | ("b" & B)',
 		);
 		expect(fixture.queries.typeToString(use(code, "y;"))).toBe('"a" & B');
 	});

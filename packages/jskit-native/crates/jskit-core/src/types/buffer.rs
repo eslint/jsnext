@@ -142,5 +142,8 @@ pub const TYPE_OBJECT: u32 = 12;
 pub const TYPE_TRUE: u32 = 13;
 pub const TYPE_FALSE: u32 = 14;
 
+/// How many intrinsic types there are: every ID below it is one.
+pub const TYPE_INTRINSIC_COUNT: u32 = 15;
+
 /// Words per node-type index entry. Entries are sorted by node handle.
 pub const NODE_TYPE_WORDS: usize = 2;
