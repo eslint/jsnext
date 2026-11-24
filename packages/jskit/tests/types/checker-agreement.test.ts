@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import {
 	TMF_READONLY,
 	TM_FLAGS,
+	TYF_ANY,
 	TYF_BIGINT,
 	TYF_BIGINT_LITERAL,
 	TYF_BOOLEAN,
@@ -22,6 +23,7 @@ import {
 	TYF_STRING,
 	TYF_STRING_LITERAL,
 	TYF_UNION,
+	TYF_UNKNOWN,
 	TYPE_BOOLEAN,
 	TYPE_FALSE,
 	TYPE_NONE,
@@ -1213,6 +1215,36 @@ describe("literals a union's base type covers", () => {
 			fixture.queries.getTypeFlags(use(code, "x;")),
 		];
 	}
+
+	it("lets any and unknown absorb the union, and never vanish", () => {
+		expect(declared("any | string")).toEqual(["any", TYF_ANY]);
+		expect(declared("unknown | string")).toEqual(["unknown", TYF_UNKNOWN]);
+		expect(declared("any | unknown")[0]).toBe("any");
+		expect(declared("unknown | null | undefined")[0]).toBe("unknown");
+		expect(declared("never | string")).toEqual(["string", TYF_STRING]);
+		expect(declared("string | never | null")[0]).toBe("string | null");
+		expect(declared("any | never")[0]).toBe("any");
+		expect(declared("never | never")[0]).toBe("never");
+	});
+
+	it("keeps a deferred type, which only carries the unknown flag", () => {
+		expect(declared("keyof T | string", "type T = { a: 1 }; ")[0]).toBe(
+			"keyof T | string",
+		);
+		expect(declared("keyof T | never", "type T = { a: 1 }; ")[0]).toBe(
+			"keyof T",
+		);
+	});
+
+	it("absorbs in a union an expression builds too", () => {
+		const code = `declare const c: boolean; declare const an: any; declare const un: unknown; declare const nv: never;
+const a = c ? an : "s"; const b = c ? un : 1; const d = c ? nv : 1; a; b; d;`;
+		const fixture = typesOf(code);
+
+		expect(fixture.queries.typeToString(use(code, "a;"))).toBe("any");
+		expect(fixture.queries.typeToString(use(code, "b;"))).toBe("unknown");
+		expect(fixture.queries.typeToString(use(code, "d;"))).toBe("1");
+	});
 
 	it("drops a string literal beside string", () => {
 		expect(declared('string | "a"')).toEqual(["string", TYF_STRING]);

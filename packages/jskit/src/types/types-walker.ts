@@ -1241,7 +1241,10 @@ export class TypesWalker {
 
 	/**
 	 * A union of already-built types: flattened one level, deduplicated,
-	 * reduced, and collapsed when fewer than two constituents remain. The
+	 * reduced, and collapsed when fewer than two constituents remain.
+	 * `any` absorbs the whole union, `unknown` all of it but `any`, and
+	 * `never` adds nothing to it — the keywords themselves, not a record
+	 * that merely carries their flag, as a deferred type does. The
 	 * union record's flags carry the OR of its constituents' flags, so
 	 * classification stays a single word read.
 	 *
@@ -1280,17 +1283,27 @@ export class TypesWalker {
 
 		// Which literal flags a primitive keyword in the union makes redundant.
 		let covered = 0;
+		let unknown = false;
 
 		for (let i = 0; i < flat.length; i++) {
 			const id = flat[i];
 
-			if (distinct.indexOf(id) !== -1) {
+			// `any` absorbs every other constituent, `unknown` included.
+			if (id === TYPE_ANY) {
+				return TYPE_ANY;
+			}
+
+			// `never` has no value to add.
+			if (id === TYPE_NEVER || distinct.indexOf(id) !== -1) {
 				continue;
 			}
 
 			distinct.push(id);
 
 			switch (id) {
+				case TYPE_UNKNOWN:
+					unknown = true;
+					break;
 				case TYPE_STRING:
 					covered |= TYF_STRING_LITERAL | TYF_TEMPLATE_LITERAL;
 					break;
@@ -1306,6 +1319,11 @@ export class TypesWalker {
 				default:
 					break;
 			}
+		}
+
+		// `unknown` absorbs everything but `any`.
+		if (unknown) {
+			return TYPE_UNKNOWN;
 		}
 
 		let unique = distinct;

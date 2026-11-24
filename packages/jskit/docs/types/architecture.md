@@ -227,7 +227,8 @@ The rules are fixed and conservative. The ones worth knowing:
   untyped element, is left untyped rather than recorded as an array, which
   the checker would contradict.
 - **Unions are reduced the way the checker reduces them**: flattened,
-  deduplicated, and stripped of any plain literal the union's own
+  deduplicated, absorbed by `any` — and, short of `any`, by `unknown` —
+  relieved of `never`, and stripped of any plain literal the union's own
   `string`, `number`, `bigint`, or `boolean` already covers — so
   `string | "a"` is `string`, with no `TYF_UNION` and no
   `TYF_STRING_LITERAL`. A template literal type counts as a string

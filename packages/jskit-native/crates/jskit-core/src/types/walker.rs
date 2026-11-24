@@ -688,21 +688,34 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // Which literal flags a primitive keyword in the union makes
         // redundant.
         let mut covered: u32 = 0;
+        let mut unknown = false;
 
         for &id in &flat {
-            if distinct.contains(&id) {
+            // `any` absorbs every other constituent, `unknown` included.
+            if id == TYPE_ANY {
+                return TYPE_ANY;
+            }
+
+            // `never` has no value to add.
+            if id == TYPE_NEVER || distinct.contains(&id) {
                 continue;
             }
 
             distinct.push(id);
 
             match id {
+                TYPE_UNKNOWN => unknown = true,
                 TYPE_STRING => covered |= TYF_STRING_LITERAL | TYF_TEMPLATE_LITERAL,
                 TYPE_NUMBER => covered |= TYF_NUMBER_LITERAL,
                 TYPE_BIGINT => covered |= TYF_BIGINT_LITERAL,
                 TYPE_BOOLEAN => covered |= TYF_BOOLEAN_LITERAL,
                 _ => {}
             }
+        }
+
+        // `unknown` absorbs everything but `any`.
+        if unknown {
+            return TYPE_UNKNOWN;
         }
 
         // The checker's literal reduction: a plain literal is dropped when
