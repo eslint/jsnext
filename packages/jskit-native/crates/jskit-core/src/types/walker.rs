@@ -320,6 +320,13 @@ const IB_UNDEFINED: u32 = 7;
 /// A type one value of which is the type it is weighed against.
 const FIT_NARROWER: u32 = 3;
 
+/// Where the keys of narrowed property reads start: a guard's key is a
+/// scope symbol below this, and a path's index above it.
+const PATH_BASE: u32 = 0x4000_0000;
+
+/// How many property reads back a test can find the type of one.
+const RECENT_MEMBERS: usize = 16;
+
 /// A test of a value's truth.
 const TEST_TRUTH: u32 = 0;
 
@@ -817,6 +824,30 @@ pub struct TypesWalker<'a, 'b> {
     /// that follow it: the guards of the branch that did not leave.
     after_if: Vec<u32>,
 
+    /// Every property read a test has narrowed, by how it is written from
+    /// a name or `this`: its text to its index, which with `PATH_BASE` is
+    /// its key among the guards.
+    path_ids: HashMap<Vec<u16>, u32>,
+
+    /// For each such path, the scope symbol it starts at, `-1` for `this`.
+    path_roots: Vec<i64>,
+
+    /// For each, the text of every path it goes through, itself last.
+    path_prefixes: Vec<Vec<Vec<u16>>>,
+
+    /// For each, where it or something it goes through is written.
+    path_writes: Vec<Option<Vec<u32>>>,
+
+    /// Where every property is written in the file, by the path's text;
+    /// `None` until a test of a property asks.
+    member_writes: Option<HashMap<Vec<u16>, Vec<u32>>>,
+
+    /// The property reads last typed, each node and then its type.
+    recent_members: Vec<u32>,
+
+    /// Where in `recent_members` the next one goes.
+    recent_at: usize,
+
     /// The call last typed.
     called_node: u32,
 
@@ -1086,6 +1117,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             when_true: Vec::new(),
             when_false: Vec::new(),
             after_if: Vec::new(),
+            path_ids: HashMap::new(),
+            path_roots: Vec::new(),
+            path_prefixes: Vec::new(),
+            path_writes: Vec::new(),
+            member_writes: None,
+            recent_members: Vec::new(),
+            recent_at: 0,
             called_node: 0,
             called_predicate: TYPE_NONE,
             called_this: false,
@@ -13567,7 +13605,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 self.when_false = guard(symbol as u32, type_id, fails);
             }
         } else if kind == N_MEMBER_EXPRESSION {
-            self.discriminated(node, TEST_TRUTH, 0, true);
+            self.tested_member(node, TEST_TRUTH, 0, true);
         } else if kind == N_CALL_EXPRESSION {
             self.tested_call(node, false);
         } else if kind == N_BINARY_EXPRESSION {
@@ -14457,7 +14495,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut kept = Vec::new();
 
         for entry in narrowed.chunks_exact(3) {
-            if entry[1] != TYPE_NONE && self.is_constant(entry[0]) {
+            // A property may be written by the time the function runs.
+            if entry[1] != TYPE_NONE && entry[0] < PATH_BASE && self.is_constant(entry[0]) {
                 kept.extend_from_slice(&[entry[0], entry[1], NO_LIMIT]);
             }
         }
@@ -14539,6 +14578,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// Where the first write to a name inside a stretch of code is,
     /// `NO_LIMIT` when nothing in it writes the name.
     fn first_write(&mut self, symbol: u32, start: u32, end: u32) -> u32 {
+        if symbol >= PATH_BASE {
+            return self.first_path_write((symbol - PATH_BASE) as usize, start, end);
+        }
+
         // A name a closure writes is never narrowed, and never asked about.
         self.note_writes(symbol);
 
@@ -14614,7 +14657,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         if mask != 0 && ast.kind(name) == N_MEMBER_EXPRESSION {
-            return self.discriminated(
+            return self.tested_member(
                 name,
                 TEST_KINDS,
                 mask,
@@ -14743,7 +14786,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let value = self.unit_of(other);
 
             return value != TYPE_NONE
-                && self.discriminated(subject, TEST_UNIT, value, operator == T_EQ_EQ_EQ);
+                && self.tested_member(subject, TEST_UNIT, value, operator == T_EQ_EQ_EQ);
         }
 
         if self.ast.kind(subject) != N_IDENTIFIER {
@@ -18257,13 +18300,339 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             type_id = self.without_parameters(type_id, &parameters);
         }
 
+        // A test of this very read may have narrowed it.
+        let narrowed = self.narrowed_path(node);
+
+        if narrowed != TYPE_NONE {
+            type_id = narrowed;
+        }
+
         if type_id != TYPE_NONE && self.chain_short {
             type_id = self.union(&[type_id, TYPE_UNDEFINED], node);
         }
 
+        // Kept for a test that is made of this read.
+        if self.recent_members.len() < self.recent_at + 2 {
+            self.recent_members.resize(self.recent_at + 2, 0);
+        }
+
+        self.recent_members[self.recent_at] = node;
+        self.recent_members[self.recent_at + 1] = type_id;
+        self.recent_at = (self.recent_at + 2) % (RECENT_MEMBERS * 2);
         self.record(node, type_id);
 
         type_id
+    }
+
+    /// How a property read is written, when it is a path a test can
+    /// narrow: names and literal keys off a name or `this`, with no `?.`.
+    /// The text of every path it goes through, itself last, and the scope
+    /// symbol it starts at, `-1` for `this`; `None` for any other read.
+    fn path_of(&self, node: u32) -> Option<(Vec<Vec<u16>>, i64)> {
+        let ast = self.ast;
+        let mut segments: Vec<Vec<u16>> = Vec::new();
+        let mut at = node;
+
+        while ast.kind(at) == N_MEMBER_EXPRESSION {
+            let flags = ast.flags(at);
+            let property = ast.field(at, NODE_B);
+
+            if (flags & NF_OPTIONAL) != 0 || segments.len() == 6 {
+                return None;
+            }
+
+            if (flags & NF_COMPUTED) == 0 {
+                if ast.kind(property) != N_IDENTIFIER {
+                    return None;
+                }
+
+                let mut segment: Vec<u16> = vec![u16::from(b'.')];
+
+                segment.extend_from_slice(&ast.name(property));
+                segments.push(segment);
+            } else if ast.kind(property) == N_LITERAL && ast.field(property, NODE_A) == LIT_STRING
+            {
+                let mut segment: Vec<u16> = vec![u16::from(b'.')];
+
+                segment.extend_from_slice(&ast.literal_string(property));
+                segments.push(segment);
+            } else if ast.kind(property) == N_LITERAL && ast.field(property, NODE_A) == LIT_NUMBER
+            {
+                let mut segment: Vec<u16> = vec![u16::from(b'[')];
+
+                segment.extend_from_slice(self.text(property));
+                segment.push(u16::from(b']'));
+                segments.push(segment);
+            } else {
+                return None;
+            }
+
+            at = ast.field(at, NODE_A);
+        }
+
+        let mut root: i64 = -1;
+        let mut text: Vec<u16> = "this".encode_utf16().collect();
+
+        if ast.kind(at) == N_IDENTIFIER {
+            root = self.resolved_symbol(at, RF_VALUE);
+
+            if root == -1 {
+                return None;
+            }
+
+            text = root.to_string().encode_utf16().collect();
+        } else if ast.kind(at) != N_THIS_EXPRESSION {
+            return None;
+        }
+
+        let mut prefixes: Vec<Vec<u16>> = Vec::new();
+
+        for segment in segments.iter().rev() {
+            text.extend_from_slice(segment);
+            prefixes.push(text.clone());
+        }
+
+        if prefixes.is_empty() {
+            None
+        } else {
+            Some((prefixes, root))
+        }
+    }
+
+    /// The type a test left a property read with, where one in force
+    /// covers the read; `TYPE_NONE` when none does.
+    fn narrowed_path(&self, node: u32) -> u32 {
+        if !self
+            .narrowed
+            .chunks_exact(3)
+            .any(|entry| entry[0] >= PATH_BASE)
+        {
+            return TYPE_NONE;
+        }
+
+        let Some((prefixes, _)) = self.path_of(node) else {
+            return TYPE_NONE;
+        };
+        let Some(&index) = self.path_ids.get(&prefixes[prefixes.len() - 1]) else {
+            return TYPE_NONE;
+        };
+
+        for entry in self.narrowed.chunks_exact(3).rev() {
+            if entry[0] == PATH_BASE + index {
+                return if entry[1] != TYPE_NONE && self.ast.start(node) < entry[2] {
+                    entry[1]
+                } else {
+                    TYPE_NONE
+                };
+            }
+        }
+
+        TYPE_NONE
+    }
+
+    /// The key a property read is narrowed by, made on first asking;
+    /// `None` for a read that is no path, or one off a name a closure
+    /// writes.
+    fn path_key(&mut self, node: u32) -> Option<u32> {
+        let (prefixes, root) = self.path_of(node)?;
+
+        if root != -1 && !self.note_writes(root as u32) {
+            return None;
+        }
+
+        let text = prefixes[prefixes.len() - 1].clone();
+
+        if let Some(&index) = self.path_ids.get(&text) {
+            return Some(PATH_BASE + index);
+        }
+
+        let index = self.path_roots.len() as u32;
+
+        self.path_ids.insert(text, index);
+        self.path_roots.push(root);
+        self.path_prefixes.push(prefixes);
+        self.path_writes.push(None);
+
+        Some(PATH_BASE + index)
+    }
+
+    /// Every child node of a node, in slot order.
+    fn child_nodes(&self, node: u32) -> Vec<u32> {
+        let ast = self.ast;
+        let base = ast.kind(node) as usize * SLOT_COUNT;
+        let mut children: Vec<u32> = Vec::new();
+
+        for slot in 0..SLOT_COUNT {
+            let shape = u32::from(SLOT_TABLE[base + slot]);
+
+            if shape == SLOT_NODE {
+                let child = ast.field(node, NODE_A + slot);
+
+                if child != 0 {
+                    children.push(child);
+                }
+            } else if shape == SLOT_LIST {
+                let list = ast.field(node, NODE_A + slot);
+
+                for i in 0..ast.raw_list_size(list) {
+                    let child = ast.raw_list_item(list, i);
+
+                    if child != 0 {
+                        children.push(child);
+                    }
+                }
+            }
+        }
+
+        children
+    }
+
+    /// Notes a write to a property, or to each one a pattern assigns.
+    fn note_member_write(&self, target: u32, writes: &mut HashMap<Vec<u16>, Vec<u32>>) {
+        let ast = self.ast;
+
+        match ast.kind(target) {
+            N_MEMBER_EXPRESSION => {
+                if let Some((prefixes, _)) = self.path_of(target) {
+                    writes
+                        .entry(prefixes[prefixes.len() - 1].clone())
+                        .or_default()
+                        .push(ast.start(target));
+                }
+            }
+
+            N_ARRAY_PATTERN | N_OBJECT_PATTERN | N_ASSIGNMENT_PATTERN | N_REST_ELEMENT
+            | N_PROPERTY => {
+                for child in self.child_nodes(target) {
+                    self.note_member_write(child, writes);
+                }
+            }
+
+            _ => {}
+        }
+    }
+
+    /// Finds every write to a property in the file: an assignment, `++`
+    /// and `--`, `delete`, and the target of a `for…in` or `for…of`.
+    fn find_member_writes(&self, node: u32, writes: &mut HashMap<Vec<u16>, Vec<u32>>) {
+        let ast = self.ast;
+
+        match ast.kind(node) {
+            N_ASSIGNMENT_EXPRESSION | N_UPDATE_EXPRESSION | N_FOR_IN_STATEMENT
+            | N_FOR_OF_STATEMENT => {
+                self.note_member_write(ast.field(node, NODE_A), writes);
+            }
+
+            N_UNARY_EXPRESSION => {
+                if ast.field(node, NODE_B) == T_DELETE {
+                    self.note_member_write(ast.field(node, NODE_A), writes);
+                }
+            }
+
+            _ => {}
+        }
+
+        for child in self.child_nodes(node) {
+            self.find_member_writes(child, writes);
+        }
+    }
+
+    /// Where the first write to a narrowed property read, or to something
+    /// it goes through, is inside a stretch of code: the name it starts
+    /// at, and each property along the way. `NO_LIMIT` for none.
+    fn first_path_write(&mut self, index: usize, start: u32, end: u32) -> u32 {
+        if self.path_writes[index].is_none() {
+            if self.member_writes.is_none() {
+                let mut found: HashMap<Vec<u16>, Vec<u32>> = HashMap::new();
+
+                self.find_member_writes(self.ast.root, &mut found);
+                self.member_writes = Some(found);
+            }
+
+            let root = self.path_roots[index];
+            let mut writes: Vec<u32> = Vec::new();
+
+            if root != -1 {
+                self.note_writes(root as u32);
+
+                if let Some(Some(list)) = self.writes.get(&(root as u32)) {
+                    writes.extend_from_slice(list);
+                }
+            }
+
+            if let Some(found) = &self.member_writes {
+                for prefix in &self.path_prefixes[index] {
+                    if let Some(list) = found.get(prefix) {
+                        writes.extend_from_slice(list);
+                    }
+                }
+            }
+
+            writes.sort_unstable();
+            self.path_writes[index] = Some(writes);
+        }
+
+        if let Some(writes) = &self.path_writes[index] {
+            for &write in writes {
+                if write >= end {
+                    break;
+                }
+
+                if write >= start {
+                    return write;
+                }
+            }
+        }
+
+        NO_LIMIT
+    }
+
+    /// Reads a test of a property read: as one of a member that tells the
+    /// constituents of its object apart, which narrows the object, and as
+    /// one of the read itself, which narrows that read wherever it is
+    /// written the same way. Says whether the test was read either way.
+    fn tested_member(&mut self, member: u32, test: u32, operand: u32, positive: bool) -> bool {
+        let told = self.discriminated(member, test, operand, positive);
+        let mut when_true = if told {
+            std::mem::take(&mut self.when_true)
+        } else {
+            Vec::new()
+        };
+        let mut when_false = if told {
+            std::mem::take(&mut self.when_false)
+        } else {
+            Vec::new()
+        };
+        let mut type_id = TYPE_NONE;
+
+        for entry in self.recent_members.chunks_exact(2) {
+            if entry[0] == member {
+                type_id = entry[1];
+            }
+        }
+
+        let key = if type_id == TYPE_NONE {
+            None
+        } else {
+            self.path_key(member)
+        };
+        let Some(key) = key else {
+            if told {
+                self.when_true = when_true;
+                self.when_false = when_false;
+            }
+
+            return told;
+        };
+        let holds = self.apply_test(test, operand, type_id, true);
+        let fails = self.apply_test(test, operand, type_id, false);
+
+        when_true.extend(guard(key, type_id, if positive { holds } else { fails }));
+        when_false.extend(guard(key, type_id, if positive { fails } else { holds }));
+        self.when_true = when_true;
+        self.when_false = when_false;
+
+        true
     }
 
     /// The integer a number-literal type spells, or `-1`.

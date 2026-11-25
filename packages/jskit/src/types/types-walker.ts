@@ -906,6 +906,15 @@ const IB_UNDEFINED = 7;
 /** A type one value of which is the type it is weighed against. */
 const FIT_NARROWER = 3;
 
+/**
+ * Where the keys of narrowed property reads start: a guard's key is a
+ * scope symbol below this, and a path's index above it.
+ */
+const PATH_BASE = 0x40000000;
+
+/** How many property reads back a test can find the type of one. */
+const RECENT_MEMBERS = 16;
+
 /** A test of a value's truth. */
 const TEST_TRUTH = 0;
 
@@ -1429,6 +1438,34 @@ export class TypesWalker {
 	 * that follow it: the guards of the branch that did not leave.
 	 */
 	#afterIf: readonly number[] = NO_GUARDS;
+
+	/**
+	 * Every property read a test has narrowed, by how it is written from
+	 * a name or `this`: its text to its index, which with `PATH_BASE` is
+	 * its key among the guards.
+	 */
+	readonly #pathIds = new Map<string, number>();
+
+	/** For each such path, the scope symbol it starts at, `-1` for `this`. */
+	readonly #pathRoots: number[] = [];
+
+	/** For each, the text of every path it goes through, itself last. */
+	readonly #pathPrefixes: string[][] = [];
+
+	/** For each, where it or something it goes through is written. */
+	readonly #pathWrites: (number[] | undefined)[] = [];
+
+	/**
+	 * Where every property is written in the file, by the path's text;
+	 * `null` until a test of a property asks.
+	 */
+	#memberWrites: Map<string, number[]> | null = null;
+
+	/** The property reads last typed, each node and then its type. */
+	readonly #recentMembers: number[] = [];
+
+	/** Where in `#recentMembers` the next one goes. */
+	#recentAt = 0;
 
 	/** The call last typed. */
 	#calledNode = 0;
@@ -16166,7 +16203,7 @@ export class TypesWalker {
 				);
 			}
 		} else if (kind === N_MemberExpression) {
-			this.#discriminated(node, TEST_TRUTH, 0, true);
+			this.#testedMember(node, TEST_TRUTH, 0, true);
 		} else if (kind === N_CallExpression) {
 			this.#testedCall(node, false);
 		} else if (kind === N_BinaryExpression) {
@@ -17213,8 +17250,10 @@ export class TypesWalker {
 		const kept: number[] = [];
 
 		for (let i = 0; i < narrowed.length; i += 3) {
+			// A property may be written by the time the function runs.
 			if (
 				narrowed[i + 1] !== TYPE_NONE &&
+				narrowed[i] < PATH_BASE &&
 				this.#isConstant(narrowed[i])
 			) {
 				kept.push(narrowed[i], narrowed[i + 1], NO_LIMIT);
@@ -17268,6 +17307,10 @@ export class TypesWalker {
 	 *      writes.
 	 */
 	#writesOf(symbol: number): number[] {
+		if (symbol >= PATH_BASE) {
+			return this.#pathWritesOf(symbol - PATH_BASE);
+		}
+
 		let writes = this.#writes.get(symbol);
 
 		if (writes !== undefined) {
@@ -17412,7 +17455,7 @@ export class TypesWalker {
 		}
 
 		if (mask !== 0 && reader.kind(name) === N_MemberExpression) {
-			return this.#discriminated(
+			return this.#testedMember(
 				name,
 				TEST_KINDS,
 				mask,
@@ -17561,7 +17604,7 @@ export class TypesWalker {
 
 			return (
 				value !== TYPE_NONE &&
-				this.#discriminated(
+				this.#testedMember(
 					subject,
 					TEST_UNIT,
 					value,
@@ -21791,13 +21834,320 @@ export class TypesWalker {
 			);
 		}
 
+		// A test of this very read may have narrowed it.
+		const narrowed = this.#narrowedPath(node);
+
+		if (narrowed !== TYPE_NONE) {
+			type = narrowed;
+		}
+
 		if (type !== TYPE_NONE && this.#chainShort) {
 			type = this.#union([type, TYPE_UNDEFINED], node);
 		}
 
+		// Kept for a test that is made of this read.
+		this.#recentMembers[this.#recentAt] = node;
+		this.#recentMembers[this.#recentAt + 1] = type;
+		this.#recentAt = (this.#recentAt + 2) % (RECENT_MEMBERS * 2);
 		this.#record(node, type);
 
 		return type;
+	}
+
+	/**
+	 * How a property read is written, when it is a path a test can
+	 * narrow: names and literal keys off a name or `this`, with no `?.`.
+	 * @param node The `MemberExpression` node's index.
+	 * @returns The text of every path it goes through, itself last, and
+	 *      the scope symbol it starts at, `-1` for `this`; `null` for
+	 *      any other read.
+	 */
+	#pathOf(node: number): { prefixes: string[]; root: number } | null {
+		const reader = this.#reader;
+		const segments: string[] = [];
+		let at = node;
+
+		while (reader.kind(at) === N_MemberExpression) {
+			const flags = reader.flags(at);
+			const property = reader.field(at, NODE_B);
+
+			if ((flags & NF_OPTIONAL) !== 0 || segments.length === 6) {
+				return null;
+			}
+
+			if ((flags & NF_COMPUTED) === 0) {
+				if (reader.kind(property) !== N_Identifier) {
+					return null;
+				}
+
+				segments.push(`.${this.#ast.name(property)}`);
+			} else if (
+				reader.kind(property) === N_Literal &&
+				reader.field(property, NODE_A) === LIT_STRING
+			) {
+				segments.push(`.${this.#ast.literalString(property)}`);
+			} else if (
+				reader.kind(property) === N_Literal &&
+				reader.field(property, NODE_A) === LIT_NUMBER
+			) {
+				segments.push(`[${reader.text(property)}]`);
+			} else {
+				return null;
+			}
+
+			at = reader.field(at, NODE_A);
+		}
+
+		let root = -1;
+		let text = "this";
+
+		if (reader.kind(at) === N_Identifier) {
+			root = this.#resolvedSymbol(at, RF_VALUE);
+			text = `${root}`;
+
+			if (root === -1) {
+				return null;
+			}
+		} else if (reader.kind(at) !== N_ThisExpression) {
+			return null;
+		}
+
+		const prefixes: string[] = [];
+
+		for (let i = segments.length - 1; i >= 0; i--) {
+			text += segments[i];
+			prefixes.push(text);
+		}
+
+		return prefixes.length === 0 ? null : { prefixes, root };
+	}
+
+	/**
+	 * The type a test left a property read with, where one in force
+	 * covers the read.
+	 * @param node The `MemberExpression` node's index.
+	 * @returns The type ID, `TYPE_NONE` when no narrowing covers it.
+	 */
+	#narrowedPath(node: number): number {
+		const narrowed = this.#narrowed;
+		let any = false;
+
+		for (let i = narrowed.length - 3; i >= 0 && !any; i -= 3) {
+			any = narrowed[i] >= PATH_BASE;
+		}
+
+		const path = any ? this.#pathOf(node) : null;
+		const index =
+			path === null
+				? undefined
+				: this.#pathIds.get(path.prefixes[path.prefixes.length - 1]);
+
+		if (index === undefined) {
+			return TYPE_NONE;
+		}
+
+		for (let i = narrowed.length - 3; i >= 0; i -= 3) {
+			if (narrowed[i] === PATH_BASE + index) {
+				return narrowed[i + 1] !== TYPE_NONE &&
+					this.#reader.start(node) < narrowed[i + 2]
+					? narrowed[i + 1]
+					: TYPE_NONE;
+			}
+		}
+
+		return TYPE_NONE;
+	}
+
+	/**
+	 * The key a property read is narrowed by, made on first asking.
+	 * @param node The `MemberExpression` node's index.
+	 * @returns The key, `-1` for a read that is no path, or one off a
+	 *      name a closure writes.
+	 */
+	#pathKey(node: number): number {
+		const path = this.#pathOf(node);
+
+		if (
+			path === null ||
+			(path.root !== -1 && this.#writesOf(path.root) === CLOSURE_WRITES)
+		) {
+			return -1;
+		}
+
+		const text = path.prefixes[path.prefixes.length - 1];
+		let index = this.#pathIds.get(text);
+
+		if (index === undefined) {
+			index = this.#pathRoots.length;
+			this.#pathIds.set(text, index);
+			this.#pathRoots.push(path.root);
+			this.#pathPrefixes.push(path.prefixes);
+			this.#pathWrites.push(undefined);
+		}
+
+		return PATH_BASE + index;
+	}
+
+	/**
+	 * Notes a write to a property, or to each one a pattern assigns.
+	 * @param target The node written to.
+	 * @param writes Where each path is written, by its text.
+	 * @returns Nothing.
+	 */
+	#noteMemberWrite(target: number, writes: Map<string, number[]>): void {
+		const reader = this.#reader;
+
+		switch (reader.kind(target)) {
+			case N_MemberExpression: {
+				const path = this.#pathOf(target);
+
+				if (path !== null) {
+					const text = path.prefixes[path.prefixes.length - 1];
+					const at = writes.get(text);
+
+					if (at === undefined) {
+						writes.set(text, [reader.start(target)]);
+					} else {
+						at.push(reader.start(target));
+					}
+				}
+
+				break;
+			}
+
+			case N_ArrayPattern:
+			case N_ObjectPattern:
+			case N_AssignmentPattern:
+			case N_RestElement:
+			case N_Property:
+				this.#eachChild(target, child =>
+					this.#noteMemberWrite(child, writes),
+				);
+				break;
+
+			default:
+				break;
+		}
+	}
+
+	/**
+	 * Finds every write to a property in the file: an assignment, `++`
+	 * and `--`, `delete`, and the target of a `for…in` or `for…of`.
+	 * @param node The node to look in.
+	 * @param writes Where each path is written, by its text.
+	 * @returns Nothing.
+	 */
+	#findMemberWrites(node: number, writes: Map<string, number[]>): void {
+		const reader = this.#reader;
+
+		switch (reader.kind(node)) {
+			case N_AssignmentExpression:
+			case N_UpdateExpression:
+			case N_ForInStatement:
+			case N_ForOfStatement:
+				this.#noteMemberWrite(reader.field(node, NODE_A), writes);
+				break;
+
+			case N_UnaryExpression:
+				if (reader.field(node, NODE_B) === T_delete) {
+					this.#noteMemberWrite(reader.field(node, NODE_A), writes);
+				}
+
+				break;
+
+			default:
+				break;
+		}
+
+		this.#eachChild(node, child => this.#findMemberWrites(child, writes));
+	}
+
+	/**
+	 * Where a narrowed property read, or something it goes through, is
+	 * written: the name it starts at, and each property along the way.
+	 * @param index The path's index.
+	 * @returns The positions, first to last.
+	 */
+	#pathWritesOf(index: number): number[] {
+		let writes = this.#pathWrites[index];
+
+		if (writes !== undefined) {
+			return writes;
+		}
+
+		if (this.#memberWrites === null) {
+			this.#memberWrites = new Map();
+			this.#findMemberWrites(this.#reader.root, this.#memberWrites);
+		}
+
+		const root = this.#pathRoots[index];
+		const prefixes = this.#pathPrefixes[index];
+
+		writes = root === -1 ? [] : this.#writesOf(root).slice();
+
+		for (let i = 0; i < prefixes.length; i++) {
+			const at = this.#memberWrites.get(prefixes[i]);
+
+			for (let j = 0; at !== undefined && j < at.length; j++) {
+				writes.push(at[j]);
+			}
+		}
+
+		writes.sort((a, b) => a - b);
+		this.#pathWrites[index] = writes;
+
+		return writes;
+	}
+
+	/**
+	 * Reads a test of a property read: as one of a member that tells the
+	 * constituents of its object apart, which narrows the object, and as
+	 * one of the read itself, which narrows that read wherever it is
+	 * written the same way.
+	 * @param member The `MemberExpression` tested.
+	 * @param test `TEST_TRUTH`, `TEST_KINDS`, or `TEST_UNIT`.
+	 * @param operand What the test is about: see `#applyTest()`.
+	 * @param positive Whether the test holding means true, of those
+	 *      kinds, or equal, rather than the opposite.
+	 * @returns `true` when the test was read either way.
+	 */
+	#testedMember(
+		member: number,
+		test: number,
+		operand: number,
+		positive: boolean,
+	): boolean {
+		const told = this.#discriminated(member, test, operand, positive);
+		const whenTrue = told ? this.#whenTrue : NO_GUARDS;
+		const whenFalse = told ? this.#whenFalse : NO_GUARDS;
+		const recent = this.#recentMembers;
+		let type = TYPE_NONE;
+
+		for (let i = 0; i < recent.length; i += 2) {
+			if (recent[i] === member) {
+				type = recent[i + 1];
+			}
+		}
+
+		const key = type === TYPE_NONE ? -1 : this.#pathKey(member);
+
+		if (key === -1) {
+			return told;
+		}
+
+		const holds = this.#applyTest(test, operand, type, true);
+		const fails = this.#applyTest(test, operand, type, false);
+
+		this.#whenTrue = joinGuards(
+			whenTrue,
+			this.#guard(key, type, positive ? holds : fails),
+		);
+		this.#whenFalse = joinGuards(
+			whenFalse,
+			this.#guard(key, type, positive ? fails : holds),
+		);
+
+		return true;
 	}
 
 	/**

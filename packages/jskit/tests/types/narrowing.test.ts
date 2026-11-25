@@ -754,3 +754,47 @@ if (isA(x)) { x; } else { x; }`;
 		]);
 	});
 });
+
+describe("narrowing a property read", () => {
+	it("narrows the read wherever it is written the same way, up to the first write", () => {
+		const code = `declare const o: { v: string | null; n: { d: number | undefined } };
+if (o.v !== null) { o.v; } else { o.v; }
+if (o.n.d !== undefined) { o.n.d; }
+if (typeof o.v === "string") { o.v; }
+if (o.v) { o.v; }
+class C { v: string | null = null; m() { if (this.v !== null) { this.v; } else { this.v; } if (this.v) { this.v; } } }
+declare let mo: { v: string | null };
+if (mo.v !== null) { mo.v; mo = { v: null }; mo.v; }
+if (o.v !== null) { f(); o.v; }
+declare function f(): void;
+declare const arr: (string | null)[];
+if (arr[0] !== null) { arr[0]; }
+declare const key: string;
+declare const rec: Record<string, string | null>;
+if (rec[key] !== null) { rec[key]; }
+if (o.v !== null && o.v.length > 1) { o.v; }
+declare const p: { v: string | null };
+if (p.v !== null) { p.v = null; p.v; }`;
+
+		expect(statements(code)).toEqual([
+			"o.v => string",
+			"o.v => null",
+			"o.n.d => number",
+			"o.v => string",
+			"o.v => string",
+			"this.v => string",
+			"this.v => null",
+			"this.v => string",
+			"mo.v => string",
+			"mo = { v: null } => { v: null }",
+			"mo.v => string | null",
+			"f() => void",
+			"o.v => string",
+			"arr[0] => string",
+			"rec[key] => unknown",
+			"o.v => string",
+			"p.v = null => null",
+			"p.v => string | null",
+		]);
+	});
+});

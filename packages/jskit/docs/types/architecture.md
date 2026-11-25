@@ -997,6 +997,22 @@ x: string)` adds `x` to the class's member run where the constructor
     of their list: `asserts x is T` as the predicate holding, and
     `asserts x` as `x` being true.
 
+    **A property read** is narrowed as a name is, wherever it is written
+    the same way: `o.v` inside `if (o.v !== null)`, `this.v`, `o.n.d`,
+    `arr[0]`. A read is such a path when it is names and literal keys off
+    a name or `this`, with no `?.`, up to six deep. A guard's key is a
+    scope symbol for a name and, above `PATH_BASE`, the index of a path,
+    so everything a guard does for a name it does for a path. A path's
+    narrowing ends at the first write to it, to a property it goes
+    through, or to the name it starts at. Those writes are found once for
+    the file, when the first property is tested: assignments, `++` and
+    `--`, `delete`, and the targets of `for…in` and `for…of`. A call
+    between the test and the read ends nothing, as it ends nothing for
+    the checker. A function inside the guarded code does not keep a
+    path's narrowing, since the property may be written before it runs.
+    The type tested is the one the read was just typed as, kept for the
+    last sixteen property reads.
+
     A narrowing only takes constituents out of a union, and only ones the
     checker takes out too: a constituent goes when every value of it is of a
     kind the test rules out, and one whose kind the file does not settle — a
