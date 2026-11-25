@@ -12782,7 +12782,20 @@ export class TypesWalker {
 					} else if (isMethod) {
 						this.#freeFunction = child;
 						this.#methodFunction = child;
-						this.#expressFunction(child, own);
+
+						const method = this.#expressFunction(child, own);
+
+						// A getter with no annotation is what its body returns.
+						if (
+							!computed &&
+							(flags & MKIND_MASK) >>> MKIND_SHIFT === MKIND_GET
+						) {
+							this.#patchGetter(
+								own,
+								this.#keyName(key),
+								this.#builder.typeField(method, TY_DATA1),
+							);
+						}
 					} else {
 						const outer = this.#thisType;
 
@@ -12858,6 +12871,37 @@ export class TypesWalker {
 						TMF_INDEX_STRING |
 						TMF_INDEX_NUMBER)) ===
 					0
+			) {
+				builder.patchMember(first + i, TM_TYPE, type);
+				return;
+			}
+		}
+	}
+
+	/**
+	 * Gives a getter that states no type the type its body returns, which
+	 * is known once the expression pass has typed the body.
+	 * @param owner The type ID the getter belongs to.
+	 * @param name The getter's name.
+	 * @param type The type ID to record, or `TYPE_NONE`.
+	 * @returns Nothing.
+	 */
+	#patchGetter(owner: number, name: string, type: number): void {
+		const builder = this.#builder;
+		const nameId = builder.stringId(name);
+
+		if (owner === TYPE_NONE || type === TYPE_NONE || nameId === -1) {
+			return;
+		}
+
+		const first = builder.typeField(owner, TY_MEMBER_FIRST);
+		const count = builder.typeField(owner, TY_MEMBER_COUNT);
+
+		for (let i = 0; i < count; i++) {
+			if (
+				builder.memberField(first + i, TM_NAME) === nameId &&
+				builder.memberField(first + i, TM_TYPE) === TYPE_NONE &&
+				(builder.memberField(first + i, TM_FLAGS) & TMF_GETTER) !== 0
 			) {
 				builder.patchMember(first + i, TM_TYPE, type);
 				return;
@@ -17547,6 +17591,9 @@ export class TypesWalker {
 
 		// The functions whose bodies wait for the literal's own type.
 		const waiting: number[] = [];
+
+		// Which property each of them is the value of.
+		const waitingAt: number[] = [];
 		let inexact = false;
 
 		for (let i = 0; i < size; i++) {
@@ -17577,6 +17624,7 @@ export class TypesWalker {
 				// Its signature is known; its body is typed below.
 				valueType = this.#functionType(value);
 				waiting.push(value);
+				waitingAt.push(i);
 			} else if (ownThis && valueKind === N_ObjectExpression) {
 				valueType = this.#expressObject(value, false, true);
 			} else if (constContext) {
@@ -17622,8 +17670,25 @@ export class TypesWalker {
 		this.#record(node, type);
 
 		for (let i = 0; i < waiting.length; i++) {
+			const property = reader.listItem(list, waitingAt[i]);
+
 			this.#freeFunction = waiting[i];
-			this.#expressFunction(waiting[i], type);
+
+			const method = this.#expressFunction(waiting[i], type);
+
+			// A getter with no annotation is what its body returns.
+			if (
+				(reader.flags(property) & MKIND_MASK) >>> MKIND_SHIFT ===
+				MKIND_GET
+			) {
+				this.#patchGetter(
+					type,
+					this.#builder.stringAt(
+						this.#memberName(reader.field(property, NODE_A)),
+					),
+					this.#builder.typeField(method, TY_DATA1),
+				);
+			}
 		}
 
 		return type;

@@ -506,3 +506,32 @@ function g<T>(p: T | null) { if (p) { p; } else { p; } }`;
 		]);
 	});
 });
+
+describe("a getter that states no type", () => {
+	it("is what its body returns", () => {
+		const code = `class C { get v() { return 1; } get s() { return "a" as string; } static get st() { return true; } get both() { return this.v; } set both(x) {} get later() { return this.helper(); } helper() { return 1; } get ann(): string { return ""; } }
+new C().v;
+new C().s;
+C.st;
+new C().both;
+new C().later;
+new C().ann;
+const o = { get g() { return 1; }, get h() { return [1]; } };
+o.g;
+o.h;
+class D extends C { get w() { return this.v; } }
+new D().w;`;
+
+		expect(statements(code)).toEqual([
+			"new C().v => number",
+			"new C().s => string",
+			"C.st => boolean",
+			"new C().both => number",
+			"new C().later => unknown",
+			"new C().ann => string",
+			"o.g => number",
+			"o.h => number[]",
+			"new D().w => number",
+		]);
+	});
+});

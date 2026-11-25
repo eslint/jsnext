@@ -1450,9 +1450,10 @@ working as designed.
    function's expression, or a block's `return` statements. It reaches a
    call only when the body was typed before the call was, which is source
    order, so a call written above the function it calls, or inside it,
-   sees no return type. Generator types, an accessor's type from its
-   body, and assignments to unannotated uninitialized variables record
-   nothing.
+   sees no return type. A getter that states no type is what its body
+   returns, in a class and in an object literal, and is read as that
+   once the body has been typed. Generator types and assignments to
+   unannotated uninitialized variables record nothing.
 3. **Generics are instantiated only where a member is read.**
    `Foo<string>` keeps its written arguments and stays a reference to the
    one declaration; nothing is instantiated ahead of a read. A type
