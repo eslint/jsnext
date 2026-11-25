@@ -471,7 +471,7 @@ us.reduce((m, u) => m.set(u.id, u.name), new Map<number, string>());`;
 			"us.reduce((names, u) => names.concat(u.name), [] as string[]) => unknown",
 			"us.reduce((best, u) => (u.id > best.id ? u : best)) => { id: number; name: string }",
 			"us.map(u => u.id).reduce((a, b) => a + b, 0) => number",
-			"us.reduce((m, u) => m.set(u.id, u.name), new Map<number, string>()) => unknown",
+			"us.reduce((m, u) => m.set(u.id, u.name), new Map<number, string>()) => Map<number, string>",
 		]);
 	});
 });

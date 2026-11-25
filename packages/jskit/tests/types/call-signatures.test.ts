@@ -84,7 +84,7 @@ export {};`;
 			"JV.prototype => J",
 			"new GV(1) => number[]",
 			"new GV() => unknown",
-			'new GV<string>("a") => unknown',
+			'new GV<string>("a") => string[]',
 			"GV(1) => 1",
 			'GV("a") => "a"',
 			"new Anon() => J",
@@ -144,7 +144,7 @@ export {};`;
 			'new Map([["a", 1]]) => Map<string, number>',
 			"new Set([1]) => Set<number>",
 			"new WeakMap() => WeakMap",
-			"new Array(1, 2) => unknown[]",
+			"new Array(1, 2) => number[]",
 			"new Proxy({}, {}) => {}",
 			"[1, 2].map(String) => unknown",
 		]);
@@ -283,13 +283,13 @@ px(target, {});`;
 			"new Set(other) => Set<number>",
 			"new Map(m) => Map<string, number>",
 			"new Map(m.entries()) => Map<string, number>",
-			"new WeakMap([[{}, 1]]) => WeakMap",
-			"new WeakSet([{}]) => WeakSet",
+			"new WeakMap([[{}, 1]]) => WeakMap<{}, number>",
+			"new WeakSet([{}]) => WeakSet<{}>",
 			"new Proxy({}, {}) => {}",
 			"new Proxy(target, {}) => { a: number }",
 			"new Array(3) => any[]",
 			"new Array<string>(3) => string[]",
-			'new Array("a", "b") => unknown[]',
+			'new Array("a", "b") => string[]',
 			"new Promise<number>(resolve => resolve(1)) => Promise<number>",
 			"new Promise(resolve => resolve(1)) => Promise<unknown>",
 			'new Error("x") => Error',
@@ -297,7 +297,7 @@ px(target, {});`;
 			'new RegExp("a") => RegExp',
 			'new Map([[1, "a"]]).get(1) => string | undefined',
 			"new Set([1]).has(1) => boolean",
-			"new Map(null) => Map",
+			"new Map(null) => Map<unknown, unknown>",
 			"new Set(null) => Set",
 			"new Uint8Array(4) => Uint8Array",
 			"new Uint8Array([1, 2]) => Uint8Array",
@@ -306,19 +306,19 @@ px(target, {});`;
 			'new Number("1") => Number',
 			"new String(1) => String",
 			"new Object() => Object",
-			"new Int32Array(new ArrayBuffer(8)) => Int32Array",
+			"new Int32Array(new ArrayBuffer(8)) => Int32Array<ArrayBuffer>",
 			"mk(pairs) => Map<string, boolean>",
 			"mk(roPairs) => Map<number, string>",
 			'mk([["a", 1]]) => Map<string, number>',
 			'mk([["a", 1], ["b", 2]]) => Map<string, number>',
 			"mk() => Map<unknown, unknown>",
-			"mk(null) => unknown",
+			"mk(null) => Map<unknown, unknown>",
 			"st([1]) => Set<number>",
 			"st(strs) => Set<string>",
 			'st(["a", "b"]) => Set<string>',
 			'st([1, "a"]) => Set<number | string>',
 			"st() => Set<unknown>",
-			"st(null) => unknown",
+			"st(null) => Set<unknown>",
 			"it(other) => Set<number>",
 			"it(strs) => Set<string>",
 			'it("abc") => Set<string>',
@@ -327,6 +327,69 @@ px(target, {});`;
 			"itm(pairs) => Map<string, boolean>",
 			"px({}, {}) => {}",
 			"px(target, {}) => { a: number }",
+		]);
+	});
+});
+
+describe("a call or a construction through overloads that the arguments settle", () => {
+	it("counts written type arguments, rules out by a missing member, and reconciles what two arguments say", () => {
+		const code = `declare const s: string[];
+declare const us: { id: number; name: string }[];
+declare const key: { k: number };
+s.reduce<Record<string, number>>((acc, x) => acc, {});
+s.reduce<number>((acc, x) => acc + x.length, 0);
+us.reduce((m, u) => m.set(u.id, u.name), new Map<number, string>());
+us.reduce((set, u) => set.add(u.name), new Set<string>());
+s.map<number>(x => x.length);
+new WeakMap([[key, 1]]);
+new WeakSet([key]);
+new WeakMap([[{}, 1]]);
+new Map(null);
+new Set(null);
+new Array("a", "b");
+new Array(1, 2, 3);
+Array.of("a", "b");
+new Uint8Array(4);
+new Uint8Array([1, 2]);
+new Int32Array(new ArrayBuffer(8));
+new Map<string, number>();
+new Map<string, number>([["a", 1]]);
+new Set<string>(s);
+declare function pick<T>(...xs: T[]): T;
+pick("a", "b");
+declare function wrap<T>(...xs: T[]): T[];
+wrap("a", "b");
+declare function two<A>(a: A): A;
+declare function two<A, B>(a: A, b?: B): [A, B];
+two<string>("x");
+two<string, number>("x");
+new Promise<string>(resolve => resolve("a"));`;
+
+		expect(statements(code)).toEqual([
+			"s.reduce<Record<string, number>>((acc, x) => acc, {}) => Record<string, number>",
+			"s.reduce<number>((acc, x) => acc + x.length, 0) => number",
+			"us.reduce((m, u) => m.set(u.id, u.name), new Map<number, string>()) => Map<number, string>",
+			"us.reduce((set, u) => set.add(u.name), new Set<string>()) => Set<string>",
+			"s.map<number>(x => x.length) => number[]",
+			"new WeakMap([[key, 1]]) => WeakMap<{ k: number }, number>",
+			"new WeakSet([key]) => WeakSet<{ k: number }>",
+			"new WeakMap([[{}, 1]]) => WeakMap<{}, number>",
+			"new Map(null) => Map<unknown, unknown>",
+			"new Set(null) => Set",
+			'new Array("a", "b") => string[]',
+			"new Array(1, 2, 3) => number[]",
+			'Array.of("a", "b") => string[]',
+			"new Uint8Array(4) => Uint8Array",
+			"new Uint8Array([1, 2]) => Uint8Array",
+			"new Int32Array(new ArrayBuffer(8)) => Int32Array<ArrayBuffer>",
+			"new Map<string, number>() => Map<string, number>",
+			'new Map<string, number>([["a", 1]]) => Map<string, number>',
+			"new Set<string>(s) => Set<string>",
+			'pick("a", "b") => unknown',
+			'wrap("a", "b") => string[]',
+			'two<string>("x") => string',
+			'two<string, number>("x") => [string, number]',
+			'new Promise<string>(resolve => resolve("a")) => Promise<string>',
 		]);
 	});
 });

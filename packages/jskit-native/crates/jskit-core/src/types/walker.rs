@@ -46,6 +46,9 @@ struct Inference {
     /// Whether any argument settled it from inside a type.
     nested: Vec<bool>,
 
+    /// Whether two different literals settled it as their primitive.
+    mixed: Vec<bool>,
+
     /// Whether every argument that settled it was a literal expression.
     fresh: Vec<bool>,
 }
@@ -7759,7 +7762,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 Some(list) => list[i as usize],
                 None => self.builder.pool_item(pool, i),
             };
-            let fit = self.signature_fit(signature, args, None);
+            let fit = self.signature_fit(signature, args, None, self.written_count(call));
 
             if fit == FIT_NO {
                 continue;
@@ -7786,14 +7789,22 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// are.
     fn weighable(&self, call: u32, count: u32) -> bool {
         let ast = self.ast;
-
-        if ast.field(call, NODE_C) != 0 {
-            return false;
-        }
-
         let list = ast.field(call, NODE_B);
 
         (0..count).all(|i| ast.kind(ast.raw_list_item(list, i)) != N_SPREAD_ELEMENT)
+    }
+
+    /// How many type arguments a call writes, `0` for one that writes
+    /// none.
+    fn written_count(&self, call: u32) -> u32 {
+        let ast = self.ast;
+        let written = ast.field(call, NODE_C);
+
+        if written == 0 {
+            0
+        } else {
+            ast.raw_list_size(ast.field(written, NODE_A))
+        }
     }
 
     /// The signatures of an overloaded record that the arguments typed so
@@ -7820,7 +7831,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 None => self.builder.pool_item(pool, i),
             };
 
-            if self.signature_fit(signature, args, None) != FIT_NO {
+            if self.signature_fit(signature, args, None, self.written_count(call)) != FIT_NO {
                 standing.push(signature);
             }
         }
@@ -7833,7 +7844,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// `args` is the type ID of each argument, `TYPE_NONE` where unknown.
     /// A signature read from another buffer has no parameter list, and
     /// says how it takes its arguments in its markers.
-    fn signature_fit(&self, signature: u32, args: &[u32], waiting: Option<&[bool]>) -> u32 {
+    fn signature_fit(
+        &self,
+        signature: u32,
+        args: &[u32],
+        waiting: Option<&[bool]>,
+        written: u32,
+    ) -> u32 {
         let count = args.len() as u32;
         let ast = self.ast;
         let pool = self.builder.type_field(signature, TY_DATA0);
@@ -7912,6 +7929,21 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let plain = size - start - u32::from(rest);
         let own = self.own_parameters(signature);
 
+        // A signature has to take the type arguments the call writes, and
+        // its arguments are then not weighed, since its type parameters are
+        // no longer its to infer. One past those written needs a default.
+        if written > 0 {
+            if (own.len() as u32) < written
+                || own[written as usize..]
+                    .iter()
+                    .any(|&parameter| self.builder.type_field(parameter, TY_DATA1) == TYPE_NONE)
+            {
+                return FIT_NO;
+            }
+
+            return FIT_MAYBE;
+        }
+
         for i in 0..count {
             // A function still to be typed is left out of the judgement.
             if waiting.is_some_and(|waiting| waiting[i as usize]) {
@@ -7985,6 +8017,24 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return FIT_NO;
         }
 
+        // A library object has no member its interface does not declare.
+        let named = self.builder.type_field(arg, TY_SYMBOL);
+
+        if named != 0
+            && (self.builder.type_field(arg, TY_SHAPE) & (TYS_REFERENCE | TYS_ARRAY))
+                == TYS_REFERENCE
+            && self.builder.symbol_field(named - 1, SY_ORIGIN) == TYO_LIB
+        {
+            let name = self
+                .builder
+                .string_at(self.builder.symbol_field(named - 1, SY_NAME))
+                .to_vec();
+
+            if self.lacks_member(parameter, &name) {
+                return FIT_NO;
+            }
+        }
+
         if let Some(position) = self.predicate_position(parameter) {
             // A predicate about that parameter is what is asked for.
             if self.is_predicate_about(arg, position) {
@@ -8005,14 +8055,6 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         } else {
             FIT_MAYBE
         }
-    }
-
-    /// Whether a type is one of the signature's own type parameters with no
-    /// constraint, which takes anything.
-    fn is_free_own(&self, type_id: u32, own: &[u32]) -> bool {
-        type_id != TYPE_NONE
-            && own.contains(&type_id)
-            && self.builder.type_field(type_id, TY_DATA0) == TYPE_NONE
     }
 
     /// Whether a type is the standard library's `Iterable` of one type: a
@@ -8077,8 +8119,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             yielded = self.yielded.get(&arg).copied().unwrap_or(TYPE_NONE);
         }
 
-        if self.is_free_own(element, own) {
-            return is_array || yielded != TYPE_NONE;
+        if own.contains(&element) {
+            return (is_array || yielded != TYPE_NONE) && self.own_takes(element, yielded);
         }
 
         if element == TYPE_NONE
@@ -8092,13 +8134,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let count = builder.pool_count(items);
 
         for i in 0..count {
-            if !self.is_free_own(builder.pool_item(items, i), own) {
+            if !own.contains(&builder.pool_item(items, i)) {
                 return false;
             }
         }
 
         if let Some(rows) = self.row_literals.get(&arg) {
-            return rows[0].len() as u32 == count;
+            return rows[0].len() as u32 == count
+                && rows.iter().all(|row| {
+                    (0..count).all(|i| self.own_takes(builder.pool_item(items, i), row[i as usize]))
+                });
         }
 
         let row = if yielded == TYPE_NONE {
@@ -8107,12 +8152,45 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.aliased_type(yielded)
         };
 
-        row != TYPE_NONE
-            && (builder.type_field(row, TY_SHAPE) & TYS_TUPLE) != 0
-            && self.tuple_plain(row)
-            && builder.pool_count(builder.type_field(row, TY_DATA0)) == count
-            && ((builder.type_field(row, TY_SHAPE) & TYS_READONLY) == 0
-                || (builder.type_field(element, TY_SHAPE) & TYS_READONLY) != 0)
+        if row == TYPE_NONE
+            || (builder.type_field(row, TY_SHAPE) & TYS_TUPLE) == 0
+            || !self.tuple_plain(row)
+            || builder.pool_count(builder.type_field(row, TY_DATA0)) != count
+            || ((builder.type_field(row, TY_SHAPE) & TYS_READONLY) != 0
+                && (builder.type_field(element, TY_SHAPE) & TYS_READONLY) == 0)
+        {
+            return false;
+        }
+
+        let held = builder.type_field(row, TY_DATA0);
+
+        (0..count)
+            .all(|i| self.own_takes(builder.pool_item(items, i), builder.pool_item(held, i)))
+    }
+
+    /// Whether one of a signature's own type parameters certainly takes a
+    /// type: always, with no constraint; and an object, where the
+    /// constraint is `object` or the library's `WeakKey`.
+    fn own_takes(&self, parameter: u32, value: u32) -> bool {
+        let builder = &self.builder;
+        let constraint = builder.type_field(parameter, TY_DATA0);
+
+        if constraint == TYPE_NONE {
+            return true;
+        }
+
+        if value == TYPE_NONE || !self.is_object_value(value) {
+            return false;
+        }
+
+        let symbol = builder.type_field(constraint, TY_SYMBOL);
+
+        (builder.type_field(constraint, TY_FLAGS) & TYF_NON_PRIMITIVE) != 0
+            || (symbol != 0
+                && (builder.type_field(constraint, TY_SHAPE) & TYS_REFERENCE) != 0
+                && builder.symbol_field(symbol - 1, SY_ORIGIN) == TYO_LIB
+                && i64::from(builder.symbol_field(symbol - 1, SY_NAME))
+                    == builder.string_id_ascii("WeakKey"))
     }
 
     /// The tuple a parameter collects rows of: the element of an array, or
@@ -8528,8 +8606,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return FIT_NO;
         }
 
+        let boxed = if keyword == TYF_STRING {
+            "String"
+        } else if keyword == TYF_NUMBER {
+            "Number"
+        } else if keyword == TYF_BIGINT {
+            "BigInt"
+        } else {
+            "Boolean"
+        };
+        let units: Vec<u16> = boxed.encode_utf16().collect();
+
         // An object type with a member no value of the kind has takes none.
-        if self.lacks_member(parameter, keyword) {
+        if self.lacks_member(parameter, &units) {
             FIT_NO
         } else {
             FIT_MAYBE
@@ -8569,13 +8658,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         flags != 0 && (flags & !TYF_PRIMITIVE) == 0
     }
 
-    /// Whether an object type has a member that no primitive of one kind
-    /// has: `{ id: number }` takes no number, since the library's `Number`
-    /// has no `id`. The type is one written out member by member, or a
-    /// class or an interface this file declares, and only the members it
-    /// lists itself are looked at. `false` when it may take one, or the
-    /// library is not read.
-    fn lacks_member(&self, parameter: u32, keyword: u32) -> bool {
+    /// Whether an object type has a member that a library interface has
+    /// none of: `{ id: number }` takes no number, since the library's
+    /// `Number` has no `id`, and no `Map` either. The type is one written
+    /// out member by member, or a class or an interface this file
+    /// declares, and only the members it lists itself are looked at. The
+    /// interface is one that extends nothing. `false` when the type may
+    /// take a value of it, or the library is not read.
+    fn lacks_member(&self, parameter: u32, interface_name: &[u16]) -> bool {
         let Some(library) = self.library else {
             return false;
         };
@@ -8607,23 +8697,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return false;
         }
 
-        let boxed = if keyword == TYF_STRING {
-            "String"
-        } else if keyword == TYF_NUMBER {
-            "Number"
-        } else if keyword == TYF_BIGINT {
-            "BigInt"
-        } else {
-            "Boolean"
-        };
-        let units: Vec<u16> = boxed.encode_utf16().collect();
-        let declared = self.foreign_declared(library, &units);
+        let declared = self.foreign_declared(library, interface_name);
+        let types = self.sources[library].types;
 
-        if declared == TYPE_NONE {
+        if declared == TYPE_NONE
+            || !types
+                .list_items(types.type_field(declared, TY_DATA0))
+                .is_empty()
+        {
             return false;
         }
 
-        let types = self.sources[library].types;
         let first = builder.type_field(record, TY_MEMBER_FIRST);
         let count = builder.type_field(record, TY_MEMBER_COUNT);
 
@@ -11457,6 +11541,42 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         type_id
     }
 
+    /// What `new` makes when several signatures may take the arguments and
+    /// every one of them makes the same thing of them: whichever the
+    /// checker picks, that is the answer. `TYPE_NONE` when the call writes
+    /// type arguments, one signature's result is unknown, or two differ.
+    fn agreed(&mut self, callee: u32, node: u32, args: &[u32]) -> u32 {
+        if self.written_count(node) != 0 {
+            return TYPE_NONE;
+        }
+
+        let standing = self.standing(callee, node, args);
+        let mut agreed = TYPE_NONE;
+
+        for (i, &signature) in standing.iter().enumerate() {
+            let returns = self.builder.type_field(signature, TY_DATA1);
+            let made = if returns == TYPE_NONE {
+                TYPE_NONE
+            } else {
+                self.inferred_arguments(signature, node, args, returns)
+            };
+
+            if made == TYPE_NONE || (i > 0 && !self.same_type(agreed, made, MEMBER_LOOKUP_DEPTH)) {
+                return TYPE_NONE;
+            }
+
+            if i == 0 {
+                agreed = made;
+            }
+        }
+
+        if standing.len() < 2 {
+            TYPE_NONE
+        } else {
+            agreed
+        }
+    }
+
     /// What `new` makes through a construct signature, or through the
     /// several an object type declares: the signature's return type, with
     /// the signature's own type parameters as the call writes them or as
@@ -11472,7 +11592,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             if type_id == TYPE_NONE {
                 signature = self.resolve_overload(callee, node, args);
                 type_id = if signature == TYPE_NONE {
-                    TYPE_NONE
+                    self.agreed(callee, node, args)
                 } else {
                     self.builder.type_field(signature, TY_DATA1)
                 };
@@ -14911,7 +15031,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 } else if standing.len() > 1 && self.pass_the_same(&standing, waiting) {
                     self.give_context(standing[0], node, &types, waiting, true);
                 } else if standing.len() > 1
-                    && self.signature_fit(standing[0], &types, Some(waiting)) == FIT_YES
+                    && self.signature_fit(
+                        standing[0],
+                        &types,
+                        Some(waiting),
+                        self.written_count(node),
+                    ) == FIT_YES
                 {
                     // The checker gives the functions their parameters'
                     // types from the first signature the other arguments
@@ -15932,6 +16057,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             found: vec![TYPE_NONE; size_of],
             nested: vec![false; size_of],
             fresh: vec![true; size_of],
+            mixed: vec![false; size_of],
         };
 
         let ast = self.ast;
@@ -16072,6 +16198,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 self.builder.type_field(parameter, TY_DATA0)
             };
             let mut value = state.found[i];
+
+            // Handed straight back, the literals would be a union of them.
+            if state.mixed[i] && self.returns_directly(returns, parameter) {
+                value = TYPE_NONE;
+            }
 
             if value == TYPE_NONE && waiting.is_some() {
                 // Left for the arguments still to be typed.
@@ -16301,6 +16432,29 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let found = state.found[at];
 
         if found != TYPE_NONE && found != type_id {
+            // One type written twice is one type.
+            if self.same_type(found, type_id, MEMBER_LOOKUP_DEPTH) {
+                return true;
+            }
+
+            // Two literals of one primitive are that primitive, where the
+            // return type does not hand the parameter straight back.
+            if (self.builder.type_field(found, TY_FLAGS) & TYF_LITERAL) != 0
+                && (self.builder.type_field(type_id, TY_FLAGS) & TYF_LITERAL) != 0
+            {
+                let widened = self.widen(found);
+
+                if widened != self.widen(type_id) {
+                    return false;
+                }
+
+                state.found[at] = widened;
+                state.nested[at] |= !top;
+                state.mixed[at] = true;
+
+                return true;
+            }
+
             // A literal beside the primitive it is one of is that
             // primitive: `0` from one argument and `number` from what a
             // callback returns are `number`.
@@ -16501,6 +16655,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     let members = self.member_union(actual);
 
                     return self.candidate(at, members, state, false, false);
+                }
+            }
+
+            // `null` for a parameter that takes it says nothing of any.
+            if naked.is_none() && actual_flags != 0 && (actual_flags & !TYF_NULLISH) == 0 {
+                for i in 0..count {
+                    let part = self.builder.pool_item(pool, i);
+
+                    if self.builder.type_field(part, TY_FLAGS) == actual_flags {
+                        return true;
+                    }
                 }
             }
 

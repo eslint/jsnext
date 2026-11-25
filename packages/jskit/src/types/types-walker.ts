@@ -307,6 +307,7 @@ import {
 	TYF_INTERSECTION,
 	TYF_LITERAL,
 	TYF_NEVER,
+	TYF_NON_PRIMITIVE,
 	TYF_NULL,
 	TYF_NULLISH,
 	TYF_NUMBER,
@@ -392,6 +393,9 @@ interface Inference {
 
 	/** Whether every argument that settled it was a literal expression. */
 	fresh: boolean[];
+
+	/** Whether two different literals settled it as their primitive. */
+	mixed: boolean[];
 }
 
 /**
@@ -9259,7 +9263,12 @@ export class TypesWalker {
 		for (let i = 0; i < count; i++) {
 			const signature =
 				ordered === undefined ? builder.poolItem(pool, i) : ordered[i];
-			const fit = this.#signatureFit(signature, args);
+			const fit = this.#signatureFit(
+				signature,
+				args,
+				null,
+				this.#writtenCount(call),
+			);
 
 			if (fit === FIT_NO) {
 				continue;
@@ -9282,19 +9291,13 @@ export class TypesWalker {
 
 	/**
 	 * Whether a call's arguments can be weighed against signatures at all:
-	 * it writes no type arguments, which rule signatures out by their
-	 * arity, and spreads no argument, which hides how many there are.
+	 * it spreads no argument, which hides how many there are.
 	 * @param call The `CallExpression` node's index.
 	 * @param count How many arguments the call has.
 	 * @returns `true` when they can.
 	 */
 	#weighable(call: number, count: number): boolean {
 		const reader = this.#reader;
-
-		if (reader.field(call, NODE_C) !== 0) {
-			return false;
-		}
-
 		const list = reader.field(call, NODE_B);
 
 		for (let i = 0; i < count; i++) {
@@ -9304,6 +9307,20 @@ export class TypesWalker {
 		}
 
 		return true;
+	}
+
+	/**
+	 * How many type arguments a call writes.
+	 * @param call The `CallExpression` or `NewExpression` node's index.
+	 * @returns The count, `0` for a call that writes none.
+	 */
+	#writtenCount(call: number): number {
+		const reader = this.#reader;
+		const written = reader.field(call, NODE_C);
+
+		return written === 0
+			? 0
+			: reader.listSize(reader.field(written, NODE_A));
 	}
 
 	/**
@@ -9333,7 +9350,14 @@ export class TypesWalker {
 			const signature =
 				ordered === undefined ? builder.poolItem(pool, i) : ordered[i];
 
-			if (this.#signatureFit(signature, args) !== FIT_NO) {
+			if (
+				this.#signatureFit(
+					signature,
+					args,
+					null,
+					this.#writtenCount(call),
+				) !== FIT_NO
+			) {
 				standing.push(signature);
 			}
 		}
@@ -9349,12 +9373,16 @@ export class TypesWalker {
 	 * @param args The type ID of each argument, `TYPE_NONE` where unknown.
 	 * @param waiting Which arguments are functions still to be typed, and
 	 *      are left out of the judgement; `null` to judge every one.
+	 * @param written How many type arguments the call writes. A signature
+	 *      has to take that many, and its arguments are then not weighed,
+	 *      since its type parameters are no longer its to infer.
 	 * @returns `FIT_NO`, `FIT_MAYBE`, or `FIT_YES`.
 	 */
 	#signatureFit(
 		signature: number,
 		args: number[],
 		waiting: boolean[] | null = null,
+		written = 0,
 	): number {
 		const count = args.length;
 		const reader = this.#reader;
@@ -9438,6 +9466,21 @@ export class TypesWalker {
 		const plain = size - start - (rest ? 1 : 0);
 		const own = this.#ownParameters(signature);
 
+		if (written > 0) {
+			if (own.length < written) {
+				return FIT_NO;
+			}
+
+			// One past those written has to have a default.
+			for (let i = written; i < own.length; i++) {
+				if (builder.typeField(own[i], TY_DATA1) === TYPE_NONE) {
+					return FIT_NO;
+				}
+			}
+
+			return FIT_MAYBE;
+		}
+
 		for (let i = 0; i < count; i++) {
 			if (waiting !== null && waiting[i]) {
 				continue;
@@ -9520,6 +9563,22 @@ export class TypesWalker {
 			return FIT_NO;
 		}
 
+		// A library object has no member its interface does not declare.
+		const named = builder.typeField(arg, TY_SYMBOL);
+
+		if (
+			named !== 0 &&
+			(builder.typeField(arg, TY_SHAPE) & (TYS_REFERENCE | TYS_ARRAY)) ===
+				TYS_REFERENCE &&
+			builder.symbolField(named - 1, SY_ORIGIN) === TYO_LIB &&
+			this.#lacksMember(
+				parameter,
+				builder.stringAt(builder.symbolField(named - 1, SY_NAME)),
+			)
+		) {
+			return FIT_NO;
+		}
+
 		const position = this.#predicatePosition(parameter);
 
 		// A predicate about that parameter is what is asked for.
@@ -9538,21 +9597,6 @@ export class TypesWalker {
 		return this.#indexedBy(parameter, own) !== -1 && this.#isListed(arg)
 			? FIT_YES
 			: FIT_MAYBE;
-	}
-
-	/**
-	 * Whether a type is one of the signature's own type parameters with no
-	 * constraint, which takes anything.
-	 * @param type The type ID.
-	 * @param own The signature's own type parameters.
-	 * @returns `true` when it is.
-	 */
-	#isFreeOwn(type: number, own: number[]): boolean {
-		return (
-			type !== TYPE_NONE &&
-			own.includes(type) &&
-			this.#builder.typeField(type, TY_DATA0) === TYPE_NONE
-		);
 	}
 
 	/**
@@ -9632,8 +9676,11 @@ export class TypesWalker {
 			yielded = this.#yielded.get(arg) ?? TYPE_NONE;
 		}
 
-		if (this.#isFreeOwn(element, own)) {
-			return isArray || yielded !== TYPE_NONE;
+		if (own.includes(element)) {
+			return (
+				(isArray || yielded !== TYPE_NONE) &&
+				this.#ownTakes(element, yielded)
+			);
 		}
 
 		if (
@@ -9648,7 +9695,7 @@ export class TypesWalker {
 		const count = builder.poolCount(items);
 
 		for (let i = 0; i < count; i++) {
-			if (!this.#isFreeOwn(builder.poolItem(items, i), own)) {
+			if (!own.includes(builder.poolItem(items, i))) {
 				return false;
 			}
 		}
@@ -9656,19 +9703,82 @@ export class TypesWalker {
 		const rows = this.#rowLiterals.get(arg);
 
 		if (rows !== undefined) {
-			return rows[0].length === count;
+			if (rows[0].length !== count) {
+				return false;
+			}
+
+			for (let r = 0; r < rows.length; r++) {
+				for (let i = 0; i < count; i++) {
+					if (
+						!this.#ownTakes(builder.poolItem(items, i), rows[r][i])
+					) {
+						return false;
+					}
+				}
+			}
+
+			return true;
 		}
 
 		const row =
 			yielded === TYPE_NONE ? TYPE_NONE : this.#aliasedType(yielded);
 
+		if (
+			row === TYPE_NONE ||
+			(builder.typeField(row, TY_SHAPE) & TYS_TUPLE) === 0 ||
+			!this.#tuplePlain(row) ||
+			builder.poolCount(builder.typeField(row, TY_DATA0)) !== count ||
+			((builder.typeField(row, TY_SHAPE) & TYS_READONLY) !== 0 &&
+				(builder.typeField(element, TY_SHAPE) & TYS_READONLY) === 0)
+		) {
+			return false;
+		}
+
+		for (let i = 0; i < count; i++) {
+			if (
+				!this.#ownTakes(
+					builder.poolItem(items, i),
+					builder.poolItem(builder.typeField(row, TY_DATA0), i),
+				)
+			) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Whether one of a signature's own type parameters certainly takes a
+	 * type: always, with no constraint; and an object, where the
+	 * constraint is `object` or the library's `WeakKey`.
+	 * @param parameter The type parameter's type ID.
+	 * @param value The type ID it would be, `TYPE_NONE` when unknown.
+	 * @returns `true` when it certainly does.
+	 */
+	#ownTakes(parameter: number, value: number): boolean {
+		const builder = this.#builder;
+		const constraint = builder.typeField(parameter, TY_DATA0);
+
+		if (constraint === TYPE_NONE) {
+			return true;
+		}
+
+		if (value === TYPE_NONE || !this.#isObjectValue(value)) {
+			return false;
+		}
+
+		const symbol = builder.typeField(constraint, TY_SYMBOL);
+
 		return (
-			row !== TYPE_NONE &&
-			(builder.typeField(row, TY_SHAPE) & TYS_TUPLE) !== 0 &&
-			this.#tuplePlain(row) &&
-			builder.poolCount(builder.typeField(row, TY_DATA0)) === count &&
-			((builder.typeField(row, TY_SHAPE) & TYS_READONLY) === 0 ||
-				(builder.typeField(element, TY_SHAPE) & TYS_READONLY) !== 0)
+			(builder.typeField(constraint, TY_FLAGS) & TYF_NON_PRIMITIVE) !==
+				0 ||
+			(symbol !== 0 &&
+				(builder.typeField(constraint, TY_SHAPE) & TYS_REFERENCE) !==
+					0 &&
+				builder.symbolField(symbol - 1, SY_ORIGIN) === TYO_LIB &&
+				builder.symbolField(symbol - 1, SY_NAME) ===
+					builder.stringId("WeakKey"))
 		);
 	}
 
@@ -10171,8 +10281,18 @@ export class TypesWalker {
 			return FIT_NO;
 		}
 
+		let boxed = "Boolean";
+
+		if (keyword === TYF_STRING) {
+			boxed = "String";
+		} else if (keyword === TYF_NUMBER) {
+			boxed = "Number";
+		} else if (keyword === TYF_BIGINT) {
+			boxed = "BigInt";
+		}
+
 		// An object type with a member no value of the kind has takes none.
-		return this.#lacksMember(parameter, keyword) ? FIT_NO : FIT_MAYBE;
+		return this.#lacksMember(parameter, boxed) ? FIT_NO : FIT_MAYBE;
 	}
 
 	/**
@@ -10226,17 +10346,18 @@ export class TypesWalker {
 	}
 
 	/**
-	 * Whether an object type has a member that no primitive of one kind
-	 * has: `{ id: number }` takes no number, since the library's `Number`
-	 * has no `id`. The type is one written out member by member, or a
-	 * class or an interface this file declares, and only the members it
-	 * lists itself are looked at.
+	 * Whether an object type has a member that a library interface has
+	 * none of: `{ id: number }` takes no number, since the library's
+	 * `Number` has no `id`, and no `Map` either. The type is one written
+	 * out member by member, or a class or an interface this file
+	 * declares, and only the members it lists itself are looked at. The
+	 * interface is one that extends nothing.
 	 * @param parameter The parameter's type ID.
-	 * @param keyword The flags of the primitive's keyword type.
-	 * @returns `true` when it certainly takes no such primitive; `false`
-	 *      when it may, or the library is not read.
+	 * @param interfaceName The library interface's name.
+	 * @returns `true` when it certainly takes no value of that
+	 *      interface; `false` when it may, or the library is not read.
 	 */
-	#lacksMember(parameter: number, keyword: number): boolean {
+	#lacksMember(parameter: number, interfaceName: string): boolean {
 		const library = this.#library;
 
 		if (library === null) {
@@ -10269,19 +10390,14 @@ export class TypesWalker {
 			return false;
 		}
 
-		let boxed = "Boolean";
+		const declared = this.#foreignDeclared(library, interfaceName);
 
-		if (keyword === TYF_STRING) {
-			boxed = "String";
-		} else if (keyword === TYF_NUMBER) {
-			boxed = "Number";
-		} else if (keyword === TYF_BIGINT) {
-			boxed = "BigInt";
-		}
-
-		const declared = this.#foreignDeclared(library, boxed);
-
-		if (declared === TYPE_NONE) {
+		if (
+			declared === TYPE_NONE ||
+			library.types.reader.listItems(
+				library.types.reader.typeField(declared, TY_DATA0),
+			).length !== 0
+		) {
 			return false;
 		}
 
@@ -13628,7 +13744,7 @@ export class TypesWalker {
 				signature = this.#resolveOverload(callee, node, args);
 				type =
 					signature === TYPE_NONE
-						? TYPE_NONE
+						? this.#agreed(callee, node, args)
 						: builder.typeField(signature, TY_DATA1);
 			}
 		}
@@ -13642,6 +13758,48 @@ export class TypesWalker {
 		return argsNode !== 0
 			? this.#writtenArguments(signature, argsNode, type)
 			: this.#inferredArguments(signature, node, args, type);
+	}
+
+	/**
+	 * What `new` makes when several signatures may take the arguments and
+	 * every one of them makes the same thing of them: whichever the
+	 * checker picks, that is the answer.
+	 * @param callee The overloaded record's type ID.
+	 * @param node The `NewExpression` node's index.
+	 * @param args The arguments' type IDs, in order.
+	 * @returns The type ID, `TYPE_NONE` when the call writes type
+	 *      arguments, one signature's result is unknown, or two differ.
+	 */
+	#agreed(callee: number, node: number, args: number[]): number {
+		const builder = this.#builder;
+
+		if (this.#writtenCount(node) !== 0) {
+			return TYPE_NONE;
+		}
+
+		const standing = this.#standing(callee, node, args);
+		let agreed = TYPE_NONE;
+
+		for (let i = 0; i < standing.length; i++) {
+			const returns = builder.typeField(standing[i], TY_DATA1);
+			const made =
+				returns === TYPE_NONE
+					? TYPE_NONE
+					: this.#inferredArguments(standing[i], node, args, returns);
+
+			if (
+				made === TYPE_NONE ||
+				(i > 0 && !this.#sameType(agreed, made, MEMBER_LOOKUP_DEPTH))
+			) {
+				return TYPE_NONE;
+			}
+
+			if (i === 0) {
+				agreed = made;
+			}
+		}
+
+		return standing.length < 2 ? TYPE_NONE : agreed;
 	}
 
 	/**
@@ -17798,7 +17956,12 @@ export class TypesWalker {
 				this.#giveContext(standing[0], node, given, waiting, true);
 			} else if (
 				standing.length > 1 &&
-				this.#signatureFit(standing[0], given, waiting) === FIT_YES
+				this.#signatureFit(
+					standing[0],
+					given,
+					waiting,
+					this.#writtenCount(node),
+				) === FIT_YES
 			) {
 				/*
 				 * The checker gives the functions their parameters' types
@@ -18875,6 +19038,7 @@ export class TypesWalker {
 			found: [],
 			nested: [],
 			fresh: [],
+			mixed: [],
 		};
 
 		for (let i = 0; i < from.length; i++) {
@@ -18882,6 +19046,7 @@ export class TypesWalker {
 			state.found.push(TYPE_NONE);
 			state.nested.push(false);
 			state.fresh.push(true);
+			state.mixed.push(false);
 		}
 
 		const reader = this.#reader;
@@ -19047,6 +19212,11 @@ export class TypesWalker {
 					? TYPE_NONE
 					: builder.typeField(from[i], TY_DATA0);
 			let value = state.found[i];
+
+			// Handed straight back, the literals would be a union of them.
+			if (state.mixed[i] && this.#returnsDirectly(returns, from[i])) {
+				value = TYPE_NONE;
+			}
 
 			if (value === TYPE_NONE && waiting !== null) {
 				// Left for the arguments still to be typed.
@@ -19334,6 +19504,32 @@ export class TypesWalker {
 		if (found !== TYPE_NONE && found !== type) {
 			const builder = this.#builder;
 
+			// One type written twice is one type.
+			if (this.#sameType(found, type, MEMBER_LOOKUP_DEPTH)) {
+				return true;
+			}
+
+			/*
+			 * Two literals of one primitive are that primitive, where the
+			 * return type does not hand the parameter straight back.
+			 */
+			if (
+				(builder.typeField(found, TY_FLAGS) & TYF_LITERAL) !== 0 &&
+				(builder.typeField(type, TY_FLAGS) & TYF_LITERAL) !== 0
+			) {
+				const widened = this.#widen(found);
+
+				if (widened !== this.#widen(type)) {
+					return false;
+				}
+
+				state.found[at] = widened;
+				state.nested[at] ||= !top;
+				state.mixed[at] = true;
+
+				return true;
+			}
+
 			/*
 			 * A literal beside the primitive it is one of is that
 			 * primitive: `0` from one argument and `number` from what a
@@ -19595,6 +19791,24 @@ export class TypesWalker {
 						false,
 						false,
 					);
+				}
+			}
+
+			// `null` for a parameter that takes it says nothing of any.
+			if (
+				naked === -1 &&
+				actualFlags !== 0 &&
+				(actualFlags & ~TYF_NULLISH) === 0
+			) {
+				for (let i = 0; i < count; i++) {
+					if (
+						builder.typeField(
+							builder.poolItem(pool, i),
+							TY_FLAGS,
+						) === actualFlags
+					) {
+						return true;
+					}
 				}
 			}
 

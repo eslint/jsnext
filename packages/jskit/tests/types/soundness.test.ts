@@ -970,7 +970,7 @@ p();`),
 		).toEqual(["number", "number"]);
 	});
 
-	it("claims nothing past a this parameter, type arguments, or a spread", () => {
+	it("claims nothing past a this parameter or a spread, and counts written type arguments", () => {
 		expect(
 			callTypes(`declare function o(this: Window): string;
 declare function o(): number;
@@ -982,7 +982,7 @@ declare const r: [number, number];
 o();
 p<number>();
 q(...r);`),
-		).toEqual([null, null, null]);
+		).toEqual([null, "number", null]);
 	});
 });
 

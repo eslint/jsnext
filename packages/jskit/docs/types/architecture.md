@@ -795,10 +795,24 @@ T`, `id<string>("a")` is `string`. A parameter the call writes no
     Two more things rule a signature out for certain, and `reduce`
     leans on both: an object — an array, a function, an object type
     written out — is never taken by a parameter made only of primitives,
-    and a primitive is never taken by an object type that lists a member
-    its library interface has none of, as `{ id: number }` and a number.
-    A literal and the primitive it is one of, said of one type parameter
-    by two arguments, are the primitive.
+    and a value is never taken by an object type that lists a member its
+    library interface has none of: `{ id: number }` takes no number,
+    since `Number` has no `id`, and no `Map` either. The interface is
+    the one a primitive is boxed as, or the one a library object is
+    named by when it extends nothing.
+
+    Type arguments written on the call rule signatures out by how many
+    there are: a signature has to declare at least that many type
+    parameters, with a default for each one past them. Its arguments are
+    then not weighed, since its type parameters are no longer its to
+    infer, so the call is answered when one signature is left.
+
+    Two arguments that say different things of one type parameter are
+    reconciled in three cases: one type written twice is one type; a
+    literal and the primitive it is one of are the primitive; and two
+    literals of one primitive are the primitive, unless the return type
+    hands the parameter straight back, where the checker keeps a union
+    of the literals and nothing is recorded.
 
 - **A mutable binding keeps a literal type it takes from an annotated
   name.** A `let` or a `var` widens the literal type of its initializer,
@@ -1150,10 +1164,18 @@ then inferred row by row, so `new Map([["a", 1]])` is a
 from what iterating the argument yields, the same answer a `for…of`
 over it gets, so `new Set(otherSet)` and `new Map(otherMap)` follow.
 
-Where the signatures still do not settle it — `new Map(null)`, a
-`WeakMap` whose key parameter is constrained — `new` of a library name
-is the bare reference it always was, when the library declares a type of
-that name. `Proxy` is a value with no type of its name, and `new Proxy`
+A type parameter with a constraint takes an object where the constraint
+is `object` or the library's `WeakKey`, which is what `WeakMap` and
+`WeakSet` ask of a key. `null`, passed where a parameter takes it, says
+nothing of any type parameter. And when several signatures may still take
+the arguments, `new` is what they make when every one of them makes the
+same thing: `new Map(null)` is a `Map<unknown, unknown>` whichever the
+checker picks.
+
+Where the signatures still do not settle it — `new Uint8Array(4)`, whose
+signatures the walk cannot tell apart, or `new Set(null)`, whose two
+signatures default differently — `new` of a library name is the bare
+reference it always was, when the library declares a type of that name. `Proxy` is a value with no type of its name, and `new Proxy`
 is what its construct signature returns or nothing: an object written
 `{}` says nothing of the type parameters of the parameter it is passed
 to, so `new Proxy(target, {})` is the type of `target`.
@@ -1468,8 +1490,8 @@ working as designed.
       `Array.from(list)`, `list.filter(x => x instanceof Date)`,
       `list.reduce(fn, new Map())`;
     - `new` of a library class whose construct signatures the arguments
-      do not settle — `new Map(null)`, `new WeakMap([[key, 1]])` — which
-      is the bare reference, `Map`, with no type arguments;
+      do not settle — `new Uint8Array(4)`, `new Set(null)` — which is
+      the bare reference, `Uint8Array`, with no type arguments;
     - a member of a function — `f.bind`, `f.name` — or of an object type
       that it has from `Function` or `Object` and not from its own
       declaration, and a character read from a string by index;
