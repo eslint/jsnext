@@ -151,7 +151,7 @@ describe("a name imported from a file whose buffer is given", () => {
 			"box.value => string",
 			"box.get() => string",
 			"box.map => ((string) => U) => Box<U>",
-			'over("a") => unknown',
+			'over("a") => string',
 			"check(1) => boolean",
 			"main() => string | number",
 			"hidden() => Hidden",
@@ -214,7 +214,7 @@ describe("a name imported from a file whose buffer is given", () => {
 		expect(other).toEqual(alone);
 		expect(
 			given.filter((line, index) => line !== alone[index]).length,
-		).toBe(45);
+		).toBe(46);
 	});
 
 	it("reads one buffer for every file that imports it", () => {

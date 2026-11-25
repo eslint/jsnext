@@ -45,10 +45,11 @@ pub const TYPES_HEADER_WORDS: usize = 24;
 
 /// Words per type index entry. Entries are sorted by type ID, and a
 /// field that does not apply to the type is `0`.
-pub const TYPE_PARAMETERS_WORDS: usize = 3;
+pub const TYPE_PARAMETERS_WORDS: usize = 4;
 pub const TP_TYPE: usize = 0;
 pub const TP_PARAMETERS: usize = 1;
 pub const TP_MARKERS: usize = 2;
+pub const TP_ORDER: usize = 3;
 
 /// How a function takes one argument: a marker for each parameter.
 pub const PARAMETER_REQUIRED: u32 = 0;

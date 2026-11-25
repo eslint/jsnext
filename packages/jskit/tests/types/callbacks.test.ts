@@ -1,5 +1,6 @@
 /**
- * @fileoverview Calls that take a function: the types a function written as
+ * @fileoverview Calls that take a function, and calls through overloads: the
+ * types a function written as
  * an argument takes for its parameters from the signature it is passed to,
  * and what the call returns once its own type parameters are read from the
  * arguments. Each program here is also graded against `ts.TypeChecker`
@@ -167,7 +168,7 @@ export {};`;
 			"ann((...r) => { r; }) => void",
 			"r => unknown",
 			"over(x => { x; }) => void",
-			"x => unknown",
+			"x => number",
 			"gen(x => x) => void",
 			"th(function (x) { x; }) => void",
 			"x => number",
@@ -192,6 +193,99 @@ export {};`;
 			"p.other() => unknown",
 			"p.then(v => v.length) => P<number>",
 			"d(1) => number[]",
+		]);
+	});
+});
+
+describe("a call through overloads, one of which wants a type predicate", () => {
+	it("goes through the other when the function passed certainly is none", () => {
+		const code = `declare const a: string[]; declare const us: { id: number; name: string; on: boolean }[]; declare const mixed: (string | null)[];
+a.find(x => true); a.find(x => x.length > 2); a.filter(x => x.length > 2); a.filter(() => true); a.every(x => x.length > 1);
+us.find(u => u.id === 1); us.filter(u => u.on); us.find(u => u.name.startsWith("a")); us.filter(u => !u.on).map(u => u.name); us.findLast(u => u.on);
+mixed.filter(x => x !== null); mixed.find(x => typeof x === "string"); a.filter(Boolean); a.find(function (x) { return x === "a"; }); us.filter(u => u.hasOwnProperty("id")); us.find(u => check(u));
+declare function check(u: unknown): boolean;
+declare function isShort(x: string): boolean; declare function isA(x: string): x is "a"; a.filter(isShort); a.filter(isA); a.find((x): boolean => x === "a");
+export {};`;
+
+		expect(statements(code)).toEqual([
+			"a.find(x => true) => string | undefined",
+			"a.find(x => x.length > 2) => string | undefined",
+			"a.filter(x => x.length > 2) => string[]",
+			"a.filter(() => true) => string[]",
+			"a.every(x => x.length > 1) => boolean",
+			"us.find(u => u.id === 1) => { id: number; name: string; on: boolean } | undefined",
+			"us.filter(u => u.on) => { id: number; name: string; on: boolean }[]",
+			'us.find(u => u.name.startsWith("a")) => { id: number; name: string; on: boolean } | undefined',
+			"us.filter(u => !u.on).map(u => u.name) => string[]",
+			"us.findLast(u => u.on) => { id: number; name: string; on: boolean } | undefined",
+			"mixed.filter(x => x !== null) => unknown",
+			'mixed.find(x => typeof x === "string") => unknown',
+			"a.filter(Boolean) => unknown",
+			'a.find(function (x) { return x === "a"; }) => unknown',
+			'us.filter(u => u.hasOwnProperty("id")) => unknown',
+			"us.find(u => check(u)) => unknown",
+			"a.filter(isShort) => string[]",
+			"a.filter(isA) => unknown",
+			'a.find((x): boolean => x === "a") => string | undefined',
+		]);
+	});
+});
+
+describe("a call through overloads read from the standard library", () => {
+	it("is typed by the signature the arguments select", () => {
+		const code = `declare const a: string[]; declare const p: Promise<string>; declare const o: { a: number; b?: string }; declare const lit: { x: 1 };
+Promise.resolve(1); Promise.resolve("a"); Promise.resolve(); Promise.resolve(p); Promise.resolve(a); Promise.reject(1); p.then(v => Promise.resolve(v.length));
+Object.entries(o); Object.values(o); Object.entries(lit); Object.entries({ k: 1 }); Object.entries(a); Object.values({}); Object.keys(o);
+interface Named { name: string } declare const named: Named; Object.entries(named); Object.values(named);
+export {};`;
+
+		expect(statements(code)).toEqual([
+			"Promise.resolve(1) => Promise<number>",
+			'Promise.resolve("a") => Promise<string>',
+			"Promise.resolve() => Promise<void>",
+			"Promise.resolve(p) => Promise<string>",
+			"Promise.resolve(a) => Promise<string[]>",
+			"Promise.reject(1) => Promise<never>",
+			"p.then(v => Promise.resolve(v.length)) => Promise<number>",
+			"Object.entries(o) => [string, number | string][]",
+			"Object.values(o) => (number | string)[]",
+			"Object.entries(lit) => [string, 1][]",
+			"Object.entries({ k: 1 }) => [string, number][]",
+			"Object.entries(a) => unknown",
+			"Object.values({}) => unknown",
+			"Object.keys(o) => string[]",
+			"Object.entries(named) => unknown",
+			"Object.values(named) => unknown",
+		]);
+	});
+});
+
+describe("a function passed to an overloaded function", () => {
+	it("takes its parameters' types where one signature is left, or all that are left pass the same", () => {
+		const code = `declare function ov(f: (x: number) => void): void; declare function ov(f: (x: number) => void, k: string): void; ov(x => { x; });
+declare function ov2(f: (x: number) => string): string; declare function ov2(f: (x: string) => number): number; ov2(x => { x; return "a"; });
+declare function ov3(v: string, f: (x: string) => void): 1; declare function ov3(v: number, f: (x: number) => void): 2; ov3("a", x => { x; }); ov3(1, x => { x; });
+declare function idf<T>(v: T): T; declare function idf(v: string, w: number): string; idf(1); idf("a", 1);
+declare function con<T extends string>(x: T): 1; declare function con(x: number): 2; con(1); con("a");
+declare function opt(a: string, b?: number): 1; declare function opt(a: string, ...r: string[]): 2; opt("a"); opt("a", 1); opt("a", "b", "c");
+export {};`;
+
+		expect(statements(code)).toEqual([
+			"ov(x => { x; }) => void",
+			"x => number",
+			'ov2(x => { x; return "a"; }) => unknown',
+			"x => unknown",
+			'ov3("a", x => { x; }) => 1',
+			"x => string",
+			"ov3(1, x => { x; }) => 2",
+			"x => number",
+			"idf(1) => 1",
+			'idf("a", 1) => string',
+			"con(1) => unknown",
+			'con("a") => 1',
+			'opt("a") => 1',
+			'opt("a", 1) => 1',
+			'opt("a", "b", "c") => 2',
 		]);
 	});
 });

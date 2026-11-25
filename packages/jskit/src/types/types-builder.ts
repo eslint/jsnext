@@ -70,6 +70,7 @@ import {
 	TYPES_H_EXPORTS_BASE,
 	TYPES_H_EXPORT_COUNT,
 	TP_MARKERS,
+	TP_ORDER,
 	TP_PARAMETERS,
 	TP_TYPE,
 	TYPES_H_PARAMETERS_BASE,
@@ -730,6 +731,16 @@ export class TypesBuilder {
 	 */
 	parameterMarkers(type: number): number {
 		return this.#indexed.get(type)?.[TP_MARKERS - 1] ?? 0;
+	}
+
+	/**
+	 * Says in what order a call tries an overloaded function's signatures.
+	 * @param type The overloaded function's type ID.
+	 * @param order The pool handle of the signatures in that order.
+	 * @returns Nothing.
+	 */
+	setCallOrder(type: number, order: number): void {
+		this.#setIndexed(type, TP_ORDER, order);
 	}
 
 	/**

@@ -363,6 +363,12 @@ impl TypesBuilder {
         self.indexed_field(type_id, TP_MARKERS)
     }
 
+    /// Says in what order a call tries an overloaded function's
+    /// signatures: the pool handle of the signatures in that order.
+    pub fn set_call_order(&mut self, type_id: u32, order: u32) {
+        self.set_indexed(type_id, TP_ORDER, order);
+    }
+
     /// Sets one field of a type's entry in the type index.
     fn set_indexed(&mut self, type_id: u32, field: usize, value: u32) {
         self.indexed.entry(type_id).or_default()[field - 1] = value;

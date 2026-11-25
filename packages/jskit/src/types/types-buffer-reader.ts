@@ -21,6 +21,7 @@ import {
 	TYPES_H_EXPORTS_BASE,
 	TYPES_H_EXPORT_COUNT,
 	TP_MARKERS,
+	TP_ORDER,
 	TP_PARAMETERS,
 	TP_TYPE,
 	TYPES_H_PARAMETERS_BASE,
@@ -302,6 +303,16 @@ export class TypesBufferReader {
 	 */
 	parameterMarkers(type: number): number {
 		return this.#indexed(type, TP_MARKERS);
+	}
+
+	/**
+	 * The order a call tries an overloaded function's signatures in.
+	 * @param type The overloaded function's type ID.
+	 * @returns The pool handle of the signatures in that order, or `0`
+	 *      when it is the order the record lists them in.
+	 */
+	callOrder(type: number): number {
+		return this.#indexed(type, TP_ORDER);
 	}
 
 	/**

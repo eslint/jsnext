@@ -656,8 +656,16 @@ T`, `id<string>("a")` is `string`. A parameter the call writes no
     there must mention no type parameter that is still unknown. A name
     past a rest parameter of the signature takes the rest's element; a
     rest of the function's own, a destructured parameter, and `this` take
-    nothing. A call through overloads gives no parameter a type, since
-    which signature applies may turn on the function itself.
+    nothing.
+
+    Through overloads, the arguments typed first rule signatures out. When
+    one is left standing, the call goes through it or is an error, and the
+    function is typed from it as from any one signature. When several are
+    left, the function's parameters are given types only if every one of
+    those signatures passes it the same: `find` and `filter` each have
+    two signatures that differ in what the callback returns and not in
+    what it is passed. Otherwise the function is typed with nothing known
+    of its parameters, as `n.reduce((acc, x) => acc + x, 0)` is.
 
 - **A mutable binding keeps a literal type it takes from an annotated
   name.** A `let` or a `var` widens the literal type of its initializer,
@@ -853,9 +861,10 @@ declared types  1 word per scope symbol   declared types
 node-type index NODE_TYPE_WORDS (2) each  sorted (handle, type ID) pairs
 exports         EXPORT_WORDS (4) each     name, value type, declared type,
                                           a generic alias's type parameters
-type index      TYPE_PARAMETERS_WORDS (3) sorted by type ID: the type's
-                each                      type parameters, and a function's
-                                          parameter markers
+type index      TYPE_PARAMETERS_WORDS (4) sorted by type ID: the type's
+                each                      type parameters, a function's
+                                          parameter markers, and the order
+                                          its overloads are tried in
 strings         offsets, then UTF-8 bytes padded to a word
 ```
 
@@ -951,6 +960,13 @@ marker for each parameter — `PARAMETER_REQUIRED`, `PARAMETER_OPTIONAL` for
 for a function whose every parameter is required. That is most functions,
 which is why the markers are indexed and not a word in every record.
 `TypesBufferReader.parameterMarkers()` reads them.
+
+`TP_ORDER` is the order a call tries an overloaded function's signatures
+in, as the pool handle of the signatures in that order. The record lists
+them in source order; the checker tries a later declaration's before an
+earlier one's and, before either, any signature with a parameter written
+as a literal type. The field is `0` when the two orders are the same.
+`TypesBufferReader.callOrder()` reads it.
 
 A tuple's rest and optional elements are in the record too: `TY_DATA1` is
 the pool handle of one `TUPLE_ELEMENT_*` marker per element whenever an
@@ -1224,10 +1240,10 @@ working as designed.
 6. **The standard library is read as far as its buffer goes.** A member of
    a library type and a library global are typed from
    [the library's buffer](#the-standard-library), and these are not:
-    - a call to an overloaded library function whose signatures return
-      different types — `array.find(f)`, `Object.entries(o)`,
-      `Promise.resolve(x)` — since a signature from another buffer has no
-      parameter list to weigh the arguments against;
+    - a call to an overloaded library function that
+      [the arguments do not settle](#deliberate-silence) —
+      `numbers.reduce((a, b) => a + b, 0)`, `Array.from(list)`,
+      `list.filter(x => x !== null)`;
     - a call or `new` of a library value through its call or construct
       signature — `String(x)`, `Symbol()` — which no record holds (item 4);
       `new` of a library class by name is still the reference it always
@@ -1278,23 +1294,48 @@ working as designed.
    boolean, literal or not: one certainly fits a parameter of its own
    keyword type, `any`, or `unknown`, alone or inside a union, and
    certainly does not fit a parameter made only of other primitives.
-   Everything else is a "might": an argument of any other type or of none,
-   a parameter that is an object, a type parameter, an enum, or a literal
-   of the argument's own kind, and whatever a rest parameter collects.
-   Assignability between those is the checker's to judge, which is why
-   `o(1)` against `o(x: {})` records nothing. A spread argument, explicit
-   type arguments, or a `this` parameter leaves the call to the checker
-   too. An implementation that follows its overload
-   signatures is not one of them: callers never see it. This is the one
-   place a later declaration changes a symbol's value type instead of losing
-   to the first. An interface declared more than once counts the same way:
-   it is one type, the first declaration's record, holding the members,
-   `extends` bases, and call signatures of every declaration in source
-   order, so a method the second declaration repeats is an overload of the
-   first's. The record's member run is rewritten once the declaration pass
-   has seen them all, and every declaration's node answers with that one
-   type. A class that already owns the name keeps it: an interface that
-   follows a class adds nothing to the class's instance type.
+   Three more things are certain. A parameter that is the signature's own
+   type parameter, with no constraint, takes any argument. An object type
+   written out member by member fits a parameter that is a string index
+   signature of such a type parameter, `{ [key: string]: T }`, which is
+   what `Object.entries(o)` turns on; the type parameter is then the union
+   of the members' types. And a function that certainly is no type
+   predicate does not fit a parameter that has to be one, which is what
+   `find` and `filter` turn on. The checker infers predicates, so "certainly"
+   is narrow: the function states a return type that is not one, or is
+   `async` or a generator, or never reads the parameter the predicate would
+   be about — or it is an arrow function with an expression for a body
+   whose parameter is a string, a number, a bigint, or one object type,
+   and every read of that parameter is the object of a member access, as in
+   `u => u.id === id`. A bare read — `x !== null`, `typeof x`, `check(x)`,
+   `x.isReady()` — may be what tells the type apart, and leaves the call
+   unanswered.
+
+    Everything else is a "might": an argument of any other type or of none,
+    a parameter that is an object, a constrained type parameter, an enum,
+    or a literal of the argument's own kind, and whatever a rest parameter
+    collects. Assignability between those is the checker's to judge, which
+    is why `o(1)` against `o(x: {})` records nothing.
+
+    A signature read from another buffer has no parameter list to count
+    arguments by, and is weighed by its
+    [parameter markers](#what-the-record-does-not-hold). The order the
+    checker tries an overloaded function's signatures in is written in the
+    type index too, as `TP_ORDER`, wherever it is not the order the record
+    lists them in, so that a function brought in from another file is
+    resolved as it is where it is declared. A spread argument, explicit
+    type arguments, or a `this` parameter leaves the call to the checker
+    too. An implementation that follows its overload
+    signatures is not one of them: callers never see it. This is the one
+    place a later declaration changes a symbol's value type instead of losing
+    to the first. An interface declared more than once counts the same way:
+    it is one type, the first declaration's record, holding the members,
+    `extends` bases, and call signatures of every declaration in source
+    order, so a method the second declaration repeats is an overload of the
+    first's. The record's member run is rewritten once the declaration pass
+    has seen them all, and every declaration's node answers with that one
+    type. A class that already owns the name keeps it: an interface that
+    follows a class adds nothing to the class's instance type.
 
 ## Conformance
 

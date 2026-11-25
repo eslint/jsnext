@@ -238,11 +238,21 @@ export const EX_PARAMETERS = 3; // pool handle: a generic alias's type parameter
  * does not apply to the type is `0`.
  */
 
+/*
+ * And it says in what order a call tries an overloaded function's
+ * signatures, where that is not the order the record lists them in. The
+ * checker tries a later declaration's signatures before an earlier one's,
+ * and before either, every signature with a parameter whose type is
+ * written as a literal. `TP_ORDER` is the pool handle of the signatures in
+ * that order, and `0` when it is the order written.
+ */
+
 /** Words per type index entry. */
-export const TYPE_PARAMETERS_WORDS = 3;
+export const TYPE_PARAMETERS_WORDS = 4;
 export const TP_TYPE = 0; // type ID of the function, class, or interface
 export const TP_PARAMETERS = 1; // pool handle: the count, then the parameters
 export const TP_MARKERS = 2; // pool handle: a marker for each parameter
+export const TP_ORDER = 3; // pool handle: overloads in the order tried
 
 /** A parameter that takes an argument at every call. */
 export const PARAMETER_REQUIRED = 0;

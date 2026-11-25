@@ -348,3 +348,34 @@ class K { constructor(public p: string, private q?: number) {} }`),
 		]);
 	});
 });
+
+describe("the order an overloaded function's signatures are tried in", () => {
+	it("is written where it is not the order they are listed in", () => {
+		const parsed =
+			parse(`interface Events { on(name: string): 1; on(name: "ready"): 2 }
+interface Later { m(a: string): 1 }
+interface Later { m(a: number): 2 }
+interface Plain { p(a: string): 1; p(a: number): 2 }`);
+		const types = inferTypes(parsed, analyze(parsed));
+		const reader = new TypesBufferReader(types);
+		const queries = new Types(types, parsed);
+		const ordered: string[] = [];
+
+		for (let type = 0; type < reader.typeCount; type++) {
+			const order = reader.listItems(reader.callOrder(type));
+
+			if (order.length > 0) {
+				ordered.push(
+					order
+						.map(id => queries.typeToStringById(id))
+						.join(" then "),
+				);
+			}
+		}
+
+		expect(ordered).toEqual([
+			'("ready") => 2 then (string) => 1',
+			"(number) => 2 then (string) => 1",
+		]);
+	});
+});

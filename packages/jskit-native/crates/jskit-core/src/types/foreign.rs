@@ -222,6 +222,13 @@ impl ForeignTypes {
         self.indexed(type_id, TP_MARKERS)
     }
 
+    /// The pool handle of an overloaded function's signatures in the
+    /// order a call tries them, `0` when that is the order the record
+    /// lists them in.
+    pub fn call_order(&self, type_id: u32) -> u32 {
+        self.indexed(type_id, TP_ORDER)
+    }
+
     /// One field of a type's entry in the type index, by binary search
     /// over the sorted entries; `0` for a type with no entry.
     fn indexed(&self, type_id: u32, field: usize) -> u32 {

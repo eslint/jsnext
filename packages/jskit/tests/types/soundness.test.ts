@@ -1089,17 +1089,28 @@ p(1, "s");`),
 			callTypes(`enum E { A }
 declare function o(x: {}): 1;
 declare function o(x: number): 2;
-declare function p<T>(x: T): 1;
-declare function p(x: number): 2;
 declare function q(x: E): 1;
 declare function q(x: number): 2;
 declare function r(x: 1): 1;
 declare function r(x: number): 2;
 o(1);
-p(1);
 q(1);
 r(1);`),
-		).toEqual([null, null, null, null]);
+		).toEqual([null, null, null]);
+	});
+
+	it("takes a signature whose parameter is its own type parameter", () => {
+		expect(
+			callTypes(`declare function p<T>(x: T): 1;
+declare function p(x: number): 2;
+declare function c<T extends string>(x: T): 1;
+declare function c(x: number): 2;
+declare const unknown: Elsewhere;
+p(1);
+p(unknown);
+c(1);
+c("a");`),
+		).toEqual(["1", "1", null, "1"]);
 	});
 
 	it("claims nothing for an argument that is not a plain primitive", () => {

@@ -4166,7 +4166,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     }
                 }
 
+                let order = self.builder.pool_list(&moved);
+
                 self.candidates.insert(made, moved);
+                self.builder.set_call_order(made, order);
             }
 
             return made;
@@ -6666,7 +6669,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         if moved {
+            let pool = self.builder.pool_list(&ordered);
+
             self.candidates.insert(type_id, ordered);
+            self.builder.set_call_order(type_id, pool);
         }
     }
 
@@ -6716,34 +6722,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// `args` is the type ID of each argument, `TYPE_NONE` where unknown.
     /// Returns `TYPE_NONE` when the choice is not certain.
     fn resolve_overload(&self, callee: u32, call: u32, args: &[u32]) -> u32 {
-        let ast = self.ast;
-
-        // Explicit type arguments rule signatures out by their arity.
-        if ast.field(call, NODE_C) != 0 {
+        if !self.weighable(call, args.len() as u32) {
             return TYPE_NONE;
-        }
-
-        let list = ast.field(call, NODE_B);
-
-        for i in 0..args.len() as u32 {
-            if ast.kind(ast.raw_list_item(list, i)) == N_SPREAD_ELEMENT {
-                return TYPE_NONE;
-            }
-        }
-
-        // Signatures read from another buffer have no parameter lists to
-        // weigh the arguments against, and no order to try them in.
-        {
-            let listed = self.builder.type_field(callee, TY_DATA0);
-
-            if self.builder.pool_count(listed) > 0
-                && self
-                    .builder
-                    .type_field(self.builder.pool_item(listed, 0), TY_NODE)
-                    == 0
-            {
-                return TYPE_NONE;
-            }
         }
 
         let ordered = self.candidates.get(&callee);
@@ -6780,42 +6760,114 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         pending
     }
 
-    /// Whether a signature can take a call's arguments, by how many there are
-    /// and by what each one is: `FIT_NO`, `FIT_MAYBE`, or `FIT_YES`.
-    /// `args` is the type ID of each argument, `TYPE_NONE` where unknown.
-    fn signature_fit(&self, signature: u32, args: &[u32]) -> u32 {
-        let count = args.len() as u32;
+    /// Whether a call's arguments can be weighed against signatures at
+    /// all: it writes no type arguments, which rule signatures out by
+    /// their arity, and spreads no argument, which hides how many there
+    /// are.
+    fn weighable(&self, call: u32, count: u32) -> bool {
         let ast = self.ast;
-        let params = self.signature_parameters(signature);
-        let size = ast.raw_list_size(params);
-        let pool = self.builder.type_field(signature, TY_DATA0);
-        let mut start = 0;
 
-        // A `this` parameter takes no argument.
-        if size > 0 {
-            let first = ast.raw_list_item(params, 0);
+        if ast.field(call, NODE_C) != 0 {
+            return false;
+        }
 
-            if ast.kind(first) == N_IDENTIFIER && ast.name(first) == [116, 104, 105, 115] {
-                start = 1;
+        let list = ast.field(call, NODE_B);
+
+        (0..count).all(|i| ast.kind(ast.raw_list_item(list, i)) != N_SPREAD_ELEMENT)
+    }
+
+    /// The signatures of an overloaded record that the arguments typed so
+    /// far do not rule out, in the order the checker tries them; empty
+    /// when the arguments cannot be weighed. `args` is the type ID of each
+    /// argument, `TYPE_NONE` where unknown or not typed yet.
+    fn standing(&self, callee: u32, call: u32, args: &[u32]) -> Vec<u32> {
+        let mut standing: Vec<u32> = Vec::new();
+
+        if !self.weighable(call, args.len() as u32) {
+            return standing;
+        }
+
+        let ordered = self.candidates.get(&callee);
+        let pool = self.builder.type_field(callee, TY_DATA0);
+        let count = match ordered {
+            Some(list) => list.len() as u32,
+            None => self.builder.pool_count(pool),
+        };
+
+        for i in 0..count {
+            let signature = match ordered {
+                Some(list) => list[i as usize],
+                None => self.builder.pool_item(pool, i),
+            };
+
+            if self.signature_fit(signature, args) != FIT_NO {
+                standing.push(signature);
             }
         }
 
+        standing
+    }
+
+    /// Whether a signature can take a call's arguments, by how many there are
+    /// and by what each one is: `FIT_NO`, `FIT_MAYBE`, or `FIT_YES`.
+    /// `args` is the type ID of each argument, `TYPE_NONE` where unknown.
+    /// A signature read from another buffer has no parameter list, and
+    /// says how it takes its arguments in its markers.
+    fn signature_fit(&self, signature: u32, args: &[u32]) -> u32 {
+        let count = args.len() as u32;
+        let ast = self.ast;
+        let pool = self.builder.type_field(signature, TY_DATA0);
+        let size;
+        let mut start = 0;
         let mut rest = false;
         let mut required = 0;
 
-        for i in start..size {
-            let mut parameter = ast.raw_list_item(params, i);
+        if self.builder.type_field(signature, TY_NODE) == 0 {
+            size = self.builder.pool_count(pool);
 
-            if ast.kind(parameter) == N_TS_PARAMETER_PROPERTY {
-                parameter = ast.field(parameter, NODE_A);
+            // A `this` parameter takes no argument.
+            if self.parameter_marker(signature, 0) == PARAMETER_THIS {
+                start = 1;
             }
 
-            let kind = ast.kind(parameter);
+            for i in start..size {
+                let marker = self.parameter_marker(signature, i);
 
-            if kind == N_REST_ELEMENT {
-                rest = true;
-            } else if kind != N_ASSIGNMENT_PATTERN && (ast.flags(parameter) & NF_OPTIONAL) == 0 {
-                required = i - start + 1;
+                if marker == PARAMETER_REST {
+                    rest = true;
+                } else if marker != PARAMETER_OPTIONAL {
+                    required = i - start + 1;
+                }
+            }
+        } else {
+            let params = self.signature_parameters(signature);
+
+            size = ast.raw_list_size(params);
+
+            // A `this` parameter takes no argument.
+            if size > 0 {
+                let first = ast.raw_list_item(params, 0);
+
+                if ast.kind(first) == N_IDENTIFIER && ast.name(first) == [116, 104, 105, 115] {
+                    start = 1;
+                }
+            }
+
+            for i in start..size {
+                let mut parameter = ast.raw_list_item(params, i);
+
+                if ast.kind(parameter) == N_TS_PARAMETER_PROPERTY {
+                    parameter = ast.field(parameter, NODE_A);
+                }
+
+                let kind = ast.kind(parameter);
+
+                if kind == N_REST_ELEMENT {
+                    rest = true;
+                } else if kind != N_ASSIGNMENT_PATTERN && (ast.flags(parameter) & NF_OPTIONAL) == 0
+                {
+                    required = i - start + 1;
+                }
             }
         }
 
@@ -6838,11 +6890,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             FIT_MAYBE
         };
         let plain = size - start - u32::from(rest);
+        let own = self.own_parameters(signature);
 
         for i in 0..count {
             // What a rest parameter collects is not compared.
             let one = if i < plain {
-                self.argument_fit(args[i as usize], self.builder.pool_item(pool, start + i))
+                self.argument_fit(
+                    args[i as usize],
+                    self.builder.pool_item(pool, start + i),
+                    &own,
+                )
             } else {
                 FIT_MAYBE
             };
@@ -6859,13 +6916,29 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         fit
     }
 
-    /// Whether a parameter takes an argument. Only an argument that is a
-    /// string, number, bigint, or boolean is judged: it certainly fits a
-    /// parameter of its own keyword, `any`, or `unknown`, and certainly
-    /// does not fit one made only of other primitives. Everything else —
-    /// an object, a type parameter, a literal of the same kind — is left
-    /// to the checker.
-    fn argument_fit(&self, arg: u32, parameter: u32) -> u32 {
+    /// Whether a parameter takes an argument. Four things are judged, and
+    /// everything else — an object against an object, a literal against a
+    /// literal of its kind — is left to the checker:
+    ///
+    /// - a parameter that is the signature's own type parameter, with no
+    ///   constraint, takes anything;
+    /// - an argument that is a string, number, bigint, or boolean
+    ///   certainly fits a parameter of its own keyword, `any`, or
+    ///   `unknown`, and certainly does not fit one made only of other
+    ///   primitives;
+    /// - a function that cannot be a type predicate does not fit a
+    ///   parameter that has to be one;
+    /// - an object type written out member by member fits a parameter
+    ///   that is a string index signature of the signature's own type
+    ///   parameter.
+    fn argument_fit(&self, arg: u32, parameter: u32, own: &[u32]) -> u32 {
+        if parameter != TYPE_NONE
+            && own.contains(&parameter)
+            && self.builder.type_field(parameter, TY_DATA0) == TYPE_NONE
+        {
+            return FIT_YES;
+        }
+
         if arg == TYPE_NONE {
             return FIT_MAYBE;
         }
@@ -6878,7 +6951,302 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
-        FIT_MAYBE
+        if parameter == TYPE_NONE {
+            return FIT_MAYBE;
+        }
+
+        if let Some(position) = self.predicate_position(parameter) {
+            if self.never_predicate(arg, position) {
+                return FIT_NO;
+            }
+        }
+
+        if self.indexed_by(parameter, own).is_some() && self.is_listed(arg) {
+            FIT_YES
+        } else {
+            FIT_MAYBE
+        }
+    }
+
+    /// The one part of a type that is neither `null` nor `undefined`: what
+    /// a parameter that may be left out takes when it is given. The type
+    /// the name stands for, or its one such part; `TYPE_NONE` when a union
+    /// has two or more.
+    fn given_part(&self, type_id: u32) -> u32 {
+        let named = self.aliased_type(type_id);
+
+        if (self.builder.type_field(named, TY_FLAGS) & TYF_UNION) == 0 {
+            return named;
+        }
+
+        let pool = self.builder.type_field(named, TY_DATA0);
+        let count = self.builder.pool_count(pool);
+        let mut found = TYPE_NONE;
+
+        for i in 0..count {
+            let part = self.builder.pool_item(pool, i);
+
+            if (self.builder.type_field(part, TY_FLAGS) & !TYF_NULLISH) != 0 {
+                if found != TYPE_NONE {
+                    return TYPE_NONE;
+                }
+
+                found = self.aliased_type(part);
+            }
+        }
+
+        found
+    }
+
+    /// Which parameter a parameter's type has to be a type predicate
+    /// about: `(value: T) => value is S` has to be given a function that
+    /// says what its first parameter is. The one-based position of the
+    /// parameter the predicate tests, `0` for `this`; `None` when the type
+    /// is no function that returns a predicate.
+    fn predicate_position(&self, parameter: u32) -> Option<u32> {
+        let expected = self.given_part(parameter);
+
+        if expected == TYPE_NONE
+            || (self.builder.type_field(expected, TY_SHAPE)
+                & (TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED))
+                != TYS_FUNCTION
+        {
+            return None;
+        }
+
+        let returns = self.builder.type_field(expected, TY_DATA1);
+
+        if returns != TYPE_NONE
+            && (self.builder.type_field(returns, TY_SHAPE) & TYS_PREDICATE) != 0
+        {
+            Some(self.builder.type_field(returns, TY_DATA0))
+        } else {
+            None
+        }
+    }
+
+    /// Whether a function certainly is no type predicate about one of its
+    /// parameters. A function is one when it is declared to be, and since
+    /// the checker infers predicates, when its body is one expression
+    /// that tells the parameter's type apart. So a function is certainly
+    /// none when it states a return type that is no predicate, or is
+    /// `async` or a generator, or has no such parameter, or never reads
+    /// it — and, for an arrow function with an expression for a body, when
+    /// the parameter's type is not one a test could tell apart and every
+    /// read of it is the object of a member access: `x => x.id === id`.
+    /// `position` is the one-based position of the parameter, `0` for
+    /// `this`.
+    fn never_predicate(&self, arg: u32, position: u32) -> bool {
+        let ast = self.ast;
+        let actual = self.aliased_type(arg);
+        let handle = self.builder.type_field(actual, TY_NODE);
+
+        if position == 0
+            || handle == 0
+            || (self.builder.type_field(actual, TY_SHAPE)
+                & (TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED))
+                != TYS_FUNCTION
+        {
+            return false;
+        }
+
+        let returns = self.builder.type_field(actual, TY_DATA1);
+
+        if returns != TYPE_NONE
+            && (self.builder.type_field(returns, TY_SHAPE) & TYS_PREDICATE) != 0
+        {
+            return false;
+        }
+
+        let node = ast.node_at_handle(handle);
+
+        match ast.kind(node) {
+            // A signature with no body is what it is written as.
+            N_TS_FUNCTION_TYPE
+            | N_TS_DECLARE_FUNCTION
+            | N_TS_EMPTY_BODY_FUNCTION_EXPRESSION
+            | N_TS_METHOD_SIGNATURE
+            | N_TS_CALL_SIGNATURE_DECLARATION => return true,
+
+            N_FUNCTION_DECLARATION | N_FUNCTION_EXPRESSION | N_ARROW_FUNCTION_EXPRESSION => {}
+
+            _ => return false,
+        }
+
+        if ast.field(node, NODE_E) != 0 || (ast.flags(node) & (NF_ASYNC | NF_GENERATOR)) != 0 {
+            return true;
+        }
+
+        let params = ast.field(node, NODE_B);
+
+        if position > ast.raw_list_size(params) {
+            return true;
+        }
+
+        let parameter = ast.raw_list_item(params, position - 1);
+
+        // A pattern or a rest is never what a predicate is about.
+        if ast.kind(parameter) != N_IDENTIFIER {
+            return ast.kind(parameter) != N_ASSIGNMENT_PATTERN;
+        }
+
+        let symbol = self.declared_symbol(parameter);
+
+        if symbol == -1 {
+            return false;
+        }
+
+        let symbol = symbol as u32;
+        let references = scope_symbol_field(self.scope_words, symbol, V_REFERENCES);
+
+        if scope_list_count(self.scope_words, references) == 0 {
+            return true;
+        }
+
+        let body = ast.field(node, NODE_C);
+        let type_id = self.builder.symbol_type(symbol);
+
+        if type_id == TYPE_NONE
+            || ast.kind(node) != N_ARROW_FUNCTION_EXPRESSION
+            || ast.kind(body) == N_BLOCK_STATEMENT
+        {
+            return false;
+        }
+
+        // A type with nothing in it for a test to tell apart.
+        let flags = self
+            .builder
+            .type_field(self.aliased_type(type_id), TY_FLAGS);
+
+        (flags == TYF_OBJECT || flags == TYF_STRING || flags == TYF_NUMBER || flags == TYF_BIGINT)
+            && !self.reads_bare(body, symbol)
+    }
+
+    /// Whether an expression reads a name any other way than as the object
+    /// of a member access: `x.a` and `x[0]` are that, and `x`, `f(x)`,
+    /// `x instanceof C`, and `x.m()` — which may be a method that says
+    /// what `x` is — are not. A function or a class inside the expression
+    /// is taken to read it bare.
+    fn reads_bare(&self, node: u32, symbol: u32) -> bool {
+        let ast = self.ast;
+        let kind = ast.kind(node);
+        let names = |ident: u32| self.resolved_symbol(ident, RF_VALUE) == i64::from(symbol);
+
+        match kind {
+            N_IDENTIFIER => return names(node),
+
+            N_FUNCTION_EXPRESSION | N_ARROW_FUNCTION_EXPRESSION | N_CLASS_EXPRESSION => {
+                return true
+            }
+
+            N_MEMBER_EXPRESSION => {
+                let object = ast.field(node, NODE_A);
+
+                if (ast.kind(object) != N_IDENTIFIER || !names(object))
+                    && self.reads_bare(object, symbol)
+                {
+                    return true;
+                }
+
+                return (ast.flags(node) & NF_COMPUTED) != 0
+                    && self.reads_bare(ast.field(node, NODE_B), symbol);
+            }
+
+            N_CALL_EXPRESSION | N_NEW_EXPRESSION => {
+                let callee = ast.field(node, NODE_A);
+
+                if ast.kind(callee) == N_MEMBER_EXPRESSION {
+                    let object = ast.field(callee, NODE_A);
+
+                    if ast.kind(object) == N_IDENTIFIER && names(object) {
+                        return true;
+                    }
+                }
+            }
+
+            _ => {}
+        }
+
+        let base = kind as usize * SLOT_COUNT;
+
+        for slot in 0..SLOT_COUNT {
+            let shape = u32::from(SLOT_TABLE[base + slot]);
+
+            if shape == SLOT_NODE {
+                let child = ast.field(node, NODE_A + slot);
+
+                if child != 0 && self.reads_bare(child, symbol) {
+                    return true;
+                }
+            } else if shape == SLOT_LIST {
+                let list = ast.field(node, NODE_A + slot);
+                let size = ast.raw_list_size(list);
+
+                for i in 0..size {
+                    let child = ast.raw_list_item(list, i);
+
+                    if child != 0 && self.reads_bare(child, symbol) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        false
+    }
+
+    /// Which of a signature's own type parameters a parameter's type is a
+    /// string index signature of: `{ [key: string]: T }`, alone or as one
+    /// part of a union. The type parameter's position in `own`.
+    fn indexed_by(&self, parameter: u32, own: &[u32]) -> Option<usize> {
+        let named = self.aliased_type(parameter);
+
+        if (self.builder.type_field(named, TY_FLAGS) & TYF_UNION) != 0 {
+            let pool = self.builder.type_field(named, TY_DATA0);
+            let count = self.builder.pool_count(pool);
+
+            return (0..count).find_map(|i| self.indexed_by(self.builder.pool_item(pool, i), own));
+        }
+
+        if self.builder.type_field(named, TY_FLAGS) != TYF_OBJECT
+            || self.builder.type_field(named, TY_SHAPE) != TYS_ANONYMOUS
+            || self.builder.type_field(named, TY_MEMBER_COUNT) != 1
+        {
+            return None;
+        }
+
+        let member = self.builder.type_field(named, TY_MEMBER_FIRST);
+
+        if (self.builder.member_field(member, TM_FLAGS) & TMF_INDEX_STRING) == 0 {
+            return None;
+        }
+
+        let indexed = self.builder.member_field(member, TM_TYPE);
+
+        own.iter().position(|&id| id == indexed)
+    }
+
+    /// Whether a type is an object type written out member by member, with
+    /// every member's type known and no index signature: the kind the
+    /// checker reads as having a string index signature of its members.
+    /// `true` for such a type with at least one member.
+    fn is_listed(&self, type_id: u32) -> bool {
+        if self.builder.type_field(type_id, TY_FLAGS) != TYF_OBJECT
+            || self.builder.type_field(type_id, TY_SHAPE) != TYS_ANONYMOUS
+        {
+            return false;
+        }
+
+        let first = self.builder.type_field(type_id, TY_MEMBER_FIRST);
+        let count = self.builder.type_field(type_id, TY_MEMBER_COUNT);
+
+        count > 0
+            && (0..count).all(|i| {
+                self.builder.member_field(first + i, TM_TYPE) != TYPE_NONE
+                    && (self.builder.member_field(first + i, TM_FLAGS)
+                        & (TMF_INDEX_STRING | TMF_INDEX_NUMBER | TMF_GETTER | TMF_SETTER))
+                        == 0
+            })
     }
 
     /// Whether a parameter type takes a primitive of one kind: `kind` is
@@ -10680,6 +11048,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.builder.set_parameter_markers(made, pool);
         }
 
+        // The order its signatures are tried in, where the buffer says one.
+        let mut order = types.list_items(types.call_order(id));
+
+        if !order.is_empty() {
+            for i in 0..order.len() {
+                order[i] = self.import_type(source, order[i], depth - 1);
+            }
+
+            let pool = self.builder.pool_list(&order);
+
+            self.candidates.insert(made, order);
+            self.builder.set_call_order(made, pool);
+        }
+
         made
     }
 
@@ -12414,7 +12796,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // A function written as an argument takes the types of its
         // parameters from the parameter it is passed to, so it is typed
         // after the arguments that say what that parameter's type is.
-        let waiting = if signature == TYPE_NONE {
+        let overloaded = signature == TYPE_NONE
+            && callee != TYPE_NONE
+            && (self.builder.type_field(callee, TY_FLAGS) & TYF_UNION) == 0
+            && (self.builder.type_field(callee, TY_SHAPE)
+                & (TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED))
+                == (TYS_FUNCTION | TYS_OVERLOADED);
+        let waiting = if signature == TYPE_NONE && !overloaded {
             None
         } else {
             self.context_sensitive(args)
@@ -12432,7 +12820,26 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut fixed: Option<Vec<bool>> = None;
 
         if let Some(waiting) = &waiting {
-            fixed = self.give_context(signature, node, &types, waiting);
+            if overloaded {
+                // Through overloads, the arguments already typed rule some
+                // signatures out. One left standing is the signature the
+                // call goes through, or the call is an error. Several
+                // give the functions their parameters' types only where
+                // every one of them passes the same.
+                let standing = self.standing(callee, node, &types);
+
+                if standing.len() == 1 {
+                    signature = standing[0];
+                    type_id = self.builder.type_field(signature, TY_DATA1);
+                    inferring = true;
+                } else if standing.len() > 1 && self.pass_the_same(&standing, waiting) {
+                    self.give_context(standing[0], node, &types, waiting, true);
+                }
+            }
+
+            if signature != TYPE_NONE {
+                fixed = self.give_context(signature, node, &types, waiting, false);
+            }
 
             for i in 0..size {
                 if waiting[i as usize] {
@@ -12442,7 +12849,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         // The arguments are kept for one signature too, to infer from.
-        if resolving {
+        if resolving && signature == TYPE_NONE {
             let chosen = self.resolve_overload(callee, node, &types);
 
             if chosen != TYPE_NONE {
@@ -12633,6 +13040,92 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
     }
 
+    /// The function type a signature takes at one of its parameters: the
+    /// parameter's type once `null` and `undefined` are set aside — a
+    /// callback that may be left out is still a callback — when that is
+    /// one function with no type parameters of its own. `TYPE_NONE` when
+    /// the parameter takes anything else.
+    fn callback_at(&self, signature: u32, index: u32) -> u32 {
+        let written = self
+            .builder
+            .pool_item(self.builder.type_field(signature, TY_DATA0), index);
+        let expected = if written == TYPE_NONE {
+            TYPE_NONE
+        } else {
+            self.given_part(written)
+        };
+
+        if expected == TYPE_NONE
+            || (self.builder.type_field(expected, TY_SHAPE)
+                & (TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED))
+                != TYS_FUNCTION
+            || !self.own_parameters(expected).is_empty()
+        {
+            TYPE_NONE
+        } else {
+            expected
+        }
+    }
+
+    /// Whether several signatures pass the functions written as arguments
+    /// the same things: at each such argument, a callback with the same
+    /// parameter types, taken the same way.
+    fn pass_the_same(&self, signatures: &[u32], waiting: &[bool]) -> bool {
+        for i in 0..waiting.len() as u32 {
+            if !waiting[i as usize] {
+                continue;
+            }
+
+            let mut first = TYPE_NONE;
+
+            for (j, &signature) in signatures.iter().enumerate() {
+                let start = u32::from(self.parameter_marker(signature, 0) == PARAMETER_THIS);
+
+                if start + i
+                    >= self
+                        .builder
+                        .pool_count(self.builder.type_field(signature, TY_DATA0))
+                    || self.parameter_marker(signature, start + i) == PARAMETER_REST
+                {
+                    return false;
+                }
+
+                let callback = self.callback_at(signature, start + i);
+
+                if callback == TYPE_NONE {
+                    return false;
+                }
+
+                if j == 0 {
+                    first = callback;
+                    continue;
+                }
+
+                let pool = self.builder.type_field(callback, TY_DATA0);
+                let other = self.builder.type_field(first, TY_DATA0);
+                let count = self.builder.pool_count(pool);
+
+                if count != self.builder.pool_count(other) {
+                    return false;
+                }
+
+                for k in 0..count {
+                    if self.parameter_marker(callback, k) != self.parameter_marker(first, k)
+                        || !self.same_type(
+                            self.builder.pool_item(pool, k),
+                            self.builder.pool_item(other, k),
+                            MEMBER_LOOKUP_DEPTH,
+                        )
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        true
+    }
+
     /// Gives the functions written as arguments of a call the types their
     /// parameters take from the signature they are passed to: `x` in
     /// `names.map(x => x.length)` is a `string`, because `map` passes
@@ -12651,6 +13144,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         call: u32,
         given: &[u32],
         waiting: &[bool],
+        several: bool,
     ) -> Option<Vec<bool>> {
         let ast = self.ast;
         let pool = self.builder.type_field(signature, TY_DATA0);
@@ -12660,7 +13154,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut to: Option<Vec<u32>> = None;
         let mut fixed: Option<Vec<bool>> = None;
 
-        if !from.is_empty() && ast.field(call, NODE_C) != 0 {
+        if several {
+            // Nothing says which signature's they would be.
+        } else if !from.is_empty() && ast.field(call, NODE_C) != 0 {
             // Written on the call, they are what they are written as.
             let written = self.type_arguments(ast.field(call, NODE_C));
 
@@ -12697,27 +13193,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 continue;
             }
 
-            let mut expected = self.builder.pool_item(pool, start + i);
+            let expected = self.callback_at(signature, start + i);
 
             if expected == TYPE_NONE {
-                continue;
-            }
-
-            // A callback that may be left out is still a callback.
-            expected = self.aliased_type(expected);
-
-            if (self.builder.type_field(expected, TY_FLAGS) & TYF_UNION) != 0 {
-                let stripped = self.non_nullable(expected);
-
-                expected = self.aliased_type(stripped);
-            }
-
-            if (self.builder.type_field(expected, TY_FLAGS) & TYF_UNION) != 0
-                || (self.builder.type_field(expected, TY_SHAPE)
-                    & (TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED))
-                    != TYS_FUNCTION
-                || !self.own_parameters(expected).is_empty()
-            {
                 continue;
             }
 
@@ -12781,7 +13259,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         && self.instantiate(type_id, &[from[k]], &[TYPE_NONE], MEMBER_LOOKUP_DEPTH)
                             == TYPE_NONE
                     {
-                        fixed.get_or_insert_with(|| vec![false; from.len()])[k] = true;
+                        if !several {
+                            fixed.get_or_insert_with(|| vec![false; from.len()])[k] = true;
+                        }
                     }
                 }
 
@@ -13342,6 +13822,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         true
     }
 
+    /// The union of an object type's members' types: what a string index
+    /// signature of the type would hold. An optional member adds no
+    /// `undefined`, as the checker adds none.
+    fn member_union(&mut self, type_id: u32) -> u32 {
+        let first = self.builder.type_field(type_id, TY_MEMBER_FIRST);
+        let count = self.builder.type_field(type_id, TY_MEMBER_COUNT);
+        let parts: Vec<u32> = (0..count)
+            .map(|i| self.builder.member_field(first + i, TM_TYPE))
+            .collect();
+
+        self.union(&parts, 0)
+    }
+
     /// Notes what one argument says a type parameter is: `false` when
     /// another argument said a different type.
     fn candidate(at: usize, type_id: u32, state: &mut Inference, top: bool, fresh: bool) -> bool {
@@ -13422,6 +13915,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 } else if (self.builder.type_field(part, TY_FLAGS) & !TYF_NULLISH) != 0 {
                     other = part;
                     others += 1;
+                }
+            }
+
+            // An object type written out member by member is matched
+            // against the part that is a string index signature of a type
+            // parameter, wherever in the union that part is.
+            if self.is_listed(actual) {
+                if let Some(at) = self.indexed_by(parameter, &state.from) {
+                    let members = self.member_union(actual);
+
+                    return Self::candidate(at, members, state, false, false);
                 }
             }
 
@@ -13600,6 +14104,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         if (shape & TYS_ANONYMOUS) == 0 || (flags & TYF_OBJECT) == 0 {
             return false;
+        }
+
+        // A string index signature of a type parameter, on its own.
+        if self.is_listed(actual) {
+            if let Some(at) = self.indexed_by(parameter, &state.from) {
+                let members = self.member_union(actual);
+
+                return Self::candidate(at, members, state, false, false);
+            }
         }
 
         let first = self.builder.type_field(parameter, TY_MEMBER_FIRST);
