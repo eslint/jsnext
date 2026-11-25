@@ -45,6 +45,12 @@ package, or imported from a file — the same three-way provenance
     Resolving a specifier to a file, and inferring that file first, are the
     caller's job. A specifier with no buffer leaves its names as names.
 
+    The same option says what a file exports from another file. Given the
+    buffer of `./shapes.js`, a file that writes
+    `export * from "./shapes.js"` lists those names among its own exports,
+    so a third file that imports them from it finds them. Infer files in
+    dependency order and each buffer carries what the next one needs.
+
 ## Usage
 
 ```js

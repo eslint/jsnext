@@ -263,6 +263,7 @@ import type { ForeignTypes } from "./foreign-types.js";
 import { typeNodeAtHandle, typeNodeHandle } from "./handles.js";
 import { TypesBuilder } from "./types-builder.js";
 import {
+	EX_NAME,
 	EX_PARAMETERS,
 	EX_TYPE,
 	EX_VALUE,
@@ -411,6 +412,19 @@ interface ForeignSource {
 	 * the symbol it is named by here.
 	 */
 	others: Map<number, number>;
+
+	/**
+	 * Type ID of a class or an interface the buffer declares, to the copy
+	 * of it this file re-exports.
+	 */
+	copied: Map<number, number>;
+
+	/**
+	 * What `known` is while a re-export is being written: there a class
+	 * or an interface is its copy, not its name, so nothing brought in for
+	 * the file's own use can be reused.
+	 */
+	rewritten: Map<number, number>;
 }
 
 /**
@@ -1145,6 +1159,15 @@ export class TypesWalker {
 	 */
 	readonly #importedAliases = new Map<number, number[]>();
 
+	/**
+	 * Scope symbol ID of an import binding to the position of the export
+	 * record it names, in the buffer of the file it is imported from.
+	 */
+	readonly #importedEntries = new Map<number, number>();
+
+	/** Whether a re-export is being written. */
+	#copying = false;
+
 	/** Identifier node handle to the scope symbol it declares. */
 	readonly #symbolOfIdent = new Map<number, number>();
 
@@ -1469,6 +1492,8 @@ export class TypesWalker {
 						known: new Map(),
 						hidden: new Map(),
 						others: new Map(),
+						copied: new Map(),
+						rewritten: new Map(),
 					};
 		this.#typeSymbolOf = new Int32Array(scope.symbolCount).fill(-1);
 		this.#canonical = new Int32Array(scope.symbolCount);
@@ -1584,6 +1609,9 @@ export class TypesWalker {
 			}
 		}
 
+		// Each `export * from` with a buffer, to list after the named exports.
+		const stars: ForeignSource[] = [];
+
 		for (let i = 0; i < size; i++) {
 			const statement = reader.listItem(list, i);
 
@@ -1593,6 +1621,26 @@ export class TypesWalker {
 			}
 
 			const declaration = reader.field(statement, NODE_A);
+
+			if (reader.kind(statement) === N_ExportAllDeclaration) {
+				const source = this.#sourceNamed(
+					reader.field(statement, NODE_B),
+				);
+
+				if (source !== null && declaration === 0) {
+					stars.push(source);
+				} else if (source !== null) {
+					// `export * as ns` exports one name: the other file, whole.
+					this.#exportNamespace(
+						reader.kind(declaration) === N_Identifier
+							? this.#ast.name(declaration)
+							: this.#ast.literalString(declaration),
+						source,
+					);
+				}
+
+				continue;
+			}
 
 			if (reader.kind(statement) === N_ExportDefaultDeclaration) {
 				const kind = reader.kind(declaration);
@@ -1650,6 +1698,68 @@ export class TypesWalker {
 							symbol,
 						);
 					}
+				}
+			} else {
+				const source = this.#sourceNamed(
+					reader.field(statement, NODE_C),
+				);
+				const specifiers = reader.field(statement, NODE_B);
+				const count = source === null ? 0 : reader.listSize(specifiers);
+
+				for (let j = 0; j < count; j++) {
+					const specifier = reader.listItem(specifiers, j);
+					const local = reader.field(specifier, NODE_A);
+					const exported = reader.field(specifier, NODE_B);
+					const entry = (source as ForeignSource).types.exportOf(
+						reader.kind(local) === N_Identifier
+							? this.#ast.name(local)
+							: this.#ast.literalString(local),
+					);
+
+					if (entry !== -1) {
+						this.#reexport(
+							reader.kind(exported) === N_Identifier
+								? this.#ast.name(exported)
+								: this.#ast.literalString(exported),
+							source as ForeignSource,
+							entry,
+						);
+					}
+				}
+			}
+		}
+
+		this.#exportStars(stars);
+	}
+
+	/**
+	 * Lists what `export * from` exports: every name of the other file
+	 * but `default`, unless this file exports the name itself. A name two
+	 * of them would export is exported by neither.
+	 * @param stars The buffer of each such declaration, in source order.
+	 * @returns Nothing.
+	 */
+	#exportStars(stars: ForeignSource[]): void {
+		const times = new Map<string, number>();
+
+		for (let i = 0; i < stars.length; i++) {
+			const foreign = stars[i].types.reader;
+
+			for (let j = 0; j < foreign.exportCount; j++) {
+				const name = foreign.string(foreign.exportField(j, EX_NAME));
+
+				times.set(name, (times.get(name) ?? 0) + 1);
+			}
+		}
+
+		for (let i = 0; i < stars.length; i++) {
+			const foreign = stars[i].types.reader;
+
+			for (let j = 0; j < foreign.exportCount; j++) {
+				const name = foreign.string(foreign.exportField(j, EX_NAME));
+
+				if (name !== "default" && times.get(name) === 1) {
+					this.#reexport(name, stars[i], j);
 				}
 			}
 		}
@@ -1719,6 +1829,19 @@ export class TypesWalker {
 	 */
 	#export(name: string, symbol: number): void {
 		if (this.#exported.has(name)) {
+			return;
+		}
+
+		// A name imported and exported again is the other file's to describe.
+		const entry = this.#importedEntries.get(symbol);
+		const source =
+			entry === undefined
+				? null
+				: this.#sourceOf(this.#symbolFor(symbol));
+
+		if (entry !== undefined && source !== null) {
+			this.#reexport(name, source, entry);
+
 			return;
 		}
 
@@ -9610,6 +9733,8 @@ export class TypesWalker {
 						);
 
 			if (source !== null && entry !== -1) {
+				this.#importedEntries.set(symbol, entry);
+
 				const foreign = source.types.reader;
 				const exported = foreign.exportField(entry, EX_TYPE);
 				const shape =
@@ -11018,10 +11143,22 @@ export class TypesWalker {
 			return null;
 		}
 
+		return this.#sourceAt(specifier, origin);
+	}
+
+	/**
+	 * The buffer given for a module specifier.
+	 * @param specifier The specifier's string ID plus one.
+	 * @param origin The origin a name from that module has.
+	 * @returns The source, or `null` when no buffer was given for it.
+	 */
+	#sourceAt(specifier: number, origin: number): ForeignSource | null {
 		let source = this.#importSources.get(specifier);
 
 		if (source === undefined) {
-			const types = this.#imports.get(builder.stringAt(specifier - 1));
+			const types = this.#imports?.get(
+				this.#builder.stringAt(specifier - 1),
+			);
 
 			source =
 				types === undefined
@@ -11033,11 +11170,296 @@ export class TypesWalker {
 							known: new Map(),
 							hidden: new Map(),
 							others: new Map(),
+							copied: new Map(),
+							rewritten: new Map(),
 						};
 			this.#importSources.set(specifier, source);
 		}
 
 		return source;
+	}
+
+	/**
+	 * The buffer given for the module an `export … from` names. The
+	 * specifier is noted in this buffer only when a buffer was given for
+	 * it, so that a file handed no buffers is written as it always was.
+	 * @param node The specifier's `Literal` node.
+	 * @returns The source, or `null` when no buffer was given for it.
+	 */
+	#sourceNamed(node: number): ForeignSource | null {
+		const text = this.#ast.literalString(node);
+
+		if (this.#imports === null || !this.#imports.has(text)) {
+			return null;
+		}
+
+		return this.#sourceAt(
+			this.#builder.intern(text) + 1,
+			text.startsWith(".") || text.startsWith("/")
+				? TYO_FILE
+				: TYO_PACKAGE,
+		);
+	}
+
+	/**
+	 * Lists a name this file exports from another file, as that file's
+	 * buffer describes it: the value's type is brought in, and a class or
+	 * an interface is copied with its members, so that this buffer says
+	 * all a reader of it can ask about the name.
+	 * @param name The name it is exported under here.
+	 * @param source The buffer of the file that exports it.
+	 * @param entry The position of its export record in that buffer.
+	 * @returns Nothing.
+	 */
+	#reexport(name: string, source: ForeignSource, entry: number): void {
+		if (this.#exported.has(name)) {
+			return;
+		}
+
+		this.#exported.add(name);
+
+		const builder = this.#builder;
+		const foreign = source.types.reader;
+		const known = source.known;
+
+		/*
+		 * Whatever the export mentions of the other file's classes and
+		 * interfaces is copied too: a reader of this buffer cannot follow
+		 * a name into a file it was not given.
+		 */
+		source.known = source.rewritten;
+		this.#copying = true;
+
+		const value = this.#importType(
+			source,
+			foreign.exportField(entry, EX_VALUE),
+			FOREIGN_DEPTH,
+		);
+		const type = this.#copyDeclared(
+			source,
+			foreign.exportField(entry, EX_TYPE),
+			MEMBER_LOOKUP_DEPTH,
+		);
+		const parameters = this.#importList(
+			source,
+			foreign.exportField(entry, EX_PARAMETERS),
+			FOREIGN_DEPTH,
+		);
+
+		source.known = known;
+		this.#copying = false;
+
+		builder.addExport(
+			builder.intern(name),
+			value,
+			type,
+			parameters.length === 0 ? 0 : builder.poolList(parameters),
+		);
+	}
+
+	/**
+	 * Lists the name `export * as name from` exports: an object with a
+	 * member for every value the other file exports.
+	 * @param name The name it is exported under.
+	 * @param source The buffer of the other file.
+	 * @returns Nothing.
+	 */
+	#exportNamespace(name: string, source: ForeignSource): void {
+		if (this.#exported.has(name)) {
+			return;
+		}
+
+		this.#exported.add(name);
+
+		const builder = this.#builder;
+		const foreign = source.types.reader;
+		const known = source.known;
+		const names: number[] = [];
+		const types: number[] = [];
+
+		source.known = source.rewritten;
+		this.#copying = true;
+
+		// Every member's type first, so that the run is contiguous.
+		for (let i = 0; i < foreign.exportCount; i++) {
+			const value = this.#importType(
+				source,
+				foreign.exportField(i, EX_VALUE),
+				FOREIGN_DEPTH,
+			);
+
+			if (value !== TYPE_NONE) {
+				names.push(foreign.exportField(i, EX_NAME));
+				types.push(value);
+			}
+		}
+
+		source.known = known;
+		this.#copying = false;
+
+		let run = 0;
+
+		for (let i = 0; i < names.length; i++) {
+			const member = builder.addMember(
+				builder.intern(foreign.string(names[i])),
+				types[i],
+				TMF_READONLY,
+			);
+
+			if (i === 0) {
+				run = member;
+			}
+		}
+
+		builder.addExport(
+			builder.intern(name),
+			builder.addType(
+				TYF_OBJECT,
+				TYS_ANONYMOUS,
+				0,
+				0,
+				0,
+				run,
+				names.length,
+				0,
+			),
+			TYPE_NONE,
+			0,
+		);
+	}
+
+	/**
+	 * What a name declares in another buffer, as this file re-exports it.
+	 * A class or an interface is copied: a record of this buffer's own,
+	 * with the members, the type parameters, and the bases it names
+	 * without type arguments. Anything else — the type an alias stands
+	 * for — is brought in as any type is.
+	 *
+	 * A base named with type arguments is left out, and the copy is marked
+	 * as not listing every member it has.
+	 * @param source The buffer.
+	 * @param id The type ID in that buffer, or `TYPE_NONE`.
+	 * @param depth How many bases remain to copy.
+	 * @returns The type ID in this buffer.
+	 */
+	#copyDeclared(source: ForeignSource, id: number, depth: number): number {
+		const reader = source.types.reader;
+		const shape = id === TYPE_NONE ? 0 : reader.typeField(id, TY_SHAPE);
+
+		if (
+			(shape & (TYS_CLASS | TYS_INTERFACE)) === 0 ||
+			(shape & TYS_REFERENCE) !== 0
+		) {
+			return this.#importType(source, id, FOREIGN_DEPTH);
+		}
+
+		const known = source.copied.get(id);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		const builder = this.#builder;
+		const symbol = reader.typeField(id, TY_SYMBOL);
+		const made = builder.addType(
+			TYF_OBJECT,
+			shape,
+			symbol === 0
+				? 0
+				: builder.addSymbol(
+						builder.intern(
+							reader.string(
+								reader.symbolField(symbol - 1, SY_NAME),
+							),
+						),
+						TYO_LOCAL,
+						0,
+					) + 1,
+			0,
+			0,
+			0,
+			0,
+			0,
+		);
+
+		source.copied.set(id, made);
+
+		const own = reader.listItems(reader.typeParameters(id));
+
+		for (let i = 1; i < own.length; i++) {
+			own[i] = this.#importType(source, own[i], FOREIGN_DEPTH);
+		}
+
+		if (own.length !== 0) {
+			builder.setTypeParameters(made, builder.poolList(own));
+		}
+
+		const bases = reader.listItems(reader.typeField(id, TY_DATA0));
+		const kept: number[] = [];
+		let inexact = false;
+
+		for (let i = 0; i < bases.length; i++) {
+			const baseShape = reader.typeField(bases[i], TY_SHAPE);
+
+			if (
+				depth > 0 &&
+				(baseShape & (TYS_CLASS | TYS_INTERFACE)) !== 0 &&
+				(baseShape & TYS_REFERENCE) === 0
+			) {
+				kept.push(this.#copyDeclared(source, bases[i], depth - 1));
+			} else {
+				inexact = true;
+			}
+		}
+
+		// Every member's type first, so that the run is contiguous.
+		const first = reader.typeField(id, TY_MEMBER_FIRST);
+		const count = reader.typeField(id, TY_MEMBER_COUNT);
+		const types: number[] = [];
+
+		for (let i = 0; i < count; i++) {
+			types.push(
+				this.#importType(
+					source,
+					reader.memberField(first + i, TM_TYPE),
+					FOREIGN_DEPTH,
+				),
+			);
+		}
+
+		let run = 0;
+
+		for (let i = 0; i < count; i++) {
+			const flags = reader.memberField(first + i, TM_FLAGS);
+			const member = builder.addMember(
+				(flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !== 0
+					? 0
+					: builder.intern(
+							reader.string(
+								reader.memberField(first + i, TM_NAME),
+							),
+						),
+				types[i],
+				flags,
+			);
+
+			if (i === 0) {
+				run = member;
+			}
+		}
+
+		if (kept.length !== 0) {
+			builder.patchType(made, TY_DATA0, builder.poolList(kept));
+		}
+
+		if (inexact) {
+			builder.patchType(made, TY_SHAPE, shape | TYS_INEXACT);
+		}
+
+		builder.patchType(made, TY_MEMBER_FIRST, run);
+		builder.patchType(made, TY_MEMBER_COUNT, count);
+
+		return made;
 	}
 
 	/**
@@ -11675,11 +12097,21 @@ export class TypesWalker {
 		const symbol = reader.typeField(id, TY_SYMBOL) - 1;
 		const target = reader.symbolField(symbol, SY_TARGET);
 
-		if (
-			reader.symbolField(symbol, SY_ORIGIN) !== TYO_LOCAL ||
-			target === 0
-		) {
+		if (reader.symbolField(symbol, SY_ORIGIN) !== TYO_LOCAL) {
 			return this.#importName(source, id, depth);
+		}
+
+		/*
+		 * A name with no scope symbol behind it is one the buffer made for
+		 * a class or an interface it copied from another file, and the
+		 * record is found by that symbol.
+		 */
+		if (target === 0) {
+			const record = source.types.recordOf(symbol);
+
+			return record === -1
+				? this.#importName(source, id, depth)
+				: this.#importName(source, id, depth, record);
 		}
 
 		const declared = reader.declaredType(target - 1);
@@ -11731,6 +12163,50 @@ export class TypesWalker {
 		const name = reader.string(reader.symbolField(symbol, SY_NAME));
 		const isReference =
 			(reader.typeField(id, TY_SHAPE) & TYS_REFERENCE) !== 0;
+		const declaredShape =
+			declared === TYPE_NONE
+				? TYS_REFERENCE
+				: reader.typeField(declared, TY_SHAPE);
+		const isRecord =
+			(declaredShape & (TYS_CLASS | TYS_INTERFACE)) !== 0 &&
+			(declaredShape & TYS_REFERENCE) === 0;
+
+		/*
+		 * In a re-export, a class or an interface is its copy: the record
+		 * itself where it is named bare, and a reference to the copy's own
+		 * symbol where it is given type arguments.
+		 */
+		if (this.#copying && isRecord) {
+			const copy = this.#copyDeclared(
+				source,
+				declared,
+				MEMBER_LOOKUP_DEPTH,
+			);
+			const copied = builder.typeField(copy, TY_SYMBOL);
+
+			if (!isReference || reader.typeField(id, TY_DATA0) === 0) {
+				return copy;
+			}
+
+			if (copied !== 0) {
+				return builder.internType(
+					reader.typeField(id, TY_FLAGS),
+					TYS_REFERENCE |
+						(reader.typeField(id, TY_SHAPE) &
+							(TYS_ARRAY | TYS_READONLY)),
+					copied,
+					builder.poolList(
+						this.#importList(
+							source,
+							reader.typeField(id, TY_DATA0),
+							depth,
+						),
+					),
+					0,
+				);
+			}
+		}
+
 		const args = isReference
 			? this.#importList(source, reader.typeField(id, TY_DATA0), depth)
 			: [];
@@ -11778,13 +12254,7 @@ export class TypesWalker {
 				) {
 					shape |= TYS_ARRAY | TYS_READONLY;
 				}
-			} else if (
-				declared !== TYPE_NONE &&
-				(reader.typeField(declared, TY_SHAPE) &
-					(TYS_CLASS | TYS_INTERFACE | TYS_REFERENCE)) !==
-					0 &&
-				(reader.typeField(declared, TY_SHAPE) & TYS_REFERENCE) === 0
-			) {
+			} else if (isRecord) {
 				const known = source.hidden.get(declared);
 
 				named =

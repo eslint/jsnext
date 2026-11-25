@@ -1018,10 +1018,30 @@ the imported file and says nothing from this one, where the same string may
 name another file. Such a name is never followed, even when this file
 imports a `"./c"` of its own.
 
+A file's buffer also lists what the file **exports from another file**,
+when the walk that wrote it was given that file's buffer: the names of
+`export { parse } from "./c"`, every name but `default` of
+`export * from "./c"`, the one name of `export * as all from "./c"`, and a
+name imported and then exported. The export is described in full in the
+buffer that lists it, because a reader of that buffer was given no `./c`.
+The value's type is brought in; a class or an interface is **copied** — a
+record of the exporting buffer's own, with its members, its type parameters,
+and the bases it names without type arguments — and so is every class or
+interface the export mentions, to any depth a member read can reach. A base
+named with type arguments is left out and the copy marked inexact. The copy
+has a symbol with no scope symbol behind it, which is how a reader tells it
+from the file's own types: a reference to it is resolved by finding the
+record that carries the symbol.
+
+Explicit exports win over `export *`, whatever the order, and a name two
+`export *` declarations would both export is exported by neither. That is
+the module semantics; the checker reports the conflict and then reads the
+first. A file handed no buffer for the module it exports from is written
+exactly as before: the names are absent from its exports.
+
 What is not read: an enum, which stays a name; a class's static members,
-since a class standing where a value does is not what its instances are; a
-re-export, which the imported file's own buffer does not list; and a
-default export of an expression the file's walk could not type. Two files
+since a class standing where a value does is not what its instances are;
+and a default export of an expression the file's walk could not type. Two files
 that import each other cannot both have the other's buffer first, and the
 one inferred first sees names.
 

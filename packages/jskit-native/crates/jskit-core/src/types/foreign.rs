@@ -30,6 +30,9 @@ pub struct ForeignTypes {
 
     /// Type ID to the member ID each of its member names has.
     members: HashMap<u32, HashMap<Vec<u16>, u32>>,
+
+    /// Symbol ID to the first class or interface that carries it.
+    records: HashMap<u32, u32>,
 }
 
 impl ForeignTypes {
@@ -71,6 +74,7 @@ impl ForeignTypes {
             strings,
             exports: HashMap::new(),
             members: HashMap::new(),
+            records: HashMap::new(),
         };
 
         for entry in 0..foreign.export_count() {
@@ -83,6 +87,15 @@ impl ForeignTypes {
         for type_id in 0..foreign.words[TYPES_H_TYPE_COUNT] {
             let first = foreign.type_field(type_id, TY_MEMBER_FIRST);
             let count = foreign.type_field(type_id, TY_MEMBER_COUNT);
+            let shape = foreign.type_field(type_id, TY_SHAPE);
+            let named = foreign.type_field(type_id, TY_SYMBOL);
+
+            if named != 0
+                && (shape & (TYS_CLASS | TYS_INTERFACE)) != 0
+                && (shape & TYS_REFERENCE) == 0
+            {
+                foreign.records.entry(named - 1).or_insert(type_id);
+            }
 
             if count == 0 {
                 continue;
@@ -162,6 +175,14 @@ impl ForeignTypes {
     /// name.
     pub fn export_of(&self, name: &[u16]) -> Option<u32> {
         self.exports.get(name).copied()
+    }
+
+    /// The class or interface a symbol names. A reference names its type
+    /// by a scope symbol wherever there is one; this is the way to the
+    /// record for a name that has none, which is a type the file copied
+    /// from another to export it again.
+    pub fn record_of(&self, symbol: u32) -> Option<u32> {
+        self.records.get(&symbol).copied()
     }
 
     /// The member of a type that has a name, among the type's own members.

@@ -295,3 +295,99 @@ shape(); shape().name; mine.name;`;
 		]);
 	});
 });
+
+describe("a name a file exports from another file", () => {
+	it("is described by the buffer of the file that exports it again", () => {
+		const d = typesOf(
+			`export const clash = 1;
+export const only = true;
+export interface Deep { deep: string }`,
+			{ imports: {} },
+		);
+		const c = typesOf(
+			`export interface Shape { name: string; area(): number; self(): this; twin: Shape }
+export interface Box<T> { value: T; get(): T; shape: Shape }
+export class Base { id = 1; who(): string { return ""; } }
+export class Point extends Base { x = 0; norm(): number { return 0; } }
+export class List<T> extends Array<T> { first(): T { return this[0]; } }
+export function parse(text: string): Shape { return null!; }
+export function wrap<T>(value: T): Box<T> { return null!; }
+export function boxed(): Box<string> { return null!; }
+export const limit = 10;
+export const clash = "c";
+export type Maybe<T> = T | null;
+export type Named = Shape;
+export default function main(): string { return ""; }`,
+			{ imports: { "./d": d } },
+		);
+		const b = typesOf(
+			`import { Shape as Mine, limit, wrap } from "./c";
+import def from "./c";
+export { Mine, limit as max, wrap, def };
+export { parse as read, Box, default as entry } from "./c";
+export * from "./c";
+export * from "./d";
+export * as all from "./d";
+export const local = 1;
+export function parse(): number { return 1; }`,
+			{ imports: { "./d": d, "./c": c } },
+		);
+		const code = `import { Mine, max, wrap, def, read, Box, entry, local, parse, Point, Base, List, Maybe, Named, limit, clash, only, Deep, all, boxed, Shape } from "./b";
+declare const mine: Mine; mine.name; mine.self(); mine.twin.area(); max; wrap(1); wrap<string>("a").value; def(); entry();
+read("x"); read("x").twin.name; declare const box: Box<number>; box.value; box.get(); box.shape.name; local; parse();
+new Point().x; new Point().id; new Point().who(); new Base().id; new List<string>().first(); new List<string>().length;
+declare const maybe: Maybe<string>; maybe; declare const named: Named; named; named.name; limit; clash; only;
+declare const deep: Deep; deep.deep; all; all.only; boxed(); boxed().value; boxed().shape.name; declare const shape: Shape; shape.area();`;
+
+		expect(
+			statements(code, { imports: { "./d": d, "./c": c, "./b": b } }),
+		).toEqual([
+			"mine.name => string",
+			"mine.self() => Mine",
+			"mine.twin.area() => number",
+			"max => 10",
+			"wrap(1) => unknown",
+			'wrap<string>("a").value => string',
+			"def() => string",
+			"entry() => string",
+			'read("x") => Shape',
+			'read("x").twin.name => string',
+			"box.value => number",
+			"box.get() => number",
+			"box.shape.name => string",
+			"local => 1",
+			"parse() => number",
+			"new Point().x => number",
+			"new Point().id => number",
+			"new Point().who() => string",
+			"new Base().id => number",
+			"new List<string>().first() => string",
+			"new List<string>().length => unknown",
+			"maybe => Maybe<string>",
+			"named => Named",
+			"named.name => string",
+			"limit => 10",
+			"clash => clash",
+			"only => true",
+			"deep.deep => string",
+			"all => { readonly clash: 1; readonly only: true }",
+			"all.only => true",
+			"boxed() => Box<string>",
+			"boxed().value => string",
+			"boxed().shape.name => string",
+			"shape.area() => number",
+		]);
+	});
+});
+
+describe("a file that exports from a file no buffer was given for", () => {
+	it("is written as it always was", () => {
+		const code = `export { parse } from "./c"; export * from "./d"; export * as all from "./e"; export const own = 1;`;
+		const other = typesOf("export const parse = 1;");
+
+		expect(typesOf(code, { imports: { "./elsewhere": other } })).toEqual(
+			typesOf(code),
+		);
+		expect(typesOf(code, { imports: {} })).toEqual(typesOf(code));
+	});
+});

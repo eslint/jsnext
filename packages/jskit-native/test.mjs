@@ -187,6 +187,57 @@ if (binding === null) {
 		);
 	});
 
+	test("inferTypes parity: a name exported from another file", () => {
+		const first = jskit.parse(
+			[
+				"export interface Shape { name: string; twin: Shape }",
+				"export interface Box<T> { value: T; shape: Shape }",
+				"export class Base { id = 1; }",
+				"export class Point extends Base { x = 0; }",
+				"export class List<T> extends Array<T> { first(): T { return this[0]; } }",
+				"export function parse(text: string): Shape { return null!; }",
+				"export function boxed(): Box<string> { return null!; }",
+				"export type Maybe<T> = T | null;",
+				"export const clash = 1;",
+				"export default function main(): string { return ''; }",
+			].join("\n"),
+		);
+		const second = jskit.parse("export const clash = 2, only = true;");
+		const middle = jskit.parse(
+			[
+				'import { Shape as Mine, boxed } from "./c";',
+				"export { Mine, boxed };",
+				'export { parse as read, default as entry } from "./c";',
+				'export * from "./c";',
+				'export * from "./d";',
+				'export * as all from "./d";',
+				'export { missing } from "./nowhere";',
+			].join("\n"),
+		);
+		const last = jskit.parse(
+			[
+				'import { Mine, boxed, read, entry, Point, List, Maybe, all } from "./b";',
+				"declare const mine: Mine; declare const maybe: Maybe<Point>;",
+				"mine.twin.name; boxed().shape.name; read('x').twin; entry();",
+				"new Point().id; new List<string>().first(); maybe; all.only;",
+			].join("\n"),
+		);
+		const c = jskit.inferTypes(first, jskit.analyze(first));
+		const d = jskit.inferTypes(second, jskit.analyze(second));
+		const scope = jskit.analyze(middle);
+		const imports = { "./c": c, "./d": d };
+
+		assertParity(() => jskit.inferTypes(middle, scope, { imports }));
+
+		const b = jskit.inferTypes(middle, scope, { imports });
+
+		assertParity(() =>
+			jskit.inferTypes(last, jskit.analyze(last), {
+				imports: { "./b": b },
+			}),
+		);
+	});
+
 	test("parse errors carry ParseError fields", () => {
 		assert.throws(
 			() => jskit.parse("const ="),

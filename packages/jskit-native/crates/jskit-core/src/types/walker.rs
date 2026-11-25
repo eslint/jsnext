@@ -345,6 +345,15 @@ struct ForeignSource<'s> {
     /// Symbol ID of a name the buffer itself read from somewhere else, to
     /// the symbol it is named by here.
     others: HashMap<u32, u32>,
+
+    /// Type ID of a class or an interface the buffer declares, to the copy
+    /// of it this file re-exports.
+    copied: HashMap<u32, u32>,
+
+    /// What `known` is while a re-export is being written: there a class
+    /// or an interface is its copy, not its name, so nothing brought in for
+    /// the file's own use can be reused.
+    rewritten: HashMap<u32, u32>,
 }
 
 /// Where a narrowing that nothing writes to ends: never.
@@ -779,6 +788,13 @@ pub struct TypesWalker<'a, 'b> {
     /// parameters, which the file that declares it lists with its export.
     imported_aliases: HashMap<u32, Vec<u32>>,
 
+    /// Scope symbol ID of an import binding to the position of the export
+    /// record it names, in the buffer of the file it is imported from.
+    imported_entries: HashMap<u32, u32>,
+
+    /// Whether a re-export is being written.
+    copying: bool,
+
     /// Which of them is the standard library's, `None` when the walk reads
     /// without one.
     library: Option<usize>,
@@ -942,6 +958,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     known: HashMap::new(),
                     hidden: HashMap::new(),
                     others: HashMap::new(),
+                    copied: HashMap::new(),
+                    rewritten: HashMap::new(),
                 })
                 .into_iter()
                 .collect(),
@@ -953,6 +971,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             import_sources: HashMap::new(),
             hidden_declared: HashMap::new(),
             imported_aliases: HashMap::new(),
+            imported_entries: HashMap::new(),
+            copying: false,
             default_export: TYPE_NONE,
             exported: HashSet::new(),
             returns: None,
@@ -1043,6 +1063,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             )
         });
 
+        // Each `export * from` with a buffer, to list after the named exports.
+        let mut stars: Vec<usize> = Vec::new();
+
         for i in 0..size {
             let statement = ast.raw_list_item(list, i);
 
@@ -1052,6 +1075,25 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             let declaration = ast.field(statement, NODE_A);
+
+            if ast.kind(statement) == N_EXPORT_ALL_DECLARATION {
+                if let Some(source) = self.source_named(ast.field(statement, NODE_B)) {
+                    if declaration == 0 {
+                        stars.push(source);
+                    } else {
+                        // `export * as ns` exports one name: the other file, whole.
+                        let name: Vec<u16> = if ast.kind(declaration) == N_IDENTIFIER {
+                            ast.name(declaration).to_vec()
+                        } else {
+                            ast.literal_string(declaration).to_vec()
+                        };
+
+                        self.export_namespace(name, source);
+                    }
+                }
+
+                continue;
+            }
 
             if ast.kind(statement) == N_EXPORT_DEFAULT_DECLARATION {
                 let kind = ast.kind(declaration);
@@ -1107,6 +1149,62 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         self.export(name, symbol as u32);
                     }
                 }
+            } else if let Some(source) = self.source_named(ast.field(statement, NODE_C)) {
+                let specifiers = ast.field(statement, NODE_B);
+                let count = ast.raw_list_size(specifiers);
+
+                for j in 0..count {
+                    let specifier = ast.raw_list_item(specifiers, j);
+                    let local = ast.field(specifier, NODE_A);
+                    let exported = ast.field(specifier, NODE_B);
+                    let imported: Vec<u16> = if ast.kind(local) == N_IDENTIFIER {
+                        ast.name(local).to_vec()
+                    } else {
+                        ast.literal_string(local).to_vec()
+                    };
+                    let found = self.sources[source].types.export_of(&imported);
+
+                    if let Some(entry) = found {
+                        let name: Vec<u16> = if ast.kind(exported) == N_IDENTIFIER {
+                            ast.name(exported).to_vec()
+                        } else {
+                            ast.literal_string(exported).to_vec()
+                        };
+
+                        self.reexport(name, source, entry);
+                    }
+                }
+            }
+        }
+
+        self.export_stars(&stars);
+    }
+
+    /// Lists what `export * from` exports: every name of the other file
+    /// but `default`, unless this file exports the name itself. A name two
+    /// of them would export is exported by neither.
+    fn export_stars(&mut self, stars: &[usize]) {
+        let mut times: HashMap<&[u16], u32> = HashMap::new();
+
+        for &source in stars {
+            let types = self.sources[source].types;
+
+            for j in 0..types.export_count() {
+                *times
+                    .entry(types.string(types.export_field(j, EX_NAME)))
+                    .or_insert(0) += 1;
+            }
+        }
+
+        for &source in stars {
+            let types = self.sources[source].types;
+
+            for j in 0..types.export_count() {
+                let name = types.string(types.export_field(j, EX_NAME));
+
+                if !is_ascii_name(name, "default") && times.get(name) == Some(&1) {
+                    self.reexport(name.to_vec(), source, j);
+                }
             }
         }
     }
@@ -1158,6 +1256,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     fn export(&mut self, name: Vec<u16>, symbol: u32) {
         if self.exported.contains(&name) {
             return;
+        }
+
+        // A name imported and exported again is the other file's to describe.
+        if let Some(&entry) = self.imported_entries.get(&symbol) {
+            let named = self.symbol_for(symbol);
+
+            if let Some(source) = self.source_of(named) {
+                self.reexport(name, source, entry);
+
+                return;
+            }
         }
 
         let parameters = self.alias_parameters(symbol);
@@ -7946,6 +8055,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             };
 
             if let Some((source, entry)) = found {
+                self.imported_entries.insert(symbol as u32, entry);
+
                 let foreign = self.sources[source].types;
                 let exported = foreign.export_field(entry, EX_TYPE);
                 let shape = if exported == TYPE_NONE {
@@ -9217,6 +9328,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return None;
         }
 
+        self.source_at(specifier, origin)
+    }
+
+    /// The buffer given for a module specifier: the specifier's string ID
+    /// plus one, and the origin a name from that module has.
+    fn source_at(&mut self, specifier: u32, origin: u32) -> Option<usize> {
         if let Some(&known) = self.import_sources.get(&specifier) {
             return known;
         }
@@ -9231,8 +9348,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 origin,
                 specifier,
                 known: HashMap::new(),
-                    hidden: HashMap::new(),
-                    others: HashMap::new(),
+                hidden: HashMap::new(),
+                others: HashMap::new(),
+                copied: HashMap::new(),
+                rewritten: HashMap::new(),
             });
 
             self.sources.len() - 1
@@ -9241,6 +9360,241 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.import_sources.insert(specifier, source);
 
         source
+    }
+
+    /// The buffer given for the module an `export … from` names. The
+    /// specifier is noted in this buffer only when a buffer was given for
+    /// it, so that a file handed no buffers is written as it always was.
+    fn source_named(&mut self, node: u32) -> Option<usize> {
+        let ast = self.ast;
+        let text = ast.literal_string(node);
+
+        if !self.imports.contains_key(&text[..]) {
+            return None;
+        }
+
+        let origin = match text.first() {
+            Some(&unit) if unit == u16::from(b'.') || unit == u16::from(b'/') => TYO_FILE,
+            _ => TYO_PACKAGE,
+        };
+        let specifier = self.builder.intern(&text) + 1;
+
+        self.source_at(specifier, origin)
+    }
+
+    /// Lists a name this file exports from another file, as that file's
+    /// buffer describes it: the value's type is brought in, and a class or
+    /// an interface is copied with its members, so that this buffer says
+    /// all a reader of it can ask about the name.
+    fn reexport(&mut self, name: Vec<u16>, source: usize, entry: u32) {
+        if self.exported.contains(&name) {
+            return;
+        }
+
+        let types = self.sources[source].types;
+
+        // Whatever the export mentions of the other file's classes and
+        // interfaces is copied too: a reader of this buffer cannot follow
+        // a name into a file it was not given.
+        let known = std::mem::take(&mut self.sources[source].known);
+
+        self.sources[source].known = std::mem::take(&mut self.sources[source].rewritten);
+        self.copying = true;
+
+        let value = self.import_type(source, types.export_field(entry, EX_VALUE), FOREIGN_DEPTH);
+        let declared = self.copy_declared(
+            source,
+            types.export_field(entry, EX_TYPE),
+            MEMBER_LOOKUP_DEPTH,
+        );
+        let parameters = self.import_list(
+            source,
+            types.export_field(entry, EX_PARAMETERS),
+            FOREIGN_DEPTH,
+        );
+
+        self.sources[source].rewritten = std::mem::replace(&mut self.sources[source].known, known);
+        self.copying = false;
+
+        let id = self.builder.intern(&name);
+        let pool = if parameters.is_empty() {
+            0
+        } else {
+            self.builder.pool_list(&parameters)
+        };
+
+        self.exported.insert(name);
+        self.builder.add_export(id, value, declared, pool);
+    }
+
+    /// Lists the name `export * as name from` exports: an object with a
+    /// member for every value the other file exports.
+    fn export_namespace(&mut self, name: Vec<u16>, source: usize) {
+        if self.exported.contains(&name) {
+            return;
+        }
+
+        let types = self.sources[source].types;
+        let known = std::mem::take(&mut self.sources[source].known);
+        let mut names: Vec<u32> = Vec::new();
+        let mut values: Vec<u32> = Vec::new();
+
+        self.sources[source].known = std::mem::take(&mut self.sources[source].rewritten);
+        self.copying = true;
+
+        // Every member's type first, so that the run is contiguous.
+        for i in 0..types.export_count() {
+            let value = self.import_type(source, types.export_field(i, EX_VALUE), FOREIGN_DEPTH);
+
+            if value != TYPE_NONE {
+                names.push(types.export_field(i, EX_NAME));
+                values.push(value);
+            }
+        }
+
+        self.sources[source].rewritten = std::mem::replace(&mut self.sources[source].known, known);
+        self.copying = false;
+
+        let mut run = 0;
+
+        for i in 0..names.len() {
+            let member_name = self.builder.intern(types.string(names[i]));
+            let member = self.builder.add_member(member_name, values[i], TMF_READONLY);
+
+            if i == 0 {
+                run = member;
+            }
+        }
+
+        let id = self.builder.intern(&name);
+        let made = self.builder.add_type(
+            TYF_OBJECT,
+            TYS_ANONYMOUS,
+            0,
+            0,
+            0,
+            run,
+            names.len() as u32,
+            0,
+        );
+
+        self.exported.insert(name);
+        self.builder.add_export(id, made, TYPE_NONE, 0);
+    }
+
+    /// What a name declares in another buffer, as this file re-exports it.
+    /// A class or an interface is copied: a record of this buffer's own,
+    /// with the members, the type parameters, and the bases it names
+    /// without type arguments. Anything else — the type an alias stands
+    /// for — is brought in as any type is.
+    ///
+    /// A base named with type arguments is left out, and the copy is
+    /// marked as not listing every member it has.
+    fn copy_declared(&mut self, source: usize, id: u32, depth: u32) -> u32 {
+        let types = self.sources[source].types;
+        let shape = if id == TYPE_NONE {
+            0
+        } else {
+            types.type_field(id, TY_SHAPE)
+        };
+
+        if (shape & (TYS_CLASS | TYS_INTERFACE)) == 0 || (shape & TYS_REFERENCE) != 0 {
+            return self.import_type(source, id, FOREIGN_DEPTH);
+        }
+
+        if let Some(&known) = self.sources[source].copied.get(&id) {
+            return known;
+        }
+
+        let symbol = types.type_field(id, TY_SYMBOL);
+        let named = if symbol == 0 {
+            0
+        } else {
+            let name = self
+                .builder
+                .intern(types.string(types.symbol_field(symbol - 1, SY_NAME)));
+
+            self.builder.add_symbol(name, TYO_LOCAL, 0) + 1
+        };
+        let made = self
+            .builder
+            .add_type(TYF_OBJECT, shape, named, 0, 0, 0, 0, 0);
+
+        self.sources[source].copied.insert(id, made);
+
+        let mut own = types.list_items(types.type_parameters(id));
+
+        for i in 1..own.len() {
+            own[i] = self.import_type(source, own[i], FOREIGN_DEPTH);
+        }
+
+        if !own.is_empty() {
+            let pool = self.builder.pool_list(&own);
+
+            self.builder.set_type_parameters(made, pool);
+        }
+
+        let bases = types.list_items(types.type_field(id, TY_DATA0));
+        let mut kept: Vec<u32> = Vec::new();
+        let mut inexact = false;
+
+        for &base in &bases {
+            let base_shape = types.type_field(base, TY_SHAPE);
+
+            if depth > 0
+                && (base_shape & (TYS_CLASS | TYS_INTERFACE)) != 0
+                && (base_shape & TYS_REFERENCE) == 0
+            {
+                kept.push(self.copy_declared(source, base, depth - 1));
+            } else {
+                inexact = true;
+            }
+        }
+
+        // Every member's type first, so that the run is contiguous.
+        let first = types.type_field(id, TY_MEMBER_FIRST);
+        let count = types.type_field(id, TY_MEMBER_COUNT);
+        let mut member_types: Vec<u32> = Vec::with_capacity(count as usize);
+
+        for i in 0..count {
+            member_types.push(self.import_type(
+                source,
+                types.member_field(first + i, TM_TYPE),
+                FOREIGN_DEPTH,
+            ));
+        }
+
+        let mut run = 0;
+
+        for i in 0..count {
+            let flags = types.member_field(first + i, TM_FLAGS);
+            let name = if (flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) != 0 {
+                0
+            } else {
+                self.builder
+                    .intern(types.string(types.member_field(first + i, TM_NAME)))
+            };
+            let member = self.builder.add_member(name, member_types[i as usize], flags);
+
+            if i == 0 {
+                run = member;
+            }
+        }
+
+        if !kept.is_empty() {
+            let pool = self.builder.pool_list(&kept);
+
+            self.builder.patch_type(made, TY_DATA0, pool);
+        }
+
+        if inexact {
+            self.builder.patch_type(made, TY_SHAPE, shape | TYS_INEXACT);
+        }
+
+        self.builder.patch_type(made, TY_MEMBER_FIRST, run);
+        self.builder.patch_type(made, TY_MEMBER_COUNT, count);
+
+        made
     }
 
     /// What `new` makes of an imported name: a reference to the class the
@@ -9741,8 +10095,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let symbol = types.type_field(id, TY_SYMBOL) - 1;
         let target = types.symbol_field(symbol, SY_TARGET);
 
-        if types.symbol_field(symbol, SY_ORIGIN) != TYO_LOCAL || target == 0 {
+        if types.symbol_field(symbol, SY_ORIGIN) != TYO_LOCAL {
             return self.import_name(source, id, depth, TYPE_NONE);
+        }
+
+        // A name with no scope symbol behind it is one the buffer made for
+        // a class or an interface it copied from another file, and the
+        // record is found by that symbol.
+        if target == 0 {
+            let record = types.record_of(symbol).unwrap_or(TYPE_NONE);
+
+            return self.import_name(source, id, depth, record);
         }
 
         let declared = types.declared_type(target - 1);
@@ -9782,6 +10145,39 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let symbol = types.type_field(id, TY_SYMBOL) - 1;
         let name = types.string(types.symbol_field(symbol, SY_NAME));
         let is_reference = (types.type_field(id, TY_SHAPE) & TYS_REFERENCE) != 0;
+        let declared_shape = if declared == TYPE_NONE {
+            TYS_REFERENCE
+        } else {
+            types.type_field(declared, TY_SHAPE)
+        };
+        let is_record = (declared_shape & (TYS_CLASS | TYS_INTERFACE)) != 0
+            && (declared_shape & TYS_REFERENCE) == 0;
+
+        // In a re-export, a class or an interface is its copy: the record
+        // itself where it is named bare, and a reference to the copy's own
+        // symbol where it is given type arguments.
+        if self.copying && is_record {
+            let copy = self.copy_declared(source, declared, MEMBER_LOOKUP_DEPTH);
+            let copied = self.builder.type_field(copy, TY_SYMBOL);
+
+            if !is_reference || types.type_field(id, TY_DATA0) == 0 {
+                return copy;
+            }
+
+            if copied != 0 {
+                let args = self.import_list(source, types.type_field(id, TY_DATA0), depth);
+                let pool = self.builder.pool_list(&args);
+
+                return self.builder.intern_type(
+                    types.type_field(id, TY_FLAGS),
+                    TYS_REFERENCE | (types.type_field(id, TY_SHAPE) & (TYS_ARRAY | TYS_READONLY)),
+                    copied,
+                    pool,
+                    0,
+                );
+            }
+        }
+
         let args = if is_reference {
             self.import_list(source, types.type_field(id, TY_DATA0), depth)
         } else {
@@ -9799,12 +10195,6 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             };
 
         if origin == TYO_LOCAL {
-            let declared_shape = if declared == TYPE_NONE {
-                TYS_REFERENCE
-            } else {
-                types.type_field(declared, TY_SHAPE)
-            };
-
             // A name is followed back into the buffer by looking it up
             // among the exports. One that would find something else there,
             // or nothing, is given a symbol of its own that remembers what
@@ -9830,9 +10220,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 } else if source_origin == TYO_LIB && is_ascii_name(name, "ReadonlyArray") {
                     shape |= TYS_ARRAY | TYS_READONLY;
                 }
-            } else if (declared_shape & (TYS_CLASS | TYS_INTERFACE)) != 0
-                && (declared_shape & TYS_REFERENCE) == 0
-            {
+            } else if is_record {
                 local = match self.sources[source].hidden.get(&declared) {
                     Some(&known) => known,
                     None => {

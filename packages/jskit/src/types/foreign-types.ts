@@ -18,8 +18,13 @@ import {
 	TMF_INDEX_STRING,
 	TM_FLAGS,
 	TM_NAME,
+	TYS_CLASS,
+	TYS_INTERFACE,
+	TYS_REFERENCE,
 	TY_MEMBER_COUNT,
 	TY_MEMBER_FIRST,
+	TY_SHAPE,
+	TY_SYMBOL,
 } from "./types-buffer.js";
 
 /**
@@ -34,6 +39,12 @@ export class ForeignTypes {
 
 	/** Type ID to the member ID each of its member names has. */
 	readonly #members = new Map<number, Map<string, number>>();
+
+	/**
+	 * Symbol ID to the class or interface that carries it, `undefined`
+	 * until one is asked for.
+	 */
+	#records: Map<number, number> | undefined;
 
 	/**
 	 * Indexes a type buffer's exports.
@@ -59,6 +70,43 @@ export class ForeignTypes {
 	 */
 	exportOf(name: string): number {
 		return this.#exports.get(name) ?? -1;
+	}
+
+	/**
+	 * The class or interface a symbol names. A reference names its type by
+	 * a scope symbol wherever there is one; this is the way to the record
+	 * for a name that has none, which is a type the file copied from
+	 * another to export it again.
+	 * @param symbol The symbol's ID.
+	 * @returns The type ID of the first class or interface that carries
+	 *      the symbol, `-1` when none does.
+	 */
+	recordOf(symbol: number): number {
+		let records = this.#records;
+
+		if (records === undefined) {
+			const reader = this.reader;
+
+			records = new Map();
+
+			for (let type = 0; type < reader.typeCount; type++) {
+				const shape = reader.typeField(type, TY_SHAPE);
+				const named = reader.typeField(type, TY_SYMBOL);
+
+				if (
+					named !== 0 &&
+					(shape & (TYS_CLASS | TYS_INTERFACE)) !== 0 &&
+					(shape & TYS_REFERENCE) === 0 &&
+					!records.has(named - 1)
+				) {
+					records.set(named - 1, type);
+				}
+			}
+
+			this.#records = records;
+		}
+
+		return records.get(symbol) ?? -1;
 	}
 
 	/**
