@@ -1214,6 +1214,12 @@ export class TypesWalker {
 		ambient: boolean;
 	}[] = [];
 
+	/**
+	 * Scope symbols of the namespaces that merge with a function, a class,
+	 * or an enum, whose type is what the name holds as a value.
+	 */
+	readonly #mergedNamespaces: number[] = [];
+
 	/** The namespace declarations that sit inside an ambient one. */
 	readonly #ambientNamespaces = new Set<number>();
 
@@ -2063,6 +2069,43 @@ export class TypesWalker {
 						);
 					}
 				}
+			}
+
+			/*
+			 * A namespace that merges with a function, a class, or an enum
+			 * adds its values to what that declaration's name holds, which
+			 * is where a reader of this buffer looks for them.
+			 */
+			const partner = this.#mergedNamespaces.includes(symbol)
+				? builder.symbolType(symbol)
+				: TYPE_NONE;
+
+			if (
+				values.length > 0 &&
+				partner !== TYPE_NONE &&
+				builder.typeField(partner, TY_FLAGS) === TYF_OBJECT &&
+				(builder.typeField(partner, TY_SHAPE) & TYS_REFERENCE) === 0
+			) {
+				const first = builder.typeField(partner, TY_MEMBER_FIRST);
+				const count = builder.typeField(partner, TY_MEMBER_COUNT);
+				const all: MemberEntry[] = [];
+
+				for (let j = 0; j < count; j++) {
+					all.push({
+						name: builder.memberField(first + j, TM_NAME),
+						type: builder.memberField(first + j, TM_TYPE),
+						flags: builder.memberField(first + j, TM_FLAGS),
+					});
+				}
+
+				for (let j = 0; j < values.length; j++) {
+					all.push(values[j]);
+				}
+
+				const [mergedFirst, mergedCount] = this.#writeMembers(all);
+
+				builder.patchType(partner, TY_MEMBER_FIRST, mergedFirst);
+				builder.patchType(partner, TY_MEMBER_COUNT, mergedCount);
 			}
 
 			if (types.length > 0) {
@@ -5691,7 +5734,11 @@ export class TypesWalker {
 			return this.#intersection(parts, 0, false);
 		}
 
-		const found = this.#namedMember(type, name, depth);
+		let found = this.#namedMember(type, name, depth);
+
+		if (found === TYPE_NONE && this.#mergedNamespaces.length > 0) {
+			found = this.#mergedMember(type, name);
+		}
 
 		const shape = builder.typeField(type, TY_SHAPE);
 
@@ -5715,6 +5762,32 @@ export class TypesWalker {
 		}
 
 		return this.#indexType(type, indexOfName(name) !== -1, depth);
+	}
+
+	/**
+	 * A value a namespace exports, read off the function, class, or enum
+	 * the namespace merges with: `merged.extra`, for `function merged()`
+	 * beside `namespace merged { export const extra = 1 }`.
+	 * @param type The type ID of what the member is read off.
+	 * @param name The member's name.
+	 * @returns The type ID, `TYPE_NONE` when the type is not what a merged
+	 *      namespace's name holds or the namespace exports no such value.
+	 */
+	#mergedMember(type: number, name: string): number {
+		const builder = this.#builder;
+		const merged = this.#mergedNamespaces;
+
+		for (let i = 0; i < merged.length; i++) {
+			if (builder.symbolType(merged[i]) === type) {
+				const exported = this.#namespaceExport(merged[i], name);
+
+				return exported === -1
+					? TYPE_NONE
+					: builder.symbolType(exported);
+			}
+		}
+
+		return TYPE_NONE;
 	}
 
 	/**
@@ -5910,7 +5983,11 @@ export class TypesWalker {
 					const base = this.#constructors.get(extended);
 
 					if (base !== undefined) {
-						const found = this.#namedMember(base, name, depth - 1);
+						let found = this.#namedMember(base, name, depth - 1);
+
+						if (found === TYPE_NONE) {
+							found = this.#mergedMember(base, name);
+						}
 
 						if (found !== TYPE_NONE) {
 							return found;
@@ -8359,6 +8436,10 @@ export class TypesWalker {
 						this.#ambientNamespaces.has(node);
 
 					this.#namespaces.push({ symbol, type, node, ambient });
+
+					if (merged && !this.#mergedNamespaces.includes(symbol)) {
+						this.#mergedNamespaces.push(symbol);
+					}
 
 					// A namespace inside an ambient one is ambient too.
 					if (ambient) {
@@ -13592,18 +13673,99 @@ export class TypesWalker {
 			depth,
 		);
 
-		return made === TYPE_NONE
-			? this.#opaque()
-			: builder.addType(
-					TYF_OBJECT,
-					TYS_NAMESPACE,
-					builder.typeField(made, TY_SYMBOL),
-					0,
-					0,
-					builder.typeField(made, TY_MEMBER_FIRST),
-					builder.typeField(made, TY_MEMBER_COUNT),
-					0,
-				);
+		if (made === TYPE_NONE) {
+			return this.#opaque();
+		}
+
+		const object = builder.addType(
+			TYF_OBJECT,
+			TYS_NAMESPACE,
+			builder.typeField(made, TY_SYMBOL),
+			0,
+			0,
+			builder.typeField(made, TY_MEMBER_FIRST),
+			builder.typeField(made, TY_MEMBER_COUNT),
+			0,
+		);
+
+		// What a namespace merged with the enum adds comes after its members.
+		this.#importMerged(
+			source,
+			id,
+			object,
+			reader.typeField(
+				reader.typeField(member, TY_DATA1),
+				TY_MEMBER_COUNT,
+			),
+			depth,
+		);
+
+		return object;
+	}
+
+	/**
+	 * Brings in the members a merged namespace added to a function or an
+	 * enum's object, after the members the type brought in already has.
+	 * @param source The buffer.
+	 * @param id The type's ID in that buffer.
+	 * @param made The type's ID in this buffer.
+	 * @param from How many of its members in that buffer are its own.
+	 * @param depth How many types inside one another remain to follow.
+	 * @returns Nothing.
+	 */
+	#importMerged(
+		source: ForeignSource,
+		id: number,
+		made: number,
+		from: number,
+		depth: number,
+	): void {
+		const reader = source.types.reader;
+		const builder = this.#builder;
+		const first = reader.typeField(id, TY_MEMBER_FIRST);
+		const count = reader.typeField(id, TY_MEMBER_COUNT);
+
+		if (count <= from) {
+			return;
+		}
+
+		// Every member's type first, so that the run is contiguous.
+		const types: number[] = [];
+
+		for (let i = from; i < count; i++) {
+			types.push(
+				this.#importType(
+					source,
+					reader.memberField(first + i, TM_TYPE),
+					depth - 1,
+				),
+			);
+		}
+
+		const ownFirst = builder.typeField(made, TY_MEMBER_FIRST);
+		const ownCount = builder.typeField(made, TY_MEMBER_COUNT);
+		const run = builder.memberCount;
+
+		for (let i = 0; i < ownCount; i++) {
+			builder.addMember(
+				builder.memberField(ownFirst + i, TM_NAME),
+				builder.memberField(ownFirst + i, TM_TYPE),
+				builder.memberField(ownFirst + i, TM_FLAGS),
+			);
+		}
+
+		for (let i = from; i < count; i++) {
+			builder.addMember(
+				builder.intern(
+					reader.string(reader.memberField(first + i, TM_NAME)),
+				),
+				types[i - from],
+				reader.memberField(first + i, TM_FLAGS),
+			);
+		}
+
+		builder.patchType(made, TY_MEMBER_FIRST, run);
+		builder.patchType(made, TY_MEMBER_COUNT, ownCount + count - from);
 	}
 
 	/**
@@ -13978,6 +14140,8 @@ export class TypesWalker {
 			this.#candidates.set(made, order);
 			builder.setCallOrder(made, builder.poolList(order));
 		}
+
+		this.#importMerged(source, id, made, 0, depth);
 
 		return made;
 	}

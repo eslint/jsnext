@@ -96,7 +96,7 @@ export {};`;
 			"D.Sub.z => string",
 			"Twice.a => 1",
 			'Twice.b => "b"',
-			"merged.extra => unknown",
+			"merged.extra => 1",
 			"i.a => number",
 			"j.b => string",
 			"t => T",
@@ -187,5 +187,57 @@ export namespace Empty { const hidden = 1; }`;
 		expect(members(inner)).toEqual(["T: string"]);
 		expect(members(reader.exportField(empty, EX_VALUE))).toEqual([]);
 		expect(reader.exportField(empty, EX_TYPE)).toBe(0);
+	});
+});
+
+describe("a namespace that merges with a function, a class, or an enum", () => {
+	it("adds the values it exports to what the name holds", () => {
+		const code = `function merged() { return 1; }
+namespace merged { export const extra = 1; export let n: string; export function f(): boolean { return true; } }
+merged.extra;
+merged.n;
+merged.f();
+merged();
+merged.missing;
+class K { static s = 1; }
+namespace K { export const more = "x"; export namespace In { export const deep = 2 } }
+K.more;
+K.s;
+K.In.deep;
+class L extends K {}
+L.more;
+enum E { A }
+namespace E { export const z = true }
+E.z;
+E.A;
+function ov(a: string): string;
+function ov(a: number): number;
+function ov(a: any): any { return a; }
+namespace ov { export const tag = "t" }
+ov.tag;
+ov(1);
+const same = merged;
+same.extra;
+function later() {}
+later.before;
+namespace later { export declare const before: number }`;
+
+		expect(statements(code)).toEqual([
+			"merged.extra => 1",
+			"merged.n => string",
+			"merged.f() => boolean",
+			"merged() => number",
+			"merged.missing => unknown",
+			'K.more => "x"',
+			"K.s => number",
+			"K.In.deep => 2",
+			'L.more => "x"',
+			"E.z => true",
+			"E.A => E.A",
+			'ov.tag => "t"',
+			"ov(1) => number",
+			"same.extra => 1",
+			"later.before => number",
+		]);
 	});
 });

@@ -544,3 +544,33 @@ Point.prototype; Point.name; Point.length; typeof Point; Point;`;
 		]);
 	});
 });
+
+describe("a namespace merged with a value an imported file exports", () => {
+	it("is read off the function, the class, or the enum", () => {
+		const b = typesOf(
+			`export function merged() { return 1; }
+export namespace merged { export const extra = 1; export interface I { a: number } }
+export class K { static s = 1; }
+export namespace K { export const more = "x"; }
+export enum E { A }
+export namespace E { export const z = true }`,
+			{ imports: {} },
+		);
+		const code = `import { merged, K, E } from "./b";
+merged.extra;
+merged();
+K.more;
+K.s;
+E.z;
+E.A;`;
+
+		expect(statements(code, { imports: { "./b": b } })).toEqual([
+			"merged.extra => 1",
+			"merged() => number",
+			'K.more => "x"',
+			"K.s => number",
+			"E.z => true",
+			"E.A => E.A",
+		]);
+	});
+});

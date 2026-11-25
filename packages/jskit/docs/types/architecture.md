@@ -189,9 +189,19 @@ buffer exports as the value `Intl`. `Intl.DateTimeFormat`, the type, is
 found by looking `DateTimeFormat` up in the record the buffer exports as
 the type `Intl`, and is brought in as a
 [name that remembers what it declares](#imported-files), because the
-buffer does not export it under its own name. A namespace that merges
-with a function, a class, or a variable still exports its types, and
-none of its values, since its object is not what the name holds.
+buffer does not export it under its own name.
+
+A namespace that **merges** with a function, a class, or an enum exports
+its types the same way. Its values are not read off its own object,
+since that object is not what the name holds: `merged.extra`, for
+`function merged()` beside `namespace merged { export const extra = 1 }`,
+is asked of the function's type. While the walk runs, a member that a
+type does not have is looked for among the exports of a namespace whose
+merge partner holds that very type, and a class that extends the partner
+inherits them with its static members. When the walk is done, the values
+are appended to the partner's own member run — a function's record, a
+class's constructor, an enum's object — so a file that imports the name
+reads them as it reads any member.
 
 ### References do not copy their targets
 

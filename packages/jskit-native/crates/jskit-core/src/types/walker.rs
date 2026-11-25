@@ -816,6 +816,10 @@ pub struct TypesWalker<'a, 'b> {
     /// it is ambient, which makes every declaration in it an export.
     namespaces: Vec<(u32, u32, u32, bool)>,
 
+    /// Scope symbols of the namespaces that merge with a function, a
+    /// class, or an enum, whose type is what the name holds as a value.
+    merged_namespaces: Vec<u32>,
+
     /// The namespace declarations that sit inside an ambient one.
     ambient_namespaces: HashSet<u32>,
 
@@ -1018,6 +1022,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             imported_entries: HashMap::new(),
             copying: false,
             namespaces: Vec::new(),
+            merged_namespaces: Vec::new(),
             ambient_namespaces: HashSet::new(),
             namespace_types: HashMap::new(),
             written_call: TYPE_NONE,
@@ -1472,6 +1477,40 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         self.builder.patch_type(object, TY_MEMBER_COUNT, count);
                     }
                 }
+            }
+
+            // A namespace that merges with a function, a class, or an enum
+            // adds its values to what that declaration's name holds, which
+            // is where a reader of this buffer looks for them.
+            let partner = if self.merged_namespaces.contains(&symbol) {
+                self.builder.symbol_type(symbol)
+            } else {
+                TYPE_NONE
+            };
+
+            if !values.is_empty()
+                && partner != TYPE_NONE
+                && self.builder.type_field(partner, TY_FLAGS) == TYF_OBJECT
+                && (self.builder.type_field(partner, TY_SHAPE) & TYS_REFERENCE) == 0
+            {
+                let first = self.builder.type_field(partner, TY_MEMBER_FIRST);
+                let count = self.builder.type_field(partner, TY_MEMBER_COUNT);
+                let mut all: Vec<MemberEntry> = Vec::new();
+
+                for j in 0..count {
+                    all.push(MemberEntry {
+                        name: self.builder.member_field(first + j, TM_NAME),
+                        type_id: self.builder.member_field(first + j, TM_TYPE),
+                        flags: self.builder.member_field(first + j, TM_FLAGS),
+                    });
+                }
+
+                all.append(&mut values);
+
+                let (merged_first, merged_count) = self.write_members(&all);
+
+                self.builder.patch_type(partner, TY_MEMBER_FIRST, merged_first);
+                self.builder.patch_type(partner, TY_MEMBER_COUNT, merged_count);
             }
 
             if !types.is_empty() {
@@ -4535,7 +4574,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.intersection(&parts, 0, false);
         }
 
-        let found = self.named_member(type_id, name, depth);
+        let mut found = self.named_member(type_id, name, depth);
+
+        if found == TYPE_NONE && !self.merged_namespaces.is_empty() {
+            found = self.merged_member(type_id, name);
+        }
 
         let shape = self.builder.type_field(type_id, TY_SHAPE);
 
@@ -4563,6 +4606,24 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         self.index_type(type_id, index_of_name(name) != -1, depth)
+    }
+
+    /// A value a namespace exports, read off the function, class, or enum
+    /// the namespace merges with: `merged.extra`, for `function merged()`
+    /// beside `namespace merged { export const extra = 1 }`. `TYPE_NONE`
+    /// when the type is not what a merged namespace's name holds or the
+    /// namespace exports no such value.
+    fn merged_member(&self, type_id: u32, name: &[u16]) -> u32 {
+        for &symbol in &self.merged_namespaces {
+            if self.builder.symbol_type(symbol) == type_id {
+                return match self.namespace_export(symbol, name) {
+                    Some(exported) => self.builder.symbol_type(exported),
+                    None => TYPE_NONE,
+                };
+            }
+        }
+
+        TYPE_NONE
     }
 
     /// The type of a member a type declares by name, itself or through its
@@ -4734,7 +4795,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     }
 
                     if let Some(&constructor) = self.constructors.get(&base) {
-                        let found = self.named_member(constructor, name, depth - 1);
+                        let mut found = self.named_member(constructor, name, depth - 1);
+
+                        if found == TYPE_NONE {
+                            found = self.merged_member(constructor, name);
+                        }
 
                         if found != TYPE_NONE {
                             return found;
@@ -6904,6 +6969,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                     self.namespaces
                         .push((symbol as u32, type_id, node, ambient));
+
+                    if merged && !self.merged_namespaces.contains(&(symbol as u32)) {
+                        self.merged_namespaces.push(symbol as u32);
+                    }
 
                     // A namespace inside an ambient one is ambient too.
                     if ambient {
@@ -11417,7 +11486,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.opaque();
         }
 
-        self.builder.add_type(
+        let object = self.builder.add_type(
             TYF_OBJECT,
             TYS_NAMESPACE,
             self.builder.type_field(made, TY_SYMBOL),
@@ -11426,7 +11495,71 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.builder.type_field(made, TY_MEMBER_FIRST),
             self.builder.type_field(made, TY_MEMBER_COUNT),
             0,
-        )
+        );
+
+        // What a namespace merged with the enum adds comes after its members.
+        let own = types.type_field(types.type_field(member, TY_DATA1), TY_MEMBER_COUNT);
+
+        self.import_merged(source, id, object, own, depth);
+
+        object
+    }
+
+    /// Brings in the members a merged namespace added to a function or an
+    /// enum's object, after the members the type brought in already has.
+    /// `from` is how many of its members in that buffer are its own.
+    fn import_merged(&mut self, source: usize, id: u32, made: u32, from: u32, depth: u32) {
+        let types = self.sources[source].types;
+        let first = types.type_field(id, TY_MEMBER_FIRST);
+        let count = types.type_field(id, TY_MEMBER_COUNT);
+
+        if count <= from {
+            return;
+        }
+
+        // Every member's type first, so that the run is contiguous.
+        let mut member_types: Vec<u32> = Vec::new();
+
+        for i in from..count {
+            member_types.push(self.import_type(
+                source,
+                types.member_field(first + i, TM_TYPE),
+                depth - 1,
+            ));
+        }
+
+        let own_first = self.builder.type_field(made, TY_MEMBER_FIRST);
+        let own_count = self.builder.type_field(made, TY_MEMBER_COUNT);
+        let mut run = 0;
+
+        for i in 0..own_count {
+            let name = self.builder.member_field(own_first + i, TM_NAME);
+            let member_type = self.builder.member_field(own_first + i, TM_TYPE);
+            let flags = self.builder.member_field(own_first + i, TM_FLAGS);
+            let member = self.builder.add_member(name, member_type, flags);
+
+            if i == 0 {
+                run = member;
+            }
+        }
+
+        for i in from..count {
+            let name = self
+                .builder
+                .intern(types.string(types.member_field(first + i, TM_NAME)));
+            let flags = types.member_field(first + i, TM_FLAGS);
+            let member = self
+                .builder
+                .add_member(name, member_types[(i - from) as usize], flags);
+
+            if i == from && own_count == 0 {
+                run = member;
+            }
+        }
+
+        self.builder.patch_type(made, TY_MEMBER_FIRST, run);
+        self.builder
+            .patch_type(made, TY_MEMBER_COUNT, own_count + count - from);
     }
 
     /// A type that claims nothing, standing for one in another buffer that
@@ -11734,6 +11867,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.candidates.insert(made, order);
             self.builder.set_call_order(made, pool);
         }
+
+        self.import_merged(source, id, made, 0, depth);
 
         made
     }
