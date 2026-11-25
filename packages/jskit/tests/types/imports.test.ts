@@ -158,7 +158,7 @@ describe("a name imported from a file whose buffer is given", () => {
 			"hidden().secret => number",
 			"point => Point",
 			"point.x => number",
-			"mode => mode",
+			"mode => Mode.On",
 			"fn(1) => number",
 			"id => Id",
 			"maybe => Maybe<Shape>",
@@ -214,7 +214,7 @@ describe("a name imported from a file whose buffer is given", () => {
 		expect(other).toEqual(alone);
 		expect(
 			given.filter((line, index) => line !== alone[index]).length,
-		).toBe(41);
+		).toBe(42);
 	});
 
 	it("reads one buffer for every file that imports it", () => {
@@ -389,5 +389,81 @@ describe("a file that exports from a file no buffer was given for", () => {
 			typesOf(code),
 		);
 		expect(typesOf(code, { imports: {} })).toEqual(typesOf(code));
+	});
+});
+
+describe("an enum imported from a file whose buffer is given", () => {
+	it("is the enum, with its members, and not a name", () => {
+		const b = typesOf(
+			`export enum Mode { On, Off }
+export enum Color { Red = "r", Green = "g", Crimson = "r" }
+export enum Mixed { A = 1, B = "b", C = A + 1, D = "x".length }
+export const enum Flag { None = 0, Read = 1 << 0, Write = 1 << 1 }
+enum Secret { Yes, No }
+export function secret(): Secret { return Secret.Yes; }
+export const mode = Mode.On;
+export let current: Mode = Mode.Off;
+export interface WithMode { mode: Mode; list: Mode[]; pick(c: Color): Mode | Color }
+export type Either = Mode | Color;
+export declare enum Ambient { X, Y }`,
+			{ imports: {} },
+		);
+		const code = `import { Mode, Color, Mixed, Flag, secret, mode, current, WithMode, Either, Ambient } from "./b";
+import * as ns from "./b";
+Mode; Mode.On; Mode.Off; Mode.Nope; Color.Red; Color.Crimson; Mixed.A; Mixed.B; Mixed.C; Mixed.D; Flag.Read; Ambient.X;
+declare const m: Mode; declare const c: Color; declare const w: WithMode; declare const e: Either; declare const mx: Mixed;
+m; c; mode; current; w.mode; w.list; w.list[0]; w.pick(Color.Red); e; mx; secret();
+typeof m; m + 1; c + "!"; \`\${c}\`; m === Mode.On; !m; [m, c]; m.toFixed(); c.length; c.toUpperCase();
+ns.Mode.Off; ns.mode; Mode[0]; Mode["On"];
+const copy = Mode.On; copy; let wide = Mode.On; wide; const obj = { k: Color.Red }; obj.k;
+enum Local { P = Mode.On, Q = Color.Red, R } Local.P; Local.Q;
+function f(x: Mode | string) { if (typeof x === "string") { x; } else { x; } }`;
+
+		expect(statements(code, { imports: { "./b": b } })).toEqual([
+			"Mode => Mode",
+			"Mode.On => Mode.On",
+			"Mode.Off => Mode.Off",
+			"Mode.Nope => unknown",
+			"Color.Red => Color.Red",
+			"Color.Crimson => Color.Red",
+			"Mixed.A => Mixed.A",
+			"Mixed.B => Mixed.B",
+			"Mixed.C => Mixed.C",
+			"Mixed.D => Mixed.D",
+			"Flag.Read => Flag.Read",
+			"Ambient.X => Ambient.X",
+			"m => Mode",
+			"c => Color",
+			"mode => Mode.On",
+			"current => Mode",
+			"w.mode => Mode",
+			"w.list => Mode[]",
+			"w.list[0] => Mode",
+			"w.pick(Color.Red) => Mode | Color",
+			"e => Either",
+			"mx => Mixed",
+			"secret() => Secret",
+			"typeof m => string",
+			"m + 1 => number",
+			'c + "!" => string',
+			"`${c}` => string",
+			"m === Mode.On => boolean",
+			"!m => boolean",
+			"[m, c] => (Mode | Color)[]",
+			"m.toFixed() => unknown",
+			"c.length => unknown",
+			"c.toUpperCase() => unknown",
+			"ns.Mode.Off => Mode.Off",
+			"ns.mode => Mode.On",
+			"Mode[0] => unknown",
+			'Mode["On"] => Mode.On',
+			"copy => Mode.On",
+			"wide => Mode",
+			"obj.k => Color",
+			"Local.P => Local.P",
+			"Local.Q => Local.Q",
+			"x => Mode | string",
+			"x => Mode",
+		]);
 	});
 });

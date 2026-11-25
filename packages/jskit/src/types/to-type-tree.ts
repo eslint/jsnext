@@ -27,6 +27,8 @@ import {
 	TM_FLAGS,
 	TM_NAME,
 	TM_TYPE,
+	TMF_ENUM_COMPUTED,
+	TMF_ENUM_UNSETTLED,
 	TMF_GETTER,
 	TMF_INDEX_NUMBER,
 	TMF_INDEX_STRING,
@@ -145,6 +147,8 @@ const MEMBER_FLAG_NAMES: readonly [number, string][] = [
 	[TMF_SETTER, "setter"],
 	[TMF_INDEX_STRING, "index-string"],
 	[TMF_INDEX_NUMBER, "index-number"],
+	[TMF_ENUM_COMPUTED, "computed"],
+	[TMF_ENUM_UNSETTLED, "unsettled"],
 ];
 
 /**

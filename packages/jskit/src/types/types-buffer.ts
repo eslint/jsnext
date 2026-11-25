@@ -181,6 +181,19 @@ export const TMF_INDEX_STRING = 32;
 /** The member is a number index signature; `TM_NAME` is `0`. */
 export const TMF_INDEX_NUMBER = 64;
 
+/**
+ * An enum member whose value the declaration computes rather than states:
+ * `C = A + 1` is stated, `D = "x".length` is computed.
+ */
+export const TMF_ENUM_COMPUTED = 128;
+
+/**
+ * An enum member whose initializer names a value the file does not settle,
+ * so that it is not even known for a number. Set with
+ * `TMF_ENUM_COMPUTED`.
+ */
+export const TMF_ENUM_UNSETTLED = 256;
+
 /*
  * An export is a name and the two things a name can mean. A module exports
  * what its `export` declarations name, a default export under `default`;

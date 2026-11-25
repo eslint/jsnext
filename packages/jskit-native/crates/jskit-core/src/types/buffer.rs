@@ -79,6 +79,8 @@ pub const TMF_GETTER: u32 = 8;
 pub const TMF_SETTER: u32 = 16;
 pub const TMF_INDEX_STRING: u32 = 32;
 pub const TMF_INDEX_NUMBER: u32 = 64;
+pub const TMF_ENUM_COMPUTED: u32 = 128;
+pub const TMF_ENUM_UNSETTLED: u32 = 256;
 
 /// Words per symbol record.
 pub const TYPE_SYMBOL_WORDS: usize = 5;

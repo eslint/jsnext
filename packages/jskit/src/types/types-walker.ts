@@ -275,6 +275,8 @@ import {
 	TM_FLAGS,
 	TM_NAME,
 	TM_TYPE,
+	TMF_ENUM_COMPUTED,
+	TMF_ENUM_UNSETTLED,
 	TMF_GETTER,
 	TMF_INDEX_NUMBER,
 	TMF_INDEX_STRING,
@@ -9184,7 +9186,18 @@ export class TypesWalker {
 					this.#unknownEnumMembers.add(memberType);
 				}
 
-				entries.push({ name: nameId, type: memberType, flags: 0 });
+				// Said in the record too, for a file that imports the enum.
+				entries.push({
+					name: nameId,
+					type: memberType,
+					flags:
+						(this.#computedEnumMembers.has(memberType)
+							? TMF_ENUM_COMPUTED
+							: 0) |
+						(this.#unknownEnumMembers.has(memberType)
+							? TMF_ENUM_UNSETTLED
+							: 0),
+				});
 				this.#record(member, memberType);
 
 				const memberSymbol = this.#declaredSymbol(memberId);
@@ -9757,7 +9770,16 @@ export class TypesWalker {
 
 				if (
 					exported !== TYPE_NONE &&
-					foreign.typeField(exported, TY_FLAGS) !== TYF_ENUM &&
+					foreign.typeField(exported, TY_FLAGS) === TYF_ENUM
+				) {
+					// An enum is its type, with nothing to apply it to.
+					declared = this.#importType(
+						source,
+						exported,
+						FOREIGN_DEPTH,
+					);
+				} else if (
+					exported !== TYPE_NONE &&
 					((shape & (TYS_CLASS | TYS_INTERFACE)) === 0 ||
 						(shape & TYS_REFERENCE) !== 0)
 				) {
@@ -11892,6 +11914,17 @@ export class TypesWalker {
 			);
 		}
 
+		if (flags === TYF_ENUM) {
+			return this.#importEnum(source, id);
+		}
+
+		// A member is brought in with its enum, which holds them all.
+		if ((flags & TYF_ENUM_LITERAL) !== 0) {
+			this.#importType(source, reader.typeField(id, TY_DATA1), depth);
+
+			return source.known.get(id) ?? this.#opaque();
+		}
+
 		if ((flags & (TYF_UNION | TYF_INTERSECTION)) !== 0) {
 			const parts = this.#importList(
 				source,
@@ -12002,14 +12035,170 @@ export class TypesWalker {
 			return this.#importFunction(source, id, depth);
 		}
 
+		if ((shape & TYS_NAMESPACE) !== 0) {
+			return this.#importEnumObject(source, id, depth);
+		}
+
 		return (shape & TYS_ANONYMOUS) !== 0
 			? this.#importObject(source, id, depth)
 			: this.#opaque();
 	}
 
 	/**
+	 * Brings in an enum: the type, and with it the type of every member.
+	 * Two members that share a type in the other buffer, which is how it
+	 * says they share a value, share one here.
+	 *
+	 * What a buffer says of a member is its name, whether it is a string
+	 * or a number, and whether its value was computed or left unsettled,
+	 * but not the value. So a member is classified here as it was where it
+	 * is declared, and no member is known to differ in value from another.
+	 * @param source The buffer.
+	 * @param id The enum type's ID in that buffer.
+	 * @returns The type ID in this buffer.
+	 */
+	#importEnum(source: ForeignSource, id: number): number {
+		const reader = source.types.reader;
+		const builder = this.#builder;
+		const symbol = reader.typeField(id, TY_SYMBOL) - 1;
+		const text = reader.string(reader.symbolField(symbol, SY_NAME));
+		const name = builder.intern(text);
+		const origin = reader.symbolField(symbol, SY_ORIGIN);
+		const entry = origin === TYO_LOCAL ? source.types.exportOf(text) : -1;
+		let named: number;
+
+		// The name the buffer exports it under, or a symbol of its own.
+		if (entry !== -1 && reader.exportField(entry, EX_TYPE) === id) {
+			named = builder.internSymbol(
+				name,
+				source.origin,
+				source.specifier,
+				0,
+				0,
+			);
+		} else if (origin === TYO_LOCAL) {
+			named = builder.addSymbol(name, source.origin, source.specifier);
+		} else {
+			named = builder.addSymbol(name, origin, 0);
+		}
+
+		const made = builder.addType(TYF_ENUM, 0, named + 1, 0, 0, 0, 0, 0);
+
+		source.known.set(id, made);
+
+		const first = reader.typeField(id, TY_MEMBER_FIRST);
+		const count = reader.typeField(id, TY_MEMBER_COUNT);
+		const types: number[] = [];
+
+		for (let i = 0; i < count; i++) {
+			const member = reader.memberField(first + i, TM_TYPE);
+			let local = source.known.get(member);
+
+			if (local === undefined) {
+				const flags = reader.typeField(member, TY_FLAGS);
+
+				local = builder.internType(
+					flags,
+					0,
+					named + 1,
+					builder.intern(
+						reader.string(reader.typeField(member, TY_DATA0)),
+					),
+					made,
+				);
+				source.known.set(member, local);
+			}
+
+			const said = reader.memberField(first + i, TM_FLAGS);
+
+			if ((said & TMF_ENUM_COMPUTED) !== 0) {
+				this.#computedEnumMembers.add(local);
+			}
+
+			if ((said & TMF_ENUM_UNSETTLED) !== 0) {
+				this.#unknownEnumMembers.add(local);
+			}
+
+			types.push(local);
+		}
+
+		let run = 0;
+
+		for (let i = 0; i < count; i++) {
+			const member = builder.addMember(
+				builder.intern(
+					reader.string(reader.memberField(first + i, TM_NAME)),
+				),
+				types[i],
+				reader.memberField(first + i, TM_FLAGS),
+			);
+
+			if (i === 0) {
+				run = member;
+			}
+		}
+
+		builder.patchType(made, TY_MEMBER_FIRST, run);
+		builder.patchType(made, TY_MEMBER_COUNT, count);
+
+		return made;
+	}
+
+	/**
+	 * Brings in what an enum's name is as a value: the object whose
+	 * properties are the members. It shares the enum type's member run, as
+	 * the two do where the enum is declared.
+	 * @param source The buffer.
+	 * @param id The object's type ID in that buffer.
+	 * @param depth How many types inside one another remain to follow.
+	 * @returns The type ID in this buffer; a type that claims nothing for
+	 *      an object that is no enum's, or an enum with no members.
+	 */
+	#importEnumObject(
+		source: ForeignSource,
+		id: number,
+		depth: number,
+	): number {
+		const reader = source.types.reader;
+		const builder = this.#builder;
+		const member =
+			reader.typeField(id, TY_MEMBER_COUNT) === 0
+				? TYPE_NONE
+				: reader.memberField(
+						reader.typeField(id, TY_MEMBER_FIRST),
+						TM_TYPE,
+					);
+
+		if (
+			member === TYPE_NONE ||
+			(reader.typeField(member, TY_FLAGS) & TYF_ENUM_LITERAL) === 0
+		) {
+			return this.#opaque();
+		}
+
+		const made = this.#importType(
+			source,
+			reader.typeField(member, TY_DATA1),
+			depth,
+		);
+
+		return made === TYPE_NONE
+			? this.#opaque()
+			: builder.addType(
+					TYF_OBJECT,
+					TYS_NAMESPACE,
+					builder.typeField(made, TY_SYMBOL),
+					0,
+					0,
+					builder.typeField(made, TY_MEMBER_FIRST),
+					builder.typeField(made, TY_MEMBER_COUNT),
+					0,
+				);
+	}
+
+	/**
 	 * A type that claims nothing, standing for one in another buffer that
-	 * is not brought in: a conditional type, an enum, a constructor.
+	 * is not brought in: a conditional type, a constructor.
 	 * @returns The type ID.
 	 */
 	#opaque(): number {
@@ -12125,15 +12314,15 @@ export class TypesWalker {
 			return this.#importName(source, id, depth, declared);
 		}
 
-		// An alias: what it names, or what its arguments make of it.
+		// An alias: what it names, or what its arguments make of it. An
+		// enum is read the same way, and is what its name names.
 		const aliased =
 			reader.typeField(id, TY_DATA0) === 0
 				? declared
 				: reader.typeField(id, TY_DATA1);
 
 		// One that is not read through is still the name the buffer exports.
-		return aliased === TYPE_NONE ||
-			reader.typeField(aliased, TY_FLAGS) === TYF_ENUM
+		return aliased === TYPE_NONE
 			? this.#importName(source, id, depth, declared)
 			: this.#importType(source, aliased, depth - 1);
 	}

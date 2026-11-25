@@ -7932,10 +7932,21 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     self.unknown_enum_members.insert(member_type);
                 }
 
+                // Said in the record too, for a file that imports the enum.
+                let mut said = 0;
+
+                if self.computed_enum_members.contains(&member_type) {
+                    said |= TMF_ENUM_COMPUTED;
+                }
+
+                if self.unknown_enum_members.contains(&member_type) {
+                    said |= TMF_ENUM_UNSETTLED;
+                }
+
                 entries.push(MemberEntry {
                     name: name_id,
                     type_id: member_type,
-                    flags: 0,
+                    flags: said,
                 });
                 self.record(member, member_type);
 
@@ -8074,8 +8085,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     value = imported;
                 }
 
-                if exported != TYPE_NONE
-                    && foreign.type_field(exported, TY_FLAGS) != TYF_ENUM
+                if exported != TYPE_NONE && foreign.type_field(exported, TY_FLAGS) == TYF_ENUM {
+                    // An enum is its type, with nothing to apply it to.
+                    declared = self.import_type(source, exported, FOREIGN_DEPTH);
+                } else if exported != TYPE_NONE
                     && ((shape & (TYS_CLASS | TYS_INTERFACE)) == 0 || (shape & TYS_REFERENCE) != 0)
                 {
                     let target = self.import_type(source, exported, FOREIGN_DEPTH);
@@ -9932,6 +9945,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             );
         }
 
+        if flags == TYF_ENUM {
+            return self.import_enum(source, id);
+        }
+
+        // A member is brought in with its enum, which holds them all.
+        if (flags & TYF_ENUM_LITERAL) != 0 {
+            self.import_type(source, types.type_field(id, TY_DATA1), depth);
+
+            return match self.sources[source].known.get(&id) {
+                Some(&known) => known,
+                None => self.opaque(),
+            };
+        }
+
         if (flags & (TYF_UNION | TYF_INTERSECTION)) != 0 {
             let parts = self.import_list(source, types.type_field(id, TY_DATA0), depth);
 
@@ -10023,11 +10050,153 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.import_function(source, id, depth);
         }
 
+        if (shape & TYS_NAMESPACE) != 0 {
+            return self.import_enum_object(source, id, depth);
+        }
+
         if (shape & TYS_ANONYMOUS) != 0 {
             self.import_object(source, id, depth)
         } else {
             self.opaque()
         }
+    }
+
+    /// Brings in an enum: the type, and with it the type of every member.
+    /// Two members that share a type in the other buffer, which is how it
+    /// says they share a value, share one here.
+    ///
+    /// What a buffer says of a member is its name, whether it is a string
+    /// or a number, and whether its value was computed or left unsettled,
+    /// but not the value. So a member is classified here as it was where
+    /// it is declared, and no member is known to differ in value from
+    /// another.
+    fn import_enum(&mut self, source: usize, id: u32) -> u32 {
+        let types = self.sources[source].types;
+        let symbol = types.type_field(id, TY_SYMBOL) - 1;
+        let text = types.string(types.symbol_field(symbol, SY_NAME));
+        let name = self.builder.intern(text);
+        let origin = types.symbol_field(symbol, SY_ORIGIN);
+        let exported = origin == TYO_LOCAL
+            && types
+                .export_of(text)
+                .is_some_and(|entry| types.export_field(entry, EX_TYPE) == id);
+
+        // The name the buffer exports it under, or a symbol of its own.
+        let named = if exported {
+            self.builder.intern_symbol(
+                name,
+                self.sources[source].origin,
+                self.sources[source].specifier,
+                0,
+                0,
+            )
+        } else if origin == TYO_LOCAL {
+            self.builder.add_symbol(
+                name,
+                self.sources[source].origin,
+                self.sources[source].specifier,
+            )
+        } else {
+            self.builder.add_symbol(name, origin, 0)
+        };
+        let made = self
+            .builder
+            .add_type(TYF_ENUM, 0, named + 1, 0, 0, 0, 0, 0);
+
+        self.sources[source].known.insert(id, made);
+
+        let first = types.type_field(id, TY_MEMBER_FIRST);
+        let count = types.type_field(id, TY_MEMBER_COUNT);
+        let mut member_types: Vec<u32> = Vec::with_capacity(count as usize);
+
+        for i in 0..count {
+            let member = types.member_field(first + i, TM_TYPE);
+            let local = match self.sources[source].known.get(&member) {
+                Some(&known) => known,
+                None => {
+                    let spelled = self
+                        .builder
+                        .intern(types.string(types.type_field(member, TY_DATA0)));
+                    let local = self.builder.intern_type(
+                        types.type_field(member, TY_FLAGS),
+                        0,
+                        named + 1,
+                        spelled,
+                        made,
+                    );
+
+                    self.sources[source].known.insert(member, local);
+                    local
+                }
+            };
+            let said = types.member_field(first + i, TM_FLAGS);
+
+            if (said & TMF_ENUM_COMPUTED) != 0 {
+                self.computed_enum_members.insert(local);
+            }
+
+            if (said & TMF_ENUM_UNSETTLED) != 0 {
+                self.unknown_enum_members.insert(local);
+            }
+
+            member_types.push(local);
+        }
+
+        let mut run = 0;
+
+        for i in 0..count {
+            let member_name = self
+                .builder
+                .intern(types.string(types.member_field(first + i, TM_NAME)));
+            let member = self.builder.add_member(
+                member_name,
+                member_types[i as usize],
+                types.member_field(first + i, TM_FLAGS),
+            );
+
+            if i == 0 {
+                run = member;
+            }
+        }
+
+        self.builder.patch_type(made, TY_MEMBER_FIRST, run);
+        self.builder.patch_type(made, TY_MEMBER_COUNT, count);
+
+        made
+    }
+
+    /// Brings in what an enum's name is as a value: the object whose
+    /// properties are the members. It shares the enum type's member run,
+    /// as the two do where the enum is declared. A type that claims
+    /// nothing for an object that is no enum's, or an enum with no members.
+    fn import_enum_object(&mut self, source: usize, id: u32, depth: u32) -> u32 {
+        let types = self.sources[source].types;
+        let member = if types.type_field(id, TY_MEMBER_COUNT) == 0 {
+            TYPE_NONE
+        } else {
+            types.member_field(types.type_field(id, TY_MEMBER_FIRST), TM_TYPE)
+        };
+
+        if member == TYPE_NONE || (types.type_field(member, TY_FLAGS) & TYF_ENUM_LITERAL) == 0 {
+            return self.opaque();
+        }
+
+        let made = self.import_type(source, types.type_field(member, TY_DATA1), depth);
+
+        if made == TYPE_NONE {
+            return self.opaque();
+        }
+
+        self.builder.add_type(
+            TYF_OBJECT,
+            TYS_NAMESPACE,
+            self.builder.type_field(made, TY_SYMBOL),
+            0,
+            0,
+            self.builder.type_field(made, TY_MEMBER_FIRST),
+            self.builder.type_field(made, TY_MEMBER_COUNT),
+            0,
+        )
     }
 
     /// A type that claims nothing, standing for one in another buffer that
@@ -10119,7 +10288,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.import_name(source, id, depth, declared);
         }
 
-        // An alias: what it names, or what its arguments make of it.
+        // An alias: what it names, or what its arguments make of it. An
+        // enum is read the same way, and is what its name names.
         let aliased = if types.type_field(id, TY_DATA0) == 0 {
             declared
         } else {
@@ -10127,7 +10297,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         };
 
         // One that is not read through is still the name the buffer exports.
-        if aliased == TYPE_NONE || types.type_field(aliased, TY_FLAGS) == TYF_ENUM {
+        if aliased == TYPE_NONE {
             self.import_name(source, id, depth, declared)
         } else {
             self.import_type(source, aliased, depth - 1)

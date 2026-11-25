@@ -1000,8 +1000,23 @@ the imported name:
   it — `shape.area()`, `box.value` on a `Box<string>` — is found in the
   buffer when it is read, as a library type's is. `new` of an imported
   class is an instance of it;
+- an **enum** is brought in whole: the enum type with a type for each
+  member, and the object its name is as a value, the two sharing one
+  member run as they do where the enum is declared. `Mode.On` is then
+  the member, and a `mode: Mode` is an enum, classified by what its
+  members are;
 - a **namespace import** is read member by member: `ns.name` is the value
   the file exports as `name`.
+
+A buffer says of an enum member its name and whether it is a string or a
+number, and not its value. Two members that share a value share a type, in
+the buffer as in the walk, and that survives. What the walk also knows of
+its own enums — that a member's value was computed rather than stated, or
+names something the file does not settle — is said in the member record's
+flags, `TMF_ENUM_COMPUTED` and `TMF_ENUM_UNSETTLED`, so that an imported
+enum is reduced against `number` and `string` exactly as a local one is.
+The one thing lost is that two members with different types are known to
+differ in value, which only the declaring file can say.
 
 A name is followed back into a buffer through its exports, so a class or
 an interface the file declares but **does not export** — the `Hidden` that
@@ -1039,9 +1054,9 @@ the module semantics; the checker reports the conflict and then reads the
 first. A file handed no buffer for the module it exports from is written
 exactly as before: the names are absent from its exports.
 
-What is not read: an enum, which stays a name; a class's static members,
-since a class standing where a value does is not what its instances are;
-and a default export of an expression the file's walk could not type. Two files
+What is not read: a class's static members, since a class standing where
+a value does is not what its instances are; and a default export of an
+expression the file's walk could not type. Two files
 that import each other cannot both have the other's buffer first, and the
 one inferred first sees names.
 

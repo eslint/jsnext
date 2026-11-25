@@ -159,6 +159,12 @@ if (binding === null) {
 				'import { Far } from "./c";',
 				"interface Hidden { secret: number; next(): Hidden; box: Box<Far> }",
 				"export function hidden(): Hidden { return null!; }",
+				"export enum Mode { On, Off, Same = On, Sum = On + 1, Long = 'x'.length }",
+				"export enum Color { Red = 'r', Green = 'g' }",
+				"enum Secret { Yes, No }",
+				"export function secret(): Secret { return Secret.Yes; }",
+				"export const mode = Mode.On;",
+				"export interface WithMode { mode: Mode; pick(c: Color): Mode | Color }",
 			].join("\n"),
 		);
 		const exported = jskit.inferTypes(exporting, jskit.analyze(exporting));
@@ -171,6 +177,10 @@ if (binding === null) {
 				'parse("x").area(); parse("x").self(); new Point().norm(); maybe;',
 				"box.get(); limit; names.length; ns.limit; ns.parse; other;",
 				"hidden().secret; hidden().next().box.value; hidden().next().next();",
+				'import { Mode, Color, secret, mode, WithMode } from "./b";',
+				"declare const m: Mode; declare const w: WithMode;",
+				"Mode.On; Mode.Same; Mode.Long; Color.Red; m + 1; mode; secret();",
+				"w.mode; w.pick(Color.Green); ns.Mode.Sum; enum Local { P = Mode.Off }",
 			].join("\n"),
 		);
 		const scope = jskit.analyze(parsed);
