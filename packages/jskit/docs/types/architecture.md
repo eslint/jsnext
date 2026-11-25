@@ -1113,8 +1113,8 @@ working as designed.
       — unless it writes them out, since a function from another buffer has
       no parameter list to match the arguments against;
     - a call to an overloaded library function whose signatures return
-      different types — `array.find(f)`, `Object.keys(o)` — for the same
-      reason;
+      different types — `array.find(f)`, `Object.entries(o)` — for the
+      same reason;
     - a call or `new` of a library value through its call or construct
       signature — `String(x)`, `Symbol()` — which no record holds (item 4);
       `new` of a library class by name is still the reference it always
@@ -1147,7 +1147,11 @@ working as designed.
    with more than one signature becomes one `TYS_FUNCTION | TYS_OVERLOADED`
    record that lists the signatures in source order and keeps a return type
    only when every signature has the same one, so a call through it is typed
-   whenever the choice could not matter. When it could, the walk goes
+   whenever the choice could not matter. "The same" is one record, or one
+   type written more than once: two references to one name with the same
+   arguments, or two unions, intersections, or tuples of the same parts in
+   the same order, so that `string[]` in every signature is one return
+   type. When it could, the walk goes
    through the signatures in the order the checker tries them — a later
    declaration's before an earlier one's, and ahead of both, any signature
    with a parameter written as a literal type — and sorts each into three:

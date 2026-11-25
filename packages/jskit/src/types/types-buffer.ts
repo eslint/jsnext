@@ -140,7 +140,8 @@ export const TY_NODE = 7; // node handle the type was read from, 0 for none
  *   class's constructor has a member run: the class's static members.
  * - overloaded function (`TYS_OVERLOADED`): `TY_DATA0` is the pool handle of
  *   the signatures' function type IDs, and `TY_DATA1` is the return type ID
- *   they all share, `TYPE_NONE` when they differ.
+ *   they all share — the first signature's, when the others write the same
+ *   type again — and `TYPE_NONE` when they differ.
  * - class, interface: `TY_DATA0` is the pool handle of the base type IDs —
  *   `extends` heritage — and member lookup recurses through them.
  * - string, number, and bigint literals: `TY_DATA0` is the string ID of the

@@ -6879,6 +6879,88 @@ export class TypesWalker {
 	}
 
 	/**
+	 * Whether two types are one type written twice. Two records with one
+	 * ID are; so are two references to one name with the same arguments,
+	 * and two unions, intersections, or tuples of the same parts in the
+	 * same order — `string[]` written in two signatures is two records
+	 * and one type. Anything else is told apart by its ID alone, which
+	 * errs toward "different".
+	 * @param a One type ID.
+	 * @param b The other.
+	 * @param depth How many types inside one another remain to compare.
+	 * @returns `true` only when the two are certainly the same type.
+	 */
+	#sameType(a: number, b: number, depth: number): boolean {
+		if (a === b) {
+			return true;
+		}
+
+		if (
+			a < TYPE_INTRINSIC_COUNT ||
+			b < TYPE_INTRINSIC_COUNT ||
+			depth === 0
+		) {
+			return false;
+		}
+
+		const builder = this.#builder;
+		const flags = builder.typeField(a, TY_FLAGS);
+		const shape = builder.typeField(a, TY_SHAPE);
+
+		if (
+			flags !== builder.typeField(b, TY_FLAGS) ||
+			shape !== builder.typeField(b, TY_SHAPE) ||
+			builder.typeField(a, TY_SYMBOL) !==
+				builder.typeField(b, TY_SYMBOL) ||
+			((shape & (TYS_REFERENCE | TYS_TUPLE)) === 0 &&
+				(flags & (TYF_UNION | TYF_INTERSECTION)) === 0)
+		) {
+			return false;
+		}
+
+		const first = builder.typeField(a, TY_DATA0);
+		const second = builder.typeField(b, TY_DATA0);
+		const count = builder.poolCount(first);
+
+		if (count !== builder.poolCount(second)) {
+			return false;
+		}
+
+		for (let i = 0; i < count; i++) {
+			if (
+				!this.#sameType(
+					builder.poolItem(first, i),
+					builder.poolItem(second, i),
+					depth - 1,
+				)
+			) {
+				return false;
+			}
+		}
+
+		// A tuple is its elements and which of them are optional or rest.
+		if ((shape & TYS_TUPLE) !== 0) {
+			const marked = builder.typeField(a, TY_DATA1);
+			const other = builder.typeField(b, TY_DATA1);
+
+			for (let i = 0; i < count; i++) {
+				if (
+					(marked === 0
+						? TUPLE_ELEMENT_FIXED
+						: builder.poolItem(marked, i)) !==
+					(other === 0
+						? TUPLE_ELEMENT_FIXED
+						: builder.poolItem(other, i))
+				) {
+					return false;
+				}
+			}
+		}
+
+		return true;
+	}
+
+	/**
 	 * Names a generic type's parameters in the type-parameter index.
 	 * @param type The type ID of the function, class, or interface.
 	 * @param groups The type parameters of each declaration of it.
@@ -7513,7 +7595,13 @@ export class TypesWalker {
 		let returns = builder.typeField(signatures[0], TY_DATA1);
 
 		for (let i = 1; i < signatures.length; i++) {
-			if (builder.typeField(signatures[i], TY_DATA1) !== returns) {
+			if (
+				!this.#sameType(
+					builder.typeField(signatures[i], TY_DATA1),
+					returns,
+					MEMBER_LOOKUP_DEPTH,
+				)
+			) {
 				returns = TYPE_NONE;
 				break;
 			}

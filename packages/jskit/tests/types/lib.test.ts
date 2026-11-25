@@ -103,7 +103,7 @@ el.id; pt.k; m.keys().nothing; f.status; f.value; d.toLocaleDateString(); a.flat
 			"a.reverse() => string[]",
 			"a.sort() => string[]",
 			"a.entries() => ArrayIterator<[number, string]>",
-			"a.concat(a) => unknown",
+			"a.concat(a) => string[]",
 			"ro.includes(1) => boolean",
 			"ro.at(0) => number | undefined",
 			"ro.slice() => number[]",
@@ -178,7 +178,7 @@ function shadow(Math: { max: string }, parseInt: number) { Math.max; parseInt; }
 			"Math.PI => number",
 			"JSON.stringify(1) => string",
 			'JSON.parse("1") => any',
-			"Object.keys({}) => unknown",
+			"Object.keys({}) => string[]",
 			"Object.entries({ a: 1 }) => unknown",
 			'parseInt("1") => number',
 			"isNaN(1) => boolean",
@@ -202,6 +202,37 @@ function shadow(Math: { max: string }, parseInt: number) { Math.max; parseInt; }
 			'new Error("x").message => string',
 			"Math.max => string",
 			"parseInt => number",
+		]);
+	});
+});
+
+describe("a call through overloads that return one type", () => {
+	it("is that type, however many times it is written", () => {
+		const code = `declare const s: string; declare const a: string[]; declare const o: { k: 1 };
+function f(x: string): string[]; function f(x: number): string[]; function f(x: any): any { return []; }
+function g(x: string): [string, number?]; function g(x: number): [string, number?]; function g(x: any): any { return []; }
+function h(x: string): Map<string, number> | null; function h(x: number): Map<string, number> | null; function h(x: any): any { return null; }
+function d(x: string): string[]; function d(x: number): number[]; function d(x: any): any { return []; }
+function t(x: string): [string, number]; function t(x: number): [string, number?]; function t(x: any): any { return []; }
+function u(x: string): Map<string, number>; function u(x: number): Map<number, number>; function u(x: any): any { return null; }
+function v(x: string): [string, number]; function v(x: number): [string, number]; function v(x: any): any { return []; }
+f(o); v(o); g(o); h(o); d(o); t(o); u(o);
+s.split(","); s.match(/a/); Object.keys(o); Object.entries(o); a.concat(a); s.normalize();`;
+
+		expect(statements(code)).toEqual([
+			"f(o) => string[]",
+			"v(o) => [string, number]",
+			"g(o) => [string, number?]",
+			"h(o) => Map<string, number> | null",
+			"d(o) => unknown",
+			"t(o) => unknown",
+			"u(o) => unknown",
+			's.split(",") => string[]',
+			"s.match(/a/) => RegExpMatchArray | null",
+			"Object.keys(o) => string[]",
+			"Object.entries(o) => unknown",
+			"a.concat(a) => string[]",
+			"s.normalize() => string",
 		]);
 	});
 });
@@ -230,8 +261,8 @@ const { length } = s; length;`;
 			"s.padStart(2) => string",
 			"s.at(0) => string | undefined",
 			's.localeCompare("a") => number',
-			's.split(",") => unknown',
-			"s.match(/a/) => unknown",
+			's.split(",") => string[]',
+			"s.match(/a/) => RegExpMatchArray | null",
 			'"abc".length => number',
 			'"abc".toUpperCase() => string',
 			'`a${s}`.includes("a") => boolean',

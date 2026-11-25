@@ -5552,6 +5552,75 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         type_id
     }
 
+    /// Whether two types are one type written twice. Two records with one
+    /// ID are; so are two references to one name with the same arguments,
+    /// and two unions, intersections, or tuples of the same parts in the
+    /// same order — `string[]` written in two signatures is two records
+    /// and one type. Anything else is told apart by its ID alone, which
+    /// errs toward "different".
+    fn same_type(&self, a: u32, b: u32, depth: u32) -> bool {
+        if a == b {
+            return true;
+        }
+
+        if a < TYPE_INTRINSIC_COUNT || b < TYPE_INTRINSIC_COUNT || depth == 0 {
+            return false;
+        }
+
+        let builder = &self.builder;
+        let flags = builder.type_field(a, TY_FLAGS);
+        let shape = builder.type_field(a, TY_SHAPE);
+
+        if flags != builder.type_field(b, TY_FLAGS)
+            || shape != builder.type_field(b, TY_SHAPE)
+            || builder.type_field(a, TY_SYMBOL) != builder.type_field(b, TY_SYMBOL)
+            || ((shape & (TYS_REFERENCE | TYS_TUPLE)) == 0
+                && (flags & (TYF_UNION | TYF_INTERSECTION)) == 0)
+        {
+            return false;
+        }
+
+        let first = builder.type_field(a, TY_DATA0);
+        let second = builder.type_field(b, TY_DATA0);
+        let count = builder.pool_count(first);
+
+        if count != builder.pool_count(second) {
+            return false;
+        }
+
+        for i in 0..count {
+            if !self.same_type(builder.pool_item(first, i), builder.pool_item(second, i), depth - 1)
+            {
+                return false;
+            }
+        }
+
+        // A tuple is its elements and which of them are optional or rest.
+        if (shape & TYS_TUPLE) != 0 {
+            let marked = builder.type_field(a, TY_DATA1);
+            let other = builder.type_field(b, TY_DATA1);
+
+            for i in 0..count {
+                let one = if marked == 0 {
+                    TUPLE_ELEMENT_FIXED
+                } else {
+                    builder.pool_item(marked, i)
+                };
+                let two = if other == 0 {
+                    TUPLE_ELEMENT_FIXED
+                } else {
+                    builder.pool_item(other, i)
+                };
+
+                if one != two {
+                    return false;
+                }
+            }
+        }
+
+        true
+    }
+
     /// Names a generic type's parameters in the type-parameter index: the
     /// type parameters of each declaration of the function, class, or
     /// interface.
@@ -6141,7 +6210,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut returns = self.builder.type_field(signatures[0], TY_DATA1);
 
         for &signature in &signatures[1..] {
-            if self.builder.type_field(signature, TY_DATA1) != returns {
+            if !self.same_type(
+                self.builder.type_field(signature, TY_DATA1),
+                returns,
+                MEMBER_LOOKUP_DEPTH,
+            ) {
                 returns = TYPE_NONE;
                 break;
             }
