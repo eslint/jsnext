@@ -198,6 +198,44 @@ interface Neither { name: string }`;
 	});
 });
 
+describe("new of a typed array", () => {
+	it("ends the signatures that may take the arguments at the first that certainly does", () => {
+		const code = `declare const iter: Set<number>;
+declare const names: string[];
+declare const maybe: number | undefined;
+declare const buf: ArrayBuffer;
+new Uint8Array(4);
+new Uint8Array([1, 2]);
+new Uint8Array();
+new Float64Array(8);
+new Uint8Array(iter);
+new Uint8Array(new Set([1]));
+new Uint8Array(buf, 0, 4);
+new Uint8Array(4).subarray(1);
+new Set(undefined);
+new Set(null);
+new Uint8Array(names);
+new Uint8Array(maybe);
+new WeakSet(null);`;
+
+		expect(statements(code)).toEqual([
+			"new Uint8Array(4) => Uint8Array<ArrayBuffer>",
+			"new Uint8Array([1, 2]) => Uint8Array<ArrayBuffer>",
+			"new Uint8Array() => Uint8Array<ArrayBuffer>",
+			"new Float64Array(8) => Float64Array<ArrayBuffer>",
+			"new Uint8Array(iter) => Uint8Array<ArrayBuffer>",
+			"new Uint8Array(new Set([1])) => Uint8Array<ArrayBuffer>",
+			"new Uint8Array(buf, 0, 4) => Uint8Array<ArrayBuffer>",
+			"new Uint8Array(4).subarray(1) => Uint8Array<ArrayBuffer>",
+			"new Set(undefined) => Set<unknown>",
+			"new Set(null) => Set<unknown>",
+			"new Uint8Array(names) => Uint8Array",
+			"new Uint8Array(maybe) => Uint8Array",
+			"new WeakSet(null) => WeakSet",
+		]);
+	});
+});
+
 describe("new of a standard-library collection", () => {
 	it("infers its type arguments from an array, an iterable, or rows written out", () => {
 		const code = `new Map([["a", 1]]);
@@ -298,9 +336,9 @@ px(target, {});`;
 			'new Map([[1, "a"]]).get(1) => string | undefined',
 			"new Set([1]).has(1) => boolean",
 			"new Map(null) => Map<unknown, unknown>",
-			"new Set(null) => Set",
-			"new Uint8Array(4) => Uint8Array",
-			"new Uint8Array([1, 2]) => Uint8Array",
+			"new Set(null) => Set<unknown>",
+			"new Uint8Array(4) => Uint8Array<ArrayBuffer>",
+			"new Uint8Array([1, 2]) => Uint8Array<ArrayBuffer>",
 			"new WeakRef(target) => WeakRef<{ a: number }>",
 			"new Boolean(1) => Boolean",
 			'new Number("1") => Number',
@@ -375,12 +413,12 @@ new Promise<string>(resolve => resolve("a"));`;
 			"new WeakSet([key]) => WeakSet<{ k: number }>",
 			"new WeakMap([[{}, 1]]) => WeakMap<{}, number>",
 			"new Map(null) => Map<unknown, unknown>",
-			"new Set(null) => Set",
+			"new Set(null) => Set<unknown>",
 			'new Array("a", "b") => string[]',
 			"new Array(1, 2, 3) => number[]",
 			'Array.of("a", "b") => string[]',
-			"new Uint8Array(4) => Uint8Array",
-			"new Uint8Array([1, 2]) => Uint8Array",
+			"new Uint8Array(4) => Uint8Array<ArrayBuffer>",
+			"new Uint8Array([1, 2]) => Uint8Array<ArrayBuffer>",
 			"new Int32Array(new ArrayBuffer(8)) => Int32Array<ArrayBuffer>",
 			"new Map<string, number>() => Map<string, number>",
 			'new Map<string, number>([["a", 1]]) => Map<string, number>',

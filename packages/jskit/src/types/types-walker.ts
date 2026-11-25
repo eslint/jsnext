@@ -9452,15 +9452,20 @@ export class TypesWalker {
 			const signature =
 				ordered === undefined ? builder.poolItem(pool, i) : ordered[i];
 
-			if (
-				this.#signatureFit(
-					signature,
-					args,
-					null,
-					this.#writtenCount(call),
-				) !== FIT_NO
-			) {
+			const fit = this.#signatureFit(
+				signature,
+				args,
+				null,
+				this.#writtenCount(call),
+			);
+
+			if (fit !== FIT_NO) {
 				standing.push(signature);
+			}
+
+			// One that certainly takes the call is never passed over.
+			if (fit === FIT_YES) {
+				break;
 			}
 		}
 
@@ -9646,6 +9651,22 @@ export class TypesWalker {
 
 		const flags = builder.typeField(arg, TY_FLAGS);
 
+		// `null` and `undefined` fit a union that names them.
+		if (
+			(arg === TYPE_NULL || arg === TYPE_UNDEFINED) &&
+			parameter !== TYPE_NONE &&
+			(builder.typeField(parameter, TY_FLAGS) & TYF_UNION) !== 0
+		) {
+			const pool = builder.typeField(parameter, TY_DATA0);
+			const count = builder.poolCount(pool);
+
+			for (let i = 0; i < count; i++) {
+				if (builder.poolItem(pool, i) === arg) {
+					return FIT_YES;
+				}
+			}
+		}
+
 		for (let i = 0; i < PRIMITIVE_KINDS.length; i += 2) {
 			if (flags !== 0 && (flags & ~PRIMITIVE_KINDS[i]) === 0) {
 				return this.#parameterFit(
@@ -9783,6 +9804,16 @@ export class TypesWalker {
 				(isArray || yielded !== TYPE_NONE) &&
 				this.#ownTakes(element, yielded)
 			);
+		}
+
+		// What it holds is the very keyword asked for: `Iterable<number>`.
+		if (
+			yielded !== TYPE_NONE &&
+			yielded === element &&
+			(builder.typeField(element, TY_FLAGS) & ~TYF_PRIMITIVE) === 0 &&
+			builder.typeField(element, TY_SHAPE) === 0
+		) {
+			return true;
 		}
 
 		if (

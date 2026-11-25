@@ -7935,8 +7935,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 None => self.builder.pool_item(pool, i),
             };
 
-            if self.signature_fit(signature, args, None, self.written_count(call)) != FIT_NO {
+            let fit = self.signature_fit(signature, args, None, self.written_count(call));
+
+            if fit != FIT_NO {
                 standing.push(signature);
+            }
+
+            // One that certainly takes the call is never passed over.
+            if fit == FIT_YES {
+                break;
             }
         }
 
@@ -8106,6 +8113,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         let flags = self.builder.type_field(arg, TY_FLAGS);
 
+        // `null` and `undefined` fit a union that names them.
+        if (arg == TYPE_NULL || arg == TYPE_UNDEFINED)
+            && parameter != TYPE_NONE
+            && (self.builder.type_field(parameter, TY_FLAGS) & TYF_UNION) != 0
+        {
+            let pool = self.builder.type_field(parameter, TY_DATA0);
+
+            for i in 0..self.builder.pool_count(pool) {
+                if self.builder.pool_item(pool, i) == arg {
+                    return FIT_YES;
+                }
+            }
+        }
+
         for (kind, keyword) in PRIMITIVE_KINDS {
             if flags != 0 && (flags & !kind) == 0 {
                 return self.parameter_fit(parameter, kind, keyword);
@@ -8225,6 +8246,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         if own.contains(&element) {
             return (is_array || yielded != TYPE_NONE) && self.own_takes(element, yielded);
+        }
+
+        // What it holds is the very keyword asked for: `Iterable<number>`.
+        if yielded != TYPE_NONE
+            && yielded == element
+            && (builder.type_field(element, TY_FLAGS) & !TYF_PRIMITIVE) == 0
+            && builder.type_field(element, TY_SHAPE) == 0
+        {
+            return true;
         }
 
         if element == TYPE_NONE

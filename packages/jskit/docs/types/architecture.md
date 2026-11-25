@@ -1279,9 +1279,21 @@ the arguments, `new` is what they make when every one of them makes the
 same thing: `new Map(null)` is a `Map<unknown, unknown>` whichever the
 checker picks.
 
-Where the signatures still do not settle it — `new Uint8Array(4)`, whose
-signatures the walk cannot tell apart, or `new Set(null)`, whose two
-signatures default differently — `new` of a library name is the bare
+The signatures that may take the arguments end at the first one that
+certainly does, since the checker never passes that one over. That is
+what settles a typed array: `new Uint8Array(4)` may be the
+`Iterable<number>` signature as far as the walk can tell and certainly
+is the `length: number` one, and both make a `Uint8Array<ArrayBuffer>`.
+Two more arguments certainly fit: an array or an iterable of the very
+keyword an `Iterable` or array parameter asks for, `[1, 2]` passed as
+`Iterable<number>`, and `null` or `undefined` passed to a union that
+names it, which is why `new Set(null)` is the first signature's
+`Set<unknown>`.
+
+Where the signatures still do not settle it — `new Uint8Array(names)`
+with an array of strings, which no signature takes, or `new WeakSet(null)`,
+whose type parameter has a constraint to fall back on — `new` of a
+library name is the bare
 reference it always was, when the library declares a type of that name. `Proxy` is a value with no type of its name, and `new Proxy`
 is what its construct signature returns or nothing: an object written
 `{}` says nothing of the type parameters of the parameter it is passed
@@ -1598,8 +1610,8 @@ working as designed.
       `Array.from(list)`, `list.filter(x => x instanceof Date)`,
       `list.reduce(fn, new Map())`;
     - `new` of a library class whose construct signatures the arguments
-      do not settle — `new Uint8Array(4)`, `new Set(null)` — which is
-      the bare reference, `Uint8Array`, with no type arguments;
+      do not settle — `new Uint8Array(names)`, `new WeakSet(null)` —
+      which is the bare reference, `Uint8Array`, with no type arguments;
     - a member of a function — `f.bind`, `f.name` — or of an object type
       that it has from `Function` or `Object` and not from its own
       declaration, and a character read from a string by index;
