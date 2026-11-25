@@ -165,6 +165,9 @@ if (binding === null) {
 				"export function secret(): Secret { return Secret.Yes; }",
 				"export const mode = Mode.On;",
 				"export interface WithMode { mode: Mode; pick(c: Color): Mode | Color }",
+				"export class Root { static shared = 1; static create(): Root { return new Root(); } }",
+				"export class Leaf<T> extends Root { static of<U>(v: U): Leaf<U> { return null!; } static zero = 0; item!: T; }",
+				"export const ctor = Leaf; export const make: new () => Root = Root;",
 			].join("\n"),
 		);
 		const exported = jskit.inferTypes(exporting, jskit.analyze(exporting));
@@ -181,6 +184,9 @@ if (binding === null) {
 				"declare const m: Mode; declare const w: WithMode;",
 				"Mode.On; Mode.Same; Mode.Long; Color.Red; m + 1; mode; secret();",
 				"w.mode; w.pick(Color.Green); ns.Mode.Sum; enum Local { P = Mode.Off }",
+				'import { Root, Leaf, ctor, make } from "./b";',
+				"Leaf.zero; Leaf.shared; Leaf.create(); Leaf.of<string>('a').item; Root.nothing;",
+				"new ctor(); ctor.zero; new make(); ns.Leaf.zero; new ns.Leaf<number>().item;",
 			].join("\n"),
 		);
 		const scope = jskit.analyze(parsed);

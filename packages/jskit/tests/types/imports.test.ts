@@ -176,18 +176,18 @@ describe("a name imported from a file whose buffer is given", () => {
 			"new Point().norm() => number",
 			"new Holder<string>().take() => string",
 			"new Holder().item => unknown",
-			"Point.origin() => unknown",
+			"Point.origin() => Point",
 			"Point.name => unknown",
 			"ns.limit => 10",
 			'ns.parse("x") => Shape',
-			"ns.Point => ?",
+			"ns.Point => typeof Point",
 			"ns.nothing => unknown",
 			"other => other",
 			"other() => unknown",
 			"un.x => unknown",
 			"passed => passed",
 			"passed.x => unknown",
-			"new ctor() => unknown",
+			"new ctor() => Point",
 			"new Mode() => unknown",
 			"cyc.a => 1",
 			"cyc.nope => unknown",
@@ -214,7 +214,7 @@ describe("a name imported from a file whose buffer is given", () => {
 		expect(other).toEqual(alone);
 		expect(
 			given.filter((line, index) => line !== alone[index]).length,
-		).toBe(42);
+		).toBe(44);
 	});
 
 	it("reads one buffer for every file that imports it", () => {
@@ -464,6 +464,83 @@ function f(x: Mode | string) { if (typeof x === "string") { x; } else { x; } }`;
 			"Local.Q => Local.Q",
 			"x => Mode | string",
 			"x => Mode",
+		]);
+	});
+});
+
+describe("a static member of a class imported from a file whose buffer is given", () => {
+	it("is read from what the class is as a value there", () => {
+		const c = typesOf(
+			`export class Far { static make(): Far { return new Far(); } static tag = "far"; z = 0; }`,
+			{ imports: {} },
+		);
+		const b = typesOf(
+			`export { Far, Far as Renamed } from "./c";
+export class Base { static shared = 1; static create(): Base { return new Base(); } id = 0; }
+export class Point extends Base { static origin(): Point { return new Point(); } static zero = 0; static readonly unit: Point = new Point(); static #hidden = 1; x = 0; norm(): number { return 0; } }
+export class Holder<T> { static of<U>(value: U): Holder<U> { return null!; } static empty: Holder<never>; item!: T; take(): T { return this.item; } }
+export abstract class Shape { static count: number; abstract area(): number; }
+export const ctor = Point;
+export const make: new () => Point = Point;
+export const makeAny: new (a: string) => { made: boolean } = null!;
+export default class Main { static run(): string { return ""; } }`,
+			{ imports: { "./c": c } },
+		);
+		const code = `import Main, { Point, Holder, Shape, ctor, make, makeAny, Base, Far, Renamed } from "./b";
+import * as ns from "./b";
+Point.origin(); Point.zero; Point.unit; Point.unit.x; Point.origin().norm(); Point.nothing; Point.shared; Point.create();
+Holder.of(1); Holder.of<string>("a").take(); Holder.empty; Shape.count; Main.run(); Base.shared; Base.create().id;
+new Point(); new Point().x; new Holder<string>().take(); new ctor(); new ctor().x; ctor.zero; ctor.origin();
+new make().x; new makeAny("a").made; make; 
+ns.Point.zero; ns.Point.origin().x; new ns.Point().x; new ns.Holder<string>().take(); ns.Holder.empty;
+Far.make().z; Far.tag; Renamed.make(); new Far().z; new Renamed().z;
+class Mine extends Point { own = 1; } new Mine().x; Mine.zero; new Mine().own;
+Point.prototype; Point.name; Point.length; typeof Point; Point;`;
+
+		expect(statements(code, { imports: { "./c": c, "./b": b } })).toEqual([
+			"Point.origin() => Point",
+			"Point.zero => number",
+			"Point.unit => Point",
+			"Point.unit.x => number",
+			"Point.origin().norm() => number",
+			"Point.nothing => unknown",
+			"Point.shared => number",
+			"Point.create() => Base",
+			"Holder.of(1) => unknown",
+			'Holder.of<string>("a").take() => string',
+			"Holder.empty => Holder<never>",
+			"Shape.count => number",
+			"Main.run() => string",
+			"Base.shared => number",
+			"Base.create().id => number",
+			"new Point() => Point",
+			"new Point().x => number",
+			"new Holder<string>().take() => string",
+			"new ctor() => Point",
+			"new ctor().x => number",
+			"ctor.zero => number",
+			"ctor.origin() => Point",
+			"new make().x => number",
+			'new makeAny("a").made => boolean',
+			"make => new () => Point",
+			"ns.Point.zero => number",
+			"ns.Point.origin().x => number",
+			"new ns.Point().x => number",
+			"new ns.Holder<string>().take() => string",
+			"ns.Holder.empty => Holder<never>",
+			"Far.make().z => number",
+			"Far.tag => string",
+			"Renamed.make() => Far",
+			"new Far().z => number",
+			"new Renamed().z => number",
+			"new Mine().x => unknown",
+			"Mine.zero => unknown",
+			"new Mine().own => number",
+			"Point.prototype => unknown",
+			"Point.name => unknown",
+			"Point.length => unknown",
+			"typeof Point => string",
+			"Point => Point",
 		]);
 	});
 });

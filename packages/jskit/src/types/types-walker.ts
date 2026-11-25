@@ -5318,7 +5318,11 @@ export class TypesWalker {
 			 * what its instances have.
 			 */
 			if ((shape & TYS_FOREIGN) !== 0) {
-				return this.#namespaceMember(symbol - 1, name);
+				const exported = this.#namespaceMember(symbol - 1, name);
+
+				return exported === TYPE_NONE
+					? this.#importedStatic(symbol - 1, name, depth - 1)
+					: exported;
 			}
 
 			if (
@@ -9760,10 +9764,16 @@ export class TypesWalker {
 					FOREIGN_DEPTH,
 				);
 
-				// A value brought in as nothing known stays the name.
+				/*
+				 * A value brought in as nothing known stays the name. So
+				 * does a class: the name is what `new` reads, and its
+				 * static members are found when one is asked for.
+				 */
 				if (
 					imported !== TYPE_NONE &&
-					(builder.typeField(imported, TY_SHAPE) & TYS_DEFERRED) === 0
+					(builder.typeField(imported, TY_SHAPE) & TYS_DEFERRED) ===
+						0 &&
+					(shape & (TYS_CLASS | TYS_REFERENCE)) !== TYS_CLASS
 				) {
 					value = imported;
 				}
@@ -12028,7 +12038,7 @@ export class TypesWalker {
 		}
 
 		if ((shape & TYS_CONSTRUCTOR) !== 0) {
-			return this.#opaque();
+			return this.#importConstructor(source, id, depth);
 		}
 
 		if ((shape & TYS_FUNCTION) !== 0) {
@@ -12539,6 +12549,208 @@ export class TypesWalker {
 		}
 
 		return made;
+	}
+
+	/**
+	 * Brings in a constructor: what a class is as a value, with its static
+	 * members, or a type written `new () => T`. What it constructs is
+	 * brought in as any type is, so a class's instances are named and
+	 * followed when a member of one is read. The parameters of a class's
+	 * own constructor are not in a buffer, and none are brought in.
+	 * @param source The buffer.
+	 * @param id The constructor's type ID in that buffer.
+	 * @param depth How many types inside one another remain to follow.
+	 * @returns The type ID in this buffer.
+	 */
+	#importConstructor(
+		source: ForeignSource,
+		id: number,
+		depth: number,
+	): number {
+		const reader = source.types.reader;
+		const builder = this.#builder;
+		const made = builder.addType(
+			TYF_OBJECT,
+			reader.typeField(id, TY_SHAPE),
+			0,
+			0,
+			TYPE_NONE,
+			0,
+			0,
+			0,
+		);
+
+		source.known.set(id, made);
+
+		const written = reader.typeField(id, TY_DATA0);
+		const parameters = this.#importList(source, written, depth);
+		const instance = this.#importType(
+			source,
+			reader.typeField(id, TY_DATA1),
+			depth - 1,
+		);
+
+		/*
+		 * The members to bring in: the constructor's own, then those of
+		 * the constructor of each class the instance extends, nearest
+		 * first, where no nearer one has the name. A static member is
+		 * inherited, and none mentions a type parameter of its class.
+		 */
+		const members: number[] = [];
+		const names = new Set<number>();
+		let from = id;
+
+		for (let i = 0; i < MEMBER_LOOKUP_DEPTH && from !== -1; i++) {
+			const start = reader.typeField(from, TY_MEMBER_FIRST);
+			const size = reader.typeField(from, TY_MEMBER_COUNT);
+
+			for (let j = 0; j < size; j++) {
+				const name = reader.memberField(start + j, TM_NAME);
+
+				if (!names.has(name)) {
+					names.add(name);
+					members.push(start + j);
+				}
+			}
+
+			from = this.#foreignBaseConstructor(source, from);
+		}
+
+		// Every member's type first, so that the run is contiguous.
+		const types: number[] = [];
+
+		for (let i = 0; i < members.length; i++) {
+			types.push(
+				this.#importType(
+					source,
+					reader.memberField(members[i], TM_TYPE),
+					depth - 1,
+				),
+			);
+		}
+
+		let run = 0;
+
+		for (let i = 0; i < members.length; i++) {
+			const member = builder.addMember(
+				builder.intern(
+					reader.string(reader.memberField(members[i], TM_NAME)),
+				),
+				types[i],
+				reader.memberField(members[i], TM_FLAGS),
+			);
+
+			if (i === 0) {
+				run = member;
+			}
+		}
+
+		// A class's constructor is named as the class is.
+		if (reader.typeField(id, TY_SYMBOL) !== 0 && instance !== TYPE_NONE) {
+			builder.patchType(
+				made,
+				TY_SYMBOL,
+				builder.typeField(instance, TY_SYMBOL),
+			);
+		}
+
+		if (written !== 0) {
+			builder.patchType(made, TY_DATA0, builder.poolList(parameters));
+		}
+
+		builder.patchType(made, TY_DATA1, instance);
+		builder.patchType(made, TY_MEMBER_FIRST, run);
+		builder.patchType(made, TY_MEMBER_COUNT, members.length);
+
+		return made;
+	}
+
+	/**
+	 * The constructor of the class a class extends, in another buffer.
+	 * @param source The buffer.
+	 * @param constructor The extending class's constructor, a type ID in
+	 *      that buffer.
+	 * @returns The base class's constructor, a type ID in that buffer;
+	 *      `-1` when the class extends none the buffer declares.
+	 */
+	#foreignBaseConstructor(
+		source: ForeignSource,
+		constructor: number,
+	): number {
+		const reader = source.types.reader;
+		const instance = reader.typeField(constructor, TY_DATA1);
+
+		if (
+			instance === TYPE_NONE ||
+			(reader.typeField(instance, TY_SHAPE) &
+				(TYS_CLASS | TYS_REFERENCE)) !==
+				TYS_CLASS
+		) {
+			return -1;
+		}
+
+		const bases = reader.listItems(reader.typeField(instance, TY_DATA0));
+
+		if (bases.length === 0) {
+			return -1;
+		}
+
+		let base = bases[0];
+
+		// A base named with type arguments is a reference to follow.
+		if ((reader.typeField(base, TY_SHAPE) & TYS_REFERENCE) !== 0) {
+			const symbol = reader.typeField(base, TY_SYMBOL) - 1;
+			const target = reader.symbolField(symbol, SY_TARGET);
+
+			if (
+				target === 0 ||
+				reader.symbolField(symbol, SY_ORIGIN) !== TYO_LOCAL
+			) {
+				return -1;
+			}
+
+			base = reader.declaredType(target - 1);
+		}
+
+		return base === TYPE_NONE ? -1 : source.types.constructorOf(base);
+	}
+
+	/**
+	 * A static member read off an imported class: `Point.origin`, for
+	 * `import { Point } from "./file"`. The binding itself stays the
+	 * name it is, which is what `new` and an annotation read; what the
+	 * class has as a value is looked up when a member of it is asked for.
+	 * @param symbol Our symbol ID for the import binding.
+	 * @param name The member's name.
+	 * @param depth How many names remain to follow.
+	 * @returns The type ID, `TYPE_NONE` when the binding is no class of a
+	 *      file whose buffer was given, or the class has no such member.
+	 */
+	#importedStatic(symbol: number, name: string, depth: number): number {
+		const target = this.#builder.symbolField(symbol, SY_TARGET);
+		const entry =
+			target === 0 ? undefined : this.#importedEntries.get(target - 1);
+		const source = entry === undefined ? null : this.#sourceOf(symbol);
+
+		if (entry === undefined || source === null) {
+			return TYPE_NONE;
+		}
+
+		const reader = source.types.reader;
+		const value = reader.exportField(entry, EX_VALUE);
+
+		if (
+			value === TYPE_NONE ||
+			(reader.typeField(value, TY_SHAPE) & TYS_CONSTRUCTOR) === 0
+		) {
+			return TYPE_NONE;
+		}
+
+		return this.#memberType(
+			this.#importType(source, value, FOREIGN_DEPTH),
+			name,
+			depth,
+		);
 	}
 
 	/**
@@ -15494,6 +15706,29 @@ export class TypesWalker {
 			(builder.typeField(instance, TY_SHAPE) & TYS_CLASS) === 0 ||
 			symbol === 0
 		) {
+			/*
+			 * A class read from another buffer is a name, and takes the
+			 * type arguments written for it as an annotation would.
+			 */
+			if (
+				argsNode !== 0 &&
+				symbol !== 0 &&
+				builder.typeField(instance, TY_SHAPE) === TYS_REFERENCE &&
+				builder.typeField(instance, TY_DATA0) === 0 &&
+				builder.symbolField(symbol - 1, SY_ORIGIN) !== TYO_LOCAL
+			) {
+				return builder.addType(
+					TYF_OBJECT,
+					TYS_REFERENCE,
+					symbol,
+					builder.poolList(this.#typeArguments(argsNode)),
+					0,
+					0,
+					0,
+					this.#handle(node),
+				);
+			}
+
 			return instance;
 		}
 

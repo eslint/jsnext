@@ -4212,7 +4212,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             // what a class has as a value — its static members — is not
             // what its instances have.
             if (shape & TYS_FOREIGN) != 0 {
-                return self.namespace_member(symbol - 1, name);
+                let exported = self.namespace_member(symbol - 1, name);
+
+                return if exported == TYPE_NONE {
+                    self.imported_static(symbol - 1, name, depth - 1)
+                } else {
+                    exported
+                };
             }
 
             if target == 0
@@ -8078,9 +8084,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let imported =
                     self.import_type(source, foreign.export_field(entry, EX_VALUE), FOREIGN_DEPTH);
 
-                // A value brought in as nothing known stays the name.
+                // A value brought in as nothing known stays the name. So
+                // does a class: the name is what `new` reads, and its
+                // static members are found when one is asked for.
                 if imported != TYPE_NONE
                     && (self.builder.type_field(imported, TY_SHAPE) & TYS_DEFERRED) == 0
+                    && (shape & (TYS_CLASS | TYS_REFERENCE)) != TYS_CLASS
                 {
                     value = imported;
                 }
@@ -10043,7 +10052,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         if (shape & TYS_CONSTRUCTOR) != 0 {
-            return self.opaque();
+            return self.import_constructor(source, id, depth);
         }
 
         if (shape & TYS_FUNCTION) != 0 {
@@ -10474,6 +10483,167 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         made
+    }
+
+    /// Brings in a constructor: what a class is as a value, with its
+    /// static members, or a type written `new () => T`. What it constructs
+    /// is brought in as any type is, so a class's instances are named and
+    /// followed when a member of one is read. The parameters of a class's
+    /// own constructor are not in a buffer, and none are brought in.
+    fn import_constructor(&mut self, source: usize, id: u32, depth: u32) -> u32 {
+        let types = self.sources[source].types;
+        let made = self.builder.add_type(
+            TYF_OBJECT,
+            types.type_field(id, TY_SHAPE),
+            0,
+            0,
+            TYPE_NONE,
+            0,
+            0,
+            0,
+        );
+
+        self.sources[source].known.insert(id, made);
+
+        let written = types.type_field(id, TY_DATA0);
+        let parameters = self.import_list(source, written, depth);
+        let instance = self.import_type(source, types.type_field(id, TY_DATA1), depth - 1);
+
+        // The members to bring in: the constructor's own, then those of
+        // the constructor of each class the instance extends, nearest
+        // first, where no nearer one has the name. A static member is
+        // inherited, and none mentions a type parameter of its class.
+        let mut members: Vec<u32> = Vec::new();
+        let mut names: HashSet<u32> = HashSet::new();
+        let mut from = Some(id);
+
+        for _ in 0..MEMBER_LOOKUP_DEPTH {
+            let Some(constructor) = from else {
+                break;
+            };
+            let start = types.type_field(constructor, TY_MEMBER_FIRST);
+            let size = types.type_field(constructor, TY_MEMBER_COUNT);
+
+            for member in start..start + size {
+                if names.insert(types.member_field(member, TM_NAME)) {
+                    members.push(member);
+                }
+            }
+
+            from = self.foreign_base_constructor(source, constructor);
+        }
+
+        // Every member's type first, so that the run is contiguous.
+        let mut member_types: Vec<u32> = Vec::with_capacity(members.len());
+
+        for &member in &members {
+            member_types.push(self.import_type(
+                source,
+                types.member_field(member, TM_TYPE),
+                depth - 1,
+            ));
+        }
+
+        let mut run = 0;
+
+        for (i, &member) in members.iter().enumerate() {
+            let name = self
+                .builder
+                .intern(types.string(types.member_field(member, TM_NAME)));
+            let added =
+                self.builder
+                    .add_member(name, member_types[i], types.member_field(member, TM_FLAGS));
+
+            if i == 0 {
+                run = added;
+            }
+        }
+
+        // A class's constructor is named as the class is.
+        if types.type_field(id, TY_SYMBOL) != 0 && instance != TYPE_NONE {
+            let named = self.builder.type_field(instance, TY_SYMBOL);
+
+            self.builder.patch_type(made, TY_SYMBOL, named);
+        }
+
+        if written != 0 {
+            let pool = self.builder.pool_list(&parameters);
+
+            self.builder.patch_type(made, TY_DATA0, pool);
+        }
+
+        self.builder.patch_type(made, TY_DATA1, instance);
+        self.builder.patch_type(made, TY_MEMBER_FIRST, run);
+        self.builder
+            .patch_type(made, TY_MEMBER_COUNT, members.len() as u32);
+
+        made
+    }
+
+    /// The constructor of the class a class extends, in another buffer:
+    /// a type ID in that buffer, `None` when the class extends none the
+    /// buffer declares.
+    fn foreign_base_constructor(&self, source: usize, constructor: u32) -> Option<u32> {
+        let types = self.sources[source].types;
+        let instance = types.type_field(constructor, TY_DATA1);
+
+        if instance == TYPE_NONE
+            || (types.type_field(instance, TY_SHAPE) & (TYS_CLASS | TYS_REFERENCE)) != TYS_CLASS
+        {
+            return None;
+        }
+
+        let bases = types.list_items(types.type_field(instance, TY_DATA0));
+        let mut base = *bases.first()?;
+
+        // A base named with type arguments is a reference to follow.
+        if (types.type_field(base, TY_SHAPE) & TYS_REFERENCE) != 0 {
+            let symbol = types.type_field(base, TY_SYMBOL) - 1;
+            let target = types.symbol_field(symbol, SY_TARGET);
+
+            if target == 0 || types.symbol_field(symbol, SY_ORIGIN) != TYO_LOCAL {
+                return None;
+            }
+
+            base = types.declared_type(target - 1);
+        }
+
+        if base == TYPE_NONE {
+            None
+        } else {
+            types.constructor_of(base)
+        }
+    }
+
+    /// A static member read off an imported class: `Point.origin`, for
+    /// `import { Point } from "./file"`. The binding itself stays the name
+    /// it is, which is what `new` and an annotation read; what the class
+    /// has as a value is looked up when a member of it is asked for.
+    /// `TYPE_NONE` when the binding is no class of a file whose buffer was
+    /// given, or the class has no such member.
+    fn imported_static(&mut self, symbol: u32, name: &[u16], depth: u32) -> u32 {
+        let target = self.builder.symbol_field(symbol, SY_TARGET);
+
+        if target == 0 {
+            return TYPE_NONE;
+        }
+
+        let Some(&entry) = self.imported_entries.get(&(target - 1)) else {
+            return TYPE_NONE;
+        };
+        let Some(source) = self.source_of(symbol) else {
+            return TYPE_NONE;
+        };
+        let types = self.sources[source].types;
+        let value = types.export_field(entry, EX_VALUE);
+
+        if value == TYPE_NONE || (types.type_field(value, TY_SHAPE) & TYS_CONSTRUCTOR) == 0 {
+            return TYPE_NONE;
+        }
+
+        let constructor = self.import_type(source, value, FOREIGN_DEPTH);
+
+        self.member_type(constructor, name, depth)
     }
 
     /// Brings in an object type with its members. The record is made
@@ -12864,6 +13034,23 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let symbol = self.builder.type_field(instance, TY_SYMBOL);
 
         if (self.builder.type_field(instance, TY_SHAPE) & TYS_CLASS) == 0 || symbol == 0 {
+            // A class read from another buffer is a name, and takes the
+            // type arguments written for it as an annotation would.
+            if args_node != 0
+                && symbol != 0
+                && self.builder.type_field(instance, TY_SHAPE) == TYS_REFERENCE
+                && self.builder.type_field(instance, TY_DATA0) == 0
+                && self.builder.symbol_field(symbol - 1, SY_ORIGIN) != TYO_LOCAL
+            {
+                let args = self.type_arguments(args_node);
+                let pool = self.builder.pool_list(&args);
+                let handle = self.handle(node);
+
+                return self
+                    .builder
+                    .add_type(TYF_OBJECT, TYS_REFERENCE, symbol, pool, 0, 0, 0, handle);
+            }
+
             return instance;
         }
 

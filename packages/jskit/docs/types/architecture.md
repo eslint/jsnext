@@ -1000,6 +1000,16 @@ the imported name:
   it — `shape.area()`, `box.value` on a `Box<string>` — is found in the
   buffer when it is read, as a library type's is. `new` of an imported
   class is an instance of it;
+- a class's **static members** are read from what the class is as a value
+  in the buffer, its constructor. The binding itself stays the name, which
+  is what `new` and an annotation read, and the constructor is brought in
+  when a member of the class is asked for: `Point.origin()` is a `Point`.
+  It is brought in with the static members of every class the buffer says
+  it extends, nearest first, since a static member is inherited and none
+  can mention a type parameter of its class. A constructor met any other
+  way — `export const ctor = Point`, `ns.Point`, a type written
+  `new () => T` — is brought in as the value it is, and `new` of it
+  constructs what it says;
 - an **enum** is brought in whole: the enum type with a type for each
   member, and the object its name is as a value, the two sharing one
   member run as they do where the enum is declared. `Mode.On` is then
@@ -1054,9 +1064,10 @@ the module semantics; the checker reports the conflict and then reads the
 first. A file handed no buffer for the module it exports from is written
 exactly as before: the names are absent from its exports.
 
-What is not read: a class's static members, since a class standing where
-a value does is not what its instances are; and a default export of an
-expression the file's walk could not type. Two files
+What is not read: the parameters of a class's own constructor, which no
+buffer holds, so `new Box(1)` of an imported generic class infers no type
+argument; and a default export of an expression the file's walk could not
+type. Two files
 that import each other cannot both have the other's buffer first, and the
 one inferred first sees names.
 

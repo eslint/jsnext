@@ -19,8 +19,10 @@ import {
 	TM_FLAGS,
 	TM_NAME,
 	TYS_CLASS,
+	TYS_CONSTRUCTOR,
 	TYS_INTERFACE,
 	TYS_REFERENCE,
+	TY_DATA1,
 	TY_MEMBER_COUNT,
 	TY_MEMBER_FIRST,
 	TY_SHAPE,
@@ -45,6 +47,12 @@ export class ForeignTypes {
 	 * until one is asked for.
 	 */
 	#records: Map<number, number> | undefined;
+
+	/**
+	 * Type ID of a class's instances to the class's constructor,
+	 * `undefined` until one is asked for.
+	 */
+	#constructors: Map<number, number> | undefined;
 
 	/**
 	 * Indexes a type buffer's exports.
@@ -107,6 +115,40 @@ export class ForeignTypes {
 		}
 
 		return records.get(symbol) ?? -1;
+	}
+
+	/**
+	 * The constructor of a class: what the class is as a value, which
+	 * holds its static members.
+	 * @param instance The type ID of the class's instances.
+	 * @returns The constructor's type ID, `-1` when the type is no class
+	 *      the buffer declares.
+	 */
+	constructorOf(instance: number): number {
+		let constructors = this.#constructors;
+
+		if (constructors === undefined) {
+			const reader = this.reader;
+
+			constructors = new Map();
+
+			for (let type = 0; type < reader.typeCount; type++) {
+				const made = reader.typeField(type, TY_DATA1);
+
+				if (
+					(reader.typeField(type, TY_SHAPE) & TYS_CONSTRUCTOR) !==
+						0 &&
+					reader.typeField(type, TY_SYMBOL) !== 0 &&
+					!constructors.has(made)
+				) {
+					constructors.set(made, type);
+				}
+			}
+
+			this.#constructors = constructors;
+		}
+
+		return constructors.get(instance) ?? -1;
 	}
 
 	/**

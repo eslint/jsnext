@@ -33,6 +33,9 @@ pub struct ForeignTypes {
 
     /// Symbol ID to the first class or interface that carries it.
     records: HashMap<u32, u32>,
+
+    /// Type ID of a class's instances to the class's constructor.
+    constructors: HashMap<u32, u32>,
 }
 
 impl ForeignTypes {
@@ -75,6 +78,7 @@ impl ForeignTypes {
             exports: HashMap::new(),
             members: HashMap::new(),
             records: HashMap::new(),
+            constructors: HashMap::new(),
         };
 
         for entry in 0..foreign.export_count() {
@@ -95,6 +99,12 @@ impl ForeignTypes {
                 && (shape & TYS_REFERENCE) == 0
             {
                 foreign.records.entry(named - 1).or_insert(type_id);
+            }
+
+            if named != 0 && (shape & TYS_CONSTRUCTOR) != 0 {
+                let made = foreign.type_field(type_id, TY_DATA1);
+
+                foreign.constructors.entry(made).or_insert(type_id);
             }
 
             if count == 0 {
@@ -183,6 +193,13 @@ impl ForeignTypes {
     /// from another to export it again.
     pub fn record_of(&self, symbol: u32) -> Option<u32> {
         self.records.get(&symbol).copied()
+    }
+
+    /// The constructor of a class: what the class is as a value, which
+    /// holds its static members. `None` when the type is no class the
+    /// buffer declares.
+    pub fn constructor_of(&self, instance: u32) -> Option<u32> {
+        self.constructors.get(&instance).copied()
     }
 
     /// The member of a type that has a name, among the type's own members.
