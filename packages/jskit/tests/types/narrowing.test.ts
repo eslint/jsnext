@@ -1069,3 +1069,85 @@ if (s === 1 || s === "a") { s; } else { s; }`;
 		]);
 	});
 });
+
+describe("narrowing an any", () => {
+	it("makes it the primitive typeof names", () => {
+		const code = `declare const v: any; declare let w: any; declare const o: { p: any };
+if (typeof v === "string") { v; v.length; } else { v; }
+if (typeof v === "number") { v; }
+if (typeof v === "boolean") { v; }
+if (typeof v === "bigint") { v; }
+if (typeof v === "symbol") { v; }
+if (typeof v === "undefined") { v; }
+if (typeof v !== "string") { v; } else { v; }
+if (typeof w === "string") { w; }
+if (typeof o.p === "string") { o.p; }
+if (typeof v === "string" || typeof v === "number") { v; }
+if (typeof v === "string" && v) { v; }
+function g(x: any) { if (typeof x === "string") { x; return; } x; }`;
+
+		expect(statements(code)).toEqual([
+			"v => string",
+			"v.length => number",
+			"v => any",
+			"v => number",
+			"v => boolean",
+			"v => bigint",
+			"v => symbol",
+			"v => undefined",
+			"v => any",
+			"v => string",
+			"w => string",
+			"o.p => string",
+			"v => string | number",
+			"v => string",
+			"x => string",
+			"x => any",
+		]);
+	});
+
+	it("makes it the instance instanceof names", () => {
+		const code = `declare const v: any; class C { c = 1; }
+if (v instanceof C) { v; v.c; } else { v; }
+if (v instanceof Date) { v; }
+if (v instanceof Error) { v; }`;
+
+		expect(statements(code)).toEqual([
+			"v => C",
+			"v.c => number",
+			"v => any",
+			"v => Date",
+			"v => Error",
+		]);
+	});
+
+	it("leaves it any under every other test", () => {
+		const code = `declare const v: any;
+if (typeof v === "object") { v; }
+if (typeof v === "function") { v; }
+if (v instanceof Object) { v; }
+if (v instanceof Function) { v; }
+if (v === null) { v; } else { v; }
+if (v === undefined) { v; }
+if (v == null) { v; } else { v; }
+if (v) { v; } else { v; }
+if (v === "a") { v; }
+if ("a" in v) { v; }`;
+
+		expect(statements(code)).toEqual([
+			"v => any",
+			"v => any",
+			"v => any",
+			"v => any",
+			"v => any",
+			"v => any",
+			"v => any",
+			"v => any",
+			"v => any",
+			"v => any",
+			"v => any",
+			"v => any",
+			"v => any",
+		]);
+	});
+});
