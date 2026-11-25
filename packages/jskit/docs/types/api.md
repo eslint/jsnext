@@ -151,7 +151,13 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       flags and one typed by an alias of `string | null` with the union's;
       a reference it cannot follow answers `0`. `getTypeName(node)` and
       `getTypeOrigin(node)` — the written name and where it was declared;
-      `getPropertyTypeId(node, name)`; `getElementTypeId(node)`;
+      `getPropertyTypeId(node, name)` — the type a member is declared
+      with, read through `extends` bases. Where that is a type parameter
+      of the class or interface, the answer is the type argument written
+      for it: `value` on a `Box<string>` is `string`. A parameter given
+      no argument answers with its default, or with nothing. A type that
+      holds a parameter any deeper, `T[]`, is answered as declared, since
+      a query cannot write a new type; `getElementTypeId(node)`;
       `getTypePredicate(node)` — for a function whose signature is
       written `x is T`, `this is T`, or `asserts x`: the position of the
       parameter it is about (`-1` for `this`), the asserted type's ID, and

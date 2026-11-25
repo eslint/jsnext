@@ -2956,7 +2956,9 @@ new G(lit).v; new G(lit).n; new H(s).v; new H(s).n; new O(s).v; new O(s).k; new 
 
 		// `new G(lit)` is an object whose one type argument is unknown.
 		expect(queries.isTypeOf(made, "object")).toBe(true);
-		expect(queries.getPropertyTypeId(made, "v")).not.toBe(0);
+		// The query answers as the read does: not with the class's own `T`.
+		expect(queries.getPropertyTypeId(made, "v")).toBe(0);
+		expect(queries.getPropertyTypeId(made, "n")).not.toBe(0);
 	});
 });
 

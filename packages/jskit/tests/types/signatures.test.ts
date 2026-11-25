@@ -212,3 +212,125 @@ describe("construct signatures", () => {
 		expect(queries.getCallSignatures(node)).toEqual([]);
 	});
 });
+
+describe("a property read through type arguments", () => {
+	/**
+	 * The type of a property of the last statement's expression.
+	 * @param code The source text.
+	 * @param name The property's name.
+	 * @returns The property's type, rendered.
+	 */
+	function property(code: string, name: string): string {
+		const { queries, node } = ask(code);
+
+		return queries.typeToStringById(queries.getPropertyTypeId(node, name));
+	}
+
+	it("answers with the argument written for a type parameter", () => {
+		const box = `class Box<T, U = number> { value!: T; other!: U; list!: T[]; n!: number }`;
+
+		expect(
+			property(`${box} declare const b: Box<string>; b;`, "value"),
+		).toBe("string");
+		expect(
+			property(
+				`${box} declare const b: Box<string, boolean>; b;`,
+				"other",
+			),
+		).toBe("boolean");
+		expect(property(`${box} declare const b: Box<string>; b;`, "n")).toBe(
+			"number",
+		);
+		expect(
+			property(
+				`interface I<T> { v: T } declare const i: I<"a" | "b">; i;`,
+				"v",
+			),
+		).toBe(`"a" | "b"`);
+	});
+
+	it("answers with a default, and with nothing where there is none", () => {
+		const box = `class Box<T, U = number> { value!: T; other!: U }`;
+
+		expect(
+			property(`${box} declare const b: Box<string>; b;`, "other"),
+		).toBe("number");
+		expect(property(`${box} const b = new Box(); b;`, "value")).toBe(
+			"unknown",
+		);
+	});
+
+	it("reads through a base written with arguments, and an alias", () => {
+		expect(
+			property(
+				`class A<T> { v!: T }
+				class B extends A<string> {}
+				declare const b: B;
+				b;`,
+				"v",
+			),
+		).toBe("string");
+		expect(
+			property(
+				`class A<U> { v!: U }
+				class B<T> extends A<T> {}
+				declare const b: B<number>;
+				b;`,
+				"v",
+			),
+		).toBe("number");
+		expect(
+			property(
+				`class Box<T> { value!: T }
+				type SB = Box<string>;
+				declare const b: SB;
+				b;`,
+				"value",
+			),
+		).toBe("string");
+		expect(
+			property(
+				`interface Inner<T> { v: T }
+				type Outer<T> = Inner<T>;
+				declare const o: Outer<boolean>;
+				o;`,
+				"v",
+			),
+		).toBe("boolean");
+	});
+
+	it("leaves a type that holds a parameter deeper as declared", () => {
+		expect(
+			property(
+				`class Box<T> { list!: T[] } declare const b: Box<string>; b;`,
+				"list",
+			),
+		).toBe("T[]");
+	});
+
+	it("still reads a plain member, a missing one, and no type at all", () => {
+		expect(
+			property(`interface P { k: string } declare const p: P; p;`, "k"),
+		).toBe("string");
+		expect(
+			property(`interface P { k: string } declare const p: P; p;`, "z"),
+		).toBe("unknown");
+		expect(
+			property(
+				`interface Q { [key: string]: number; k: string }
+				declare const q: Q;
+				q;`,
+				"k",
+			),
+		).toBe("string");
+		expect(property(`nothing;`, "k")).toBe("unknown");
+		expect(
+			property(
+				`class Box<T> { value!: T } class Box2<T> extends Box<T> {}
+				declare const b: Box2<string>;
+				b;`,
+				"missing",
+			),
+		).toBe("unknown");
+	});
+});

@@ -1210,20 +1210,160 @@ export class Types<TNode extends number = number> {
 
 	/**
 	 * The type of a property on a type.
+	 *
+	 * Type arguments are applied where the answer is one of them: with
+	 * `class Box<T> { value!: T }`, `value` on a `Box<string>` is
+	 * `string`, through a base class written with arguments too. A type
+	 * parameter with no argument answers with its default, and with
+	 * `TYPE_NONE` when it has none. A member whose type holds a type
+	 * parameter any deeper, `T[]`, is answered as the declaration
+	 * writes it: a query reads the buffer and cannot write the type the
+	 * arguments would make of it.
 	 * @param type The type ID.
 	 * @param name The property's name.
 	 * @returns The property's type ID, `TYPE_NONE` when unknown.
 	 */
 	propertyTypeIdById(type: number, name: string): number {
-		const member = this.#findMember(
-			this.resolveTypeId(type),
-			name,
-			LOOKUP_DEPTH,
-		);
+		return this.#propertyType(type, name, LOOKUP_DEPTH);
+	}
 
-		return member === -1
-			? TYPE_NONE
-			: this.#buffer.memberField(member, TM_TYPE);
+	/**
+	 * The recursive core of `propertyTypeIdById()`.
+	 * @param type The type ID.
+	 * @param name The property's name.
+	 * @param depth How many hops remain.
+	 * @returns The property's type ID, `TYPE_NONE` when unknown.
+	 */
+	#propertyType(type: number, name: string, depth: number): number {
+		if (type === TYPE_NONE || depth === 0) {
+			return TYPE_NONE;
+		}
+
+		const buffer = this.#buffer;
+
+		/*
+		 * References are followed one at a time, to keep the arguments
+		 * written on the one that names the declaration itself.
+		 */
+		let args = 0;
+
+		for (let hop = 0; hop < LOOKUP_DEPTH; hop++) {
+			const next = this.#hop(type);
+
+			if (next === type) {
+				break;
+			}
+
+			args =
+				buffer.typeField(type, TY_DATA1) === TYPE_NONE
+					? buffer.typeField(type, TY_DATA0)
+					: 0;
+			type = next;
+		}
+
+		const first = buffer.typeField(type, TY_MEMBER_FIRST);
+		const count = buffer.typeField(type, TY_MEMBER_COUNT);
+		let found = TYPE_NONE;
+		let declared = false;
+
+		for (let i = 0; i < count && !declared; i++) {
+			if (
+				(buffer.memberField(first + i, TM_FLAGS) &
+					(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) ===
+					0 &&
+				buffer.string(buffer.memberField(first + i, TM_NAME)) === name
+			) {
+				found = buffer.memberField(first + i, TM_TYPE);
+				declared = true;
+			}
+		}
+
+		const shape = buffer.typeField(type, TY_SHAPE);
+
+		if (!declared && (shape & (TYS_CLASS | TYS_INTERFACE)) !== 0) {
+			const bases = buffer.typeField(type, TY_DATA0);
+
+			for (let i = 0; i < buffer.listCount(bases) && !declared; i++) {
+				found = this.#propertyType(
+					buffer.listItem(bases, i),
+					name,
+					depth - 1,
+				);
+				declared = found !== TYPE_NONE;
+			}
+		}
+
+		return args === 0 ? found : this.#argumentFor(type, args, found);
+	}
+
+	/**
+	 * One step of `resolveTypeId()`: where a reference leads.
+	 * @param type The type ID.
+	 * @returns The type the reference names, or the type itself when it
+	 *      is no reference or names nothing this buffer declares.
+	 */
+	#hop(type: number): number {
+		const buffer = this.#buffer;
+
+		if ((buffer.typeField(type, TY_SHAPE) & TYS_REFERENCE) === 0) {
+			return type;
+		}
+
+		const applied = buffer.typeField(type, TY_DATA1);
+
+		if (buffer.typeField(type, TY_DATA0) !== 0 && applied !== TYPE_NONE) {
+			return applied;
+		}
+
+		const symbol = buffer.typeField(type, TY_SYMBOL);
+		const target =
+			symbol === 0 ? 0 : buffer.symbolField(symbol - 1, SY_TARGET);
+		const declared =
+			target === 0 ? TYPE_NONE : buffer.declaredType(target - 1);
+
+		return declared === TYPE_NONE ? type : declared;
+	}
+
+	/**
+	 * What a member's type is once the type arguments a reference wrote
+	 * stand for the declaration's type parameters, where the member's
+	 * type is one of those parameters.
+	 * @param declaration The generic class's or interface's type ID.
+	 * @param args The pool handle of the reference's type arguments.
+	 * @param type The member's type ID as declared.
+	 * @returns The argument, the parameter's default, or `TYPE_NONE` for
+	 *      a parameter given neither; the type itself when it is no type
+	 *      parameter of the declaration.
+	 */
+	#argumentFor(declaration: number, args: number, type: number): number {
+		const buffer = this.#buffer;
+
+		if (
+			type === TYPE_NONE ||
+			buffer.typeField(type, TY_FLAGS) !== TYF_TYPE_PARAMETER
+		) {
+			return type;
+		}
+
+		// A group for each declaration: how many, then the parameters.
+		const run = buffer.typeParameters(declaration);
+		const size = buffer.listCount(run);
+
+		for (let at = 0; at < size; at += buffer.listItem(run, at) + 1) {
+			const group = buffer.listItem(run, at);
+
+			for (let i = 0; i < group; i++) {
+				if (buffer.listItem(run, at + 1 + i) !== type) {
+					continue;
+				}
+
+				return i < buffer.listCount(args)
+					? buffer.listItem(args, i)
+					: buffer.typeField(type, TY_DATA1);
+			}
+		}
+
+		return type;
 	}
 
 	/**
