@@ -557,3 +557,242 @@ list.filter(y => list !== null);`;
 		]);
 	});
 });
+
+describe("a function weighed as a type predicate", () => {
+	it("is one, is certainly none, or is left to the checker", () => {
+		const code = `declare const list: (string | null)[];
+function bare(x: string | null) { return; }
+list.filter(bare);
+const neg = (x: number) => -x;
+neg(1);
+function withThis(this: Date, x: string | null) { return x !== null; }
+list.filter(withThis);
+const patterned = ({ a }: { a: string | null }, y: string | null) => y !== null;
+patterned({ a: null }, "y");
+const written = (x: string | null, y = (x = null)) => x !== null;
+written("a");
+const falsy = (x: string | null) => !x;
+list.filter(falsy);
+const truthyDate = (x: Date | null) => !!x;
+declare const dates: (Date | null)[];
+dates.filter(truthyDate);
+const flag = (x: boolean | null) => x !== null;
+flag(true);
+list.filter((x, i): i is number => true);
+declare const typed: (x: string | null) => boolean;
+list.filter(typed);
+function declared(x: string | null): boolean { return x !== null; }
+list.filter(declared);
+declare const holder: { m(x: string | null): boolean };
+list.filter(holder.m);
+declare function tp(f: (this: unknown) => this is string): void;
+tp(function () { return true; });
+list.filter(function (this: Date, x) { return x !== null; });
+list.filter("nope" as any);
+enum Mixed { A = 1, B = "b" }
+declare const mixed: Mixed;
+mixed.toFixed;
+mixed.length;`;
+
+		expect(statements(code)).toEqual([
+			"list.filter(bare) => (string | null)[]",
+			"neg(1) => number",
+			"list.filter(withThis) => (string | null)[]",
+			'patterned({ a: null }, "y") => boolean',
+			'written("a") => boolean',
+			"list.filter(falsy) => unknown",
+			"dates.filter(truthyDate) => unknown",
+			"flag(true) => boolean",
+			"list.filter((x, i): i is number => true) => (string | null)[]",
+			"list.filter(typed) => (string | null)[]",
+			"list.filter(declared) => (string | null)[]",
+			"list.filter(holder.m) => (string | null)[]",
+			"tp(function () { return true; }) => void",
+			"list.filter(function (this: Date, x) { return x !== null; }) => (string | null)[]",
+			'list.filter("nope" as any) => unknown',
+			"mixed.toFixed => unknown",
+			"mixed.length => unknown",
+		]);
+	});
+
+	it("is ruled out by what its other arguments are", () => {
+		const code = `declare function ob(a: { id: number }): 1;
+declare function ob(a: bigint): 2;
+ob(1n);
+ob(true);
+declare function up(a: string | number): 1;
+declare function up(a: object): 2;
+up([1]);
+interface WithId { id: number }
+declare function oi(a: WithId): 1;
+declare function oi(a: number): 2;
+oi(1);
+declare function oo(a: { id?: number; [k: string]: unknown }): 1;
+declare function oo(a: number, b?: 1): 2;
+oo(1);
+declare function om(a: { size: number }): 1;
+declare function om(a: Map<string, number>, b?: 1): 2;
+om(new Map<string, number>());
+declare function same<T>(a: T, b: T): T;
+declare function wrapped<T>(a: T, b: T): T[];
+declare const n: number;
+same([1], [2]);
+same("a", 1);
+wrapped("a", 1);
+wrapped(1, n);
+wrapped(n, 1);
+wrapped("a", "b");
+wrapped(true, false);
+declare function g2<T>(f: (x: number) => T, k: number): T;
+declare function g2<T>(f: (x: string) => T, k: number, extra?: string): T[];
+g2(x => x + 1, 1);
+declare function v2(f: (x: number) => void, k: number): 1;
+declare function v2(f: (x: string) => void, k: number, e?: 1): 2;
+v2(x => x, 1);
+declare function v3(f: (x: number) => string, k: number): 1;
+declare function v3(f: (x: string) => string, k: number, e?: 1): 2;
+v3(x => { throw new Error("no"); }, 1);
+v3(x => JSON.parse("1"), 1);
+v3(x => x, 1);
+v3(x => "a" as string, 1);
+declare function t2(this: void, f: (x: number) => string, k: number): 1;
+declare function t2(this: void, f: (x: string) => string, k: number, e?: 1): 2;
+t2(x => "a", 1);
+declare function r2(k: number, ...fs: ((x: number) => string)[]): 1;
+declare function r2(k: number, f: (x: string) => string, z: 1): 2;
+r2(1, x => "a");
+declare function a2(f: (x: number) => number[], k: number): 1;
+declare function a2(f: (x: string) => number[], k: number, e?: 1): 2;
+a2(x => [x], 1);`;
+
+		expect(statements(code)).toEqual([
+			"ob(1n) => 2",
+			"ob(true) => unknown",
+			"up([1]) => 2",
+			"oi(1) => 2",
+			"oo(1) => 2",
+			"om(new Map<string, number>()) => unknown",
+			"same([1], [2]) => number[]",
+			'same("a", 1) => unknown',
+			'wrapped("a", 1) => unknown',
+			"wrapped(1, n) => number[]",
+			"wrapped(n, 1) => number[]",
+			'wrapped("a", "b") => string[]',
+			"wrapped(true, false) => boolean[]",
+			"g2(x => x + 1, 1) => number",
+			"v2(x => x, 1) => 2",
+			'v3(x => { throw new Error("no"); }, 1) => 2',
+			'v3(x => JSON.parse("1"), 1) => 2',
+			"v3(x => x, 1) => 2",
+			'v3(x => "a" as string, 1) => 2',
+			't2(x => "a", 1) => unknown',
+			'r2(1, x => "a") => 1',
+			"a2(x => [x], 1) => unknown",
+		]);
+	});
+
+	it("takes context, rows, and constrained type parameters only where they are certain", () => {
+		const code = `declare function takesThis(f: (this: Date) => void): void;
+takesThis(function () { const inner = function () { this; }; class C { m() { this; } } function d() { this; } inner; d; C; });
+takesThis(function (this: Date) { this; });
+takesThis(function () { return () => this; });
+declare function rr(f: (...xs: [number, string]) => void): void;
+rr((a, b) => { a; b; });
+declare function u3(f: ((x: number) => void) | ((x: number, y: string) => void) | null): void;
+u3(x => { x; });
+declare function u4(f: ((x: number) => void) | string): void;
+u4(x => { x; });
+declare function u5(f: ((x: number) => void) | undefined | ((x: number) => string)): void;
+u5(x => { x; });
+declare function u6(f: ((x: number) => void) | ((x?: number) => void)): void;
+u6(x => { x; });
+declare function d3(f: (x?: number | string) => void): void;
+d3((x = 1) => { x; });
+declare function d4(f: (x: number | string) => void): void;
+d4((x = 1) => { x; });
+declare function rw<K, V>(...entries: (readonly [K, V])[][]): Map<K, V>;
+rw([["a", 1]]);
+declare function mk<K, V>(entries: readonly (readonly [K, V])[]): Map<K, V>;
+mk([["a", 1], [2, 3]]);
+declare function ma<T>(xs: T[]): T;
+declare function ma(x: string): 1;
+declare const ro: readonly number[];
+ma(ro);
+declare function mt<K>(e: readonly (readonly [K, string])[]): K;
+declare function mt(x: 1): 1;
+mt([["a", "b"]]);
+new Map([["a", 1, 2]]);
+declare const triples: [string, number, boolean][];
+new Map(triples);
+declare function mm<K, V>(e: [K, V][]): Map<K, V>;
+declare function mm(x: 1): 1;
+declare const rp: (readonly [string, number])[];
+mm(rp);
+new WeakMap([["a", 1]]);
+declare function cc<T extends string>(xs: readonly T[]): T;
+declare function cc(x: 1): 1;
+cc([{}]);
+declare function co<T extends object>(xs: readonly T[]): T;
+declare function co(x: 1): 1;
+co([{ a: 1 }]);
+declare function g5<T>(x: T): T;
+g5([["a", 1]]);
+declare const pairs: [object, number][];
+new WeakMap(pairs);
+declare const tuple: [number, string];
+new Set(tuple);
+new Set(new Set([1]));
+namespace L { export const v = 1; export class K {} }
+class Q4 extends L.v {}
+class Q5 extends L["K"] {}
+class Q6 extends globalThis.Nope {}
+new Q4();
+new Q5();
+new Q6();`;
+
+		expect(statements(code)).toEqual([
+			"takesThis(function () { const inner = function () { this; }; class C { m() { this; } } function d() { this; } inner; d; C; }) => void",
+			"this => unknown",
+			"this => C",
+			"this => unknown",
+			"inner => () => void",
+			"d => () => void",
+			"C => typeof C",
+			"takesThis(function (this: Date) { this; }) => void",
+			"this => unknown",
+			"takesThis(function () { return () => this; }) => void",
+			"rr((a, b) => { a; b; }) => void",
+			"a => unknown",
+			"b => unknown",
+			"u3(x => { x; }) => void",
+			"x => unknown",
+			"u4(x => { x; }) => void",
+			"x => unknown",
+			"u5(x => { x; }) => void",
+			"x => number",
+			"u6(x => { x; }) => void",
+			"x => unknown",
+			"d3((x = 1) => { x; }) => void",
+			"x => number | string",
+			"d4((x = 1) => { x; }) => void",
+			"x => number | string",
+			'rw([["a", 1]]) => Map<string, number>',
+			'mk([["a", 1], [2, 3]]) => unknown',
+			"ma(ro) => number",
+			'mt([["a", "b"]]) => string',
+			'new Map([["a", 1, 2]]) => Map',
+			"new Map(triples) => Map",
+			"mm(rp) => Map<string, number>",
+			'new WeakMap([["a", 1]]) => WeakMap<string, number>',
+			"cc([{}]) => {}",
+			"co([{ a: 1 }]) => { a: number }",
+			'g5([["a", 1]]) => (string | number)[][]',
+			"new WeakMap(pairs) => WeakMap<object, number>",
+			"new Set(tuple) => Set<number | string>",
+			"new Set(new Set([1])) => Set<number>",
+			"new Q4() => Q4",
+			"new Q5() => Q5",
+			"new Q6() => Q6",
+		]);
+	});
+});

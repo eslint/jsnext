@@ -920,3 +920,58 @@ new Beast().legs;`;
 		]);
 	});
 });
+
+describe("a qualified name through an import that leads nowhere or takes arguments", () => {
+	it("is applied where its parameters are listed and kept as text otherwise", () => {
+		const b = typesOf(
+			`export class Point { x = 0 }
+export type Id = string;
+export type Opt<T, U = T[]> = [T, U];
+export enum E { A, B }
+export namespace N { export type Pair<T> = [T, T]; export interface J { j: string } }
+export default class Def { d = 1 }`,
+			{ imports: {} },
+		);
+		const code = `import Def, * as ns from "./b";
+import { N } from "./b";
+declare const opt: ns.Opt<number>;
+opt;
+declare const both: ns.Opt<number, string>;
+both;
+declare const id: ns.Id<number>;
+id;
+declare const nope: ns.E.Nope;
+nope;
+declare const deep: ns.Missing.X;
+deep;
+declare const np: N.Pair<number>;
+np;
+declare const nj: N.J;
+nj.j;
+declare const dd: Def.Inner;
+dd;
+declare const ea: ns.E.A;
+ea;
+class Q extends ns["Point"] {}
+new Q();
+class Q2 extends ns.Nope {}
+new Q2();
+class Q3 extends ns.N.J {}
+new Q3();`;
+
+		expect(statements(code, { imports: { "./b": b } })).toEqual([
+			"opt => [number, number[]]",
+			"both => [number, string]",
+			"id => ns.Id<number>",
+			"nope => ns.E.Nope",
+			"deep => ns.Missing.X",
+			"np => N.Pair<number>",
+			"nj.j => string",
+			"dd => Def.Inner",
+			"ea => E.A",
+			"new Q() => Q",
+			"new Q2() => Q2",
+			"new Q3() => Q3",
+		]);
+	});
+});
