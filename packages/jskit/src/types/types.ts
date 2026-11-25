@@ -1348,6 +1348,202 @@ export class Types<TNode extends number = number> {
 	}
 
 	//-------------------------------------------------------------------------
+	// Signatures
+	//-------------------------------------------------------------------------
+
+	/**
+	 * The signatures a node's value is called through.
+	 * @param node The node index or reference.
+	 * @returns The signatures' type IDs, in the order they are written;
+	 *      empty when the value is not known to be callable.
+	 */
+	getCallSignatures(node: TNode | NodeRef): number[] {
+		return this.callSignaturesById(this.getTypeId(node));
+	}
+
+	/**
+	 * The signatures a type is called through, as a `ts.TypeChecker`'s
+	 * `getSignaturesOfType()` lists them: one for a function, each
+	 * overload of an overloaded one, and the call signatures an interface
+	 * or a type literal declares or inherits. Each is the ID of a function
+	 * type, read with `parameterTypeIdsById()` and `returnTypeIdById()`.
+	 *
+	 * A reference is followed as `resolveTypeId()` follows one, so type
+	 * arguments written for an interface are not applied: the signatures
+	 * of `Fn<string>` still mention `T`. A union has no signatures of its
+	 * own, and a type declared in another file answers with none.
+	 * @param type The type ID.
+	 * @returns The signatures' type IDs, in the order they are written;
+	 *      empty for a type not known to be callable.
+	 */
+	callSignaturesById(type: number): number[] {
+		return this.#signatures(type, false, LOOKUP_DEPTH);
+	}
+
+	/**
+	 * The signatures `new` of a node's value goes through.
+	 * @param node The node index or reference.
+	 * @returns The signatures' type IDs, in the order they are written;
+	 *      empty when none is recorded.
+	 */
+	getConstructSignatures(node: TNode | NodeRef): number[] {
+		return this.constructSignaturesById(this.getTypeId(node));
+	}
+
+	/**
+	 * The construct signatures an interface or a type literal declares or
+	 * inherits, `new (x: string): Widget`. Each is the ID of a function
+	 * type whose return type is what `new` makes.
+	 *
+	 * A constructor type written out, `new (x: string) => Widget`, is its
+	 * own one signature. A class's own constructor is not listed: the
+	 * buffer records what a class constructs, in the constructor type's
+	 * own record, and not the parameters it takes.
+	 * @param type The type ID.
+	 * @returns The signatures' type IDs, in the order they are written;
+	 *      empty when none is recorded.
+	 */
+	constructSignaturesById(type: number): number[] {
+		return this.#signatures(type, true, LOOKUP_DEPTH);
+	}
+
+	/**
+	 * The recursive core of the two signature queries.
+	 * @param type The type ID.
+	 * @param construct Whether construct signatures are wanted.
+	 * @param depth How many bases remain to follow.
+	 * @returns The signatures' type IDs.
+	 */
+	#signatures(type: number, construct: boolean, depth: number): number[] {
+		if (type === TYPE_NONE || depth === 0) {
+			return [];
+		}
+
+		const buffer = this.#buffer;
+
+		type = this.resolveTypeId(type);
+
+		const shape = buffer.typeField(type, TY_SHAPE);
+
+		if (
+			(shape & TYS_REFERENCE) !== 0 ||
+			(buffer.typeField(type, TY_FLAGS) &
+				(TYF_UNION | TYF_INTERSECTION | TYF_OBJECT)) !==
+				TYF_OBJECT
+		) {
+			return [];
+		}
+
+		// A function is called, and a constructor type written out is not.
+		if ((shape & (TYS_FUNCTION | TYS_CONSTRUCTOR)) !== 0) {
+			return this.#isSignature(type) || (shape & TYS_OVERLOADED) !== 0
+				? construct === ((shape & TYS_CONSTRUCTOR) !== 0)
+					? this.#overloads(type)
+					: []
+				: [];
+		}
+
+		const own = construct
+			? buffer.constructSignature(type)
+			: buffer.callSignature(type);
+
+		if (own !== TYPE_NONE) {
+			return this.#overloads(own);
+		}
+
+		// An interface is called as the interfaces it extends are.
+		if ((shape & TYS_INTERFACE) !== 0) {
+			const bases = buffer.typeField(type, TY_DATA0);
+
+			for (let i = 0; i < buffer.listCount(bases); i++) {
+				const found = this.#signatures(
+					buffer.listItem(bases, i),
+					construct,
+					depth - 1,
+				);
+
+				if (found.length > 0) {
+					return found;
+				}
+			}
+		}
+
+		return [];
+	}
+
+	/**
+	 * A function type as the list of its signatures.
+	 * @param type The function type's ID.
+	 * @returns Each overload of an overloaded function, or the function
+	 *      alone.
+	 */
+	#overloads(type: number): number[] {
+		const buffer = this.#buffer;
+
+		return (buffer.typeField(type, TY_SHAPE) & TYS_OVERLOADED) !== 0
+			? buffer.listItems(buffer.typeField(type, TY_DATA0))
+			: [type];
+	}
+
+	/**
+	 * The types of a signature's parameters, in order.
+	 * @param signature The signature's type ID, as `callSignaturesById()`
+	 *      lists it.
+	 * @returns One type ID for each parameter, `TYPE_NONE` for a parameter
+	 *      that states no type; empty for a type that is not one
+	 *      signature.
+	 */
+	parameterTypeIdsById(signature: number): number[] {
+		return this.#isSignature(signature)
+			? this.#buffer.listItems(
+					this.#buffer.typeField(signature, TY_DATA0),
+				)
+			: [];
+	}
+
+	/**
+	 * The type a signature returns. A signature with a type predicate
+	 * returns the predicate's record, which reads as the `boolean` or
+	 * `void` a call produces.
+	 * @param signature The signature's type ID, as `callSignaturesById()`
+	 *      lists it.
+	 * @returns The type ID, `TYPE_NONE` for a signature that states no
+	 *      return type and for a type that is not one signature.
+	 */
+	returnTypeIdById(signature: number): number {
+		return this.#isSignature(signature)
+			? this.#buffer.typeField(signature, TY_DATA1)
+			: TYPE_NONE;
+	}
+
+	/**
+	 * Whether a type is one signature: a function that is not overloaded,
+	 * or a constructor type written out. A class's constructor is named
+	 * by its class, and is not one.
+	 * @param type The type ID.
+	 * @returns `true` for one signature.
+	 */
+	#isSignature(type: number): boolean {
+		if (type === TYPE_NONE) {
+			return false;
+		}
+
+		const shape = this.#buffer.typeField(type, TY_SHAPE);
+
+		if (
+			(shape & (TYS_FUNCTION | TYS_OVERLOADED | TYS_REFERENCE)) !==
+			TYS_FUNCTION
+		) {
+			return false;
+		}
+
+		return (
+			(shape & TYS_CONSTRUCTOR) === 0 ||
+			this.#buffer.typeField(type, TY_SYMBOL) === 0
+		);
+	}
+
+	//-------------------------------------------------------------------------
 	// Rendering
 	//-------------------------------------------------------------------------
 

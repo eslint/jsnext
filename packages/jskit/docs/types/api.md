@@ -156,6 +156,17 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       written `x is T`, `this is T`, or `asserts x`: the position of the
       parameter it is about (`-1` for `this`), the asserted type's ID, and
       whether it is an assertion; `null` for any other type;
+      `getCallSignatures(node)` — the signatures the value is called
+      through, each the ID of a function type: one for a function, every
+      overload of an overloaded one in the order written, and the call
+      signatures an interface or a type literal declares or inherits.
+      `getConstructSignatures(node)` lists what `new` goes through the
+      same way, for an interface, a type literal, and a constructor type
+      written out; a class's own constructor is not listed.
+      `parameterTypeIdsById(signature)` and `returnTypeIdById(signature)`
+      read one signature. None of them applies type arguments, a union
+      has no signatures of its own, and a type declared in another file
+      lists none;
       `typeToString(node)` — a readable rendering for messages. A type
       the analysis defers on is rendered as the source text it was written
       with — `keyof T`, not a guess at its structure. That is the one
