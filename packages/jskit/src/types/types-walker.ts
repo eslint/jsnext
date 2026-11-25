@@ -81,6 +81,8 @@ import {
 	N_ConditionalExpression,
 	N_ContinueStatement,
 	N_DoWhileStatement,
+	N_ExportAllDeclaration,
+	N_ExportDefaultDeclaration,
 	N_ExportNamedDeclaration,
 	N_ExportSpecifier,
 	N_ExpressionStatement,
@@ -132,7 +134,9 @@ import {
 	N_TSEmptyBodyFunctionExpression,
 	N_TSEnumDeclaration,
 	N_TSEnumMember,
+	N_TSExportAssignment,
 	N_TSFunctionType,
+	N_TSImportEqualsDeclaration,
 	N_TSIndexedAccessType,
 	N_TSIndexSignature,
 	N_TSInstantiationExpression,
@@ -1185,6 +1189,12 @@ export class TypesWalker {
 	 */
 	#afterIf: readonly number[] = NO_GUARDS;
 
+	/** The type of the expression the file exports as its default. */
+	#defaultExport = TYPE_NONE;
+
+	/** The names already listed as exports. */
+	readonly #exported = new Set<string>();
+
 	/**
 	 * The types of the values the function being typed returns, one for
 	 * each `return` with a value in its own body, or `null` for a function
@@ -1454,6 +1464,186 @@ export class TypesWalker {
 
 		this.#interfaces.clear();
 		this.#express(this.#reader.root);
+		this.#writeExports();
+	}
+
+	/**
+	 * Lists what the file makes visible to other files. A module exports
+	 * the names its `export` declarations give; a script, which is a file
+	 * with no `import` and no `export`, makes every name it declares at its
+	 * top level a global, and those are listed instead.
+	 * @returns Nothing.
+	 */
+	#writeExports(): void {
+		const reader = this.#reader;
+		const list = reader.field(reader.root, NODE_A);
+		const size = reader.listSize(list);
+		let isModule = false;
+
+		for (let i = 0; i < size && !isModule; i++) {
+			switch (reader.kind(reader.listItem(list, i))) {
+				case N_ImportDeclaration:
+				case N_ExportNamedDeclaration:
+				case N_ExportDefaultDeclaration:
+				case N_ExportAllDeclaration:
+				case N_TSExportAssignment:
+				case N_TSImportEqualsDeclaration:
+					isModule = true;
+					break;
+				default:
+					break;
+			}
+		}
+
+		for (let i = 0; i < size; i++) {
+			const statement = reader.listItem(list, i);
+
+			if (!isModule) {
+				this.#exportDeclared(statement);
+				continue;
+			}
+
+			const declaration = reader.field(statement, NODE_A);
+
+			if (reader.kind(statement) === N_ExportDefaultDeclaration) {
+				const kind = reader.kind(declaration);
+				let symbol = -1;
+
+				if (kind === N_Identifier) {
+					symbol = this.#resolvedSymbol(declaration, RF_VALUE);
+				} else if (
+					(kind === N_FunctionDeclaration ||
+						kind === N_TSDeclareFunction ||
+						kind === N_ClassDeclaration) &&
+					reader.field(declaration, NODE_A) !== 0
+				) {
+					symbol = this.#declaredSymbol(
+						reader.field(declaration, NODE_A),
+					);
+				}
+
+				if (symbol !== -1) {
+					this.#export("default", symbol);
+				} else if (!this.#exported.has("default")) {
+					this.#exported.add("default");
+					this.#builder.addExport(
+						this.#builder.intern("default"),
+						this.#defaultExport,
+						TYPE_NONE,
+						0,
+					);
+				}
+			} else if (reader.kind(statement) !== N_ExportNamedDeclaration) {
+				continue;
+			} else if (declaration !== 0) {
+				this.#exportDeclared(declaration);
+			} else if (reader.field(statement, NODE_C) === 0) {
+				// With a source, the names are another file's to describe.
+				const specifiers = reader.field(statement, NODE_B);
+				const count = reader.listSize(specifiers);
+
+				for (let j = 0; j < count; j++) {
+					const specifier = reader.listItem(specifiers, j);
+					const local = reader.field(specifier, NODE_A);
+					const exported = reader.field(specifier, NODE_B);
+
+					if (reader.kind(local) !== N_Identifier) {
+						continue;
+					}
+
+					const symbol = this.#resolvedSymbol(local, RF_VALUE);
+
+					if (symbol !== -1) {
+						this.#export(
+							reader.kind(exported) === N_Identifier
+								? this.#ast.name(exported)
+								: this.#ast.literalString(exported),
+							symbol,
+						);
+					}
+				}
+			}
+		}
+	}
+
+	/**
+	 * Lists the names a declaration declares.
+	 * @param node The declaration's node index.
+	 * @returns Nothing.
+	 */
+	#exportDeclared(node: number): void {
+		const reader = this.#reader;
+
+		switch (reader.kind(node)) {
+			case N_VariableDeclaration: {
+				const list = reader.field(node, NODE_A);
+				const size = reader.listSize(list);
+
+				for (let i = 0; i < size; i++) {
+					this.#exportName(
+						reader.field(reader.listItem(list, i), NODE_A),
+					);
+				}
+
+				break;
+			}
+
+			case N_FunctionDeclaration:
+			case N_TSDeclareFunction:
+			case N_ClassDeclaration:
+			case N_TSInterfaceDeclaration:
+			case N_TSTypeAliasDeclaration:
+			case N_TSEnumDeclaration:
+			case N_TSModuleDeclaration:
+				this.#exportName(reader.field(node, NODE_A));
+				break;
+
+			default:
+				break;
+		}
+	}
+
+	/**
+	 * Lists the name an identifier declares. A pattern declares several
+	 * and is passed over, and so is a module named by a string.
+	 * @param id The declaring node's index, `0` for none.
+	 * @returns Nothing.
+	 */
+	#exportName(id: number): void {
+		if (id === 0 || this.#reader.kind(id) !== N_Identifier) {
+			return;
+		}
+
+		const symbol = this.#declaredSymbol(id);
+
+		if (symbol !== -1) {
+			this.#export(this.#ast.name(id), symbol);
+		}
+	}
+
+	/**
+	 * Lists one export: a name, and what the symbol behind it holds and
+	 * declares. A name is listed once, by its first export.
+	 * @param name The name it is exported under.
+	 * @param symbol The scope symbol ID.
+	 * @returns Nothing.
+	 */
+	#export(name: string, symbol: number): void {
+		if (this.#exported.has(name)) {
+			return;
+		}
+
+		this.#exported.add(name);
+
+		const builder = this.#builder;
+		const parameters = this.#aliasParameters(symbol);
+
+		builder.addExport(
+			builder.intern(name),
+			builder.symbolType(symbol),
+			builder.declaredType(symbol),
+			parameters.length === 0 ? 0 : builder.poolList(parameters),
+		);
 	}
 
 	//-------------------------------------------------------------------------
@@ -9567,6 +9757,11 @@ export class TypesWalker {
 			 * instance — not the constructor the value rules would read.
 			 * The same flag on one specifier is `export { type Stack }`.
 			 */
+			case N_ExportDefaultDeclaration:
+				this.#defaultExport = this.#express(reader.field(node, NODE_A));
+
+				return TYPE_NONE;
+
 			case N_ExportNamedDeclaration:
 				if ((reader.flags(node) & NF_TYPE_ONLY) !== 0) {
 					return TYPE_NONE;

@@ -786,12 +786,12 @@ indexes into their own record sections; optional ID fields store `id + 1` so
 
 ### Layout
 
-Little-endian 32-bit words throughout. The header is 20 words
+Little-endian 32-bit words throughout. The header is 22 words
 (`TYPES_H_*`); two words are reserved for a future imports section (see
 [Future affordances](#future-affordances)).
 
 ```text
-header          20 words                  TYPES_H_*
+header          22 words                  TYPES_H_*
 types           TYPE_WORDS (8) each       flags, shape, symbol+1, data0,
                                           data1, memberFirst, memberCount,
                                           node handle
@@ -802,6 +802,8 @@ symbols         TYPE_SYMBOL_WORDS (5)     name, origin, specifier+1,
 symbol types    1 word per scope symbol   value types
 declared types  1 word per scope symbol   declared types
 node-type index NODE_TYPE_WORDS (2) each  sorted (handle, type ID) pairs
+exports         EXPORT_WORDS (4) each     name, value type, declared type,
+                                          a generic alias's type parameters
 strings         offsets, then UTF-8 bytes padded to a word
 ```
 
@@ -848,6 +850,27 @@ What it costs is that a test for one flag cannot tell `string` from
 - Code ported from a `ts.TypeChecker` rule that tests `type.flags` after
   ruling out a union ports unchanged; code that tests `type.flags` on a
   type that may be a union needs the mask.
+
+### Exports
+
+The **exports section** is what the file makes visible to other files: one
+record for each name, holding the type of its value, the type it declares,
+and — for a generic alias, whose target record is not its own — the pool
+handle of its type parameters. It is what lets a name another file imports
+be followed into this buffer without this file's syntax tree, and it is
+written from what the two passes already bound to the scope symbols, so it
+costs one pass over the program's top-level statements.
+
+A **module** lists what its `export` declarations name: a declaration
+exported where it is written, a name exported after it under whatever name
+the specifier gives it, and a default export under `default`. A **script**
+— a file with no `import` and no `export`, the same test the language
+applies — makes every name it declares at its top level a global, and
+lists those instead; that is how a declaration file for a global library
+reads. Either way a name is listed once, by its first export, in source
+order. What is not listed: a name a destructuring pattern declares, and a
+re-export from another file — `export { x } from "y"`, `export * from
+"y"` — since what that names is the other file's to say.
 
 ### The three lookups
 
@@ -1022,7 +1045,8 @@ version break:
 - **Imports across files.** `TYPES_H_IMPORTS_BASE`/`TYPES_H_IMPORT_COUNT`
   are written `0` today. A future multi-file store can add a section linking
   `TYS_FOREIGN` symbols — which already record the specifier and the
-  imported name — to the type buffers of the files they come from.
+  imported name — to the type buffers of the files they come from, whose
+  [exports sections](#exports) say what each name is.
 - **Narrowing by the flow graph.** Narrowing reads the syntax around a
   test, so it stops at the end of the code the test guards. A pass reading
   the flow buffer could carry it through joins and loops without touching

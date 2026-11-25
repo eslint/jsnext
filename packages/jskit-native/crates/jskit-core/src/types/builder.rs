@@ -27,6 +27,9 @@ pub struct TypesBuilder {
     /// `(node handle, type ID)` pairs in visit order.
     node_types: Vec<u32>,
 
+    /// Export records, `EXPORT_WORDS` words each, in source order.
+    exports: Vec<u32>,
+
     /// Interned strings, in first-use order, as UTF-16 code units.
     strings: Vec<Vec<u16>>,
 
@@ -58,6 +61,7 @@ impl TypesBuilder {
             // Pool handle 0 must mean "empty list".
             pool: vec![0],
             node_types: Vec::with_capacity(1024),
+            exports: Vec::new(),
             strings: Vec::new(),
             string_ids: HashMap::new(),
             type_ids: HashMap::new(),
@@ -307,6 +311,13 @@ impl TypesBuilder {
     }
 
     /// Records the type of a node.
+    /// Lists a name the file exports: the string ID of the name, the type
+    /// of its value, the type it declares, and the pool handle of a
+    /// generic alias's type parameters.
+    pub fn add_export(&mut self, name: u32, value: u32, type_id: u32, parameters: u32) {
+        self.exports.extend_from_slice(&[name, value, type_id, parameters]);
+    }
+
     pub fn add_node_type(&mut self, node: u32, type_id: u32) {
         self.node_types.push(node);
         self.node_types.push(type_id);
@@ -399,7 +410,8 @@ impl TypesBuilder {
         let symbol_types_base = symbols_base + symbol_count * TYPE_SYMBOL_WORDS;
         let declared_types_base = symbol_types_base + scope_symbol_count;
         let node_type_base = declared_types_base + scope_symbol_count;
-        let strings_base = node_type_base + pair_count * NODE_TYPE_WORDS;
+        let exports_base = node_type_base + pair_count * NODE_TYPE_WORDS;
+        let strings_base = exports_base + self.exports.len();
         let string_data_base = strings_base + string_offsets.len();
         let total_words = string_data_base + byte_length.div_ceil(4) as usize;
 
@@ -425,6 +437,8 @@ impl TypesBuilder {
         out[TYPES_H_STRING_BYTES] = byte_length;
         out[TYPES_H_IMPORTS_BASE] = 0;
         out[TYPES_H_IMPORT_COUNT] = 0;
+        out[TYPES_H_EXPORTS_BASE] = exports_base as u32;
+        out[TYPES_H_EXPORT_COUNT] = (self.exports.len() / EXPORT_WORDS) as u32;
 
         out[types_base..types_base + self.types.len()].copy_from_slice(&self.types);
         out[members_base..members_base + self.members.len()].copy_from_slice(&self.members);
@@ -436,6 +450,7 @@ impl TypesBuilder {
             .copy_from_slice(&self.declared_types);
         out[node_type_base..node_type_base + self.node_types.len()]
             .copy_from_slice(&self.node_types);
+        out[exports_base..exports_base + self.exports.len()].copy_from_slice(&self.exports);
         out[strings_base..strings_base + string_offsets.len()].copy_from_slice(&string_offsets);
 
         // Serialize to little-endian bytes, then splice the UTF-8 string data

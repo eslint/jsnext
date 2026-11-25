@@ -151,13 +151,13 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       intersection comes back alone.
 
 - **`TypesBufferReader`** — direct queries against the words: counts,
-  `(id, field)` record reads, pooled lists, the sorted node-type index, and
-  the string table. This and the builder are the only two modules that know
+  `(id, field)` record reads, pooled lists, the sorted node-type index, the
+  file's exports (`exportCount`, `exportField()`), and the string table. This and the builder are the only two modules that know
   the layout.
 
 - **`toTypeTree(types, parsed, scope)`** — a plain JSON tree: every type
-  with its flags spelled out, every typed symbol by name, every typed node by
-  position. For debugging and golden files, not for consumption.
+  with its flags spelled out, every exported name, every typed symbol by
+  name, every typed node by position. For debugging and golden files, not for consumption.
 
 - The layout constants (`TYPES_H_*`, `TY_*`, `TM_*`, `SY_*`, `NT_*`), the
   flag words (`TYF_*`, `TYS_*`, `TMF_*`), the origin codes (`TYO_*`), and the

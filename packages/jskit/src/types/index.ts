@@ -28,6 +28,7 @@ export { toTypeTree } from "./to-type-tree.js";
 export type {
 	TypeTree,
 	TypeTreeEntry,
+	TypeTreeExport,
 	TypeTreeMember,
 	TypeTreeNode,
 	TypeTreeSymbol,

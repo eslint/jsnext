@@ -8,7 +8,7 @@
 pub const TYPES_BUFFER_MAGIC: u32 = 0x5954534a;
 
 /// The format version this module writes.
-pub const TYPES_BUFFER_VERSION: u32 = 1;
+pub const TYPES_BUFFER_VERSION: u32 = 2;
 
 pub const TYPES_H_MAGIC: usize = 0;
 pub const TYPES_H_VERSION: usize = 1;
@@ -32,7 +32,18 @@ pub const TYPES_H_IMPORTS_BASE: usize = 18;
 pub const TYPES_H_IMPORT_COUNT: usize = 19;
 
 /// How many words the header occupies.
-pub const TYPES_HEADER_WORDS: usize = 20;
+// The exports section: what the file makes visible to other files.
+pub const TYPES_H_EXPORTS_BASE: usize = 20;
+pub const TYPES_H_EXPORT_COUNT: usize = 21;
+
+pub const TYPES_HEADER_WORDS: usize = 22;
+
+/// Words per export record. Exports are in source order.
+pub const EXPORT_WORDS: usize = 4;
+pub const EX_NAME: usize = 0;
+pub const EX_VALUE: usize = 1;
+pub const EX_TYPE: usize = 2;
+pub const EX_PARAMETERS: usize = 3;
 
 /// Words per type record.
 pub const TYPE_WORDS: usize = 8;

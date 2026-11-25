@@ -17,6 +17,9 @@ import {
 	TYPES_H_DECLARED_TYPES_BASE,
 	TYPES_H_MAGIC,
 	TYPES_H_MEMBERS_BASE,
+	EXPORT_WORDS,
+	TYPES_H_EXPORTS_BASE,
+	TYPES_H_EXPORT_COUNT,
 	TYPES_H_MEMBER_COUNT,
 	TYPES_H_NODE_TYPE_BASE,
 	TYPES_H_NODE_TYPE_COUNT,
@@ -59,6 +62,12 @@ export class TypesBufferReader {
 
 	/** How many node-type pairs the index holds. */
 	readonly nodeTypeCount: number;
+
+	/** How many names the file exports. */
+	readonly exportCount: number;
+
+	/** Word index of the export records. */
+	readonly #exportsBase: number;
 
 	/** Word index of the type records. */
 	readonly #typesBase: number;
@@ -118,6 +127,8 @@ export class TypesBufferReader {
 		this.symbolCount = words[TYPES_H_SYMBOL_COUNT];
 		this.scopeSymbolCount = words[TYPES_H_SYMBOL_TYPES_COUNT];
 		this.nodeTypeCount = words[TYPES_H_NODE_TYPE_COUNT];
+		this.exportCount = words[TYPES_H_EXPORT_COUNT];
+		this.#exportsBase = words[TYPES_H_EXPORTS_BASE];
 		this.#typesBase = words[TYPES_H_TYPES_BASE];
 		this.#membersBase = words[TYPES_H_MEMBERS_BASE];
 		this.#poolBase = words[TYPES_H_POOL_BASE];
@@ -231,6 +242,25 @@ export class TypesBufferReader {
 		}
 
 		return items;
+	}
+
+	//-------------------------------------------------------------------------
+	// Exports
+	//-------------------------------------------------------------------------
+
+	/**
+	 * Reads one field of an export record.
+	 * @param entry The export's position, in source order.
+	 * @param field One of the `EX_*` fields.
+	 * @returns The word.
+	 * @throws {RangeError} When the position is out of range.
+	 */
+	exportField(entry: number, field: number): number {
+		if (entry < 0 || entry >= this.exportCount) {
+			throw new RangeError(`There is no export ${entry}.`);
+		}
+
+		return this.words[this.#exportsBase + entry * EXPORT_WORDS + field];
 	}
 
 	//-------------------------------------------------------------------------

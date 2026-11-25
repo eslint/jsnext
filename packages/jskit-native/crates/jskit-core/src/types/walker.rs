@@ -729,6 +729,12 @@ pub struct TypesWalker<'a, 'b> {
     /// that follow it: the guards of the branch that did not leave.
     after_if: Vec<u32>,
 
+    /// The type of the expression the file exports as its default.
+    default_export: u32,
+
+    /// The names already listed as exports.
+    exported: HashSet<Vec<u16>>,
+
     /// The types of the values the function being typed returns, one for
     /// each `return` with a value in its own body, or `None` for a
     /// function whose return type is not being worked out.
@@ -872,6 +878,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             when_true: Vec::new(),
             when_false: Vec::new(),
             after_if: Vec::new(),
+            default_export: TYPE_NONE,
+            exported: HashSet::new(),
             returns: None,
             returns_bare: false,
             return_value: 0,
@@ -936,6 +944,158 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.interface_of.clear();
 
         self.express(self.ast.root);
+        self.write_exports();
+    }
+
+    /// Lists what the file makes visible to other files. A module exports
+    /// the names its `export` declarations give; a script, which is a file
+    /// with no `import` and no `export`, makes every name it declares at
+    /// its top level a global, and those are listed instead.
+    fn write_exports(&mut self) {
+        let ast = self.ast;
+        let list = ast.field(ast.root, NODE_A);
+        let size = ast.raw_list_size(list);
+        let is_module = (0..size).any(|i| {
+            matches!(
+                ast.kind(ast.raw_list_item(list, i)),
+                N_IMPORT_DECLARATION
+                    | N_EXPORT_NAMED_DECLARATION
+                    | N_EXPORT_DEFAULT_DECLARATION
+                    | N_EXPORT_ALL_DECLARATION
+                    | N_TS_EXPORT_ASSIGNMENT
+                    | N_TS_IMPORT_EQUALS_DECLARATION
+            )
+        });
+
+        for i in 0..size {
+            let statement = ast.raw_list_item(list, i);
+
+            if !is_module {
+                self.export_declared(statement);
+                continue;
+            }
+
+            let declaration = ast.field(statement, NODE_A);
+
+            if ast.kind(statement) == N_EXPORT_DEFAULT_DECLARATION {
+                let kind = ast.kind(declaration);
+                let mut symbol: i64 = -1;
+
+                if kind == N_IDENTIFIER {
+                    symbol = self.resolved_symbol(declaration, RF_VALUE);
+                } else if (kind == N_FUNCTION_DECLARATION
+                    || kind == N_TS_DECLARE_FUNCTION
+                    || kind == N_CLASS_DECLARATION)
+                    && ast.field(declaration, NODE_A) != 0
+                {
+                    symbol = self.declared_symbol(ast.field(declaration, NODE_A));
+                }
+
+                let name: Vec<u16> = "default".encode_utf16().collect();
+
+                if symbol != -1 {
+                    self.export(name, symbol as u32);
+                } else if !self.exported.contains(&name) {
+                    let id = self.builder.intern(&name);
+
+                    self.exported.insert(name);
+                    self.builder.add_export(id, self.default_export, TYPE_NONE, 0);
+                }
+            } else if ast.kind(statement) != N_EXPORT_NAMED_DECLARATION {
+                continue;
+            } else if declaration != 0 {
+                self.export_declared(declaration);
+            } else if ast.field(statement, NODE_C) == 0 {
+                // With a source, the names are another file's to describe.
+                let specifiers = ast.field(statement, NODE_B);
+                let count = ast.raw_list_size(specifiers);
+
+                for j in 0..count {
+                    let specifier = ast.raw_list_item(specifiers, j);
+                    let local = ast.field(specifier, NODE_A);
+                    let exported = ast.field(specifier, NODE_B);
+
+                    if ast.kind(local) != N_IDENTIFIER {
+                        continue;
+                    }
+
+                    let symbol = self.resolved_symbol(local, RF_VALUE);
+
+                    if symbol != -1 {
+                        let name: Vec<u16> = if ast.kind(exported) == N_IDENTIFIER {
+                            ast.name(exported).to_vec()
+                        } else {
+                            ast.literal_string(exported).to_vec()
+                        };
+
+                        self.export(name, symbol as u32);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Lists the names a declaration declares.
+    fn export_declared(&mut self, node: u32) {
+        let ast = self.ast;
+
+        match ast.kind(node) {
+            N_VARIABLE_DECLARATION => {
+                let list = ast.field(node, NODE_A);
+                let size = ast.raw_list_size(list);
+
+                for i in 0..size {
+                    self.export_name(ast.field(ast.raw_list_item(list, i), NODE_A));
+                }
+            }
+
+            N_FUNCTION_DECLARATION
+            | N_TS_DECLARE_FUNCTION
+            | N_CLASS_DECLARATION
+            | N_TS_INTERFACE_DECLARATION
+            | N_TS_TYPE_ALIAS_DECLARATION
+            | N_TS_ENUM_DECLARATION
+            | N_TS_MODULE_DECLARATION => self.export_name(ast.field(node, NODE_A)),
+
+            _ => {}
+        }
+    }
+
+    /// Lists the name an identifier declares. A pattern declares several
+    /// and is passed over, and so is a module named by a string.
+    fn export_name(&mut self, id: u32) {
+        if id == 0 || self.ast.kind(id) != N_IDENTIFIER {
+            return;
+        }
+
+        let symbol = self.declared_symbol(id);
+
+        if symbol != -1 {
+            let name = self.ast.name(id).to_vec();
+
+            self.export(name, symbol as u32);
+        }
+    }
+
+    /// Lists one export: a name, and what the symbol behind it holds and
+    /// declares. A name is listed once, by its first export.
+    fn export(&mut self, name: Vec<u16>, symbol: u32) {
+        if self.exported.contains(&name) {
+            return;
+        }
+
+        let parameters = self.alias_parameters(symbol);
+        let id = self.builder.intern(&name);
+        let value = self.builder.symbol_type(symbol);
+        let declared = self.builder.declared_type(symbol);
+        let pool = if parameters.is_empty() {
+            0
+        } else {
+            self.builder.pool_list(&parameters)
+        };
+
+        self.exported.insert(name);
+        self.builder.add_export(id, value, declared, pool);
     }
 
     //-------------------------------------------------------------------------
@@ -7962,6 +8122,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             // `export type { Stack }` means the declared type — the class
             // instance — not the constructor the value rules would read.
             // The same flag on one specifier is `export { type Stack }`.
+            N_EXPORT_DEFAULT_DECLARATION => {
+                self.default_export = self.express(ast.field(node, NODE_A));
+
+                TYPE_NONE
+            }
+
             N_EXPORT_NAMED_DECLARATION => {
                 if (ast.flags(node) & NF_TYPE_ONLY) == 0 {
                     self.express_children(node);

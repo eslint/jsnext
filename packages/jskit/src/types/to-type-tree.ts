@@ -15,6 +15,10 @@ import { typeNodeAtHandle } from "./handles.js";
 import { TypesBufferReader } from "./types-buffer-reader.js";
 import { Types, type TypesOptions } from "./types.js";
 import {
+	EX_NAME,
+	EX_PARAMETERS,
+	EX_TYPE,
+	EX_VALUE,
 	NT_NODE,
 	NT_TYPE,
 	SY_NAME,
@@ -240,9 +244,27 @@ export interface TypeTreeEntry {
 /**
  * The whole buffer, rendered to plain JSON.
  */
+/** One name the file exports. */
+export interface TypeTreeExport {
+	/** The name it is exported under. */
+	name: string;
+
+	/** The type of its value, `0` for none. */
+	value: number;
+
+	/** The type it declares, `0` for none. */
+	type: number;
+
+	/** A generic alias's type parameters, as type IDs. */
+	parameters: number[];
+}
+
 export interface TypeTree {
 	/** Every type record. */
 	types: TypeTreeType[];
+
+	/** Every name the file exports, in source order. */
+	exports: TypeTreeExport[];
 
 	/** Every scope symbol with a recorded type, in symbol order. */
 	symbols: TypeTreeSymbol[];
@@ -406,5 +428,16 @@ export function toTypeTree(
 		}
 	}
 
-	return { types: typeList, symbols, nodes };
+	const exported: TypeTreeExport[] = [];
+
+	for (let i = 0; i < buffer.exportCount; i++) {
+		exported.push({
+			name: buffer.string(buffer.exportField(i, EX_NAME)),
+			value: buffer.exportField(i, EX_VALUE),
+			type: buffer.exportField(i, EX_TYPE),
+			parameters: buffer.listItems(buffer.exportField(i, EX_PARAMETERS)),
+		});
+	}
+
+	return { types: typeList, exports: exported, symbols, nodes };
 }

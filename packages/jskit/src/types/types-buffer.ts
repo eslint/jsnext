@@ -46,7 +46,7 @@
 export const TYPES_BUFFER_MAGIC = 0x5954534a;
 
 /** The format version this module writes and reads. */
-export const TYPES_BUFFER_VERSION = 1;
+export const TYPES_BUFFER_VERSION = 2;
 
 export const TYPES_H_MAGIC = 0;
 export const TYPES_H_VERSION = 1;
@@ -76,8 +76,16 @@ export const TYPES_H_STRING_BYTES = 17;
 export const TYPES_H_IMPORTS_BASE = 18;
 export const TYPES_H_IMPORT_COUNT = 19;
 
+/*
+ * The exports section: what the file makes visible to other files, so that
+ * a name another file imports can be followed here without this file's
+ * syntax tree.
+ */
+export const TYPES_H_EXPORTS_BASE = 20;
+export const TYPES_H_EXPORT_COUNT = 21;
+
 /** How many words the header occupies. */
-export const TYPES_HEADER_WORDS = 20;
+export const TYPES_HEADER_WORDS = 22;
 
 //-----------------------------------------------------------------------------
 // Records
@@ -165,6 +173,22 @@ export const TMF_INDEX_STRING = 32;
 
 /** The member is a number index signature; `TM_NAME` is `0`. */
 export const TMF_INDEX_NUMBER = 64;
+
+/*
+ * An export is a name and the two things a name can mean. A module exports
+ * what its `export` declarations name, a default export under `default`;
+ * a script — a file with no `import` or `export` — makes every name it
+ * declares at its top level global, and lists those. Either way a name is
+ * listed once, in source order. A re-export from another file is not
+ * listed: what it names is that file's to say.
+ */
+
+/** Words per export record. */
+export const EXPORT_WORDS = 4;
+export const EX_NAME = 0; // string ID of the name exported under
+export const EX_VALUE = 1; // type ID of the value, TYPE_NONE for none
+export const EX_TYPE = 2; // type ID the name declares, TYPE_NONE for none
+export const EX_PARAMETERS = 3; // pool handle: a generic alias's type parameters
 
 /** Words per symbol record. */
 export const TYPE_SYMBOL_WORDS = 5;

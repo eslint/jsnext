@@ -62,6 +62,13 @@ import {
 	TYPES_H_TYPES_BASE,
 	TYPES_H_TYPE_COUNT,
 	TYPES_H_VERSION,
+	EXPORT_WORDS,
+	EX_NAME,
+	EX_PARAMETERS,
+	EX_TYPE,
+	EX_VALUE,
+	TYPES_H_EXPORTS_BASE,
+	TYPES_H_EXPORT_COUNT,
 	TYPES_HEADER_WORDS,
 	TYPE_SYMBOL_WORDS,
 	TYPE_WORDS,
@@ -289,6 +296,9 @@ export class TypesBuilder {
 
 	/** `(node handle, type ID)` pairs in visit order. */
 	readonly #nodeTypes = new WordList(1024);
+
+	/** Export records, `EXPORT_WORDS` words each, in source order. */
+	readonly #exports = new WordList(16);
 
 	/** Interned strings, in first-use order. */
 	readonly #strings: string[] = [];
@@ -624,6 +634,30 @@ export class TypesBuilder {
 	}
 
 	/**
+	 * Lists a name the file exports.
+	 * @param name The string ID of the name it is exported under.
+	 * @param value The type ID of its value, `TYPE_NONE` for none.
+	 * @param type The type ID it declares, `TYPE_NONE` for none.
+	 * @param parameters The pool handle of a generic alias's type
+	 *      parameters, `0` for none.
+	 * @returns Nothing.
+	 */
+	addExport(
+		name: number,
+		value: number,
+		type: number,
+		parameters: number,
+	): void {
+		const base = this.#exports.reserve(EXPORT_WORDS);
+		const data = this.#exports.data;
+
+		data[base + EX_NAME] = name;
+		data[base + EX_VALUE] = value;
+		data[base + EX_TYPE] = type;
+		data[base + EX_PARAMETERS] = parameters;
+	}
+
+	/**
 	 * Records the type of a node.
 	 * @param node The node's handle.
 	 * @param type The type's ID.
@@ -736,7 +770,8 @@ export class TypesBuilder {
 		const symbolTypesBase = symbolsBase + symbolCount * TYPE_SYMBOL_WORDS;
 		const declaredTypesBase = symbolTypesBase + scopeSymbolCount;
 		const nodeTypeBase = declaredTypesBase + scopeSymbolCount;
-		const stringsBase = nodeTypeBase + pairCount * NODE_TYPE_WORDS;
+		const exportsBase = nodeTypeBase + pairCount * NODE_TYPE_WORDS;
+		const stringsBase = exportsBase + this.#exports.length;
 		const stringDataBase = stringsBase + stringOffsets.length;
 		const totalWords = stringDataBase + Math.ceil(byteLength / 4);
 
@@ -763,6 +798,8 @@ export class TypesBuilder {
 		out[TYPES_H_STRING_BYTES] = byteLength;
 		out[TYPES_H_IMPORTS_BASE] = 0;
 		out[TYPES_H_IMPORT_COUNT] = 0;
+		out[TYPES_H_EXPORTS_BASE] = exportsBase;
+		out[TYPES_H_EXPORT_COUNT] = this.#exports.length / EXPORT_WORDS;
 
 		out.set(this.#types.data.subarray(0, this.#types.length), typesBase);
 		out.set(
@@ -777,6 +814,10 @@ export class TypesBuilder {
 		out.set(this.#symbolTypes, symbolTypesBase);
 		out.set(this.#declaredTypes, declaredTypesBase);
 		out.set(this.#nodeTypes.data.subarray(0, pairCount * 2), nodeTypeBase);
+		out.set(
+			this.#exports.data.subarray(0, this.#exports.length),
+			exportsBase,
+		);
 		out.set(stringOffsets, stringsBase);
 
 		const bytes = new Uint8Array(buffer, stringDataBase * 4, byteLength);
