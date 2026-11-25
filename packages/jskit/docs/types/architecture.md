@@ -1096,9 +1096,10 @@ x: string)` adds `x` to the class's member run where the constructor
     `if (u?.a === "z")`. On the other side nothing is said of them. That
     is read for a property read at the end of a chain, for a call there
     — `if (o.m?.())` — and for `instanceof`. A member that tells an
-    object's constituents apart is read through `?.` on the side the
-    chain ran, among the constituents that are not `null` or
-    `undefined`, and says nothing on the other.
+    object's constituents apart is read through `?.` among the
+    constituents that are not `null` or `undefined`: on the side the
+    chain ran the object is whichever of them the test leaves, and on
+    the other it is those and the ones the chain stops short on.
 
     A narrowing only takes constituents out of a union, and only ones the
     checker takes out too: a constituent goes when every value of it is of a

@@ -16206,9 +16206,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         // Read through `?.`, the member tells apart the constituents that
-        // have it, and only where the test went a way `undefined` does
-        // not: there the object is none of the ones that are `null` or
-        // `undefined`, and elsewhere nothing is said of it.
+        // have it. Where the test went a way `undefined` does not, the
+        // object is none of the ones that are `null` or `undefined`;
+        // where it went the way `undefined` goes, it may be any of those
+        // as well as whichever of the others the test leaves.
         let optional = (ast.flags(member) & NF_OPTIONAL) != 0;
 
         let symbol = self.resolved_symbol(object, RF_VALUE);
@@ -16231,12 +16232,21 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut telling = false;
         let mut uniform = true;
 
+        // The constituents a `?.` stops short on.
+        let mut absent: Vec<u32> = Vec::new();
+
         if optional {
-            parts.retain(|&part| {
+            let whole = std::mem::take(&mut parts);
+
+            for part in whole {
                 let flags = self.builder.type_field(self.aliased_type(part), TY_FLAGS);
 
-                flags == 0 || (flags & !TYF_NULLISH) != 0
-            });
+                if flags == 0 || (flags & !TYF_NULLISH) != 0 {
+                    parts.push(part);
+                } else {
+                    absent.push(part);
+                }
+            }
         }
 
         if parts.len() < 2 {
@@ -16311,11 +16321,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 }
             }
 
+            // The chain may have stopped short on this side.
+            let short = optional && undefined_goes(test, operand, side == 0);
             let silent = if optional {
-                undefined_goes(test, operand, side == 0)
+                short && kept.len() == parts.len()
             } else {
                 kept.len() == parts.len()
             };
+
+            if short && !silent {
+                kept.extend_from_slice(&absent);
+            }
 
             guards.push(if silent {
                 Vec::new()

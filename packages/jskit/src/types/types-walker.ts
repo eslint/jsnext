@@ -19224,9 +19224,10 @@ export class TypesWalker {
 
 		/*
 		 * Read through `?.`, the member tells apart the constituents that
-		 * have it, and only where the test went a way `undefined` does
-		 * not: there the object is none of the ones that are `null` or
-		 * `undefined`, and elsewhere nothing is said of it.
+		 * have it. Where the test went a way `undefined` does not, the
+		 * object is none of the ones that are `null` or `undefined`;
+		 * where it went the way `undefined` goes, it may be any of those
+		 * as well as whichever of the others the test leaves.
 		 */
 		const optional = (reader.flags(member) & NF_OPTIONAL) !== 0;
 
@@ -19249,6 +19250,9 @@ export class TypesWalker {
 		let telling = false;
 		let uniform = true;
 
+		// The constituents a `?.` stops short on.
+		const absent: number[] = [];
+
 		if (optional) {
 			parts = parts.filter(part => {
 				const flags = this.#builder.typeField(
@@ -19256,7 +19260,13 @@ export class TypesWalker {
 					TY_FLAGS,
 				);
 
-				return flags === 0 || (flags & ~TYF_NULLISH) !== 0;
+				if (flags === 0 || (flags & ~TYF_NULLISH) !== 0) {
+					return true;
+				}
+
+				absent.push(part);
+
+				return false;
 			});
 		}
 
@@ -19321,13 +19331,23 @@ export class TypesWalker {
 				}
 			}
 
+			// The chain may have stopped short on this side.
+			const short =
+				optional && this.#undefinedGoes(test, operand, side === 0);
+
 			if (
 				optional
-					? this.#undefinedGoes(test, operand, side === 0)
+					? short && kept.length === parts.length
 					: kept.length === parts.length
 			) {
 				guards.push(NO_GUARDS);
 				continue;
+			}
+
+			if (short) {
+				for (let i = 0; i < absent.length; i++) {
+					kept.push(absent[i]);
+				}
 			}
 
 			guards.push([
