@@ -794,7 +794,7 @@ if (p.v !== null) { p.v = null; p.v; }`;
 			"rec[key] => unknown",
 			"o.v => string",
 			"p.v = null => null",
-			"p.v => string | null",
+			"p.v => null",
 		]);
 	});
 });
@@ -1058,7 +1058,7 @@ if (s === 1 || s === "a") { s; } else { s; }`;
 			"[...o.list] = [] => unknown[]",
 			"o.q => { r: string | null }",
 			"o.q = undefined => undefined",
-			"o.q => { r: string | null } | undefined",
+			"o.q => undefined",
 			"o.q => { r: string | null } | undefined",
 			"o.q => { r: string | null } | undefined",
 			"s => string",
@@ -1314,5 +1314,87 @@ if (a instanceof C) { a; } else { a; }
 a;`;
 
 		expect(statements(code)).toEqual(["a => C", "a => A", "a => A"]);
+	});
+});
+
+describe("narrowing a property read by an assignment to it", () => {
+	it("leaves the property what was assigned", () => {
+		const code = `class A { a = 1; } class B { b = ""; }
+declare const o: { q?: string; p: string | number; r: A | B; n: { d: string | null }; arr: (string | number)[] };
+function f1() { o.q = undefined; o.q; }
+function f2() { o.p = 1; o.p; o.p = "x"; o.p; }
+function f3() { o.r = new B(); o.r; }
+function f4() { o.n.d = null; o.n.d; }
+function f9() { o["p"] = 1; o.p; o["p"]; }
+function f10() { o.arr[0] = 1; o.arr[0]; }
+class K { v: string | null = null; set() { this.v = "x"; this.v; } }
+function f15() { let x: { p: string | number } = { p: 1 }; x.p = "s"; x.p; }`;
+
+		expect(statements(code)).toEqual([
+			"o.q = undefined => undefined",
+			"o.q => undefined",
+			"o.p = 1 => 1",
+			"o.p => number",
+			'o.p = "x" => "x"',
+			"o.p => string",
+			"o.r = new B() => B",
+			"o.r => B",
+			"o.n.d = null => null",
+			"o.n.d => null",
+			'o["p"] = 1 => 1',
+			"o.p => number",
+			'o["p"] => number',
+			"o.arr[0] = 1 => 1",
+			"o.arr[0] => number",
+			'this.v = "x" => "x"',
+			"this.v => string",
+			'x.p = "s" => "s"',
+			"x.p => string",
+		]);
+	});
+
+	it("ends where the property or what it goes through is written again", () => {
+		const code = `declare const o: { p: string | number; n: { d: string | null }; s: string };
+function f4() { o.n.d = null; o.n = { d: "x" }; o.n.d; }
+function f7() { o.p = 1; if (o.s) { o.p; } o.p; }
+function f8() { o.p = 1; const g = () => o.p; g; }
+function f11(m: { p: string | number }) { m.p = 1; m.p; m = { p: "s" }; m.p; }
+function f13() { if (typeof o.p === "string") { o.p; o.p = 1; o.p; } o.p; }`;
+
+		expect(statements(code)).toEqual([
+			"o.n.d = null => null",
+			'o.n = { d: "x" } => { d: string }',
+			"o.n.d => string | null",
+			"o.p = 1 => 1",
+			"o.p => number",
+			"o.p => number",
+			"o.p = 1 => 1",
+			"g => () => string | number",
+			"m.p = 1 => 1",
+			"m.p => number",
+			'm = { p: "s" } => { p: string }',
+			"m.p => string | number",
+			"o.p => string",
+			"o.p = 1 => 1",
+			"o.p => number",
+			"o.p => number",
+		]);
+	});
+
+	it("says nothing where the value could be any of the property's types", () => {
+		const code = `declare const o: { p: string | number; s: string };
+declare function mk(): string | number;
+function f5() { o.p = mk(); o.p; }
+function f6() { o.s = "x"; o.s; }
+function f14() { o.p = 1 as any; o.p; }`;
+
+		expect(statements(code)).toEqual([
+			"o.p = mk() => string | number",
+			"o.p => string | number",
+			'o.s = "x" => "x"',
+			"o.s => string",
+			"o.p = 1 as any => any",
+			"o.p => string | number",
+		]);
 	});
 });

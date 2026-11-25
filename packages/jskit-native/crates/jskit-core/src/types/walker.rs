@@ -926,6 +926,17 @@ pub struct TypesWalker<'a, 'b> {
     /// What that assignment assigned, `TYPE_NONE` for a compound one.
     assigned_type: u32,
 
+    /// The property read last typed.
+    member_node: u32,
+
+    /// The type that read has by its object's type alone, before any test
+    /// of the read narrowed it: what the property is declared to hold.
+    member_declared: u32,
+
+    /// What the property the assignment last typed assigns to is declared
+    /// to hold, `TYPE_NONE` when it assigns to no property.
+    assigned_declared: u32,
+
     /// The names the declaration last typed gave both a type and a value:
     /// each scope symbol, then the value's type.
     initialized: Vec<u32>,
@@ -1217,6 +1228,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             block_end: None,
             assigned_node: 0,
             assigned_type: TYPE_NONE,
+            member_node: 0,
+            member_declared: TYPE_NONE,
+            assigned_declared: TYPE_NONE,
             initialized: Vec::new(),
             called_node: 0,
             called_predicate: TYPE_NONE,
@@ -10798,6 +10812,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 self.express(target);
 
+                // What a property assigned to is declared to hold.
+                let declared = if self.member_node == target {
+                    self.member_declared
+                } else {
+                    TYPE_NONE
+                };
+
                 // An array literal assigned to an array pattern is a tuple.
                 if operator == T_ASSIGN
                     && ast.kind(target) == N_ARRAY_PATTERN
@@ -10819,6 +10840,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 } else {
                     TYPE_NONE
                 };
+                self.assigned_declared = declared;
                 self.record(node, type_id);
 
                 type_id
@@ -14851,6 +14873,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// less the constituents the value assigned certainly is none of. One
     /// guard for a plain name of a union type, else none.
     fn assigned(&mut self, target: u32, assigned: u32) -> Vec<u32> {
+        if self.ast.kind(target) == N_MEMBER_EXPRESSION {
+            let declared = self.assigned_declared;
+
+            if declared == TYPE_NONE {
+                return Vec::new();
+            }
+
+            return match self.path_key(target) {
+                Some(key) => self.assigned_guard(key, declared, assigned),
+                None => Vec::new(),
+            };
+        }
+
         if self.ast.kind(target) != N_IDENTIFIER {
             return Vec::new();
         }
@@ -14866,13 +14901,22 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// `assigned()`, for a name by its scope symbol.
     fn assigned_to(&mut self, symbol: u32, assigned: u32) -> Vec<u32> {
+        if !self.note_writes(symbol) {
+            return Vec::new();
+        }
+
         let declared = self.builder.symbol_type(symbol);
 
+        self.assigned_guard(symbol, declared, assigned)
+    }
+
+    /// The guard an assignment makes: what is assigned to, as the type it
+    /// is declared with less what the value certainly is none of.
+    fn assigned_guard(&mut self, key: u32, declared: u32, assigned: u32) -> Vec<u32> {
         if declared == TYPE_NONE
             || assigned == TYPE_NONE
             || assigned == TYPE_ANY
             || assigned == TYPE_UNKNOWN
-            || !self.note_writes(symbol)
         {
             return Vec::new();
         }
@@ -14910,7 +14954,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         } else {
             let narrowed = self.union(&kept, 0);
 
-            vec![symbol, narrowed]
+            vec![key, narrowed]
         }
     }
 
@@ -19502,6 +19546,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             type_id = self.without_parameters(type_id, &parameters);
         }
+
+        self.member_node = node;
+        self.member_declared = type_id;
 
         // A test of this very read may have narrowed it.
         let narrowed = self.narrowed_path(node);

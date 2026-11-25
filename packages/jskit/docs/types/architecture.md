@@ -1101,7 +1101,11 @@ x: string)` adds `x` to the class's member run where the constructor
       the constituents the value assigned may be one of, from the
       statement after it to the end of its list: after `x = ""` a
       `string | null` is a `string`. So does the initializer of a name
-      that states a type, `let a: string | null = "a"`. Only a plain `=`
+      that states a type, `let a: string | null = "a"`. An assignment to
+      a property written as a path does the same for the path, against
+      the type the property is declared to hold — what its object's type
+      says of it, whatever a test had narrowed the read to — so after
+      `o.q = undefined` an optional `q` is `undefined`. Only a plain `=`
       that is a statement of its own is read.
     - **A loop's test** narrows its body each time round, and where no
       `break` is anywhere in the body, what follows the loop is where the

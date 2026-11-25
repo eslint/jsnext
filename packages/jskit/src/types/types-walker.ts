@@ -1564,6 +1564,21 @@ export class TypesWalker {
 	/** The type of what `#testedKey()` last found a key for. */
 	#testedType = TYPE_NONE;
 
+	/** The property read last typed. */
+	#memberNode = 0;
+
+	/**
+	 * The type that read has by its object's type alone, before any test
+	 * of the read narrowed it: what the property is declared to hold.
+	 */
+	#memberDeclared = TYPE_NONE;
+
+	/**
+	 * What the property the assignment last typed assigns to is declared
+	 * to hold, `TYPE_NONE` when it assigns to no property.
+	 */
+	#assignedDeclared = TYPE_NONE;
+
 	/** The type of the expression the file exports as its default. */
 	#defaultExport = TYPE_NONE;
 
@@ -12811,6 +12826,12 @@ export class TypesWalker {
 
 				this.#express(target);
 
+				// What a property assigned to is declared to hold.
+				const declared =
+					this.#memberNode === target
+						? this.#memberDeclared
+						: TYPE_NONE;
+
 				// An array literal assigned to an array pattern is a tuple.
 				if (
 					operator === T_ASSIGN &&
@@ -12828,6 +12849,7 @@ export class TypesWalker {
 
 				this.#assignedNode = node;
 				this.#assignedType = operator === T_ASSIGN ? right : TYPE_NONE;
+				this.#assignedDeclared = declared;
 				this.#record(node, type);
 
 				return type;
@@ -17783,13 +17805,24 @@ export class TypesWalker {
 	}
 
 	/**
-	 * What an assignment leaves a name as: the type it is declared with,
-	 * less the constituents the value assigned certainly is none of.
+	 * What an assignment leaves a name or a property as: the type it is
+	 * declared with, less the constituents the value assigned certainly
+	 * is none of.
 	 * @param target The node assigned to.
 	 * @param assigned The type ID of the value, or `TYPE_NONE`.
-	 * @returns The guards: one for a plain name of a union type, else none.
+	 * @returns The guards: one for a plain name or a property read of a
+	 *      union type, else none.
 	 */
 	#assigned(target: number, assigned: number): readonly number[] {
+		if (this.#reader.kind(target) === N_MemberExpression) {
+			const declared = this.#assignedDeclared;
+			const key = declared === TYPE_NONE ? -1 : this.#pathKey(target);
+
+			return key === -1
+				? NO_GUARDS
+				: this.#assignedGuard(key, declared, assigned);
+		}
+
 		const symbol =
 			this.#reader.kind(target) === N_Identifier
 				? this.#resolvedSymbol(target, RF_VALUE)
@@ -17805,15 +17838,33 @@ export class TypesWalker {
 	 * @returns The guards.
 	 */
 	#assignedTo(symbol: number, assigned: number): readonly number[] {
-		const builder = this.#builder;
-		const declared = builder.symbolType(symbol);
+		return this.#writesOf(symbol) === CLOSURE_WRITES
+			? NO_GUARDS
+			: this.#assignedGuard(
+					symbol,
+					this.#builder.symbolType(symbol),
+					assigned,
+				);
+	}
 
+	/**
+	 * The guard an assignment makes: what is assigned to, as the type it
+	 * is declared with less what the value certainly is none of.
+	 * @param key The guard key: a scope symbol, or a path.
+	 * @param declared The type ID it is declared with, or `TYPE_NONE`.
+	 * @param assigned The type ID of the value, or `TYPE_NONE`.
+	 * @returns The guards.
+	 */
+	#assignedGuard(
+		key: number,
+		declared: number,
+		assigned: number,
+	): readonly number[] {
 		if (
 			declared === TYPE_NONE ||
 			assigned === TYPE_NONE ||
 			assigned === TYPE_ANY ||
-			assigned === TYPE_UNKNOWN ||
-			this.#writesOf(symbol) === CLOSURE_WRITES
+			assigned === TYPE_UNKNOWN
 		) {
 			return NO_GUARDS;
 		}
@@ -17840,7 +17891,7 @@ export class TypesWalker {
 
 		return kept.length === 0 || kept.length === parts.length
 			? NO_GUARDS
-			: [symbol, this.#union(kept, 0)];
+			: [key, this.#union(kept, 0)];
 	}
 
 	/**
@@ -23151,6 +23202,9 @@ export class TypesWalker {
 				),
 			);
 		}
+
+		this.#memberNode = node;
+		this.#memberDeclared = type;
 
 		// A test of this very read may have narrowed it.
 		const narrowed = this.#narrowedPath(node);
