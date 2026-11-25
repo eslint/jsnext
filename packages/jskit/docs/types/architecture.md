@@ -461,7 +461,12 @@ The rules are fixed and conservative. The ones worth knowing:
   `number` always (a bigint operand throws at runtime). `+` concatenates when
   either side is string-like, and claims nothing when either side is unknown
   and neither is string-like. Other arithmetic claims nothing when **both**
-  operands are unknown — they could both be bigints.
+  operands are unknown — they could both be bigints. `&&`, `||`, and `??`
+  are the union of the right operand and what the left one can pass on:
+  `??` passes on no `null`, `undefined`, or `void`, `||` no constituent
+  that is never true, and `&&` none that is never false. A constituent
+  whose values go either way stays whole, so a `string` under `&&` is a
+  `string` where the checker has `""`.
 - **`await`** unwraps a library `Promise`/`PromiseLike` reference to its
   first type argument, distributes over unions, passes `any`/`unknown` and
   non-thenables through.

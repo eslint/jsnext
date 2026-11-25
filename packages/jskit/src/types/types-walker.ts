@@ -17148,11 +17148,39 @@ export class TypesWalker {
 			return TYPE_NONE;
 		}
 
-		const type = this.#union([left, right], node);
+		const type = this.#union([this.#passedOn(left, operator), right], node);
 
 		this.#record(node, type);
 
 		return type;
+	}
+
+	/**
+	 * What the left operand of `&&`, `||`, or `??` gives the whole
+	 * expression: its value where the right operand did not run. So `??`
+	 * passes on no `null` or `undefined`, `||` nothing that is never
+	 * true, and `&&` nothing that is never false. A constituent whose
+	 * values may go either way stays whole — the checker keeps only the
+	 * false values of a `string` under `&&`, which is narrower.
+	 * @param left The left operand's type ID.
+	 * @param operator The operator's token kind.
+	 * @returns The type ID, `TYPE_NEVER` when nothing is passed on.
+	 */
+	#passedOn(left: number, operator: number): number {
+		if (operator !== T_AMPAMP && operator !== T_PIPEPIPE) {
+			return this.#nonNullable(left);
+		}
+
+		const holds = operator === T_PIPEPIPE;
+		const type = this.#narrowTruth(left, holds);
+		const kind = this.#typeofKind(
+			this.#aliasedType(type),
+			MEMBER_LOOKUP_DEPTH,
+		);
+
+		return (kind & (holds ? TK_FALSY : TK_TRUTHY)) !== 0
+			? TYPE_NEVER
+			: type;
 	}
 
 	/**

@@ -14467,11 +14467,33 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return TYPE_NONE;
         }
 
-        let type_id = self.union(&[left, right], node);
+        let passed = self.passed_on(left, operator);
+        let type_id = self.union(&[passed, right], node);
 
         self.record(node, type_id);
 
         type_id
+    }
+
+    /// What the left operand of `&&`, `||`, or `??` gives the whole
+    /// expression: its value where the right operand did not run. So `??`
+    /// passes on no `null` or `undefined`, `||` nothing that is never
+    /// true, and `&&` nothing that is never false. A constituent whose
+    /// values may go either way stays whole.
+    fn passed_on(&mut self, left: u32, operator: u32) -> u32 {
+        if operator != T_AMPAMP && operator != T_PIPEPIPE {
+            return self.non_nullable(left);
+        }
+
+        let holds = operator == T_PIPEPIPE;
+        let type_id = self.narrow_truth(left, holds);
+        let kind = self.typeof_kind(self.aliased_type(type_id), MEMBER_LOOKUP_DEPTH);
+
+        if (kind & (if holds { TK_FALSY } else { TK_TRUTHY })) != 0 {
+            TYPE_NEVER
+        } else {
+            type_id
+        }
     }
 
     /// What holds of names where one of two tests went a given way, the
