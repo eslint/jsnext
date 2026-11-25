@@ -1464,6 +1464,7 @@ export class TypesWalker {
 
 		this.#interfaces.clear();
 		this.#express(this.#reader.root);
+		this.#nameDeclaredParameters();
 		this.#writeExports();
 	}
 
@@ -4856,6 +4857,13 @@ export class TypesWalker {
 				builder.typeField(type, TY_NODE),
 			);
 
+			// A function rewritten for its class keeps its own parameters.
+			const named = builder.typeParameters(type);
+
+			if (named !== 0) {
+				builder.setTypeParameters(made, named);
+			}
+
 			// The order overloads are tried in follows their signatures.
 			const ordered = this.#candidates.get(type);
 
@@ -6210,17 +6218,38 @@ export class TypesWalker {
 		}
 
 		const elements: number[] = [];
+		const markers: number[] = [];
+		let fixed = true;
 
 		for (let i = 0; i < size; i++) {
-			elements.push(this.#tupleElement(reader.listItem(list, i)));
+			const element = reader.listItem(list, i);
+			const kind = reader.kind(element);
+			let marker = TUPLE_ELEMENT_FIXED;
+
+			if (kind === N_TSRestType) {
+				marker = TUPLE_ELEMENT_REST;
+			} else if (
+				kind === N_TSOptionalType ||
+				(kind === N_TSNamedTupleMember &&
+					(reader.flags(element) & NF_OPTIONAL) !== 0)
+			) {
+				marker = TUPLE_ELEMENT_OPTIONAL;
+			}
+
+			fixed &&= marker === TUPLE_ELEMENT_FIXED;
+			markers.push(marker);
+			elements.push(this.#tupleElement(element));
 		}
 
+		const pool = builder.poolList(elements);
+
+		// The markers are in the record, so no reader needs the node.
 		return builder.addType(
 			TYF_OBJECT,
 			readonly ? TYS_TUPLE | TYS_READONLY : TYS_TUPLE,
 			0,
-			builder.poolList(elements),
-			0,
+			pool,
+			fixed ? 0 : builder.poolList(markers),
 			0,
 			0,
 			this.#handle(node),
@@ -6697,7 +6726,7 @@ export class TypesWalker {
 			returns = this.#promiseType(TYPE_UNKNOWN, node);
 		}
 
-		return this.#builder.addType(
+		const type = this.#builder.addType(
 			TYF_OBJECT,
 			TYS_FUNCTION,
 			0,
@@ -6707,6 +6736,98 @@ export class TypesWalker {
 			0,
 			this.#handle(node),
 		);
+
+		if (typeParameters !== 0) {
+			this.#nameTypeParameters(type, [
+				this.#parameterTypes(typeParameters),
+			]);
+		}
+
+		return type;
+	}
+
+	/**
+	 * Names a generic type's parameters in the type-parameter index.
+	 * @param type The type ID of the function, class, or interface.
+	 * @param groups The type parameters of each declaration of it.
+	 * @returns Nothing.
+	 */
+	#nameTypeParameters(type: number, groups: number[][]): void {
+		const run: number[] = [];
+
+		for (let i = 0; i < groups.length; i++) {
+			if (groups[i].length === 0) {
+				continue;
+			}
+
+			// Every declaration of one name has as many as the first.
+			if (run.length === 0) {
+				run.push(groups[i].length);
+			}
+
+			for (let j = 0; j < groups[i].length; j++) {
+				run.push(groups[i][j]);
+			}
+		}
+
+		if (run.length !== 0) {
+			this.#builder.setTypeParameters(type, this.#builder.poolList(run));
+		}
+	}
+
+	/**
+	 * Names the type parameters of every generic class and interface the
+	 * file declares, each declaration's in source order.
+	 * @returns Nothing.
+	 */
+	#nameDeclaredParameters(): void {
+		const builder = this.#builder;
+		const scope = this.#scope;
+		const reader = this.#reader;
+
+		for (let symbol = 0; symbol < scope.symbolCount; symbol++) {
+			const declared = builder.declaredType(symbol);
+
+			if (declared < TYPE_INTRINSIC_COUNT) {
+				continue;
+			}
+
+			const shape = builder.typeField(declared, TY_SHAPE);
+			const own = builder.typeField(declared, TY_SYMBOL);
+
+			// Only the name that declares the record, not an alias of it.
+			if (
+				(shape & (TYS_CLASS | TYS_INTERFACE)) === 0 ||
+				(shape & TYS_REFERENCE) !== 0 ||
+				own === 0 ||
+				builder.symbolField(own - 1, SY_TARGET) !== symbol + 1
+			) {
+				continue;
+			}
+
+			const defs = scope.listItems(
+				scope.symbolField(symbol, V_DEFINITIONS),
+			);
+			const groups: number[][] = [];
+
+			for (let i = 0; i < defs.length; i++) {
+				const node = this.#nodeAt(
+					scope.definitionField(defs[i], D_NODE),
+				);
+				const kind = reader.kind(node);
+
+				if (
+					kind === N_ClassDeclaration ||
+					kind === N_TSInterfaceDeclaration
+				) {
+					groups.push(
+						this.#parameterTypes(this.#typeParameters(node)),
+					);
+				}
+			}
+
+			this.#nameTypeParameters(declared, groups);
+		}
 	}
 
 	/**

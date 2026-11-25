@@ -20,6 +20,11 @@ import {
 	EXPORT_WORDS,
 	TYPES_H_EXPORTS_BASE,
 	TYPES_H_EXPORT_COUNT,
+	TP_PARAMETERS,
+	TP_TYPE,
+	TYPES_H_PARAMETERS_BASE,
+	TYPES_H_PARAMETER_COUNT,
+	TYPE_PARAMETERS_WORDS,
 	TYPES_H_MEMBER_COUNT,
 	TYPES_H_NODE_TYPE_BASE,
 	TYPES_H_NODE_TYPE_COUNT,
@@ -68,6 +73,12 @@ export class TypesBufferReader {
 
 	/** Word index of the export records. */
 	readonly #exportsBase: number;
+
+	/** How many generic types the type-parameter index names. */
+	readonly typeParameterCount: number;
+
+	/** Word index of the type-parameter index. */
+	readonly #parametersBase: number;
 
 	/** Word index of the type records. */
 	readonly #typesBase: number;
@@ -129,6 +140,8 @@ export class TypesBufferReader {
 		this.nodeTypeCount = words[TYPES_H_NODE_TYPE_COUNT];
 		this.exportCount = words[TYPES_H_EXPORT_COUNT];
 		this.#exportsBase = words[TYPES_H_EXPORTS_BASE];
+		this.typeParameterCount = words[TYPES_H_PARAMETER_COUNT];
+		this.#parametersBase = words[TYPES_H_PARAMETERS_BASE];
 		this.#typesBase = words[TYPES_H_TYPES_BASE];
 		this.#membersBase = words[TYPES_H_MEMBERS_BASE];
 		this.#poolBase = words[TYPES_H_POOL_BASE];
@@ -261,6 +274,40 @@ export class TypesBufferReader {
 		}
 
 		return this.words[this.#exportsBase + entry * EXPORT_WORDS + field];
+	}
+
+	//-------------------------------------------------------------------------
+	// The type-parameter index
+	//-------------------------------------------------------------------------
+
+	/**
+	 * The type parameters of a generic function, class, or interface, by
+	 * binary search over the sorted index.
+	 * @param type The type's ID.
+	 * @returns The pool handle of the run — how many type parameters one
+	 *      declaration has, then the parameters, a group for each
+	 *      declaration — or `0` for a type with none.
+	 */
+	typeParameters(type: number): number {
+		const words = this.words;
+		const base = this.#parametersBase;
+		let low = 0;
+		let high = this.typeParameterCount;
+
+		while (low < high) {
+			const mid = (low + high) >>> 1;
+
+			if (words[base + mid * TYPE_PARAMETERS_WORDS + TP_TYPE] < type) {
+				low = mid + 1;
+			} else {
+				high = mid;
+			}
+		}
+
+		return low < this.typeParameterCount &&
+			words[base + low * TYPE_PARAMETERS_WORDS + TP_TYPE] === type
+			? words[base + low * TYPE_PARAMETERS_WORDS + TP_PARAMETERS]
+			: 0;
 	}
 
 	//-------------------------------------------------------------------------

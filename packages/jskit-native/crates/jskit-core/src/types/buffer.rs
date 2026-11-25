@@ -36,7 +36,17 @@ pub const TYPES_H_IMPORT_COUNT: usize = 19;
 pub const TYPES_H_EXPORTS_BASE: usize = 20;
 pub const TYPES_H_EXPORT_COUNT: usize = 21;
 
-pub const TYPES_HEADER_WORDS: usize = 22;
+// The type-parameter index: the type parameters of a generic function,
+// class, or interface, which its record has no word for.
+pub const TYPES_H_PARAMETERS_BASE: usize = 22;
+pub const TYPES_H_PARAMETER_COUNT: usize = 23;
+
+pub const TYPES_HEADER_WORDS: usize = 24;
+
+/// Words per type-parameter index entry. Entries are sorted by type ID.
+pub const TYPE_PARAMETERS_WORDS: usize = 2;
+pub const TP_TYPE: usize = 0;
+pub const TP_PARAMETERS: usize = 1;
 
 /// Words per export record. Exports are in source order.
 pub const EXPORT_WORDS: usize = 4;

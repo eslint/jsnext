@@ -69,6 +69,11 @@ import {
 	EX_VALUE,
 	TYPES_H_EXPORTS_BASE,
 	TYPES_H_EXPORT_COUNT,
+	TP_PARAMETERS,
+	TP_TYPE,
+	TYPES_H_PARAMETERS_BASE,
+	TYPES_H_PARAMETER_COUNT,
+	TYPE_PARAMETERS_WORDS,
 	TYPES_HEADER_WORDS,
 	TYPE_SYMBOL_WORDS,
 	TYPE_WORDS,
@@ -299,6 +304,9 @@ export class TypesBuilder {
 
 	/** Export records, `EXPORT_WORDS` words each, in source order. */
 	readonly #exports = new WordList(16);
+
+	/** Generic type ID to the pool handle of its type parameters. */
+	readonly #typeParameters = new Map<number, number>();
 
 	/** Interned strings, in first-use order. */
 	readonly #strings: string[] = [];
@@ -658,6 +666,26 @@ export class TypesBuilder {
 	}
 
 	/**
+	 * Names the type parameters of a generic function, class, or interface.
+	 * @param type The generic type's ID.
+	 * @param parameters The pool handle of the run: how many type
+	 *      parameters one declaration has, then the parameters.
+	 * @returns Nothing.
+	 */
+	setTypeParameters(type: number, parameters: number): void {
+		this.#typeParameters.set(type, parameters);
+	}
+
+	/**
+	 * The type parameters named for a type.
+	 * @param type The type's ID.
+	 * @returns The pool handle of the run, `0` for a type with none.
+	 */
+	typeParameters(type: number): number {
+		return this.#typeParameters.get(type) ?? 0;
+	}
+
+	/**
 	 * Records the type of a node.
 	 * @param node The node's handle.
 	 * @param type The type's ID.
@@ -771,7 +799,10 @@ export class TypesBuilder {
 		const declaredTypesBase = symbolTypesBase + scopeSymbolCount;
 		const nodeTypeBase = declaredTypesBase + scopeSymbolCount;
 		const exportsBase = nodeTypeBase + pairCount * NODE_TYPE_WORDS;
-		const stringsBase = exportsBase + this.#exports.length;
+		const parametersBase = exportsBase + this.#exports.length;
+		const generics = [...this.#typeParameters.keys()].sort((a, b) => a - b);
+		const stringsBase =
+			parametersBase + generics.length * TYPE_PARAMETERS_WORDS;
 		const stringDataBase = stringsBase + stringOffsets.length;
 		const totalWords = stringDataBase + Math.ceil(byteLength / 4);
 
@@ -800,6 +831,8 @@ export class TypesBuilder {
 		out[TYPES_H_IMPORT_COUNT] = 0;
 		out[TYPES_H_EXPORTS_BASE] = exportsBase;
 		out[TYPES_H_EXPORT_COUNT] = this.#exports.length / EXPORT_WORDS;
+		out[TYPES_H_PARAMETERS_BASE] = parametersBase;
+		out[TYPES_H_PARAMETER_COUNT] = generics.length;
 
 		out.set(this.#types.data.subarray(0, this.#types.length), typesBase);
 		out.set(
@@ -818,6 +851,15 @@ export class TypesBuilder {
 			this.#exports.data.subarray(0, this.#exports.length),
 			exportsBase,
 		);
+		for (let i = 0; i < generics.length; i++) {
+			const base = parametersBase + i * TYPE_PARAMETERS_WORDS;
+
+			out[base + TP_TYPE] = generics[i];
+			out[base + TP_PARAMETERS] = this.#typeParameters.get(
+				generics[i],
+			) as number;
+		}
+
 		out.set(stringOffsets, stringsBase);
 
 		const bytes = new Uint8Array(buffer, stringDataBase * 4, byteLength);

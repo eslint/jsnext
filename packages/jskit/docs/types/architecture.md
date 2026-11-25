@@ -786,12 +786,12 @@ indexes into their own record sections; optional ID fields store `id + 1` so
 
 ### Layout
 
-Little-endian 32-bit words throughout. The header is 22 words
+Little-endian 32-bit words throughout. The header is 24 words
 (`TYPES_H_*`); two words are reserved for a future imports section (see
 [Future affordances](#future-affordances)).
 
 ```text
-header          22 words                  TYPES_H_*
+header          24 words                  TYPES_H_*
 types           TYPE_WORDS (8) each       flags, shape, symbol+1, data0,
                                           data1, memberFirst, memberCount,
                                           node handle
@@ -804,6 +804,8 @@ declared types  1 word per scope symbol   declared types
 node-type index NODE_TYPE_WORDS (2) each  sorted (handle, type ID) pairs
 exports         EXPORT_WORDS (4) each     name, value type, declared type,
                                           a generic alias's type parameters
+type parameters TYPE_PARAMETERS_WORDS (2) sorted (type ID, pool handle)
+                each                      pairs
 strings         offsets, then UTF-8 bytes padded to a word
 ```
 
@@ -871,6 +873,29 @@ reads. Either way a name is listed once, by its first export, in source
 order. What is not listed: a name a destructuring pattern declares, and a
 re-export from another file — `export { x } from "y"`, `export * from
 "y"` — since what that names is the other file's to say.
+
+### What the record does not hold
+
+A type's record has two data words, and for a generic type they are taken:
+a function's by its parameters and its return type, a class's and an
+interface's by its bases. The **type-parameter index** names what is left
+over, one entry for each generic function, class, and interface, sorted by
+type ID. Its pool run starts with how many type parameters one declaration
+has and then lists them; a class or an interface declared more than once
+has a group for each declaration, in source order, because each
+declaration writes type parameters of its own and its members mention
+those. A function the walk rewrites for a class's type arguments keeps its
+own parameters named. A generic alias has no record of its own to key an
+entry by, so its parameters are in its [export](#exports).
+
+A tuple's rest and optional elements are in the record too: `TY_DATA1` is
+the pool handle of one `TUPLE_ELEMENT_*` marker per element whenever an
+element is not at a fixed position, and `0` only for a tuple that is fixed
+throughout.
+
+Together with the exports section these are what make a buffer readable
+on its own. The walk still reads its own file's syntax tree where that is
+at hand; nothing that reads another file's buffer has one.
 
 ### The three lookups
 

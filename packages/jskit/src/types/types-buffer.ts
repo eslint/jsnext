@@ -84,8 +84,15 @@ export const TYPES_H_IMPORT_COUNT = 19;
 export const TYPES_H_EXPORTS_BASE = 20;
 export const TYPES_H_EXPORT_COUNT = 21;
 
+/*
+ * The type-parameter index: the type parameters of a generic function,
+ * class, or interface, which its record has no word for.
+ */
+export const TYPES_H_PARAMETERS_BASE = 22;
+export const TYPES_H_PARAMETER_COUNT = 23;
+
 /** How many words the header occupies. */
-export const TYPES_HEADER_WORDS = 22;
+export const TYPES_HEADER_WORDS = 24;
 
 //-----------------------------------------------------------------------------
 // Records
@@ -122,10 +129,9 @@ export const TY_NODE = 7; // node handle the type was read from, 0 for none
  *   parameter replaced — and `TYPE_NONE` for a reference to anything
  *   else, for one with no arguments, and for an alias that is not settled.
  * - tuple: `TY_DATA0` is the pool handle of the element type IDs.
- *   `TY_DATA1` is `0` for a tuple whose elements line up with its node's
- *   own element list, where the rest and optional markers are read; for
- *   one that does not — a const array literal with a spread — it is the
- *   pool handle of one `TUPLE_ELEMENT_*` marker per element.
+ *   `TY_DATA1` is `0` for a tuple whose every element is at a fixed
+ *   position, and otherwise the pool handle of one `TUPLE_ELEMENT_*`
+ *   marker per element.
  * - function, constructor: `TY_DATA0` is the pool handle of the parameter
  *   type IDs (`0` in a slot for an unannotated parameter is impossible — the
  *   pool stores type IDs, and an unannotated parameter stores `TYPE_NONE`),
@@ -189,6 +195,25 @@ export const EX_NAME = 0; // string ID of the name exported under
 export const EX_VALUE = 1; // type ID of the value, TYPE_NONE for none
 export const EX_TYPE = 2; // type ID the name declares, TYPE_NONE for none
 export const EX_PARAMETERS = 3; // pool handle: a generic alias's type parameters
+
+/*
+ * A generic type's parameters are type records of their own, and nothing
+ * in the generic type's record names them: a function's two data words
+ * hold its parameters and its return type, a class's hold its bases. The
+ * type-parameter index is where they are named, one entry for each generic
+ * function, class, and interface, sorted by type ID.
+ *
+ * The pool run an entry names starts with how many type parameters one
+ * declaration has, and then lists them. A function's run holds one group.
+ * A class or an interface declared more than once has a group for each
+ * declaration, in source order, since each declaration writes type
+ * parameters of its own and its members mention those.
+ */
+
+/** Words per type-parameter index entry. */
+export const TYPE_PARAMETERS_WORDS = 2;
+export const TP_TYPE = 0; // type ID of the function, class, or interface
+export const TP_PARAMETERS = 1; // pool handle: the count, then the parameters
 
 /** Words per symbol record. */
 export const TYPE_SYMBOL_WORDS = 5;

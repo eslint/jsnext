@@ -5,7 +5,7 @@
 //! independent of the sort algorithm; everything else is emitted in the
 //! exact order the TypeScript emitter produces.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::buffer::*;
 
@@ -29,6 +29,10 @@ pub struct TypesBuilder {
 
     /// Export records, `EXPORT_WORDS` words each, in source order.
     exports: Vec<u32>,
+
+    /// Generic type ID to the pool handle of its type parameters, in type
+    /// ID order.
+    type_parameters: BTreeMap<u32, u32>,
 
     /// Interned strings, in first-use order, as UTF-16 code units.
     strings: Vec<Vec<u16>>,
@@ -62,6 +66,7 @@ impl TypesBuilder {
             pool: vec![0],
             node_types: Vec::with_capacity(1024),
             exports: Vec::new(),
+            type_parameters: BTreeMap::new(),
             strings: Vec::new(),
             string_ids: HashMap::new(),
             type_ids: HashMap::new(),
@@ -318,6 +323,19 @@ impl TypesBuilder {
         self.exports.extend_from_slice(&[name, value, type_id, parameters]);
     }
 
+    /// Names the type parameters of a generic function, class, or
+    /// interface: the pool handle of a run that holds how many type
+    /// parameters one declaration has, then the parameters.
+    pub fn set_type_parameters(&mut self, type_id: u32, parameters: u32) {
+        self.type_parameters.insert(type_id, parameters);
+    }
+
+    /// The pool handle of the type parameters named for a type, `0` for a
+    /// type with none.
+    pub fn type_parameters(&self, type_id: u32) -> u32 {
+        self.type_parameters.get(&type_id).copied().unwrap_or(0)
+    }
+
     pub fn add_node_type(&mut self, node: u32, type_id: u32) {
         self.node_types.push(node);
         self.node_types.push(type_id);
@@ -411,7 +429,8 @@ impl TypesBuilder {
         let declared_types_base = symbol_types_base + scope_symbol_count;
         let node_type_base = declared_types_base + scope_symbol_count;
         let exports_base = node_type_base + pair_count * NODE_TYPE_WORDS;
-        let strings_base = exports_base + self.exports.len();
+        let parameters_base = exports_base + self.exports.len();
+        let strings_base = parameters_base + self.type_parameters.len() * TYPE_PARAMETERS_WORDS;
         let string_data_base = strings_base + string_offsets.len();
         let total_words = string_data_base + byte_length.div_ceil(4) as usize;
 
@@ -439,6 +458,8 @@ impl TypesBuilder {
         out[TYPES_H_IMPORT_COUNT] = 0;
         out[TYPES_H_EXPORTS_BASE] = exports_base as u32;
         out[TYPES_H_EXPORT_COUNT] = (self.exports.len() / EXPORT_WORDS) as u32;
+        out[TYPES_H_PARAMETERS_BASE] = parameters_base as u32;
+        out[TYPES_H_PARAMETER_COUNT] = self.type_parameters.len() as u32;
 
         out[types_base..types_base + self.types.len()].copy_from_slice(&self.types);
         out[members_base..members_base + self.members.len()].copy_from_slice(&self.members);
@@ -451,6 +472,13 @@ impl TypesBuilder {
         out[node_type_base..node_type_base + self.node_types.len()]
             .copy_from_slice(&self.node_types);
         out[exports_base..exports_base + self.exports.len()].copy_from_slice(&self.exports);
+
+        for (i, (&type_id, &parameters)) in self.type_parameters.iter().enumerate() {
+            let base = parameters_base + i * TYPE_PARAMETERS_WORDS;
+
+            out[base + TP_TYPE] = type_id;
+            out[base + TP_PARAMETERS] = parameters;
+        }
         out[strings_base..strings_base + string_offsets.len()].copy_from_slice(&string_offsets);
 
         // Serialize to little-endian bytes, then splice the UTF-8 string data

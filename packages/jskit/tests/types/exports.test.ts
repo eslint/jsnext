@@ -188,3 +188,91 @@ describe("reading the exports section", () => {
 		expect(() => reader.exportField(-1, EX_NAME)).toThrow(RangeError);
 	});
 });
+
+/**
+ * Lists the generic types a program's type-parameter index names.
+ * @param code The source text.
+ * @returns One entry for each: the type as text, then the run its entry
+ *      names — how many type parameters one declaration has, then each
+ *      parameter as text.
+ */
+function genericsOf(code: string): string[] {
+	const parsed = parse(code, { source: true });
+	const types = inferTypes(parsed, analyze(parsed, { sourceType: "module" }));
+	const reader = new TypesBufferReader(types);
+	const queries = new Types(types, parsed);
+	const listed: string[] = [];
+
+	for (let type = 0; type < reader.typeCount; type++) {
+		const run = reader.listItems(reader.typeParameters(type));
+
+		if (run.length !== 0) {
+			listed.push(
+				`${queries.typeToStringById(type)}: ${run[0]} ${run
+					.slice(1)
+					.map(id => queries.typeToStringById(id))
+					.join(" ")}`,
+			);
+		}
+	}
+
+	expect(listed.length).toBe(reader.typeParameterCount);
+
+	return listed;
+}
+
+describe("the type-parameter index", () => {
+	it("names the type parameters of a generic function, class, and interface", () => {
+		expect(
+			genericsOf(`function f<T, U>(x: T): U { return null!; }
+interface Box<T> { v: T; m<V>(v: V): T }
+interface Box<W> { w: W }
+class K<A, B = A> { m<C>(c: C): A { return null!; } }
+type Fn = <F>(x: F) => F;
+const arrow = <Z,>(z: Z) => z;
+function plain(x: string) {}
+interface Plain { p: 1 }
+class Local {}
+type Alias<Q> = Box<Q>;`),
+		).toEqual([
+			"(T) => U: 2 T U",
+			"(V) => T: 1 V",
+			"Box: 1 T W",
+			"K: 2 A B",
+			"(C) => A: 1 C",
+			"(F) => F: 1 F",
+			"(Z) => Z: 1 Z",
+		]);
+	});
+
+	it("keeps a method's own type parameters named when its class's are replaced", () => {
+		expect(
+			genericsOf(`interface Box<T> { m<V>(v: V): T }
+declare const b: Box<string>;
+b.m;`),
+		).toEqual(["(V) => T: 1 V", "Box: 1 T", "(V) => string: 1 V"]);
+	});
+});
+
+describe("a tuple's markers", () => {
+	it("are in the record whenever an element is not at a fixed position", () => {
+		const code = `type Fixed = [string, number];
+type Open = [first: string, second?: number, ...rest: boolean[]];
+type Maybe = [string?];`;
+		const parsed = parse(code, { source: true });
+		const scope = analyze(parsed, { sourceType: "module" });
+		const tree = toTypeTree(inferTypes(parsed, scope), parsed, scope);
+		const tuples = tree.types.filter(type => type.shape.includes("tuple"));
+
+		expect(tuples.map(type => type.text)).toEqual([
+			"[string, number]",
+			"[string, number?, ...boolean[]]",
+			"[string?]",
+		]);
+		expect(tuples.map(type => type.data !== 0)).toEqual([
+			false,
+			true,
+			true,
+		]);
+	});
+});

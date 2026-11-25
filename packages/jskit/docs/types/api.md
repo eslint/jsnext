@@ -152,7 +152,8 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
 
 - **`TypesBufferReader`** — direct queries against the words: counts,
   `(id, field)` record reads, pooled lists, the sorted node-type index, the
-  file's exports (`exportCount`, `exportField()`), and the string table. This and the builder are the only two modules that know
+  file's exports (`exportCount`, `exportField()`), a generic type's
+  parameters (`typeParameters()`), and the string table. This and the builder are the only two modules that know
   the layout.
 
 - **`toTypeTree(types, parsed, scope)`** — a plain JSON tree: every type

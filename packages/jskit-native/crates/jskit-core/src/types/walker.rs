@@ -944,6 +944,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.interface_of.clear();
 
         self.express(self.ast.root);
+        self.name_declared_parameters();
         self.write_exports();
     }
 
@@ -3809,6 +3810,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 .builder
                 .add_type(flags, shape, symbol, list, second, 0, 0, handle);
 
+            // A function rewritten for its class keeps its own parameters.
+            let named = self.builder.type_parameters(type_id);
+
+            if named != 0 {
+                self.builder.set_type_parameters(made, named);
+            }
+
             // The order overloads are tried in follows their signatures.
             if let Some(ordered) = self.candidates.get(&type_id) {
                 let mut moved: Vec<u32> = Vec::new();
@@ -4993,14 +5001,35 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         let mut elements: Vec<u32> = Vec::new();
+        let mut markers: Vec<u32> = Vec::new();
+        let mut fixed = true;
 
         for i in 0..size {
             let item = ast.raw_list_item(list, i);
+            let kind = ast.kind(item);
+            let mut marker = TUPLE_ELEMENT_FIXED;
 
+            if kind == N_TS_REST_TYPE {
+                marker = TUPLE_ELEMENT_REST;
+            } else if kind == N_TS_OPTIONAL_TYPE
+                || (kind == N_TS_NAMED_TUPLE_MEMBER && (ast.flags(item) & NF_OPTIONAL) != 0)
+            {
+                marker = TUPLE_ELEMENT_OPTIONAL;
+            }
+
+            fixed &= marker == TUPLE_ELEMENT_FIXED;
+            markers.push(marker);
             elements.push(self.tuple_element(item));
         }
 
         let pool = self.builder.pool_list(&elements);
+
+        // The markers are in the record, so no reader needs the node.
+        let marked = if fixed {
+            0
+        } else {
+            self.builder.pool_list(&markers)
+        };
         let handle = self.handle(node);
 
         self.builder.add_type(
@@ -5012,7 +5041,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             },
             0,
             pool,
-            0,
+            marked,
             0,
             0,
             handle,
@@ -5390,9 +5419,86 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         let handle = self.handle(node);
+        let type_id = self
+            .builder
+            .add_type(TYF_OBJECT, TYS_FUNCTION, 0, pool, returns, 0, 0, handle);
 
-        self.builder
-            .add_type(TYF_OBJECT, TYS_FUNCTION, 0, pool, returns, 0, 0, handle)
+        if type_parameters != 0 {
+            let own = self.parameter_types(type_parameters);
+
+            self.name_type_parameters(type_id, &[own]);
+        }
+
+        type_id
+    }
+
+    /// Names a generic type's parameters in the type-parameter index: the
+    /// type parameters of each declaration of the function, class, or
+    /// interface.
+    fn name_type_parameters(&mut self, type_id: u32, groups: &[Vec<u32>]) {
+        let mut run: Vec<u32> = Vec::new();
+
+        for group in groups {
+            if group.is_empty() {
+                continue;
+            }
+
+            // Every declaration of one name has as many as the first.
+            if run.is_empty() {
+                run.push(group.len() as u32);
+            }
+
+            run.extend_from_slice(group);
+        }
+
+        if !run.is_empty() {
+            let pool = self.builder.pool_list(&run);
+
+            self.builder.set_type_parameters(type_id, pool);
+        }
+    }
+
+    /// Names the type parameters of every generic class and interface the
+    /// file declares, each declaration's in source order.
+    fn name_declared_parameters(&mut self) {
+        let ast = self.ast;
+        let symbol_count = self.scope_words[SCOPE_H_SYMBOL_COUNT];
+
+        for symbol in 0..symbol_count {
+            let declared = self.builder.declared_type(symbol);
+
+            if declared < TYPE_INTRINSIC_COUNT {
+                continue;
+            }
+
+            let shape = self.builder.type_field(declared, TY_SHAPE);
+            let own = self.builder.type_field(declared, TY_SYMBOL);
+
+            // Only the name that declares the record, not an alias of it.
+            if (shape & (TYS_CLASS | TYS_INTERFACE)) == 0
+                || (shape & TYS_REFERENCE) != 0
+                || own == 0
+                || self.builder.symbol_field(own - 1, SY_TARGET) != symbol + 1
+            {
+                continue;
+            }
+
+            let defs_pool = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
+            let count = scope_list_count(self.scope_words, defs_pool);
+            let mut groups: Vec<Vec<u32>> = Vec::new();
+
+            for i in 0..count {
+                let def = scope_list_item(self.scope_words, defs_pool, i);
+                let node = self.node_at(scope_definition_field(self.scope_words, def, D_NODE));
+                let kind = ast.kind(node);
+
+                if kind == N_CLASS_DECLARATION || kind == N_TS_INTERFACE_DECLARATION {
+                    groups.push(self.parameter_types(self.type_parameters(node)));
+                }
+            }
+
+            self.name_type_parameters(declared, &groups);
+        }
     }
 
     /// What a signature written with a type predicate returns: a record
