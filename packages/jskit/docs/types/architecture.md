@@ -949,6 +949,26 @@ x: string)` adds `x` to the class's member run where the constructor
     that is exactly the value goes, and `boolean` loses the half compared
     with. Numbers and bigints are compared by value, however spelled.
 
+    **`name instanceof Class`** is read for a class this file declares
+    and for one the standard library does, by its global name. The
+    checker sorts constituents by whether they are assignable to the
+    class's instances, which is a question of members and not of names,
+    so only what is certain is taken out. Where the test held, a
+    primitive, `null`, and `undefined` go, and so does an object type
+    that certainly lacks a member the class requires. Where it did not,
+    the class itself and a class that extends it go. A value of type
+    `unknown` is an instance where the test held.
+
+    **`"name" in value`** takes out, where it held, a constituent that
+    certainly has no such member, and where it did not, one that has it
+    and not as an optional member.
+
+    Whether a type _certainly_ has or lacks a member is answered for an
+    object type written out, a class or an interface of this file whose
+    every base is one too, and a library type that extends nothing. An
+    index signature, a spread, a base out of reach, and the members every
+    object has leave it open.
+
     A narrowing only takes constituents out of a union, and only ones the
     checker takes out too: a constituent goes when every value of it is of a
     kind the test rules out, and one whose kind the file does not settle — a

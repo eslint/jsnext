@@ -903,6 +903,18 @@ const IB_SYMBOL = 5;
 const IB_NULL = 6;
 const IB_UNDEFINED = 7;
 
+/** A type not known to have a member of a name, or to lack it. */
+const MEMBER_UNKNOWN = 0;
+
+/** A type that certainly has no member of a name. */
+const MEMBER_ABSENT = 1;
+
+/** A type that has the member, and always. */
+const MEMBER_REQUIRED = 2;
+
+/** A type that may have the member. */
+const MEMBER_OPTIONAL = 3;
+
 /** Two literal types that are one value. */
 const UNIT_SAME = 0;
 
@@ -16142,10 +16154,495 @@ export class TypesWalker {
 				) {
 					this.#comparedUnit(right, left, operator);
 				}
+			} else if (operator === T_instanceof) {
+				this.#testedInstance(
+					reader.field(node, NODE_A),
+					reader.field(node, NODE_B),
+				);
+			} else if (operator === T_in) {
+				this.#testedIn(
+					reader.field(node, NODE_A),
+					reader.field(node, NODE_B),
+				);
 			}
 		}
 
 		return type;
+	}
+
+	/**
+	 * Sets `#whenTrue` and `#whenFalse` for a name, from the type it has
+	 * and the two types a test leaves it.
+	 * @param name The identifier node tested.
+	 * @param narrow What the test leaves of a type where it held, and
+	 *      where it did not.
+	 * @returns Nothing.
+	 */
+	#guardName(
+		name: number,
+		narrow: (type: number, holds: boolean) => number,
+	): void {
+		const symbol =
+			this.#reader.kind(name) === N_Identifier
+				? this.#resolvedSymbol(name, RF_VALUE)
+				: -1;
+
+		if (symbol === -1) {
+			return;
+		}
+
+		const type = this.#narrowedType(name, symbol);
+
+		if (this.#guarded(name, type) === -1) {
+			return;
+		}
+
+		this.#whenTrue = this.#guard(symbol, type, narrow(type, true));
+		this.#whenFalse = this.#guard(symbol, type, narrow(type, false));
+	}
+
+	/**
+	 * Reads `name instanceof Class`. Where it held, a constituent that
+	 * certainly is no instance goes: a primitive, `null`, `undefined`, and
+	 * an object type that lacks a member the class requires. Where it did
+	 * not, a constituent that certainly is one goes: the class itself and
+	 * a class that extends it. Anything else stays either way, since an
+	 * object type the class's members fit is an instance to the checker.
+	 * @param subject The left operand.
+	 * @param constructor The right operand.
+	 * @returns Nothing.
+	 */
+	#testedInstance(subject: number, constructor: number): void {
+		const instance = this.#instanceOf(constructor);
+
+		if (instance === TYPE_NONE) {
+			return;
+		}
+
+		this.#guardName(subject, (type, holds) => {
+			const whole = this.#aliasedType(type);
+
+			// Nothing is known of the value but this.
+			if (whole === TYPE_UNKNOWN) {
+				return holds ? instance : type;
+			}
+
+			const parts = this.#constituents(whole);
+			const kept: number[] = [];
+
+			for (let i = 0; i < parts.length; i++) {
+				const relation = this.#instanceRelation(parts[i], instance);
+
+				if (relation !== (holds ? FIT_NO : FIT_YES)) {
+					kept.push(parts[i]);
+				}
+			}
+
+			if (kept.length === parts.length) {
+				return type;
+			}
+
+			return kept.length === 0 ? TYPE_NEVER : this.#union(kept, 0);
+		});
+	}
+
+	/**
+	 * What `new` of an expression makes, for the classes `instanceof` is
+	 * read with: a class this file declares, by its name, and a class the
+	 * standard library declares, by a global name.
+	 * @param node The expression's node index.
+	 * @returns The instance type's ID, `TYPE_NONE` for anything else.
+	 */
+	#instanceOf(node: number): number {
+		const builder = this.#builder;
+
+		if (this.#reader.kind(node) !== N_Identifier) {
+			return TYPE_NONE;
+		}
+
+		const symbol = this.#resolvedSymbol(node, RF_VALUE);
+
+		if (symbol !== -1) {
+			const value = builder.symbolType(symbol);
+			const instance =
+				value !== TYPE_NONE &&
+				(builder.typeField(value, TY_SHAPE) & TYS_CONSTRUCTOR) !== 0
+					? builder.typeField(value, TY_DATA1)
+					: TYPE_NONE;
+
+			return instance !== TYPE_NONE &&
+				this.#constructors.get(instance) === value
+				? instance
+				: TYPE_NONE;
+		}
+
+		const name = this.#ast.name(node);
+
+		if (
+			!this.#isUnresolved(node) ||
+			!this.#namesLibType(name) ||
+			this.#library === null ||
+			this.#foreignDeclared(this.#library, name) === TYPE_NONE
+		) {
+			return TYPE_NONE;
+		}
+
+		return builder.internType(
+			TYF_OBJECT,
+			TYS_REFERENCE | (name === "Array" ? TYS_ARRAY : 0),
+			this.#libSymbol(name) + 1,
+			0,
+			0,
+		);
+	}
+
+	/**
+	 * The class or interface record a type is, read through a name of
+	 * this file.
+	 * @param type The type ID.
+	 * @returns The record's type ID, or the type itself.
+	 */
+	#recordOf(type: number): number {
+		const builder = this.#builder;
+		const named = this.#aliasedType(type);
+
+		if (
+			named < TYPE_INTRINSIC_COUNT ||
+			(builder.typeField(named, TY_SHAPE) & TYS_REFERENCE) === 0
+		) {
+			return named;
+		}
+
+		const symbol = builder.typeField(named, TY_SYMBOL);
+		const target =
+			symbol === 0 ||
+			builder.symbolField(symbol - 1, SY_ORIGIN) !== TYO_LOCAL
+				? 0
+				: builder.symbolField(symbol - 1, SY_TARGET);
+		const declared =
+			target === 0 ? TYPE_NONE : builder.declaredType(target - 1);
+
+		return declared !== TYPE_NONE &&
+			(builder.typeField(declared, TY_SHAPE) &
+				(TYS_CLASS | TYS_INTERFACE)) !==
+				0
+			? declared
+			: named;
+	}
+
+	/**
+	 * Whether a class is, or extends, another, by the bases this file
+	 * names.
+	 * @param record The class's instance record.
+	 * @param base The record it may extend.
+	 * @param depth How many bases remain to follow.
+	 * @returns `true` when it certainly does.
+	 */
+	#extendsRecord(record: number, base: number, depth: number): boolean {
+		if (record === base) {
+			return true;
+		}
+
+		const builder = this.#builder;
+
+		if (
+			depth === 0 ||
+			record < TYPE_INTRINSIC_COUNT ||
+			(builder.typeField(record, TY_SHAPE) & TYS_CLASS) === 0
+		) {
+			return false;
+		}
+
+		const pool = builder.typeField(record, TY_DATA0);
+
+		for (let i = 0; i < builder.poolCount(pool); i++) {
+			if (
+				this.#extendsRecord(
+					this.#recordOf(builder.poolItem(pool, i)),
+					base,
+					depth - 1,
+				)
+			) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Whether a value of one type is an instance of a class.
+	 * @param type The type ID of the value.
+	 * @param instance What `new` of the class makes.
+	 * @returns `FIT_YES` when it certainly is, `FIT_NO` when it certainly
+	 *      is not, `FIT_MAYBE` otherwise.
+	 */
+	#instanceRelation(type: number, instance: number): number {
+		const builder = this.#builder;
+		const record = this.#recordOf(type);
+		const kind = this.#typeofKind(record, MEMBER_LOOKUP_DEPTH);
+
+		if (kind !== 0 && kind !== TK_OBJECT && kind !== TK_FUNCTION) {
+			return FIT_NO;
+		}
+
+		if (record < TYPE_INTRINSIC_COUNT) {
+			return FIT_MAYBE;
+		}
+
+		const shape = builder.typeField(record, TY_SHAPE);
+		const wanted = builder.typeField(instance, TY_SHAPE);
+
+		// A class of the library: one name, or any array for `Array`.
+		if ((wanted & TYS_REFERENCE) !== 0) {
+			if (
+				(shape & TYS_REFERENCE) !== 0 &&
+				builder.typeField(record, TY_SYMBOL) ===
+					builder.typeField(instance, TY_SYMBOL)
+			) {
+				return FIT_YES;
+			}
+
+			if (
+				(wanted & TYS_ARRAY) !== 0 &&
+				(shape & (TYS_ARRAY | TYS_TUPLE)) !== 0
+			) {
+				return FIT_YES;
+			}
+		} else if (this.#extendsRecord(record, instance, MEMBER_LOOKUP_DEPTH)) {
+			return FIT_YES;
+		}
+
+		return this.#lacksRequired(record, instance) ? FIT_NO : FIT_MAYBE;
+	}
+
+	/**
+	 * Whether a type certainly lacks a member that a class or an
+	 * interface requires, which makes no value of it one of those.
+	 * @param type The type ID, a record or a library name.
+	 * @param wanted The class or interface: a record of this file, or a
+	 *      reference to a library name.
+	 * @returns `true` when one required member is certainly missing.
+	 */
+	#lacksRequired(type: number, wanted: number): boolean {
+		const builder = this.#builder;
+		const skipped = TMF_OPTIONAL | TMF_INDEX_STRING | TMF_INDEX_NUMBER;
+
+		if ((builder.typeField(wanted, TY_SHAPE) & TYS_REFERENCE) === 0) {
+			const first = builder.typeField(wanted, TY_MEMBER_FIRST);
+			const count = builder.typeField(wanted, TY_MEMBER_COUNT);
+
+			for (let i = 0; i < count; i++) {
+				if (
+					(builder.memberField(first + i, TM_FLAGS) & skipped) ===
+						0 &&
+					this.#presence(
+						type,
+						builder.stringAt(
+							builder.memberField(first + i, TM_NAME),
+						),
+						MEMBER_LOOKUP_DEPTH,
+					) === MEMBER_ABSENT
+				) {
+					return true;
+				}
+			}
+
+			return false;
+		}
+
+		const library = this.#library;
+		const symbol = builder.typeField(wanted, TY_SYMBOL);
+		const declared =
+			library === null ||
+			symbol === 0 ||
+			builder.symbolField(symbol - 1, SY_ORIGIN) !== TYO_LIB
+				? TYPE_NONE
+				: this.#foreignDeclared(
+						library,
+						builder.stringAt(
+							builder.symbolField(symbol - 1, SY_NAME),
+						),
+					);
+
+		if (library === null || declared === TYPE_NONE) {
+			return false;
+		}
+
+		const reader = library.types.reader;
+		const first = reader.typeField(declared, TY_MEMBER_FIRST);
+		const count = reader.typeField(declared, TY_MEMBER_COUNT);
+
+		for (let i = 0; i < count; i++) {
+			if (
+				(reader.memberField(first + i, TM_FLAGS) & skipped) === 0 &&
+				this.#presence(
+					type,
+					reader.string(reader.memberField(first + i, TM_NAME)),
+					MEMBER_LOOKUP_DEPTH,
+				) === MEMBER_ABSENT
+			) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Whether a type has a member of a name, where that is certain: an
+	 * object type written out, a class or an interface of this file
+	 * whose every base is one too, and a library type that extends
+	 * nothing.
+	 * @param type The type ID.
+	 * @param name The member's name.
+	 * @param depth How many bases remain to follow.
+	 * @returns `MEMBER_REQUIRED`, `MEMBER_OPTIONAL`, `MEMBER_ABSENT`, or
+	 *      `MEMBER_UNKNOWN`.
+	 */
+	#presence(type: number, name: string, depth: number): number {
+		const builder = this.#builder;
+		const record = this.#recordOf(type);
+
+		if (record < TYPE_INTRINSIC_COUNT || depth === 0) {
+			return MEMBER_UNKNOWN;
+		}
+
+		if (OBJECT_MEMBER_NAMES.includes(name)) {
+			return MEMBER_UNKNOWN;
+		}
+
+		const shape = builder.typeField(record, TY_SHAPE);
+
+		if ((shape & TYS_REFERENCE) !== 0) {
+			const library = this.#library;
+			const symbol = builder.typeField(record, TY_SYMBOL);
+
+			if (
+				library === null ||
+				symbol === 0 ||
+				(shape & TYS_ARRAY) !== 0 ||
+				builder.symbolField(symbol - 1, SY_ORIGIN) !== TYO_LIB
+			) {
+				return MEMBER_UNKNOWN;
+			}
+
+			const declared = this.#foreignDeclared(
+				library,
+				builder.stringAt(builder.symbolField(symbol - 1, SY_NAME)),
+			);
+
+			if (declared === TYPE_NONE) {
+				return MEMBER_UNKNOWN;
+			}
+
+			const reader = library.types.reader;
+			const member = library.types.memberOf(declared, name);
+
+			if (member !== -1) {
+				return (reader.memberField(member, TM_FLAGS) & TMF_OPTIONAL) !==
+					0
+					? MEMBER_OPTIONAL
+					: MEMBER_REQUIRED;
+			}
+
+			return reader.listItems(reader.typeField(declared, TY_DATA0))
+				.length === 0
+				? MEMBER_ABSENT
+				: MEMBER_UNKNOWN;
+		}
+
+		if (
+			builder.typeField(record, TY_FLAGS) !== TYF_OBJECT ||
+			(shape & (TYS_ANONYMOUS | TYS_CLASS | TYS_INTERFACE)) === 0
+		) {
+			return MEMBER_UNKNOWN;
+		}
+
+		const nameId = builder.stringId(name);
+		const first = builder.typeField(record, TY_MEMBER_FIRST);
+		const count = builder.typeField(record, TY_MEMBER_COUNT);
+		let indexed = false;
+
+		for (let i = 0; i < count; i++) {
+			const flags = builder.memberField(first + i, TM_FLAGS);
+
+			if ((flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !== 0) {
+				indexed = true;
+			} else if (builder.memberField(first + i, TM_NAME) === nameId) {
+				return (flags & TMF_OPTIONAL) !== 0
+					? MEMBER_OPTIONAL
+					: MEMBER_REQUIRED;
+			}
+		}
+
+		if (indexed || (shape & TYS_INEXACT) !== 0) {
+			return MEMBER_UNKNOWN;
+		}
+
+		// A base may have it; all of them have to be known not to.
+		const pool =
+			(shape & TYS_ANONYMOUS) !== 0
+				? 0
+				: builder.typeField(record, TY_DATA0);
+
+		for (let i = 0; pool !== 0 && i < builder.poolCount(pool); i++) {
+			const inherited = this.#presence(
+				builder.poolItem(pool, i),
+				name,
+				depth - 1,
+			);
+
+			if (inherited !== MEMBER_ABSENT) {
+				return inherited;
+			}
+		}
+
+		return MEMBER_ABSENT;
+	}
+
+	/**
+	 * Reads `"name" in value`. Where it held, a constituent that
+	 * certainly has no such member goes; where it did not, one that
+	 * certainly has it, and not as an optional member, goes.
+	 * @param key The left operand.
+	 * @param subject The right operand.
+	 * @returns Nothing.
+	 */
+	#testedIn(key: number, subject: number): void {
+		const reader = this.#reader;
+
+		if (
+			reader.kind(key) !== N_Literal ||
+			reader.field(key, NODE_A) !== LIT_STRING
+		) {
+			return;
+		}
+
+		const name = this.#ast.literalString(key);
+
+		this.#guardName(subject, (type, holds) => {
+			const parts = this.#constituents(this.#aliasedType(type));
+			const kept: number[] = [];
+
+			for (let i = 0; i < parts.length; i++) {
+				const presence = this.#presence(
+					parts[i],
+					name,
+					MEMBER_LOOKUP_DEPTH,
+				);
+
+				if (presence !== (holds ? MEMBER_ABSENT : MEMBER_REQUIRED)) {
+					kept.push(parts[i]);
+				}
+			}
+
+			if (kept.length === parts.length) {
+				return type;
+			}
+
+			return kept.length === 0 ? TYPE_NEVER : this.#union(kept, 0);
+		});
 	}
 
 	/**

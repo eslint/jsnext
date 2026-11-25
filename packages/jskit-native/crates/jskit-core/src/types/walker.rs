@@ -317,6 +317,18 @@ const IB_SYMBOL: u32 = 5;
 const IB_NULL: u32 = 6;
 const IB_UNDEFINED: u32 = 7;
 
+/// A type not known to have a member of a name, or to lack it.
+const MEMBER_UNKNOWN: u32 = 0;
+
+/// A type that certainly has no member of a name.
+const MEMBER_ABSENT: u32 = 1;
+
+/// A type that has the member, and always.
+const MEMBER_REQUIRED: u32 = 2;
+
+/// A type that may have the member.
+const MEMBER_OPTIONAL: u32 = 3;
+
 /// Two literal types that are one value.
 const UNIT_SAME: u32 = 0;
 
@@ -13541,10 +13553,444 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 {
                     self.compared_unit(right, left, operator);
                 }
+            } else if operator == T_INSTANCEOF {
+                self.tested_instance(ast.field(node, NODE_A), ast.field(node, NODE_B));
+            } else if operator == T_IN {
+                self.tested_in(ast.field(node, NODE_A), ast.field(node, NODE_B));
             }
         }
 
         type_id
+    }
+
+    /// The scope symbol a tested name resolves to and the type it has
+    /// where it is tested, when the name can be narrowed.
+    fn tested_name(&mut self, name: u32) -> Option<(u32, u32)> {
+        if self.ast.kind(name) != N_IDENTIFIER {
+            return None;
+        }
+
+        let symbol = self.resolved_symbol(name, RF_VALUE);
+
+        if symbol == -1 {
+            return None;
+        }
+
+        let type_id = self.narrowed_type(name, symbol as u32);
+
+        if self.guarded(name, type_id) == -1 {
+            None
+        } else {
+            Some((symbol as u32, type_id))
+        }
+    }
+
+    /// Reads `name instanceof Class`. Where it held, a constituent that
+    /// certainly is no instance goes: a primitive, `null`, `undefined`, and
+    /// an object type that lacks a member the class requires. Where it did
+    /// not, a constituent that certainly is one goes: the class itself and
+    /// a class that extends it. Anything else stays either way, since an
+    /// object type the class's members fit is an instance to the checker.
+    fn tested_instance(&mut self, subject: u32, constructor: u32) {
+        let instance = self.instance_of(constructor);
+
+        if instance == TYPE_NONE {
+            return;
+        }
+
+        let Some((symbol, type_id)) = self.tested_name(subject) else {
+            return;
+        };
+        let holds = self.narrow_instance(type_id, instance, true);
+        let fails = self.narrow_instance(type_id, instance, false);
+
+        self.when_true = guard(symbol, type_id, holds);
+        self.when_false = guard(symbol, type_id, fails);
+    }
+
+    /// What `instanceof` leaves of a type, where it held and where it did
+    /// not.
+    fn narrow_instance(&mut self, type_id: u32, instance: u32, holds: bool) -> u32 {
+        let whole = self.aliased_type(type_id);
+
+        // Nothing is known of the value but this.
+        if whole == TYPE_UNKNOWN {
+            return if holds { instance } else { type_id };
+        }
+
+        let parts = self.constituents(whole);
+        let dropped = if holds { FIT_NO } else { FIT_YES };
+        let kept: Vec<u32> = parts
+            .iter()
+            .copied()
+            .filter(|&part| self.instance_relation(part, instance) != dropped)
+            .collect();
+
+        if kept.len() == parts.len() {
+            type_id
+        } else if kept.is_empty() {
+            TYPE_NEVER
+        } else {
+            self.union(&kept, 0)
+        }
+    }
+
+    /// What `new` of an expression makes, for the classes `instanceof` is
+    /// read with: a class this file declares, by its name, and a class the
+    /// standard library declares, by a global name. `TYPE_NONE` for
+    /// anything else.
+    fn instance_of(&mut self, node: u32) -> u32 {
+        let ast = self.ast;
+
+        if ast.kind(node) != N_IDENTIFIER {
+            return TYPE_NONE;
+        }
+
+        let symbol = self.resolved_symbol(node, RF_VALUE);
+
+        if symbol != -1 {
+            let value = self.builder.symbol_type(symbol as u32);
+            let instance = if value != TYPE_NONE
+                && (self.builder.type_field(value, TY_SHAPE) & TYS_CONSTRUCTOR) != 0
+            {
+                self.builder.type_field(value, TY_DATA1)
+            } else {
+                TYPE_NONE
+            };
+
+            return if instance != TYPE_NONE && self.constructors.get(&instance) == Some(&value) {
+                instance
+            } else {
+                TYPE_NONE
+            };
+        }
+
+        let name = ast.name(node);
+        let Some(library) = self.library else {
+            return TYPE_NONE;
+        };
+
+        if !self.is_unresolved(node)
+            || !self.names_lib_type(&name)
+            || self.foreign_declared(library, &name) == TYPE_NONE
+        {
+            return TYPE_NONE;
+        }
+
+        let is_array = is_ascii_name(&name, "Array");
+        let text = String::from_utf16_lossy(&name);
+        let symbol = self.lib_symbol(&text);
+
+        self.builder.intern_type(
+            TYF_OBJECT,
+            TYS_REFERENCE | if is_array { TYS_ARRAY } else { 0 },
+            symbol + 1,
+            0,
+            0,
+        )
+    }
+
+    /// The class or interface record a type is, read through a name of
+    /// this file; otherwise the type itself.
+    fn record_of(&self, type_id: u32) -> u32 {
+        let builder = &self.builder;
+        let named = self.aliased_type(type_id);
+
+        if named < TYPE_INTRINSIC_COUNT || (builder.type_field(named, TY_SHAPE) & TYS_REFERENCE) == 0
+        {
+            return named;
+        }
+
+        let symbol = builder.type_field(named, TY_SYMBOL);
+        let target = if symbol == 0 || builder.symbol_field(symbol - 1, SY_ORIGIN) != TYO_LOCAL {
+            0
+        } else {
+            builder.symbol_field(symbol - 1, SY_TARGET)
+        };
+        let declared = if target == 0 {
+            TYPE_NONE
+        } else {
+            builder.declared_type(target - 1)
+        };
+
+        if declared != TYPE_NONE
+            && (builder.type_field(declared, TY_SHAPE) & (TYS_CLASS | TYS_INTERFACE)) != 0
+        {
+            declared
+        } else {
+            named
+        }
+    }
+
+    /// Whether a class is, or extends, another, by the bases this file
+    /// names.
+    fn extends_record(&self, record: u32, base: u32, depth: u32) -> bool {
+        if record == base {
+            return true;
+        }
+
+        if depth == 0
+            || record < TYPE_INTRINSIC_COUNT
+            || (self.builder.type_field(record, TY_SHAPE) & TYS_CLASS) == 0
+        {
+            return false;
+        }
+
+        let pool = self.builder.type_field(record, TY_DATA0);
+
+        (0..self.builder.pool_count(pool)).any(|i| {
+            let named = self.record_of(self.builder.pool_item(pool, i));
+
+            self.extends_record(named, base, depth - 1)
+        })
+    }
+
+    /// Whether a value of one type is an instance of a class: `FIT_YES`
+    /// when it certainly is, `FIT_NO` when it certainly is not,
+    /// `FIT_MAYBE` otherwise.
+    fn instance_relation(&self, type_id: u32, instance: u32) -> u32 {
+        let builder = &self.builder;
+        let record = self.record_of(type_id);
+        let kind = self.typeof_kind(record, MEMBER_LOOKUP_DEPTH);
+
+        if kind != 0 && kind != TK_OBJECT && kind != TK_FUNCTION {
+            return FIT_NO;
+        }
+
+        if record < TYPE_INTRINSIC_COUNT {
+            return FIT_MAYBE;
+        }
+
+        let shape = builder.type_field(record, TY_SHAPE);
+        let wanted = builder.type_field(instance, TY_SHAPE);
+
+        // A class of the library: one name, or any array for `Array`.
+        if (wanted & TYS_REFERENCE) != 0 {
+            if (shape & TYS_REFERENCE) != 0
+                && builder.type_field(record, TY_SYMBOL) == builder.type_field(instance, TY_SYMBOL)
+            {
+                return FIT_YES;
+            }
+
+            if (wanted & TYS_ARRAY) != 0 && (shape & (TYS_ARRAY | TYS_TUPLE)) != 0 {
+                return FIT_YES;
+            }
+        } else if self.extends_record(record, instance, MEMBER_LOOKUP_DEPTH) {
+            return FIT_YES;
+        }
+
+        if self.lacks_required(record, instance) {
+            FIT_NO
+        } else {
+            FIT_MAYBE
+        }
+    }
+
+    /// Whether a type certainly lacks a member that a class or an
+    /// interface requires, which makes no value of it one of those. The
+    /// class or interface is a record of this file, or a reference to a
+    /// library name.
+    fn lacks_required(&self, type_id: u32, wanted: u32) -> bool {
+        let builder = &self.builder;
+        let skipped = TMF_OPTIONAL | TMF_INDEX_STRING | TMF_INDEX_NUMBER;
+
+        if (builder.type_field(wanted, TY_SHAPE) & TYS_REFERENCE) == 0 {
+            let first = builder.type_field(wanted, TY_MEMBER_FIRST);
+            let count = builder.type_field(wanted, TY_MEMBER_COUNT);
+
+            return (0..count).any(|i| {
+                (builder.member_field(first + i, TM_FLAGS) & skipped) == 0
+                    && self.presence(
+                        type_id,
+                        builder.string_at(builder.member_field(first + i, TM_NAME)),
+                        MEMBER_LOOKUP_DEPTH,
+                    ) == MEMBER_ABSENT
+            });
+        }
+
+        let symbol = builder.type_field(wanted, TY_SYMBOL);
+        let Some(library) = self.library else {
+            return false;
+        };
+
+        if symbol == 0 || builder.symbol_field(symbol - 1, SY_ORIGIN) != TYO_LIB {
+            return false;
+        }
+
+        let declared = self.foreign_declared(
+            library,
+            builder.string_at(builder.symbol_field(symbol - 1, SY_NAME)),
+        );
+
+        if declared == TYPE_NONE {
+            return false;
+        }
+
+        let types = self.sources[library].types;
+        let first = types.type_field(declared, TY_MEMBER_FIRST);
+        let count = types.type_field(declared, TY_MEMBER_COUNT);
+
+        (0..count).any(|i| {
+            (types.member_field(first + i, TM_FLAGS) & skipped) == 0
+                && self.presence(
+                    type_id,
+                    types.string(types.member_field(first + i, TM_NAME)),
+                    MEMBER_LOOKUP_DEPTH,
+                ) == MEMBER_ABSENT
+        })
+    }
+
+    /// Whether a type has a member of a name, where that is certain: an
+    /// object type written out, a class or an interface of this file
+    /// whose every base is one too, and a library type that extends
+    /// nothing. `MEMBER_REQUIRED`, `MEMBER_OPTIONAL`, `MEMBER_ABSENT`, or
+    /// `MEMBER_UNKNOWN`.
+    fn presence(&self, type_id: u32, name: &[u16], depth: u32) -> u32 {
+        let builder = &self.builder;
+        let record = self.record_of(type_id);
+
+        if record < TYPE_INTRINSIC_COUNT || depth == 0 {
+            return MEMBER_UNKNOWN;
+        }
+
+        if OBJECT_MEMBER_NAMES
+            .iter()
+            .any(|known| is_ascii_name(name, known))
+        {
+            return MEMBER_UNKNOWN;
+        }
+
+        let shape = builder.type_field(record, TY_SHAPE);
+
+        if (shape & TYS_REFERENCE) != 0 {
+            let symbol = builder.type_field(record, TY_SYMBOL);
+            let Some(library) = self.library else {
+                return MEMBER_UNKNOWN;
+            };
+
+            if symbol == 0
+                || (shape & TYS_ARRAY) != 0
+                || builder.symbol_field(symbol - 1, SY_ORIGIN) != TYO_LIB
+            {
+                return MEMBER_UNKNOWN;
+            }
+
+            let declared = self.foreign_declared(
+                library,
+                builder.string_at(builder.symbol_field(symbol - 1, SY_NAME)),
+            );
+
+            if declared == TYPE_NONE {
+                return MEMBER_UNKNOWN;
+            }
+
+            let types = self.sources[library].types;
+
+            if let Some(member) = types.member_of(declared, name) {
+                return if (types.member_field(member, TM_FLAGS) & TMF_OPTIONAL) != 0 {
+                    MEMBER_OPTIONAL
+                } else {
+                    MEMBER_REQUIRED
+                };
+            }
+
+            return if types
+                .list_items(types.type_field(declared, TY_DATA0))
+                .is_empty()
+            {
+                MEMBER_ABSENT
+            } else {
+                MEMBER_UNKNOWN
+            };
+        }
+
+        if builder.type_field(record, TY_FLAGS) != TYF_OBJECT
+            || (shape & (TYS_ANONYMOUS | TYS_CLASS | TYS_INTERFACE)) == 0
+        {
+            return MEMBER_UNKNOWN;
+        }
+
+        let name_id = builder.string_id(name);
+        let first = builder.type_field(record, TY_MEMBER_FIRST);
+        let count = builder.type_field(record, TY_MEMBER_COUNT);
+        let mut indexed = false;
+
+        for i in 0..count {
+            let flags = builder.member_field(first + i, TM_FLAGS);
+
+            if (flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) != 0 {
+                indexed = true;
+            } else if i64::from(builder.member_field(first + i, TM_NAME)) == name_id {
+                return if (flags & TMF_OPTIONAL) != 0 {
+                    MEMBER_OPTIONAL
+                } else {
+                    MEMBER_REQUIRED
+                };
+            }
+        }
+
+        if indexed || (shape & TYS_INEXACT) != 0 {
+            return MEMBER_UNKNOWN;
+        }
+
+        // A base may have it; all of them have to be known not to.
+        if (shape & TYS_ANONYMOUS) == 0 {
+            let pool = builder.type_field(record, TY_DATA0);
+
+            for i in 0..builder.pool_count(pool) {
+                let inherited = self.presence(builder.pool_item(pool, i), name, depth - 1);
+
+                if inherited != MEMBER_ABSENT {
+                    return inherited;
+                }
+            }
+        }
+
+        MEMBER_ABSENT
+    }
+
+    /// Reads `"name" in value`. Where it held, a constituent that
+    /// certainly has no such member goes; where it did not, one that
+    /// certainly has it, and not as an optional member, goes.
+    fn tested_in(&mut self, key: u32, subject: u32) {
+        let ast = self.ast;
+
+        if ast.kind(key) != N_LITERAL || ast.field(key, NODE_A) != LIT_STRING {
+            return;
+        }
+
+        let name = ast.literal_string(key);
+        let Some((symbol, type_id)) = self.tested_name(subject) else {
+            return;
+        };
+        let holds = self.narrow_in(type_id, &name, true);
+        let fails = self.narrow_in(type_id, &name, false);
+
+        self.when_true = guard(symbol, type_id, holds);
+        self.when_false = guard(symbol, type_id, fails);
+    }
+
+    /// What `in` leaves of a type, where it held and where it did not.
+    fn narrow_in(&mut self, type_id: u32, name: &[u16], holds: bool) -> u32 {
+        let parts = self.constituents(self.aliased_type(type_id));
+        let dropped = if holds {
+            MEMBER_ABSENT
+        } else {
+            MEMBER_REQUIRED
+        };
+        let kept: Vec<u32> = parts
+            .iter()
+            .copied()
+            .filter(|&part| self.presence(part, name, MEMBER_LOOKUP_DEPTH) != dropped)
+            .collect();
+
+        if kept.len() == parts.len() {
+            type_id
+        } else if kept.is_empty() {
+            TYPE_NEVER
+        } else {
+            self.union(&kept, 0)
+        }
     }
 
     /// Types `&&`, `||`, or `??`. The right operand of the first two runs

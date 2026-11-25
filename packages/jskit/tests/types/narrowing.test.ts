@@ -597,3 +597,55 @@ if (x === 1) { x; } else { x; }`;
 		]);
 	});
 });
+
+describe("narrowing on instanceof and in", () => {
+	it("takes out only what certainly is, or certainly is not, an instance or a holder of the member", () => {
+		const code = `declare const x: Date | string;
+if (x instanceof Date) { x; } else { x; }
+class A { a = 1 } class B { b = 2 } class A2 extends A { c = 3 }
+declare const ab: A | B;
+if (ab instanceof A) { ab; ab.a; } else { ab; }
+declare const aa: A | A2 | B;
+if (aa instanceof A) { aa; } else { aa; }
+if (aa instanceof A2) { aa; } else { aa; }
+declare const v: { a: 1 } | { b: 2 };
+if ("a" in v) { v; } else { v; }
+declare const w: { a: 1 } | { b: 2; a?: 3 } | { c: 3 };
+if ("a" in w) { w; } else { w; }
+declare const un: unknown;
+if (un instanceof Date) { un; }
+declare const e: Error | string | null;
+if (e instanceof Error) { e; e.message; } else { e; }
+if (!(x instanceof Date)) { x; } else { x; }
+declare const arr: string[] | string;
+if (arr instanceof Array) { arr; } else { arr; }
+declare const m: Map<string, number> | Set<string>;
+if (m instanceof Map) { m; } else { m; }`;
+
+		expect(statements(code)).toEqual([
+			"x => Date",
+			"x => string",
+			"ab => A",
+			"ab.a => number",
+			"ab => B",
+			"aa => A | A2",
+			"aa => B",
+			"aa => A2",
+			"aa => A | B",
+			"v => { a: 1 }",
+			"v => { b: 2 }",
+			"w => { a: 1 } | { b: 2; a?: 3 }",
+			"w => { b: 2; a?: 3 } | { c: 3 }",
+			"un => Date",
+			"e => Error",
+			"e.message => string",
+			"e => string | null",
+			"x => string",
+			"x => Date",
+			"arr => string[]",
+			"arr => string",
+			"m => Map<string, number>",
+			"m => Set<string>",
+		]);
+	});
+});
