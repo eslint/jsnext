@@ -1645,3 +1645,35 @@ if (box?.isFull()) { box; } else { box; }`;
 		]);
 	});
 });
+
+describe("a member that tells constituents apart, read through an optional chain", () => {
+	it("leaves the constituents the chain stops short on where undefined goes the same way", () => {
+		const code = `declare const n: { k: "x"; v: number } | { k: "y"; w: string } | null;
+declare const m: { k: "x"; v: number } | { k: "y"; w: string } | { k?: undefined; z: 1 } | undefined;
+if (n?.k !== "x") { n; } else { n; }
+if (n?.k === undefined) { n; } else { n; }
+if (n?.k == null) { n; } else { n; }
+if (m?.k === undefined) { m; } else { m; }
+if (m?.k !== "y") { m; } else { m; }
+if (typeof n?.k === "undefined") { n; } else { n; }
+switch (n?.k) { case "x": n; break; case "y": n; break; default: n; }`;
+
+		expect(statements(code)).toEqual([
+			'n => { k: "y"; w: string } | null',
+			'n => { k: "x"; v: number }',
+			"n => null",
+			'n => { k: "x"; v: number } | { k: "y"; w: string }',
+			"n => null",
+			'n => { k: "x"; v: number } | { k: "y"; w: string }',
+			"m => { k?: undefined; z: 1 } | undefined",
+			'm => { k: "x"; v: number } | { k: "y"; w: string }',
+			'm => { k: "x"; v: number } | { k?: undefined; z: 1 } | undefined',
+			'm => { k: "y"; w: string }',
+			"n => null",
+			'n => { k: "x"; v: number } | { k: "y"; w: string }',
+			'n => { k: "x"; v: number }',
+			'n => { k: "y"; w: string }',
+			'n => { k: "y"; w: string } | null',
+		]);
+	});
+});
