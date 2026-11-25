@@ -107,11 +107,9 @@ export { "string" as named };`),
 		expect(exportsOf(`export default { k: 1 };`)).toEqual([
 			"default: { k: number } / -",
 		]);
-		expect(
-			exportsOf(
-				`declare function unknown(): any; export default unknown().x;`,
-			),
-		).toEqual(["default: - / -"]);
+		expect(exportsOf(`export default missing.x;`)).toEqual([
+			"default: - / -",
+		]);
 	});
 
 	it("lists a name once, by its first export, and nothing another file is to describe", () => {

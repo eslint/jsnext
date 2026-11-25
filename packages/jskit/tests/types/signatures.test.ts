@@ -637,3 +637,111 @@ describe("a parameter typed by its default", () => {
 		).toEqual(["string", "number"]);
 	});
 });
+
+describe("what is read off an any", () => {
+	/**
+	 * The types of a program's expression statements, by their text.
+	 * @param code The source text.
+	 * @returns Each statement's expression and its rendered type.
+	 */
+	function statements(code: string): Record<string, string> {
+		const parsed = parse(code, { source: true });
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" })),
+			parsed,
+		);
+		const out: Record<string, string> = {};
+
+		for (const statement of toAST(parsed).body) {
+			if (statement.type === "ExpressionStatement") {
+				const expression = statement.expression as unknown as {
+					start: number;
+					end: number;
+				};
+
+				out[code.slice(expression.start, expression.end)] =
+					queries.typeToString(expression as never);
+			}
+		}
+
+		return out;
+	}
+
+	it("is any, by a name, a key, or an optional chain", () => {
+		expect(
+			statements(
+				`declare const x: any;
+				x.foo; x.foo.bar; x[0]; x["k"]; x?.foo; x?.a.b;`,
+			),
+		).toEqual({
+			"x.foo": "any",
+			"x.foo.bar": "any",
+			"x[0]": "any",
+			'x["k"]': "any",
+			"x?.foo": "any",
+			"x?.a.b": "any",
+		});
+	});
+
+	it("is any when called, constructed, or used as a tag", () => {
+		expect(
+			statements(
+				`declare const x: any;
+				x(); x(1, "a"); x.foo(); x?.(); new x(); new x.K(1); x\`t\`;`,
+			),
+		).toEqual({
+			"x()": "any",
+			'x(1, "a")': "any",
+			"x.foo()": "any",
+			"x?.()": "any",
+			"new x()": "any",
+			"new x.K(1)": "any",
+			"x`t`": "any",
+		});
+	});
+
+	it("is any through a name for it, a member, and a pattern", () => {
+		expect(
+			statements(
+				`type A = any;
+				declare const y: A;
+				declare const o: { p: any; q: string };
+				declare const z: any;
+				const { a, b: { c } } = z;
+				y.z; y(1); o.p.r; o.p(); o.q; a; c; JSON.parse("1").k;`,
+			),
+		).toEqual({
+			"y.z": "any",
+			"y(1)": "any",
+			"o.p.r": "any",
+			"o.p()": "any",
+			"o.q": "string",
+			a: "any",
+			c: "any",
+			'JSON.parse("1").k': "any",
+		});
+	});
+
+	it("still types the arguments of a call of an any", () => {
+		const types = statements(
+			`declare const x: any; declare const s: string;
+			x(s.length, () => s);
+			s.length;`,
+		);
+
+		expect(types["s.length"]).toBe("number");
+	});
+
+	it("says nothing of a read off what is not known at all", () => {
+		expect(statements(`missing.x; missing(); new missing();`)).toEqual({
+			"missing.x": "unknown",
+			"missing()": "unknown",
+			"new missing()": "unknown",
+		});
+		expect(
+			statements(
+				`declare const u: unknown; declare const n: never; u; n;`,
+			),
+		).toEqual({ u: "unknown", n: "never" });
+	});
+});

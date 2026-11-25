@@ -846,6 +846,15 @@ T`, `id<string>("a")` is `string`. A parameter the call writes no
   an annotation inside a method's body is deferred. The _expression_
   `this` is still recorded as the class's instance type, where the
   checker gives it the `this` type.
+- **Whatever is read off an `any` is `any`.** A member of a value typed
+  `any`, by a name or by any key, is `any`; so is a call of one, `new`
+  of one, and a template it tags, whatever the arguments are, and they
+  are typed all the same. It holds through a name for `any` and for a
+  name bound by destructuring one. That is the checker's rule, and it is
+  safe for the same reason an `any` already is: no predicate answers
+  `true` for it, so the record says only that the program gave up its
+  types here. A value nothing is known of is a different thing: a read
+  off an undeclared name records nothing.
 - **A call through a union of functions** returns the union of what each
   constituent returns, when every one of them is a single signature with a
   return type; an overloaded constituent, or one with none, leaves the

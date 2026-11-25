@@ -6048,6 +6048,11 @@ export class TypesWalker {
 			return TYPE_NONE;
 		}
 
+		// Whatever is read off an `any` is `any`.
+		if (type === TYPE_ANY) {
+			return TYPE_ANY;
+		}
+
 		const builder = this.#builder;
 
 		// A type parameter has the members its constraint has.
@@ -6585,6 +6590,12 @@ export class TypesWalker {
 	#keyedMember(object: number, index: number): number {
 		const builder = this.#builder;
 		const target = this.#aliasedType(object);
+
+		// Whatever is read off an `any` is `any`, by any key.
+		if (target === TYPE_ANY) {
+			return TYPE_ANY;
+		}
+
 		const shape = builder.typeField(target, TY_SHAPE);
 		const flags =
 			index === TYPE_NONE ? 0 : builder.typeField(index, TY_FLAGS);
@@ -19938,7 +19949,10 @@ export class TypesWalker {
 		// The one signature the call goes through, when it is known.
 		let signature = TYPE_NONE;
 
-		if (
+		if (callee === TYPE_ANY) {
+			// A call of an `any` is `any`, whatever it is passed.
+			type = TYPE_ANY;
+		} else if (
 			callee !== TYPE_NONE &&
 			(this.#builder.typeField(callee, TY_FLAGS) & TYF_UNION) !== 0
 		) {
@@ -20933,6 +20947,11 @@ export class TypesWalker {
 	#taggedResult(tag: number, argsNode: number): number {
 		if (tag === TYPE_NONE) {
 			return TYPE_NONE;
+		}
+
+		// A template tagged by an `any` is `any`.
+		if (tag === TYPE_ANY) {
+			return TYPE_ANY;
 		}
 
 		const builder = this.#builder;
@@ -22260,7 +22279,8 @@ export class TypesWalker {
 			types.push(this.#express(reader.listItem(args, i)));
 		}
 
-		let type = TYPE_NONE;
+		// `new` of an `any` is `any`.
+		let type = callee === TYPE_ANY ? TYPE_ANY : TYPE_NONE;
 
 		if (callee !== TYPE_NONE) {
 			const shape = this.#builder.typeField(callee, TY_SHAPE);

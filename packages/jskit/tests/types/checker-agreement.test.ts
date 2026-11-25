@@ -477,8 +477,8 @@ const a = [...m] as const; const b = [0, ...m] as const; const c = [...m]; a; b;
 	});
 
 	it("claims nothing for a tuple it cannot spell", () => {
-		const code = `declare const m: WeakMap<object, number>; declare function f(): any; class Own { *[Symbol.iterator]() {} } declare const o: Own;
-const c = [f().x] as const; const d = [...m] as const; const e = [...o] as const; c; d; e;`;
+		const code = `declare const m: WeakMap<object, number>; class Own { *[Symbol.iterator]() {} } declare const o: Own;
+const c = [missing.x] as const; const d = [...m] as const; const e = [...o] as const; c; d; e;`;
 		const fixture = typesOf(code);
 
 		expect(fixture.queries.getTypeId(use(code, "c;"))).toBe(TYPE_NONE);
@@ -2187,7 +2187,7 @@ f;`),
 	});
 
 	it("still answers unknown for a node nothing is recorded for", () => {
-		const code = `declare function g(): any; const f = g().x; f;`;
+		const code = `const f = missing.x; f;`;
 		const fixture = typesOf(code);
 
 		expect(fixture.queries.getTypeId(use(code, "f;"))).toBe(TYPE_NONE);

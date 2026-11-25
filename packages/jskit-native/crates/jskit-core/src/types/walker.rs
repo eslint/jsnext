@@ -4883,6 +4883,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return TYPE_NONE;
         }
 
+        // Whatever is read off an `any` is `any`.
+        if type_id == TYPE_ANY {
+            return TYPE_ANY;
+        }
+
         // A type parameter has the members its constraint has.
         if self.builder.type_field(type_id, TY_FLAGS) == TYF_TYPE_PARAMETER {
             let constraint = self.builder.type_field(type_id, TY_DATA0);
@@ -5355,6 +5360,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// position and an array by element.
     fn keyed_member(&mut self, object: u32, index: u32) -> u32 {
         let target = self.aliased_type(object);
+
+        // Whatever is read off an `any` is `any`, by any key.
+        if target == TYPE_ANY {
+            return TYPE_ANY;
+        }
+
         let shape = self.builder.type_field(target, TY_SHAPE);
         let flags = if index == TYPE_NONE {
             0
@@ -16832,7 +16843,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut signature = TYPE_NONE;
         let mut inferring = false;
 
-        if callee != TYPE_NONE && (self.builder.type_field(callee, TY_FLAGS) & TYF_UNION) != 0 {
+        if callee == TYPE_ANY {
+            // A call of an `any` is `any`, whatever it is passed.
+            type_id = TYPE_ANY;
+        } else if callee != TYPE_NONE
+            && (self.builder.type_field(callee, TY_FLAGS) & TYF_UNION) != 0
+        {
             type_id = self.union_return(callee);
         } else if callee != TYPE_NONE {
             let shape = self.builder.type_field(callee, TY_SHAPE);
@@ -17025,7 +17041,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             types.push(arg);
         }
 
-        let mut type_id = TYPE_NONE;
+        // `new` of an `any` is `any`.
+        let mut type_id = if callee == TYPE_ANY { TYPE_ANY } else { TYPE_NONE };
 
         if callee != TYPE_NONE {
             let shape = self.builder.type_field(callee, TY_SHAPE);
@@ -17806,6 +17823,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     fn tagged_result(&mut self, tag: u32, args_node: u32) -> u32 {
         if tag == TYPE_NONE {
             return TYPE_NONE;
+        }
+
+        // A template tagged by an `any` is `any`.
+        if tag == TYPE_ANY {
+            return TYPE_ANY;
         }
 
         let shape = self.builder.type_field(tag, TY_SHAPE);

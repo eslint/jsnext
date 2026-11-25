@@ -3102,7 +3102,7 @@ fnr(function () { return 1; }); fnr(() => { return s; });`);
 			"as()": "Promise<number>",
 			"av()": "Promise<void>",
 			"nested()": "() => string",
-			"untyped(1)": "unknown",
+			"untyped(1)": "any",
 			"both(c)": "1 | string",
 			"tried()": "1 | 2",
 			"fin()": "number",
