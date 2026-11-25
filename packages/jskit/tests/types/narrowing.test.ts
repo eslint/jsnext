@@ -103,7 +103,7 @@ try { a; } catch (e) { if (e === null) { e; } }`;
 			"k => unknown",
 			"one => null",
 			"a => string | null",
-			"a => string | null",
+			"a => never",
 			"m => Map<string, number> | null",
 			"m => Map<string, number>",
 			"a => string | null",
@@ -405,7 +405,7 @@ if (typeof window === "undefined") { b; }`;
 			"o => string",
 			"b => string | number | undefined",
 			"o => { k: number } | null | string",
-			"b => string | number | undefined",
+			"b => string | number",
 			"b => undefined",
 			"b => string | number | undefined",
 		]);
@@ -532,6 +532,68 @@ new D().w;`;
 			"o.g => number",
 			"o.h => number[]",
 			"new D().w => number",
+		]);
+	});
+});
+
+describe("narrowing on a comparison with one value", () => {
+	it("keeps what could be the value, and takes it out where it is not", () => {
+		const code = `declare const x: "a" | "b" | number;
+if (x === "a") { x; } else { x; }
+if (x !== "a") { x; } else { x; }
+if (x == "a") { x; }
+if ("b" === x) { x; }
+declare const n: 1 | 2 | 3;
+if (n === 1) { n; } else { n; }
+declare const s: string | number;
+if (s === "a") { s; } else { s; }
+declare const b: boolean | string;
+if (b === true) { b; } else { b; }
+declare const u: "a" | undefined;
+if (u === "a") { u; } else { u; }
+enum E { A, B }
+declare const e: E | string;
+if (e === E.A) { e; } else { e; }
+declare const y: "a" | "b";
+const k = "a";
+if (y === k) { y; } else { y; }
+declare const big: 1n | 2n;
+if (big === 1n) { big; } else { big; }
+if (x === "a" || x === "b") { x; } else { x; }
+if (n === 1 || n === 2) { n; } else { n; }
+declare const t: "a" | "b" | "c";
+if (t !== "a" && t !== "b") { t; } else { t; }
+if (x === 1) { x; } else { x; }`;
+
+		expect(statements(code)).toEqual([
+			'x => "a"',
+			'x => "b" | number',
+			'x => "b" | number',
+			'x => "a"',
+			'x => "a" | "b" | number',
+			'x => "b"',
+			"n => 1",
+			"n => 2 | 3",
+			's => "a"',
+			"s => string | number",
+			"b => true",
+			"b => false | string",
+			'u => "a"',
+			"u => undefined",
+			"e => E.A | string",
+			"e => E | string",
+			'y => "a"',
+			'y => "b"',
+			"big => 1n",
+			"big => 2n",
+			'x => "a" | "b"',
+			"x => number",
+			"n => 1 | 2",
+			"n => 3",
+			't => "c"',
+			't => "a" | "b"',
+			"x => 1",
+			'x => "a" | "b" | number',
 		]);
 	});
 });

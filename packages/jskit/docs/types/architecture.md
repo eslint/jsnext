@@ -933,16 +933,30 @@ x: string)` adds `x` to the class's member run where the constructor
   of an `if` ends in `return`, `throw`, `break`, or `continue` — the
   statements after the `if`, to the end of their list.
   The tests read are a name on its own, a name compared with `null` or
-  `undefined` by any of the four equality operators, and `typeof` of a name
-  compared with a string, each as written or under `!`, `&&`, and `||`. A
-  narrowing only takes constituents out of a union, and only ones the
-  checker takes out too: a constituent goes when every value of it is of a
-  kind the test rules out, and one whose kind the file does not settle — a
-  type parameter, an imported type, an enum, `{}` — stays whichever way the
-  test went. So a narrowed type is never narrower than the checker's, and
-  is wider wherever the checker knows more. A test of truth
-  also splits `boolean` into the half that passed. Four things end a
-  narrowing, each the way the checker ends it or sooner:
+  `undefined` by any of the four equality operators, `typeof` of a name
+  compared with a string, and a name compared by `===` or `!==` with one
+  value, each as written or under `!`, `&&`, and `||`. Where `a || b`
+  held, a name both speak of is the union of what each leaves it, `b`
+  having been read where `a` failed; the same goes for where `a && b`
+  failed.
+
+    **One value** is a literal, a name declared `const` with a literal
+    type, or a member of an enum. Where the name equals it, a constituent
+    that is the value stays, the primitive or the enum the value is one of
+    becomes the value — `s === "a"` makes a `string` `"a"` — and a
+    constituent that is another value of that primitive, or a value of
+    another kind altogether, goes. Where it does not, only a constituent
+    that is exactly the value goes, and `boolean` loses the half compared
+    with. Numbers and bigints are compared by value, however spelled.
+
+    A narrowing only takes constituents out of a union, and only ones the
+    checker takes out too: a constituent goes when every value of it is of a
+    kind the test rules out, and one whose kind the file does not settle — a
+    type parameter, an imported type, an enum, `{}` — stays whichever way the
+    test went. So a narrowed type is never narrower than the checker's, and
+    is wider wherever the checker knows more. A test of truth
+    also splits `boolean` into the half that passed. Four things end a
+    narrowing, each the way the checker ends it or sooner:
     - **A write.** The name is read as declared from the first write inside
       the guarded code on, and throughout any loop in that code that writes
       it, since the loop runs the write before the next read.

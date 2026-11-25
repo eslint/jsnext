@@ -13535,8 +13535,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let left = ast.field(node, NODE_A);
                 let right = ast.field(node, NODE_B);
 
-                if !self.compared(left, right, operator) {
-                    self.compared(right, left, operator);
+                if !self.compared(left, right, operator)
+                    && !self.compared(right, left, operator)
+                    && !self.compared_unit(left, right, operator)
+                {
+                    self.compared_unit(right, left, operator);
                 }
             }
         }
@@ -13571,15 +13574,23 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             right = self.condition(right_node);
             self.narrowed.truncate(mark);
+
+            // False when either was: a name is what either leaves it.
+            let either = std::mem::take(&mut self.when_false);
+
+            when_false = self.either_guards(&when_false, &either);
             when_true.extend_from_slice(&self.when_true);
-            when_false.clear();
         } else if operator == T_PIPEPIPE {
             let mark = self.narrow(&when_false, right_node, right_node);
 
             right = self.condition(right_node);
             self.narrowed.truncate(mark);
+
+            // True when either was.
+            let either = std::mem::take(&mut self.when_true);
+
+            when_true = self.either_guards(&when_true, &either);
             when_false.extend_from_slice(&self.when_false);
-            when_true.clear();
         } else {
             right = self.express(right_node);
             when_true.clear();
@@ -13598,6 +13609,28 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.record(node, type_id);
 
         type_id
+    }
+
+    /// What holds of names where one of two tests went a given way, the
+    /// second having run only where the first went the other: a name both
+    /// say something of is the union of what each leaves it, and a name
+    /// only one speaks of is left as it was.
+    fn either_guards(&mut self, first: &[u32], second: &[u32]) -> Vec<u32> {
+        let mut either: Vec<u32> = Vec::new();
+
+        for one in first.chunks_exact(2) {
+            for other in second.chunks_exact(2) {
+                if one[0] == other[0] {
+                    let joined = self.union(&[one[1], other[1]], 0);
+
+                    either.push(one[0]);
+                    either.push(joined);
+                    break;
+                }
+            }
+        }
+
+        either
     }
 
     /// Types an `if` statement, each branch under what the test says of it,
@@ -14117,6 +14150,218 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         true
+    }
+
+    /// Whether a type is one value: a literal, `true` or `false`, or a
+    /// member of an enum.
+    fn is_unit(&self, type_id: u32) -> bool {
+        if type_id == TYPE_TRUE || type_id == TYPE_FALSE {
+            return true;
+        }
+
+        if type_id < TYPE_INTRINSIC_COUNT {
+            return false;
+        }
+
+        let flags = self.builder.type_field(type_id, TY_FLAGS);
+
+        (flags & (TYF_UNION | TYF_TEMPLATE_LITERAL)) == 0
+            && (flags & (TYF_LITERAL | TYF_ENUM_LITERAL)) != 0
+    }
+
+    /// The one value an expression is, where the program says so by how
+    /// it is written: a literal, a name declared `const` with a literal
+    /// type, or a member of an enum. `TYPE_NONE` for any other expression.
+    fn unit_of(&mut self, node: u32) -> u32 {
+        let ast = self.ast;
+        let mut type_id = TYPE_NONE;
+
+        match ast.kind(node) {
+            N_LITERAL => {
+                let subtype = ast.field(node, NODE_A);
+
+                if subtype == LIT_STRING
+                    || subtype == LIT_NUMBER
+                    || subtype == LIT_BIGINT
+                    || subtype == LIT_BOOLEAN
+                {
+                    type_id = self.literal_value_type(node);
+                }
+            }
+
+            N_IDENTIFIER => {
+                let symbol = self.resolved_symbol(node, RF_VALUE);
+
+                if symbol != -1 && self.is_constant(symbol as u32) {
+                    type_id = self.builder.symbol_type(symbol as u32);
+                }
+            }
+
+            N_MEMBER_EXPRESSION => {
+                let object = ast.field(node, NODE_A);
+                let property = ast.field(node, NODE_B);
+
+                if (ast.flags(node) & NF_COMPUTED) == 0
+                    && ast.kind(object) == N_IDENTIFIER
+                    && ast.kind(property) == N_IDENTIFIER
+                {
+                    let symbol = self.resolved_symbol(object, RF_VALUE);
+
+                    if symbol != -1 {
+                        type_id = self.enum_member_type(symbol as u32, property);
+                    }
+                }
+            }
+
+            _ => {}
+        }
+
+        if type_id == TYPE_NONE {
+            return TYPE_NONE;
+        }
+
+        let named = self.aliased_type(type_id);
+
+        if self.is_unit(named) {
+            named
+        } else {
+            TYPE_NONE
+        }
+    }
+
+    /// Reads one side of `===` or `!==` as a name and the other as one
+    /// value it is compared with. Sets `when_true` and `when_false` when
+    /// it is that, and says whether it was.
+    fn compared_unit(&mut self, subject: u32, other: u32, operator: u32) -> bool {
+        if (operator != T_EQ_EQ_EQ && operator != T_NOT_EQ_EQ)
+            || self.ast.kind(subject) != N_IDENTIFIER
+        {
+            return false;
+        }
+
+        let unit = self.unit_of(other);
+
+        if unit == TYPE_NONE {
+            return false;
+        }
+
+        let symbol = self.resolved_symbol(subject, RF_VALUE);
+
+        if symbol == -1 {
+            return false;
+        }
+
+        let type_id = self.narrowed_type(subject, symbol as u32);
+
+        if self.guarded(subject, type_id) == -1 {
+            return false;
+        }
+
+        let equal_type = self.narrow_unit(type_id, unit, true);
+        let unequal_type = self.narrow_unit(type_id, unit, false);
+        let equal = guard(symbol as u32, type_id, equal_type);
+        let unequal = guard(symbol as u32, type_id, unequal_type);
+
+        if operator == T_EQ_EQ_EQ {
+            self.when_true = equal;
+            self.when_false = unequal;
+        } else {
+            self.when_true = unequal;
+            self.when_false = equal;
+        }
+
+        true
+    }
+
+    /// A type with what a strict comparison with one value rules out taken
+    /// away. Where the two are equal, the type is that value wherever it
+    /// could be: a constituent that is the value stays, the primitive or
+    /// the enum the value is one of becomes the value, and a constituent
+    /// that is another value, or of another kind altogether, goes. Where
+    /// they are not equal, only a constituent that is exactly the value
+    /// goes, and `boolean` loses the half compared with. A constituent
+    /// the comparison says nothing certain of stays either way. Returns
+    /// the type passed in when nothing is taken away.
+    fn narrow_unit(&mut self, type_id: u32, unit: u32, holds: bool) -> u32 {
+        let parts = self.constituents(self.aliased_type(type_id));
+        let flags = self.builder.type_field(unit, TY_FLAGS);
+        let is_boolean = unit == TYPE_TRUE || unit == TYPE_FALSE;
+        let is_enum = (flags & TYF_ENUM_LITERAL) != 0;
+        let mut kept: Vec<u32> = Vec::new();
+        let mut wide = self.builder.type_field(unit, TY_DATA1);
+        let mut kinds = 0;
+        let mut changed = false;
+
+        if is_boolean {
+            wide = TYPE_BOOLEAN;
+            kinds = TK_BOOLEAN | TK_TRUE | TK_FALSE;
+        } else if !is_enum {
+            wide = self.widen(unit);
+            kinds = self.typeof_kind(unit, MEMBER_LOOKUP_DEPTH);
+        }
+
+        for &written in &parts {
+            let part = self.aliased_type(written);
+            let same = if part == unit {
+                UNIT_SAME
+            } else if self.is_unit(part)
+                && !is_enum
+                && self.builder.type_field(part, TY_FLAGS) == flags
+            {
+                self.same_unit(part, unit)
+            } else {
+                UNIT_UNKNOWN
+            };
+
+            if !holds {
+                if same == UNIT_SAME {
+                    changed = true;
+                } else if is_boolean && part == TYPE_BOOLEAN {
+                    kept.push(if unit == TYPE_TRUE {
+                        TYPE_FALSE
+                    } else {
+                        TYPE_TRUE
+                    });
+                    changed = true;
+                } else {
+                    kept.push(written);
+                }
+
+                continue;
+            }
+
+            if same == UNIT_SAME {
+                kept.push(written);
+            } else if part == wide {
+                kept.push(unit);
+                changed = true;
+            } else if same == UNIT_DIFFERENT {
+                changed = true;
+            } else {
+                let kind = if is_enum {
+                    0
+                } else {
+                    self.typeof_kind(part, MEMBER_LOOKUP_DEPTH)
+                };
+
+                // Another kind of value altogether is never equal to it.
+                if kind != 0 && kinds != 0 && (kind & kinds) == 0 {
+                    changed = true;
+                } else {
+                    kept.push(written);
+                }
+            }
+        }
+
+        if !changed {
+            return type_id;
+        }
+
+        if kept.is_empty() {
+            TYPE_NEVER
+        } else {
+            self.union(&kept, 0)
+        }
     }
 
     /// A union with the constituents a test rules out taken away. A

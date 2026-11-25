@@ -16135,8 +16135,12 @@ export class TypesWalker {
 				const left = reader.field(node, NODE_A);
 				const right = reader.field(node, NODE_B);
 
-				if (!this.#compared(left, right, operator)) {
-					this.#compared(right, left, operator);
+				if (
+					!this.#compared(left, right, operator) &&
+					!this.#compared(right, left, operator) &&
+					!this.#comparedUnit(left, right, operator)
+				) {
+					this.#comparedUnit(right, left, operator);
 				}
 			}
 		}
@@ -16176,15 +16180,19 @@ export class TypesWalker {
 
 			right = this.#condition(rightNode);
 			this.#narrowed.length = mark;
+
+			// False when either was: a name is what either leaves it.
+			whenFalse = this.#eitherGuards(whenFalse, this.#whenFalse);
 			whenTrue = joinGuards(whenTrue, this.#whenTrue);
-			whenFalse = NO_GUARDS;
 		} else if (operator === T_PIPEPIPE) {
 			const mark = this.#narrow(whenFalse, rightNode, rightNode);
 
 			right = this.#condition(rightNode);
 			this.#narrowed.length = mark;
+
+			// True when either was.
+			whenTrue = this.#eitherGuards(whenTrue, this.#whenTrue);
 			whenFalse = joinGuards(whenFalse, this.#whenFalse);
-			whenTrue = NO_GUARDS;
 		} else {
 			right = this.#express(rightNode);
 			whenTrue = NO_GUARDS;
@@ -16203,6 +16211,40 @@ export class TypesWalker {
 		this.#record(node, type);
 
 		return type;
+	}
+
+	/**
+	 * What holds of names where one of two tests went a given way, the
+	 * second having run only where the first went the other: a name both
+	 * say something of is the union of what each leaves it, and a name
+	 * only one speaks of is left as it was.
+	 * @param first The first test's guards for going that way.
+	 * @param second The second test's.
+	 * @returns The guards.
+	 */
+	#eitherGuards(
+		first: readonly number[],
+		second: readonly number[],
+	): readonly number[] {
+		if (first.length === 0 || second.length === 0) {
+			return NO_GUARDS;
+		}
+
+		const either: number[] = [];
+
+		for (let i = 0; i < first.length; i += 2) {
+			for (let j = 0; j < second.length; j += 2) {
+				if (first[i] === second[j]) {
+					either.push(
+						first[i],
+						this.#union([first[i + 1], second[j + 1]], 0),
+					);
+					break;
+				}
+			}
+		}
+
+		return either.length === 0 ? NO_GUARDS : either;
 	}
 
 	/**
@@ -16856,6 +16898,228 @@ export class TypesWalker {
 		this.#whenFalse = holds ? unequal : equal;
 
 		return true;
+	}
+
+	/**
+	 * Whether a type is one value: a literal, `true` or `false`, or a
+	 * member of an enum.
+	 * @param type The type ID, read through any name it is written as.
+	 * @returns `true` for a unit type.
+	 */
+	#isUnit(type: number): boolean {
+		if (type === TYPE_TRUE || type === TYPE_FALSE) {
+			return true;
+		}
+
+		if (type < TYPE_INTRINSIC_COUNT) {
+			return false;
+		}
+
+		const flags = this.#builder.typeField(type, TY_FLAGS);
+
+		return (
+			(flags & (TYF_UNION | TYF_TEMPLATE_LITERAL)) === 0 &&
+			(flags & (TYF_LITERAL | TYF_ENUM_LITERAL)) !== 0
+		);
+	}
+
+	/**
+	 * The one value an expression is, where the program says so by how
+	 * it is written: a literal, a name declared `const` with a literal
+	 * type, or a member of an enum.
+	 * @param node The expression's node index.
+	 * @returns The unit type's ID, `TYPE_NONE` for any other expression.
+	 */
+	#unitOf(node: number): number {
+		const reader = this.#reader;
+		let type = TYPE_NONE;
+
+		switch (reader.kind(node)) {
+			case N_Literal: {
+				const subtype = reader.field(node, NODE_A);
+
+				if (
+					subtype === LIT_STRING ||
+					subtype === LIT_NUMBER ||
+					subtype === LIT_BIGINT ||
+					subtype === LIT_BOOLEAN
+				) {
+					type = this.#literalValueType(node);
+				}
+
+				break;
+			}
+
+			case N_Identifier: {
+				const symbol = this.#resolvedSymbol(node, RF_VALUE);
+
+				if (symbol !== -1 && this.#isConstant(symbol)) {
+					type = this.#builder.symbolType(symbol);
+				}
+
+				break;
+			}
+
+			case N_MemberExpression: {
+				const object = reader.field(node, NODE_A);
+				const property = reader.field(node, NODE_B);
+
+				if (
+					(reader.flags(node) & NF_COMPUTED) === 0 &&
+					reader.kind(object) === N_Identifier &&
+					reader.kind(property) === N_Identifier
+				) {
+					const symbol = this.#resolvedSymbol(object, RF_VALUE);
+
+					if (symbol !== -1) {
+						type = this.#enumMemberType(symbol, property);
+					}
+				}
+
+				break;
+			}
+
+			default:
+				break;
+		}
+
+		return type !== TYPE_NONE && this.#isUnit(this.#aliasedType(type))
+			? this.#aliasedType(type)
+			: TYPE_NONE;
+	}
+
+	/**
+	 * Reads one side of `===` or `!==` as a name and the other as one
+	 * value it is compared with. Sets `#whenTrue` and `#whenFalse` when
+	 * it is that.
+	 * @param subject The operand that may be the name.
+	 * @param other The operand it is compared with.
+	 * @param operator The operator's token kind.
+	 * @returns `true` when the comparison was read.
+	 */
+	#comparedUnit(subject: number, other: number, operator: number): boolean {
+		if (
+			(operator !== T_EQ_EQ_EQ && operator !== T_NOT_EQ_EQ) ||
+			this.#reader.kind(subject) !== N_Identifier
+		) {
+			return false;
+		}
+
+		const unit = this.#unitOf(other);
+		const symbol =
+			unit === TYPE_NONE ? -1 : this.#resolvedSymbol(subject, RF_VALUE);
+
+		if (symbol === -1) {
+			return false;
+		}
+
+		const type = this.#narrowedType(subject, symbol);
+
+		if (this.#guarded(subject, type) === -1) {
+			return false;
+		}
+
+		const equal = this.#guard(
+			symbol,
+			type,
+			this.#narrowUnit(type, unit, true),
+		);
+		const unequal = this.#guard(
+			symbol,
+			type,
+			this.#narrowUnit(type, unit, false),
+		);
+		const holds = operator === T_EQ_EQ_EQ;
+
+		this.#whenTrue = holds ? equal : unequal;
+		this.#whenFalse = holds ? unequal : equal;
+
+		return true;
+	}
+
+	/**
+	 * A type with what a strict comparison with one value rules out taken
+	 * away. Where the two are equal, the type is that value wherever it
+	 * could be: a constituent that is the value stays, the primitive or
+	 * the enum the value is one of becomes the value, and a constituent
+	 * that is another value, or of another kind altogether, goes. Where
+	 * they are not equal, only a constituent that is exactly the value
+	 * goes, and `boolean` loses the half compared with. A constituent
+	 * the comparison says nothing certain of stays either way.
+	 * @param type The type ID the name has where it is tested.
+	 * @param unit The value's type ID, a unit type.
+	 * @param holds Whether the two were equal.
+	 * @returns The type ID; the one passed in when nothing is taken away.
+	 */
+	#narrowUnit(type: number, unit: number, holds: boolean): number {
+		const builder = this.#builder;
+		const parts = this.#constituents(this.#aliasedType(type));
+		const flags = builder.typeField(unit, TY_FLAGS);
+		const isBoolean = unit === TYPE_TRUE || unit === TYPE_FALSE;
+		const isEnum = (flags & TYF_ENUM_LITERAL) !== 0;
+		const kept: number[] = [];
+		let wide = builder.typeField(unit, TY_DATA1);
+		let kinds = 0;
+		let changed = false;
+
+		if (isBoolean) {
+			wide = TYPE_BOOLEAN;
+			kinds = TK_BOOLEAN | TK_TRUE | TK_FALSE;
+		} else if (!isEnum) {
+			wide = this.#widen(unit);
+			kinds = this.#typeofKind(unit, MEMBER_LOOKUP_DEPTH);
+		}
+
+		for (let i = 0; i < parts.length; i++) {
+			const part = this.#aliasedType(parts[i]);
+			const same =
+				part === unit
+					? UNIT_SAME
+					: this.#isUnit(part) &&
+						  !isEnum &&
+						  builder.typeField(part, TY_FLAGS) === flags
+						? this.#sameUnit(part, unit)
+						: UNIT_UNKNOWN;
+
+			if (!holds) {
+				if (same === UNIT_SAME) {
+					changed = true;
+				} else if (isBoolean && part === TYPE_BOOLEAN) {
+					kept.push(unit === TYPE_TRUE ? TYPE_FALSE : TYPE_TRUE);
+					changed = true;
+				} else {
+					kept.push(parts[i]);
+				}
+
+				continue;
+			}
+
+			if (same === UNIT_SAME) {
+				kept.push(parts[i]);
+			} else if (part === wide) {
+				kept.push(unit);
+				changed = true;
+			} else if (same === UNIT_DIFFERENT) {
+				changed = true;
+			} else {
+				const kind = isEnum
+					? 0
+					: this.#typeofKind(part, MEMBER_LOOKUP_DEPTH);
+
+				// Another kind of value altogether is never equal to it.
+				if (kind !== 0 && kinds !== 0 && (kind & kinds) === 0) {
+					changed = true;
+				} else {
+					kept.push(parts[i]);
+				}
+			}
+		}
+
+		if (!changed) {
+			return type;
+		}
+
+		return kept.length === 0 ? TYPE_NEVER : this.#union(kept, 0);
 	}
 
 	/**
