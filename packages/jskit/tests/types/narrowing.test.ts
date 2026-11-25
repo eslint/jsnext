@@ -704,3 +704,53 @@ if (sh.kind === "sq") { sh; sh.size; } else { sh; sh.r; }`;
 		]);
 	});
 });
+
+describe("narrowing by a call through a type predicate", () => {
+	it("narrows the argument the predicate is about, in a test and after an assertion", () => {
+		const code = `declare function isString(v: unknown): v is string;
+declare function assertString(v: unknown): asserts v is string;
+declare function assertTruthy(v: unknown): asserts v;
+declare const x: string | number;
+if (isString(x)) { x; } else { x; }
+declare const y: string | number;
+assertString(y);
+y;
+declare const z: string | null;
+assertTruthy(z);
+z;
+declare const u: unknown;
+if (isString(u)) { u; } else { u; }
+declare const arr: string[] | string;
+if (Array.isArray(arr)) { arr; } else { arr; }
+class K { isReady(): this is K & { ready: true } { return true; } }
+const isNum = (v: string | number) => typeof v === "number";
+declare const w: string | number;
+if (isNum(w)) { w; } else { w; }
+if (!isString(x)) { x; } else { x; }
+declare const q: string | number | null;
+if (isString(q) || q === null) { q; } else { q; }
+declare function isA(v: string | number): v is "a";
+if (isA(x)) { x; } else { x; }`;
+
+		expect(statements(code)).toEqual([
+			"x => string",
+			"x => number",
+			"assertString(y) => void",
+			"y => string",
+			"assertTruthy(z) => void",
+			"z => string",
+			"u => string",
+			"u => unknown",
+			"arr => string[]",
+			"arr => string",
+			"w => number",
+			"w => string",
+			"x => number",
+			"x => string",
+			"q => string | null",
+			"q => number",
+			'x => "a"',
+			"x => string | number",
+		]);
+	});
+});

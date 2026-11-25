@@ -560,8 +560,8 @@ The rules are fixed and conservative. The ones worth knowing:
   query reads it as that value, and its data words hold the one-based
   position of the parameter it is about (`0` for `this`) and the type it
   asserts. A call through the signature records the plain `boolean` or
-  `void`; nothing narrows by the predicate, which is the narrowing pass's
-  to use. A predicate about a name that is no parameter of its signature
+  `void`, and [narrows the argument](#expressions) the predicate is
+  about. A predicate about a name that is no parameter of its signature
   is left as the bare value.
 
     A function that writes none may still be one, since the checker
@@ -980,6 +980,22 @@ x: string)` adds `x` to the class's member run where the constructor
     member may still share a value with what the test left. So with
     `{ kind: "a" } | { kind: string }`, `n.kind !== "a"` takes nothing
     out, since the join is `string` and stays `string`.
+
+    **A call through a type predicate** is a test of the argument the
+    predicate is about, when that argument is a name: `isString(x)`. The
+    predicate is the one the call went through, with the signature's type
+    parameters as the call settled them, and one the walk
+    [inferred](#expressions) counts as much as one written. Where it
+    held, a constituent that is the type asserted, or one value of it,
+    stays; a wider one becomes the type asserted, where that is one value
+    of it; and one that certainly shares no value with it goes. Where it
+    did not, a constituent that certainly is the type asserted goes. A
+    class or an interface asserted is weighed as `instanceof` weighs
+    one, `any[]` takes every array, and `unknown` and `any` become the
+    type asserted. An `asserts` predicate is read when the call is a
+    statement of its own, and narrows the statements after it to the end
+    of their list: `asserts x is T` as the predicate holding, and
+    `asserts x` as `x` being true.
 
     A narrowing only takes constituents out of a union, and only ones the
     checker takes out too: a constituent goes when every value of it is of a

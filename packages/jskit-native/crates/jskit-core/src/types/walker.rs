@@ -317,6 +317,9 @@ const IB_SYMBOL: u32 = 5;
 const IB_NULL: u32 = 6;
 const IB_UNDEFINED: u32 = 7;
 
+/// A type one value of which is the type it is weighed against.
+const FIT_NARROWER: u32 = 3;
+
 /// A test of a value's truth.
 const TEST_TRUTH: u32 = 0;
 
@@ -814,6 +817,17 @@ pub struct TypesWalker<'a, 'b> {
     /// that follow it: the guards of the branch that did not leave.
     after_if: Vec<u32>,
 
+    /// The call last typed.
+    called_node: u32,
+
+    /// The type predicate the call last typed went through, with the
+    /// signature's type parameters as the call settled them, or
+    /// `TYPE_NONE`.
+    called_predicate: u32,
+
+    /// Whether the signature that call went through declares `this`.
+    called_this: bool,
+
     /// The buffers the walk reads types out of.
     sources: Vec<ForeignSource<'b>>,
 
@@ -1072,6 +1086,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             when_true: Vec::new(),
             when_false: Vec::new(),
             after_if: Vec::new(),
+            called_node: 0,
+            called_predicate: TYPE_NONE,
+            called_this: false,
             sources: library
                 .map(|types| ForeignSource {
                     types,
@@ -13551,6 +13568,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         } else if kind == N_MEMBER_EXPRESSION {
             self.discriminated(node, TEST_TRUTH, 0, true);
+        } else if kind == N_CALL_EXPRESSION {
+            self.tested_call(node, false);
         } else if kind == N_BINARY_EXPRESSION {
             let operator = ast.field(node, NODE_C);
 
@@ -14225,6 +14244,23 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             if ast.kind(statement) != N_IF_STATEMENT {
                 self.express(statement);
+
+                // A call that asserts narrows what follows it.
+                let called = if ast.kind(statement) == N_EXPRESSION_STATEMENT {
+                    ast.field(statement, NODE_A)
+                } else {
+                    0
+                };
+
+                if i + 1 < size
+                    && called != 0
+                    && ast.kind(called) == N_CALL_EXPRESSION
+                    && self.tested_call(called, true)
+                {
+                    let after = std::mem::take(&mut self.when_true);
+
+                    self.narrow(&after, ast.raw_list_item(list, i + 1), last);
+                }
             } else {
                 self.express_if(statement);
 
@@ -14746,6 +14782,186 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         true
+    }
+
+    /// Reads a call through a type predicate as a test of the argument the
+    /// predicate is about: `isString(x)`, and as a statement,
+    /// `assertString(x)`. Sets `when_true` and `when_false`. `asserting`
+    /// reads an `asserts` predicate, which a statement is, rather than one
+    /// a test is. Says whether the call was read.
+    fn tested_call(&mut self, call: u32, asserting: bool) -> bool {
+        let ast = self.ast;
+        let predicate = self.called_predicate;
+
+        if self.called_node != call
+            || predicate == TYPE_NONE
+            || ((self.builder.type_field(predicate, TY_FLAGS) & TYF_VOID) != 0) != asserting
+        {
+            return false;
+        }
+
+        let position = self.builder.type_field(predicate, TY_DATA0);
+        let skipped = if self.called_this { 2 } else { 1 };
+        let args = ast.field(call, NODE_B);
+
+        if position < skipped || position - skipped >= ast.raw_list_size(args) {
+            return false;
+        }
+
+        let at = position - skipped;
+
+        if (0..at).any(|i| ast.kind(ast.raw_list_item(args, i)) == N_SPREAD_ELEMENT) {
+            return false;
+        }
+
+        let asserted = self.builder.type_field(predicate, TY_DATA1);
+
+        self.when_true = Vec::new();
+        self.when_false = Vec::new();
+
+        let Some((symbol, type_id)) = self.tested_name(ast.raw_list_item(args, at)) else {
+            return false;
+        };
+        let (holds, fails) = if asserted == TYPE_NONE {
+            (
+                self.narrow_truth(type_id, true),
+                self.narrow_truth(type_id, false),
+            )
+        } else {
+            (
+                self.narrow_to(type_id, asserted, true),
+                self.narrow_to(type_id, asserted, false),
+            )
+        };
+
+        self.when_true = guard(symbol, type_id, holds);
+        self.when_false = guard(symbol, type_id, fails);
+
+        !self.when_true.is_empty() || !self.when_false.is_empty()
+    }
+
+    /// What a type predicate leaves of a type. Where it held, a
+    /// constituent that is the type asserted, or one value of it, stays;
+    /// a wider one becomes the type asserted, where that is one value of
+    /// it; and one that certainly shares no value with it goes. Where it
+    /// did not, a constituent that certainly is the type asserted goes.
+    /// `unknown` and `any` become the type asserted where it held.
+    fn narrow_to(&mut self, type_id: u32, asserted: u32, holds: bool) -> u32 {
+        let whole = self.aliased_type(type_id);
+
+        if whole == TYPE_UNKNOWN || whole == TYPE_ANY {
+            return if holds { asserted } else { type_id };
+        }
+
+        let parts = self.constituents(whole);
+        let wanted: Vec<u32> = self
+            .constituents(self.aliased_type(asserted))
+            .into_iter()
+            .map(|part| self.aliased_type(part))
+            .collect();
+        let mut kept: Vec<u32> = Vec::new();
+        let mut changed = false;
+
+        for &written in &parts {
+            let part = self.aliased_type(written);
+            let mut narrower: Vec<u32> = Vec::new();
+            let mut fit = FIT_NO;
+
+            for &one in &wanted {
+                if fit == FIT_YES {
+                    break;
+                }
+
+                let found = self.asserted_fit(part, one);
+
+                if found == FIT_NARROWER {
+                    narrower.push(one);
+                    fit = FIT_MAYBE;
+                } else if found != FIT_NO {
+                    fit = found;
+                }
+            }
+
+            if !holds {
+                if fit == FIT_YES {
+                    changed = true;
+                } else {
+                    kept.push(written);
+                }
+            } else if fit == FIT_NO {
+                changed = true;
+            } else if fit != FIT_YES && !narrower.is_empty() {
+                kept.extend_from_slice(&narrower);
+                changed = true;
+            } else {
+                kept.push(written);
+            }
+        }
+
+        if !changed {
+            return type_id;
+        }
+
+        if kept.is_empty() {
+            TYPE_NEVER
+        } else {
+            self.union(&kept, 0)
+        }
+    }
+
+    /// How a type stands to one a predicate asserts, neither a union:
+    /// `FIT_YES` when every value of the first is one of the second,
+    /// `FIT_NARROWER` when the second is one value of the first, `FIT_NO`
+    /// when they certainly share no value, and `FIT_MAYBE` otherwise.
+    fn asserted_fit(&mut self, part: u32, wanted: u32) -> u32 {
+        if part == wanted
+            || wanted == TYPE_UNKNOWN
+            || wanted == TYPE_ANY
+            || self.same_type(part, wanted, MEMBER_LOOKUP_DEPTH)
+            || (self.is_unit(part) && self.wide_of(part) == wanted)
+        {
+            return FIT_YES;
+        }
+
+        if self.is_unit(wanted) && self.wide_of(wanted) == part {
+            return FIT_NARROWER;
+        }
+
+        if wanted < TYPE_INTRINSIC_COUNT || part < TYPE_INTRINSIC_COUNT {
+            return if self.comparable(part, wanted) {
+                FIT_MAYBE
+            } else {
+                FIT_NO
+            };
+        }
+
+        let shape = self.builder.type_field(wanted, TY_SHAPE);
+
+        // An array of anything takes every array.
+        if (shape & TYS_ARRAY) != 0
+            && self
+                .builder
+                .pool_item(self.builder.type_field(wanted, TY_DATA0), 0)
+                == TYPE_ANY
+            && (self.builder.type_field(part, TY_SHAPE) & (TYS_ARRAY | TYS_TUPLE)) != 0
+        {
+            return FIT_YES;
+        }
+
+        if !self.comparable(part, wanted) {
+            return FIT_NO;
+        }
+
+        // A class or an interface: an instance, or certainly not one.
+        let record = self.record_of(wanted);
+        let named = (self.builder.type_field(record, TY_SHAPE) & (TYS_CLASS | TYS_INTERFACE)) != 0
+            || (shape & (TYS_REFERENCE | TYS_ARRAY)) == TYS_REFERENCE;
+
+        if named && self.builder.type_field(wanted, TY_FLAGS) == TYF_OBJECT {
+            self.instance_relation(part, record)
+        } else {
+            FIT_MAYBE
+        }
     }
 
     /// What one of the tests this walk reads leaves of a type. `operand`
@@ -16067,11 +16283,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
+        self.called_node = node;
+        self.called_predicate = TYPE_NONE;
+
         // A call through a type predicate produces the plain value, a
-        // boolean or nothing; what it asserts stays on the signature.
+        // boolean or nothing; what it asserts stays on the signature, and
+        // is kept for a test or a statement the call is the whole of.
         if type_id != TYPE_NONE
             && (self.builder.type_field(type_id, TY_SHAPE) & TYS_PREDICATE) != 0
         {
+            self.called_predicate = type_id;
+            self.called_this =
+                signature != TYPE_NONE && self.parameter_marker(signature, 0) == PARAMETER_THIS;
             type_id = if (self.builder.type_field(type_id, TY_FLAGS) & TYF_VOID) != 0 {
                 TYPE_VOID
             } else {

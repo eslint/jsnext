@@ -903,6 +903,9 @@ const IB_SYMBOL = 5;
 const IB_NULL = 6;
 const IB_UNDEFINED = 7;
 
+/** A type one value of which is the type it is weighed against. */
+const FIT_NARROWER = 3;
+
 /** A test of a value's truth. */
 const TEST_TRUTH = 0;
 
@@ -1426,6 +1429,19 @@ export class TypesWalker {
 	 * that follow it: the guards of the branch that did not leave.
 	 */
 	#afterIf: readonly number[] = NO_GUARDS;
+
+	/** The call last typed. */
+	#calledNode = 0;
+
+	/**
+	 * The type predicate the call last typed went through, with the
+	 * signature's type parameters as the call settled them, or
+	 * `TYPE_NONE`.
+	 */
+	#calledPredicate = TYPE_NONE;
+
+	/** Whether the signature that call went through declares `this`. */
+	#calledThis = false;
 
 	/** The type of the expression the file exports as its default. */
 	#defaultExport = TYPE_NONE;
@@ -16151,6 +16167,8 @@ export class TypesWalker {
 			}
 		} else if (kind === N_MemberExpression) {
 			this.#discriminated(node, TEST_TRUTH, 0, true);
+		} else if (kind === N_CallExpression) {
+			this.#testedCall(node, false);
 		} else if (kind === N_BinaryExpression) {
 			const operator = reader.field(node, NODE_C);
 
@@ -16923,6 +16941,25 @@ export class TypesWalker {
 
 			if (reader.kind(statement) !== N_IfStatement) {
 				this.#express(statement);
+
+				// A call that asserts narrows what follows it.
+				const called =
+					reader.kind(statement) === N_ExpressionStatement
+						? reader.field(statement, NODE_A)
+						: 0;
+
+				if (
+					i + 1 < size &&
+					called !== 0 &&
+					reader.kind(called) === N_CallExpression &&
+					this.#testedCall(called, true)
+				) {
+					this.#narrow(
+						this.#whenTrue,
+						reader.listItem(list, i + 1),
+						last,
+					);
+				}
 			} else {
 				this.#expressIf(statement);
 
@@ -17567,6 +17604,182 @@ export class TypesWalker {
 		this.#whenFalse = holds ? unequal : equal;
 
 		return true;
+	}
+
+	/**
+	 * Reads a call through a type predicate as a test of the argument the
+	 * predicate is about: `isString(x)`, and as a statement,
+	 * `assertString(x)`. Sets `#whenTrue` and `#whenFalse`.
+	 * @param call The `CallExpression` node, the call last typed.
+	 * @param asserting Whether to read an `asserts` predicate, which a
+	 *      statement is, rather than one a test is.
+	 * @returns `true` when the call was read.
+	 */
+	#testedCall(call: number, asserting: boolean): boolean {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const predicate = this.#calledPredicate;
+
+		if (
+			this.#calledNode !== call ||
+			predicate === TYPE_NONE ||
+			((builder.typeField(predicate, TY_FLAGS) & TYF_VOID) !== 0) !==
+				asserting
+		) {
+			return false;
+		}
+
+		const at =
+			builder.typeField(predicate, TY_DATA0) - (this.#calledThis ? 2 : 1);
+		const args = reader.field(call, NODE_B);
+
+		if (at < 0 || at >= reader.listSize(args)) {
+			return false;
+		}
+
+		for (let i = 0; i < at; i++) {
+			if (reader.kind(reader.listItem(args, i)) === N_SpreadElement) {
+				return false;
+			}
+		}
+
+		const asserted = builder.typeField(predicate, TY_DATA1);
+
+		this.#whenTrue = NO_GUARDS;
+		this.#whenFalse = NO_GUARDS;
+		this.#guardName(reader.listItem(args, at), (type, holds) =>
+			asserted === TYPE_NONE
+				? this.#narrowTruth(type, holds)
+				: this.#narrowTo(type, asserted, holds),
+		);
+
+		return this.#whenTrue.length !== 0 || this.#whenFalse.length !== 0;
+	}
+
+	/**
+	 * What a type predicate leaves of a type. Where it held, a
+	 * constituent that is the type asserted, or one value of it, stays;
+	 * a wider one becomes the type asserted, where that is one value of
+	 * it; and one that certainly shares no value with it goes. Where it
+	 * did not, a constituent that certainly is the type asserted goes.
+	 * `unknown` and `any` become the type asserted where it held.
+	 * @param type The type ID the name has where it is tested.
+	 * @param asserted The type ID the predicate asserts.
+	 * @param holds Whether the predicate held.
+	 * @returns The type ID; the one passed in when nothing is taken away.
+	 */
+	#narrowTo(type: number, asserted: number, holds: boolean): number {
+		const whole = this.#aliasedType(type);
+
+		if (whole === TYPE_UNKNOWN || whole === TYPE_ANY) {
+			return holds ? asserted : type;
+		}
+
+		const parts = this.#constituents(whole);
+		const wanted = this.#constituents(this.#aliasedType(asserted)).map(
+			part => this.#aliasedType(part),
+		);
+		const kept: number[] = [];
+		let changed = false;
+
+		for (let i = 0; i < parts.length; i++) {
+			const part = this.#aliasedType(parts[i]);
+			const narrower: number[] = [];
+			let fit = FIT_NO;
+
+			for (let j = 0; j < wanted.length && fit !== FIT_YES; j++) {
+				const one = this.#assertedFit(part, wanted[j]);
+
+				if (one === FIT_NARROWER) {
+					narrower.push(wanted[j]);
+					fit = FIT_MAYBE;
+				} else if (one !== FIT_NO) {
+					fit = one;
+				}
+			}
+
+			if (!holds) {
+				if (fit === FIT_YES) {
+					changed = true;
+				} else {
+					kept.push(parts[i]);
+				}
+			} else if (fit === FIT_NO) {
+				changed = true;
+			} else if (fit !== FIT_YES && narrower.length !== 0) {
+				for (let j = 0; j < narrower.length; j++) {
+					kept.push(narrower[j]);
+				}
+
+				changed = true;
+			} else {
+				kept.push(parts[i]);
+			}
+		}
+
+		if (!changed) {
+			return type;
+		}
+
+		return kept.length === 0 ? TYPE_NEVER : this.#union(kept, 0);
+	}
+
+	/**
+	 * How a type stands to one a predicate asserts.
+	 * @param part The type ID tested, no union.
+	 * @param wanted The type ID asserted, no union.
+	 * @returns `FIT_YES` when every value of the first is one of the
+	 *      second, `FIT_NARROWER` when the second is one value of the
+	 *      first, `FIT_NO` when they certainly share no value, and
+	 *      `FIT_MAYBE` otherwise.
+	 */
+	#assertedFit(part: number, wanted: number): number {
+		const builder = this.#builder;
+
+		if (
+			part === wanted ||
+			wanted === TYPE_UNKNOWN ||
+			wanted === TYPE_ANY ||
+			this.#sameType(part, wanted, MEMBER_LOOKUP_DEPTH) ||
+			(this.#isUnit(part) && this.#wideOf(part) === wanted)
+		) {
+			return FIT_YES;
+		}
+
+		if (this.#isUnit(wanted) && this.#wideOf(wanted) === part) {
+			return FIT_NARROWER;
+		}
+
+		if (wanted < TYPE_INTRINSIC_COUNT || part < TYPE_INTRINSIC_COUNT) {
+			return this.#comparable(part, wanted) ? FIT_MAYBE : FIT_NO;
+		}
+
+		const shape = builder.typeField(wanted, TY_SHAPE);
+
+		// An array of anything takes every array.
+		if (
+			(shape & TYS_ARRAY) !== 0 &&
+			builder.poolItem(builder.typeField(wanted, TY_DATA0), 0) ===
+				TYPE_ANY &&
+			(builder.typeField(part, TY_SHAPE) & (TYS_ARRAY | TYS_TUPLE)) !== 0
+		) {
+			return FIT_YES;
+		}
+
+		if (!this.#comparable(part, wanted)) {
+			return FIT_NO;
+		}
+
+		// A class or an interface: an instance, or certainly not one.
+		const record = this.#recordOf(wanted);
+		const named =
+			(builder.typeField(record, TY_SHAPE) &
+				(TYS_CLASS | TYS_INTERFACE)) !==
+				0 || (shape & (TYS_REFERENCE | TYS_ARRAY)) === TYS_REFERENCE;
+
+		return named && builder.typeField(wanted, TY_FLAGS) === TYF_OBJECT
+			? this.#instanceRelation(part, record)
+			: FIT_MAYBE;
 	}
 
 	/**
@@ -19117,14 +19330,22 @@ export class TypesWalker {
 			}
 		}
 
+		this.#calledNode = node;
+		this.#calledPredicate = TYPE_NONE;
+
 		/*
 		 * A call through a type predicate produces the plain value, a
-		 * boolean or nothing; what it asserts stays on the signature.
+		 * boolean or nothing; what it asserts stays on the signature, and
+		 * is kept for a test or a statement the call is the whole of.
 		 */
 		if (
 			type !== TYPE_NONE &&
 			(this.#builder.typeField(type, TY_SHAPE) & TYS_PREDICATE) !== 0
 		) {
+			this.#calledPredicate = type;
+			this.#calledThis =
+				signature !== TYPE_NONE &&
+				this.#parameterMarker(signature, 0) === PARAMETER_THIS;
 			type =
 				(this.#builder.typeField(type, TY_FLAGS) & TYF_VOID) !== 0
 					? TYPE_VOID
