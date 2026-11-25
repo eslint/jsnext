@@ -543,7 +543,7 @@ list.filter(y => list !== null);`;
 			"list.filter(x => x !== null).map(x => x.length) => number[]",
 			"list.some(x => x !== null) => boolean",
 			"list.every(x => x !== null) => boolean",
-			'objs.filter(o => o.kind === "a") => unknown',
+			'objs.filter(o => o.kind === "a") => { kind: "a"; a: number }[]',
 			"insts.filter(x => x instanceof Date) => unknown",
 			"list.filter(x => x !== null && x.length > 1) => unknown",
 			'list.filter(x => x === "a") => unknown',

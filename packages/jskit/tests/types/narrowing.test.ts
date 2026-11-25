@@ -649,3 +649,58 @@ if (m instanceof Map) { m; } else { m; }`;
 		]);
 	});
 });
+
+describe("narrowing by a member that tells constituents apart", () => {
+	it("keeps the constituents whose member may still be what the test leaves", () => {
+		const code = `declare const s: { kind: "a"; x: number } | { kind: "b"; y: string };
+if (s.kind === "a") { s; s.x; } else { s; s.y; }
+if (s.kind !== "a") { s; } else { s; }
+type R = { ok: true; value: number } | { ok: false; error: string };
+declare const r: R;
+if (r.ok) { r; r.value; } else { r; r.error; }
+if (!r.ok) { r.error; } else { r.value; }
+if (r.ok === true) { r; } else { r; }
+declare const t: { type: 1; a: string } | { type: 2; b: number } | { type: 3; c: boolean };
+if (t.type === 1) { t; } else { t; }
+if (t.type === 1 || t.type === 2) { t; } else { t; }
+declare const n: { kind: "a"; x: number } | { kind: string; z: boolean };
+if (n.kind === "a") { n; } else { n; }
+declare const o: { v: string } | { v: undefined };
+if (o.v === undefined) { o; } else { o; }
+if (o.v) { o; } else { o; }
+interface Sq { kind: "sq"; size: number } interface Ci { kind: "ci"; r: number }
+declare const sh: Sq | Ci;
+if (sh.kind === "sq") { sh; sh.size; } else { sh; sh.r; }`;
+
+		expect(statements(code)).toEqual([
+			's => { kind: "a"; x: number }',
+			"s.x => number",
+			's => { kind: "b"; y: string }',
+			"s.y => string",
+			's => { kind: "b"; y: string }',
+			's => { kind: "a"; x: number }',
+			"r => { ok: true; value: number }",
+			"r.value => number",
+			"r => { ok: false; error: string }",
+			"r.error => string",
+			"r.error => string",
+			"r.value => number",
+			"r => { ok: true; value: number }",
+			"r => { ok: false; error: string }",
+			"t => { type: 1; a: string }",
+			"t => { type: 2; b: number } | { type: 3; c: boolean }",
+			"t => { type: 1; a: string } | { type: 2; b: number }",
+			"t => { type: 3; c: boolean }",
+			'n => { kind: "a"; x: number } | { kind: string; z: boolean }',
+			'n => { kind: "a"; x: number } | { kind: string; z: boolean }',
+			"o => { v: undefined }",
+			"o => { v: string }",
+			"o => { v: string }",
+			"o => { v: string } | { v: undefined }",
+			"sh => Sq",
+			"sh.size => number",
+			"sh => Ci",
+			"sh.r => number",
+		]);
+	});
+});

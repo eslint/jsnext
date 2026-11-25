@@ -969,6 +969,18 @@ x: string)` adds `x` to the class's member run where the constructor
     index signature, a spread, a base out of reach, and the members every
     object has leave it open.
 
+    **A member that tells constituents apart** narrows the name it is
+    read off: `s.kind === "a"`, `r.ok`, `o.v === undefined`. Any of the
+    tests above may be made of the member. The checker's rule is
+    followed step for step. The member has to be a discriminant: not the
+    same type in every constituent, and one value, `null`, or
+    `undefined` in at least one. Its types across the constituents are
+    joined, a value absorbed by the wider type beside it, and the join
+    is put through the test. A constituent then stays where its own
+    member may still share a value with what the test left. So with
+    `{ kind: "a" } | { kind: string }`, `n.kind !== "a"` takes nothing
+    out, since the join is `string` and stays `string`.
+
     A narrowing only takes constituents out of a union, and only ones the
     checker takes out too: a constituent goes when every value of it is of a
     kind the test rules out, and one whose kind the file does not settle — a

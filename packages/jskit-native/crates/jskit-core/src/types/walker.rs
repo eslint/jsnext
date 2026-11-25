@@ -317,6 +317,15 @@ const IB_SYMBOL: u32 = 5;
 const IB_NULL: u32 = 6;
 const IB_UNDEFINED: u32 = 7;
 
+/// A test of a value's truth.
+const TEST_TRUTH: u32 = 0;
+
+/// A test of what kind of value it is: `null`, `undefined`, `typeof`.
+const TEST_KINDS: u32 = 1;
+
+/// A comparison with one value.
+const TEST_UNIT: u32 = 2;
+
 /// A type not known to have a member of a name, or to lack it.
 const MEMBER_UNKNOWN: u32 = 0;
 
@@ -13540,6 +13549,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 self.when_true = guard(symbol as u32, type_id, holds);
                 self.when_false = guard(symbol as u32, type_id, fails);
             }
+        } else if kind == N_MEMBER_EXPRESSION {
+            self.discriminated(node, TEST_TRUTH, 0, true);
         } else if kind == N_BINARY_EXPRESSION {
             let operator = ast.field(node, NODE_C);
 
@@ -14566,6 +14577,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
+        if mask != 0 && ast.kind(name) == N_MEMBER_EXPRESSION {
+            return self.discriminated(
+                name,
+                TEST_KINDS,
+                mask,
+                operator == T_EQ_EQ || operator == T_EQ_EQ_EQ,
+            );
+        }
+
         if mask == 0 || ast.kind(name) != N_IDENTIFIER {
             return false;
         }
@@ -14679,9 +14699,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// value it is compared with. Sets `when_true` and `when_false` when
     /// it is that, and says whether it was.
     fn compared_unit(&mut self, subject: u32, other: u32, operator: u32) -> bool {
-        if (operator != T_EQ_EQ_EQ && operator != T_NOT_EQ_EQ)
-            || self.ast.kind(subject) != N_IDENTIFIER
-        {
+        if operator != T_EQ_EQ_EQ && operator != T_NOT_EQ_EQ {
+            return false;
+        }
+
+        if self.ast.kind(subject) == N_MEMBER_EXPRESSION {
+            let value = self.unit_of(other);
+
+            return value != TYPE_NONE
+                && self.discriminated(subject, TEST_UNIT, value, operator == T_EQ_EQ_EQ);
+        }
+
+        if self.ast.kind(subject) != N_IDENTIFIER {
             return false;
         }
 
@@ -14714,6 +14743,212 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         } else {
             self.when_true = unequal;
             self.when_false = equal;
+        }
+
+        true
+    }
+
+    /// What one of the tests this walk reads leaves of a type. `operand`
+    /// is the `TK_*` kinds a `TEST_KINDS` is about, or the value a
+    /// `TEST_UNIT` compares with; `holds` is whether the value was true,
+    /// of those kinds, or equal.
+    fn apply_test(&mut self, test: u32, operand: u32, type_id: u32, holds: bool) -> u32 {
+        if test == TEST_TRUTH {
+            self.narrow_truth(type_id, holds)
+        } else if test == TEST_KINDS {
+            self.narrow_kinds(type_id, operand, holds)
+        } else {
+            self.narrow_unit(type_id, operand, holds)
+        }
+    }
+
+    /// The type a unit type is one value of: `boolean` for `true`, the
+    /// enum for a member, the primitive for a literal.
+    fn wide_of(&mut self, unit: u32) -> u32 {
+        if unit == TYPE_TRUE || unit == TYPE_FALSE {
+            return TYPE_BOOLEAN;
+        }
+
+        if (self.builder.type_field(unit, TY_FLAGS) & TYF_ENUM_LITERAL) != 0 {
+            self.builder.type_field(unit, TY_DATA1)
+        } else {
+            self.widen(unit)
+        }
+    }
+
+    /// Whether two types may share a value, as far as this walk can tell:
+    /// one type twice, a value and the type it is one of, two spellings of
+    /// one value, or two types neither of which is known for a kind the
+    /// other is not. `false` only when they certainly share none.
+    fn comparable(&mut self, a: u32, b: u32) -> bool {
+        if a == b {
+            return true;
+        }
+
+        let unit_a = self.is_unit(a);
+        let unit_b = self.is_unit(b);
+
+        if (unit_a && self.wide_of(a) == b) || (unit_b && self.wide_of(b) == a) {
+            return true;
+        }
+
+        if unit_a && unit_b {
+            let flags = self.builder.type_field(a, TY_FLAGS);
+            let other = self.builder.type_field(b, TY_FLAGS);
+
+            // A member of an enum may be any number or string.
+            if ((flags | other) & TYF_ENUM_LITERAL) != 0 {
+                return true;
+            }
+
+            return flags == other && self.same_unit(a, b) != UNIT_DIFFERENT;
+        }
+
+        let kind_a = self.typeof_kind(a, MEMBER_LOOKUP_DEPTH);
+        let kind_b = self.typeof_kind(b, MEMBER_LOOKUP_DEPTH);
+        let truth = TK_BOOLEAN | TK_TRUE | TK_FALSE;
+
+        if kind_a == 0 || kind_b == 0 {
+            return true;
+        }
+
+        (kind_a & kind_b) != 0 || ((kind_a & truth) != 0 && (kind_b & truth) != 0)
+    }
+
+    /// Narrows a name by a test of one of its members, where the member
+    /// tells the constituents of the name's type apart: `s.kind === "a"`.
+    /// The checker's rule is followed. The member's type across the
+    /// constituents — a value absorbed by a wider type beside it — is put
+    /// through the test, and a constituent stays where its own member may
+    /// still share a value with what is left. A member is one that tells
+    /// constituents apart only when it is not the same in all of them and
+    /// is one value, `null`, or `undefined` in at least one. `positive`
+    /// is whether the test holding means true, of those kinds, or equal.
+    /// Says whether the test was read as one of a discriminant.
+    fn discriminated(&mut self, member: u32, test: u32, operand: u32, positive: bool) -> bool {
+        let ast = self.ast;
+        let object = ast.field(member, NODE_A);
+        let property = ast.field(member, NODE_B);
+
+        if (ast.flags(member) & (NF_COMPUTED | NF_OPTIONAL)) != 0
+            || ast.kind(object) != N_IDENTIFIER
+            || ast.kind(property) != N_IDENTIFIER
+        {
+            return false;
+        }
+
+        let symbol = self.resolved_symbol(object, RF_VALUE);
+
+        if symbol == -1 {
+            return false;
+        }
+
+        let symbol = symbol as u32;
+        let type_id = self.narrowed_type(object, symbol);
+
+        if self.guarded(object, type_id) == -1 {
+            return false;
+        }
+
+        let parts = self.constituents(self.aliased_type(type_id));
+        let name = ast.name(property);
+        let mut held: Vec<Vec<u32>> = Vec::new();
+        let mut all: Vec<u32> = Vec::new();
+        let mut telling = false;
+        let mut uniform = true;
+
+        if parts.len() < 2 {
+            return false;
+        }
+
+        for (i, &part) in parts.iter().enumerate() {
+            let read = self.member_type(part, &name, MEMBER_LOOKUP_DEPTH);
+
+            if read == TYPE_NONE {
+                return false;
+            }
+
+            let mut flat = self.constituents(self.aliased_type(read));
+
+            for one in flat.iter_mut() {
+                *one = self.aliased_type(*one);
+                telling |= self.is_unit(*one) || *one == TYPE_NULL || *one == TYPE_UNDEFINED;
+
+                if !all.contains(one) {
+                    all.push(*one);
+                    uniform &= i == 0;
+                }
+            }
+
+            uniform &= i == 0 || flat.len() == held[0].len();
+            held.push(flat);
+        }
+
+        if !telling || uniform {
+            return false;
+        }
+
+        // A value beside the type it is one of adds nothing to it.
+        let mut reduced: Vec<u32> = Vec::new();
+
+        for &part in &all {
+            if !self.is_unit(part) || !all.contains(&self.wide_of(part)) {
+                reduced.push(part);
+            }
+        }
+
+        let whole = self.union(&reduced, 0);
+        let mut guards: Vec<Vec<u32>> = Vec::new();
+
+        for side in 0..2 {
+            let left = self.apply_test(test, operand, whole, side == 0);
+            let remaining: Vec<u32> = if left == TYPE_NEVER {
+                Vec::new()
+            } else {
+                self.constituents(self.aliased_type(left))
+                    .into_iter()
+                    .map(|part| self.aliased_type(part))
+                    .collect()
+            };
+            let mut kept: Vec<u32> = Vec::new();
+
+            for (i, &part) in parts.iter().enumerate() {
+                let mut shares = false;
+
+                'held: for &one in &held[i] {
+                    for &other in &remaining {
+                        if self.comparable(one, other) {
+                            shares = true;
+                            break 'held;
+                        }
+                    }
+                }
+
+                if shares {
+                    kept.push(part);
+                }
+            }
+
+            guards.push(if kept.len() == parts.len() {
+                Vec::new()
+            } else if kept.is_empty() {
+                vec![symbol, TYPE_NEVER]
+            } else {
+                let narrowed = self.union(&kept, 0);
+
+                vec![symbol, narrowed]
+            });
+        }
+
+        let fails = guards.pop().unwrap_or_default();
+        let holds = guards.pop().unwrap_or_default();
+
+        if positive {
+            self.when_true = holds;
+            self.when_false = fails;
+        } else {
+            self.when_true = fails;
+            self.when_false = holds;
         }
 
         true

@@ -903,6 +903,15 @@ const IB_SYMBOL = 5;
 const IB_NULL = 6;
 const IB_UNDEFINED = 7;
 
+/** A test of a value's truth. */
+const TEST_TRUTH = 0;
+
+/** A test of what kind of value it is: `null`, `undefined`, `typeof`. */
+const TEST_KINDS = 1;
+
+/** A comparison with one value. */
+const TEST_UNIT = 2;
+
 /** A type not known to have a member of a name, or to lack it. */
 const MEMBER_UNKNOWN = 0;
 
@@ -16140,6 +16149,8 @@ export class TypesWalker {
 					this.#narrowTruth(type, false),
 				);
 			}
+		} else if (kind === N_MemberExpression) {
+			this.#discriminated(node, TEST_TRUTH, 0, true);
 		} else if (kind === N_BinaryExpression) {
 			const operator = reader.field(node, NODE_C);
 
@@ -17363,6 +17374,15 @@ export class TypesWalker {
 			}
 		}
 
+		if (mask !== 0 && reader.kind(name) === N_MemberExpression) {
+			return this.#discriminated(
+				name,
+				TEST_KINDS,
+				mask,
+				operator === T_EQ_EQ || operator === T_EQ_EQ_EQ,
+			);
+		}
+
 		if (mask === 0 || reader.kind(name) !== N_Identifier) {
 			return false;
 		}
@@ -17495,10 +17515,25 @@ export class TypesWalker {
 	 * @returns `true` when the comparison was read.
 	 */
 	#comparedUnit(subject: number, other: number, operator: number): boolean {
-		if (
-			(operator !== T_EQ_EQ_EQ && operator !== T_NOT_EQ_EQ) ||
-			this.#reader.kind(subject) !== N_Identifier
-		) {
+		if (operator !== T_EQ_EQ_EQ && operator !== T_NOT_EQ_EQ) {
+			return false;
+		}
+
+		if (this.#reader.kind(subject) === N_MemberExpression) {
+			const value = this.#unitOf(other);
+
+			return (
+				value !== TYPE_NONE &&
+				this.#discriminated(
+					subject,
+					TEST_UNIT,
+					value,
+					operator === T_EQ_EQ_EQ,
+				)
+			);
+		}
+
+		if (this.#reader.kind(subject) !== N_Identifier) {
 			return false;
 		}
 
@@ -17530,6 +17565,236 @@ export class TypesWalker {
 
 		this.#whenTrue = holds ? equal : unequal;
 		this.#whenFalse = holds ? unequal : equal;
+
+		return true;
+	}
+
+	/**
+	 * What one of the tests this walk reads leaves of a type.
+	 * @param test `TEST_TRUTH`, `TEST_KINDS`, or `TEST_UNIT`.
+	 * @param operand The `TK_*` kinds a `TEST_KINDS` is about, or the
+	 *      value a `TEST_UNIT` compares with.
+	 * @param type The type ID tested.
+	 * @param holds Whether the value was true, of those kinds, or equal.
+	 * @returns The type ID; the one passed in when nothing is taken away.
+	 */
+	#applyTest(
+		test: number,
+		operand: number,
+		type: number,
+		holds: boolean,
+	): number {
+		if (test === TEST_TRUTH) {
+			return this.#narrowTruth(type, holds);
+		}
+
+		return test === TEST_KINDS
+			? this.#narrowKinds(type, operand, holds)
+			: this.#narrowUnit(type, operand, holds);
+	}
+
+	/**
+	 * The type a unit type is one value of: `boolean` for `true`, the
+	 * enum for a member, the primitive for a literal.
+	 * @param unit The unit type's ID.
+	 * @returns The wider type's ID.
+	 */
+	#wideOf(unit: number): number {
+		if (unit === TYPE_TRUE || unit === TYPE_FALSE) {
+			return TYPE_BOOLEAN;
+		}
+
+		return (this.#builder.typeField(unit, TY_FLAGS) & TYF_ENUM_LITERAL) !==
+			0
+			? this.#builder.typeField(unit, TY_DATA1)
+			: this.#widen(unit);
+	}
+
+	/**
+	 * Whether two types may share a value, as far as this walk can tell:
+	 * one type twice, a value and the type it is one of, two spellings of
+	 * one value, or two types neither of which is known for a kind the
+	 * other is not.
+	 * @param a One type's ID.
+	 * @param b The other's.
+	 * @returns `false` only when they certainly share none.
+	 */
+	#comparable(a: number, b: number): boolean {
+		if (a === b) {
+			return true;
+		}
+
+		const builder = this.#builder;
+		const unitA = this.#isUnit(a);
+		const unitB = this.#isUnit(b);
+
+		if (
+			(unitA && this.#wideOf(a) === b) ||
+			(unitB && this.#wideOf(b) === a)
+		) {
+			return true;
+		}
+
+		if (unitA && unitB) {
+			const flags = builder.typeField(a, TY_FLAGS);
+
+			// A member of an enum may be any number or string.
+			if (
+				((flags | builder.typeField(b, TY_FLAGS)) &
+					TYF_ENUM_LITERAL) !==
+				0
+			) {
+				return true;
+			}
+
+			return (
+				flags === builder.typeField(b, TY_FLAGS) &&
+				this.#sameUnit(a, b) !== UNIT_DIFFERENT
+			);
+		}
+
+		const kindA = this.#typeofKind(a, MEMBER_LOOKUP_DEPTH);
+		const kindB = this.#typeofKind(b, MEMBER_LOOKUP_DEPTH);
+		const truth = TK_BOOLEAN | TK_TRUE | TK_FALSE;
+
+		if (kindA === 0 || kindB === 0) {
+			return true;
+		}
+
+		return (
+			(kindA & kindB) !== 0 ||
+			((kindA & truth) !== 0 && (kindB & truth) !== 0)
+		);
+	}
+
+	/**
+	 * Narrows a name by a test of one of its members, where the member
+	 * tells the constituents of the name's type apart: `s.kind === "a"`.
+	 * The checker's rule is followed. The member's type across the
+	 * constituents — a value absorbed by a wider type beside it — is put
+	 * through the test, and a constituent stays where its own member may
+	 * still share a value with what is left. A member is one that tells
+	 * constituents apart only when it is not the same in all of them and
+	 * is one value, `null`, or `undefined` in at least one.
+	 * @param member The `MemberExpression` tested.
+	 * @param test `TEST_TRUTH`, `TEST_KINDS`, or `TEST_UNIT`.
+	 * @param operand What the test is about: see `#applyTest()`.
+	 * @param positive Whether the test holding means true, of those
+	 *      kinds, or equal, rather than the opposite.
+	 * @returns `true` when the test was read as one of a discriminant.
+	 */
+	#discriminated(
+		member: number,
+		test: number,
+		operand: number,
+		positive: boolean,
+	): boolean {
+		const reader = this.#reader;
+		const object = reader.field(member, NODE_A);
+		const property = reader.field(member, NODE_B);
+
+		if (
+			(reader.flags(member) & (NF_COMPUTED | NF_OPTIONAL)) !== 0 ||
+			reader.kind(object) !== N_Identifier ||
+			reader.kind(property) !== N_Identifier
+		) {
+			return false;
+		}
+
+		const symbol = this.#resolvedSymbol(object, RF_VALUE);
+
+		if (symbol === -1) {
+			return false;
+		}
+
+		const type = this.#narrowedType(object, symbol);
+
+		if (this.#guarded(object, type) === -1) {
+			return false;
+		}
+
+		const parts = this.#constituents(this.#aliasedType(type));
+		const name = this.#ast.name(property);
+		const held: number[][] = [];
+		const all: number[] = [];
+		let telling = false;
+		let uniform = true;
+
+		if (parts.length < 2) {
+			return false;
+		}
+
+		for (let i = 0; i < parts.length; i++) {
+			const read = this.#memberType(parts[i], name, MEMBER_LOOKUP_DEPTH);
+
+			if (read === TYPE_NONE) {
+				return false;
+			}
+
+			const flat = this.#constituents(this.#aliasedType(read));
+
+			for (let j = 0; j < flat.length; j++) {
+				flat[j] = this.#aliasedType(flat[j]);
+				telling ||=
+					this.#isUnit(flat[j]) ||
+					flat[j] === TYPE_NULL ||
+					flat[j] === TYPE_UNDEFINED;
+
+				if (!all.includes(flat[j])) {
+					all.push(flat[j]);
+					uniform &&= i === 0;
+				}
+			}
+
+			uniform &&= flat.length === held[0]?.length || i === 0;
+			held.push(flat);
+		}
+
+		if (!telling || uniform) {
+			return false;
+		}
+
+		// A value beside the type it is one of adds nothing to it.
+		const reduced = all.filter(
+			part => !this.#isUnit(part) || !all.includes(this.#wideOf(part)),
+		);
+		const whole = this.#union(reduced, 0);
+		const guards: (readonly number[])[] = [];
+
+		for (let side = 0; side < 2; side++) {
+			const left = this.#applyTest(test, operand, whole, side === 0);
+			const remaining =
+				left === TYPE_NEVER
+					? []
+					: this.#constituents(this.#aliasedType(left)).map(part =>
+							this.#aliasedType(part),
+						);
+			const kept: number[] = [];
+
+			for (let i = 0; i < parts.length; i++) {
+				if (
+					held[i].some(one =>
+						remaining.some(other => this.#comparable(one, other)),
+					)
+				) {
+					kept.push(parts[i]);
+				}
+			}
+
+			guards.push(
+				kept.length === parts.length
+					? NO_GUARDS
+					: [
+							symbol,
+							kept.length === 0
+								? TYPE_NEVER
+								: this.#union(kept, 0),
+						],
+			);
+		}
+
+		this.#whenTrue = guards[positive ? 0 : 1];
+		this.#whenFalse = guards[positive ? 1 : 0];
 
 		return true;
 	}
