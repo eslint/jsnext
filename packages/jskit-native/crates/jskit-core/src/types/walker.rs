@@ -4835,7 +4835,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                         // An imported base's static members are in its file.
                         if self.builder.symbol_field(named, SY_ORIGIN) != TYO_LOCAL {
-                            let found = self.imported_static(named, name, depth - 1);
+                            let found = self.base_static(named, name, depth - 1);
 
                             if found != TYPE_NONE {
                                 return found;
@@ -5921,6 +5921,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 if let Some(exported) = self.qualified_symbol(type_name, root_symbol as u32) {
                     return self.named_reference(exported, &args, node);
                 }
+
+                // One an imported file exports: `ns.Point`, `merged.I`.
+                let names = self.qualified_names(type_name);
+                let named = self.import_qualified(&names, root_symbol as u32, &args, node);
+
+                if named != TYPE_NONE {
+                    return named;
+                }
             } else if self.is_unresolved(root) {
                 let named = self.library_qualified(type_name, &args, node);
 
@@ -6066,6 +6074,58 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         )
     }
 
+    /// The base a class names through a namespace: `extends N.C`, for a
+    /// namespace this file declares, and `extends ns.Point`, for an
+    /// import. `TYPE_NONE` when the names do not lead to a class.
+    fn qualified_base(&mut self, expression: u32, args_node: u32) -> u32 {
+        let ast = self.ast;
+        let mut names: Vec<Vec<u16>> = Vec::new();
+        let mut at = expression;
+
+        while ast.kind(at) == N_MEMBER_EXPRESSION {
+            let property = ast.field(at, NODE_B);
+
+            if (ast.flags(at) & NF_COMPUTED) != 0 || ast.kind(property) != N_IDENTIFIER {
+                return TYPE_NONE;
+            }
+
+            names.insert(0, ast.name(property).to_vec());
+            at = ast.field(at, NODE_A);
+        }
+
+        let root = if ast.kind(at) == N_IDENTIFIER {
+            self.resolved_symbol(at, RF_VALUE)
+        } else {
+            -1
+        };
+
+        if root == -1 {
+            return TYPE_NONE;
+        }
+
+        names.insert(0, ast.name(at).to_vec());
+
+        let args = self.type_arguments(args_node);
+        let mut symbol = Some(root as u32);
+
+        for name in &names[1..] {
+            symbol = match symbol {
+                Some(found) => self.namespace_export(found, name),
+                None => None,
+            };
+        }
+
+        if let Some(found) = symbol {
+            return if self.builder.declared_type(found) == TYPE_NONE {
+                TYPE_NONE
+            } else {
+                self.named_reference(found, &args, expression)
+            };
+        }
+
+        self.import_qualified(&names, root as u32, &args, expression)
+    }
+
     /// A qualified type name whose first name is a namespace the standard
     /// library declares: `Intl.DateTimeFormat`. Each name is looked up in
     /// the record of the types the namespace before it exports.
@@ -6082,11 +6142,64 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         let types = self.sources[source].types;
-        let mut record = types
+        let start = types
             .export_of(&names[0])
             .map_or(TYPE_NONE, |entry| types.export_field(entry, EX_TYPE));
 
-        for name in &names[1..] {
+        self.foreign_qualified(source, start, &names, 1, args, node)
+    }
+
+    /// A qualified name whose first name is an import binding of a file
+    /// whose buffer was given: `ns.Point` for `import * as ns`, where the
+    /// second name is one the file exports, and `merged.I` for an imported
+    /// namespace, where it is a type the namespace exports. `TYPE_NONE`
+    /// when the first name is no such binding or the file declares no such
+    /// type.
+    fn import_qualified(&mut self, names: &[Vec<u16>], root: u32, args: &[u32], node: u32) -> u32 {
+        if names.len() < 2 {
+            return TYPE_NONE;
+        }
+
+        let symbol = self.symbol_for(root);
+        let decl = self.builder.symbol_field(symbol, SY_DECL);
+
+        if decl == 0 {
+            return TYPE_NONE;
+        }
+
+        let Some(source) = self.source_of(symbol) else {
+            return TYPE_NONE;
+        };
+
+        let whole = self.ast.kind(self.node_at(decl)) == N_IMPORT_NAMESPACE_SPECIFIER;
+        let types = self.sources[source].types;
+        let entry = if whole {
+            types.export_of(&names[1])
+        } else {
+            self.imported_entries.get(&root).copied()
+        };
+        let start = entry.map_or(TYPE_NONE, |entry| types.export_field(entry, EX_TYPE));
+
+        self.foreign_qualified(source, start, names, if whole { 2 } else { 1 }, args, node)
+    }
+
+    /// The type the rest of a qualified name names in another buffer, each
+    /// name looked up in the record of the types the namespace before it
+    /// exports. `TYPE_NONE` when the buffer declares no such type, or it
+    /// takes type arguments and is no class or interface.
+    fn foreign_qualified(
+        &mut self,
+        source: usize,
+        start: u32,
+        names: &[Vec<u16>],
+        from: usize,
+        args: &[u32],
+        node: u32,
+    ) -> u32 {
+        let types = self.sources[source].types;
+        let mut record = start;
+
+        for name in &names[from..] {
             if record == TYPE_NONE
                 || types.type_field(record, TY_FLAGS) != TYF_OBJECT
                 || (types.type_field(record, TY_SHAPE) & TYS_NAMESPACE) == 0
@@ -8023,6 +8136,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             } else if self.names_lib_type(&ast.name(super_class)) {
                 let base = self.heritage_reference(super_class, ast.field(node, NODE_E));
 
+                heritage = self.builder.pool_list(&[base]);
+            }
+        } else if super_class != 0 && ast.kind(super_class) == N_MEMBER_EXPRESSION {
+            let base = self.qualified_base(super_class, ast.field(node, NODE_E));
+
+            if base != TYPE_NONE {
                 heritage = self.builder.pool_list(&[base]);
             }
         }
@@ -12112,6 +12231,45 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         } else {
             types.constructor_of(base)
         }
+    }
+
+    /// A static member a class inherits from a base another file declares:
+    /// one named by an import binding, or one found through a namespace,
+    /// `extends ns.Point`, which is named by the record it declares.
+    /// `TYPE_NONE` when the base is no class of a file whose buffer was
+    /// given, or the class has no such member.
+    fn base_static(&mut self, symbol: u32, name: &[u16], depth: u32) -> u32 {
+        let found = self.imported_static(symbol, name, depth);
+
+        if found != TYPE_NONE {
+            return found;
+        }
+
+        let Some(source) = self.source_of(symbol) else {
+            return TYPE_NONE;
+        };
+        let declared = match self.hidden_declared.get(&symbol) {
+            Some(&declared) => declared,
+            None => {
+                let name = self
+                    .builder
+                    .string_at(self.builder.symbol_field(symbol, SY_NAME))
+                    .to_vec();
+
+                self.foreign_declared(source, &name)
+            }
+        };
+
+        if declared == TYPE_NONE {
+            return TYPE_NONE;
+        }
+
+        let Some(constructor) = self.sources[source].types.constructor_of(declared) else {
+            return TYPE_NONE;
+        };
+        let constructor = self.import_type(source, constructor, FOREIGN_DEPTH);
+
+        self.member_type(constructor, name, depth)
     }
 
     /// A static member read off an imported class: `Point.origin`, for

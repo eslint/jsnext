@@ -191,6 +191,17 @@ the type `Intl`, and is brought in as a
 [name that remembers what it declares](#imported-files), because the
 buffer does not export it under its own name.
 
+A qualified name that starts at an **import binding** is read the same
+way, from the buffer given for that file. After `import * as ns`, the
+second name of `ns.Point` is looked up among the file's exports, and the
+type it declares is the answer; after `import { merged }`, the names of
+`merged.I` are looked up in the record the file exports as the type
+`merged`. A class may name its base either way, `extends ns.Point` or
+`extends N.C` for a namespace of this file, and inherits instance and
+static members as from any other base. A generic alias written with type
+arguments, `ns.Pair<number>`, and an enum member, `ns.E.A`, stay the
+text they were written as.
+
 A namespace that **merges** with a function, a class, or an enum exports
 its types the same way. Its values are not read off its own object,
 since that object is not what the name holds: `merged.extra`, for
@@ -220,7 +231,7 @@ type arguments its clause writes. A class's `TY_DATA0` pools its one base:
 the instance type of a class this file declares — a reference to it when
 the clause writes type arguments, `extends Base<string>` — or a reference,
 with its type arguments, to one the standard library declares or the file
-imports. An imported base is always a reference, since the class is the
+imports, by a plain name or [through a namespace](#namespaces). An imported base is always a reference, since the class is the
 other file's: its instance members are read
 [where it is declared](#imported-files), and its static members are read
 off the constructor that file exports. A base named any

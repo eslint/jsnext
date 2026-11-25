@@ -6025,7 +6025,7 @@ export class TypesWalker {
 						if (
 							builder.symbolField(named, SY_ORIGIN) !== TYO_LOCAL
 						) {
-							const found = this.#importedStatic(
+							const found = this.#baseStatic(
 								named,
 								name,
 								depth - 1,
@@ -7257,6 +7257,20 @@ export class TypesWalker {
 				return this.#namedReference(exported, args, node);
 			}
 
+			// One an imported file exports: `ns.Point`, `merged.I`.
+			if (rootSymbol !== -1) {
+				const named = this.#importQualified(
+					this.#qualifiedNames(typeName),
+					rootSymbol,
+					args,
+					node,
+				);
+
+				if (named !== TYPE_NONE) {
+					return named;
+				}
+			}
+
 			if (rootSymbol === -1 && this.#isUnresolved(root)) {
 				const named = this.#libraryQualified(typeName, args, node);
 
@@ -7443,12 +7457,94 @@ export class TypesWalker {
 			return TYPE_NONE;
 		}
 
-		const reader = source.types.reader;
 		const entry = source.types.exportOf(names[0]);
-		let record =
-			entry === -1 ? TYPE_NONE : reader.exportField(entry, EX_TYPE);
 
-		for (let i = 1; i < names.length; i++) {
+		return this.#foreignQualified(
+			source,
+			entry === -1
+				? TYPE_NONE
+				: source.types.reader.exportField(entry, EX_TYPE),
+			names,
+			1,
+			args,
+			node,
+		);
+	}
+
+	/**
+	 * A qualified name whose first name is an import binding of a file
+	 * whose buffer was given: `ns.Point` for `import * as ns`, where the
+	 * second name is one the file exports, and `merged.I` for an imported
+	 * namespace, where it is a type the namespace exports.
+	 * @param names The names, outermost first.
+	 * @param root The scope symbol the first name resolves to.
+	 * @param args The type arguments' type IDs.
+	 * @param node The node the type is written at.
+	 * @returns The type ID, `TYPE_NONE` when the first name is no such
+	 *      binding or the file declares no such type.
+	 */
+	#importQualified(
+		names: string[],
+		root: number,
+		args: number[],
+		node: number,
+	): number {
+		if (names.length < 2) {
+			return TYPE_NONE;
+		}
+
+		const symbol = this.#symbolFor(root);
+		const decl = this.#builder.symbolField(symbol, SY_DECL);
+		const source = decl === 0 ? null : this.#sourceOf(symbol);
+
+		if (source === null) {
+			return TYPE_NONE;
+		}
+
+		const whole =
+			this.#reader.kind(this.#nodeAt(decl)) ===
+			N_ImportNamespaceSpecifier;
+		const entry = whole
+			? source.types.exportOf(names[1])
+			: (this.#importedEntries.get(root) ?? -1);
+
+		return this.#foreignQualified(
+			source,
+			entry === -1
+				? TYPE_NONE
+				: source.types.reader.exportField(entry, EX_TYPE),
+			names,
+			whole ? 2 : 1,
+			args,
+			node,
+		);
+	}
+
+	/**
+	 * The type the rest of a qualified name names in another buffer, each
+	 * name looked up in the record of the types the namespace before it
+	 * exports.
+	 * @param source The buffer.
+	 * @param start The type the names before `from` name in that buffer.
+	 * @param names The names, outermost first.
+	 * @param from The first name still to look up.
+	 * @param args The type arguments' type IDs.
+	 * @param node The node the type is written at.
+	 * @returns The type ID, `TYPE_NONE` when the buffer declares no such
+	 *      type, or it takes type arguments and is no class or interface.
+	 */
+	#foreignQualified(
+		source: ForeignSource,
+		start: number,
+		names: string[],
+		from: number,
+		args: number[],
+		node: number,
+	): number {
+		const reader = source.types.reader;
+		let record = start;
+
+		for (let i = from; i < names.length; i++) {
 			if (
 				record === TYPE_NONE ||
 				reader.typeField(record, TY_FLAGS) !== TYF_OBJECT ||
@@ -9670,6 +9766,18 @@ export class TypesWalker {
 					),
 				]);
 			}
+		} else if (
+			superClass !== 0 &&
+			reader.kind(superClass) === N_MemberExpression
+		) {
+			const base = this.#qualifiedBase(
+				superClass,
+				reader.field(node, NODE_E),
+			);
+
+			if (base !== TYPE_NONE) {
+				heritage = builder.poolList([base]);
+			}
 		}
 
 		const instance = builder.addType(
@@ -10187,6 +10295,61 @@ export class TypesWalker {
 					: this.#deferred(expression),
 			);
 		}
+	}
+
+	/**
+	 * The base a class names through a namespace: `extends N.C`, for a
+	 * namespace this file declares, and `extends ns.Point`, for an
+	 * import.
+	 * @param expression The `MemberExpression` node's index.
+	 * @param argsNode The clause's `TSTypeParameterInstantiation`, or `0`.
+	 * @returns The base's type ID, `TYPE_NONE` when the names do not lead
+	 *      to a class.
+	 */
+	#qualifiedBase(expression: number, argsNode: number): number {
+		const reader = this.#reader;
+		const names: string[] = [];
+		let at = expression;
+
+		while (reader.kind(at) === N_MemberExpression) {
+			const property = reader.field(at, NODE_B);
+
+			if (
+				(reader.flags(at) & NF_COMPUTED) !== 0 ||
+				reader.kind(property) !== N_Identifier
+			) {
+				return TYPE_NONE;
+			}
+
+			names.unshift(this.#ast.name(property));
+			at = reader.field(at, NODE_A);
+		}
+
+		const root =
+			reader.kind(at) === N_Identifier
+				? this.#resolvedSymbol(at, RF_VALUE)
+				: -1;
+
+		if (root === -1) {
+			return TYPE_NONE;
+		}
+
+		names.unshift(this.#ast.name(at));
+
+		const args = this.#typeArguments(argsNode);
+		let symbol = root;
+
+		for (let i = 1; i < names.length && symbol !== -1; i++) {
+			symbol = this.#namespaceExport(symbol, names[i]);
+		}
+
+		if (symbol !== -1) {
+			return this.#builder.declaredType(symbol) === TYPE_NONE
+				? TYPE_NONE
+				: this.#namedReference(symbol, args, expression);
+		}
+
+		return this.#importQualified(names, root, args, expression);
 	}
 
 	/**
@@ -14430,6 +14593,43 @@ export class TypesWalker {
 		}
 
 		return base === TYPE_NONE ? -1 : source.types.constructorOf(base);
+	}
+
+	/**
+	 * A static member a class inherits from a base another file declares:
+	 * one named by an import binding, or one found through a namespace,
+	 * `extends ns.Point`, which is named by the record it declares.
+	 * @param symbol Our symbol ID for the base's name.
+	 * @param name The member's name.
+	 * @param depth How many names remain to follow.
+	 * @returns The type ID, `TYPE_NONE` when the base is no class of a
+	 *      file whose buffer was given, or the class has no such member.
+	 */
+	#baseStatic(symbol: number, name: string, depth: number): number {
+		const found = this.#importedStatic(symbol, name, depth);
+		const source = found !== TYPE_NONE ? null : this.#sourceOf(symbol);
+
+		if (source === null) {
+			return found;
+		}
+
+		const builder = this.#builder;
+		const declared =
+			this.#hiddenDeclared.get(symbol) ??
+			this.#foreignDeclared(
+				source,
+				builder.stringAt(builder.symbolField(symbol, SY_NAME)),
+			);
+		const constructor =
+			declared === TYPE_NONE ? -1 : source.types.constructorOf(declared);
+
+		return constructor === -1
+			? TYPE_NONE
+			: this.#memberType(
+					this.#importType(source, constructor, FOREIGN_DEPTH),
+					name,
+					depth,
+				);
 	}
 
 	/**

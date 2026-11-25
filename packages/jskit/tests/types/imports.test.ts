@@ -724,3 +724,83 @@ new E().x;`;
 		]);
 	});
 });
+
+describe("a qualified name that starts at an import", () => {
+	it("is looked up in the buffer given for the file", () => {
+		const b = typesOf(
+			`export class Point { x = 0; static zero = 0; }
+export class Box<T> { value!: T }
+export interface Shape { name: string }
+export type Id = string;
+export type Pair<T> = [T, T];
+export function merged() {}
+export namespace merged { export interface I { a: number } export namespace Deep { export class C { c = true } } }
+export namespace N { export interface J { j: string } export type T = number; export const v = 1 }
+export enum E { A, B }`,
+			{ imports: {} },
+		);
+		const code = `import * as ns from "./b";
+import { merged, N } from "./b";
+declare const p: ns.Point;
+p.x;
+declare const b: ns.Box<string>;
+b.value;
+declare const s: ns.Shape;
+s.name;
+declare const id: ns.Id;
+id;
+declare const pair: ns.Pair<number>;
+pair;
+declare const i: merged.I;
+i.a;
+declare const c: merged.Deep.C;
+c.c;
+declare const j: N.J;
+j.j;
+declare const t: N.T;
+t;
+declare const nj: ns.N.J;
+nj.j;
+declare const e: ns.E;
+e;
+declare const ea: ns.E.A;
+ea;
+declare const missing: ns.Nope;
+missing;
+class N2 extends ns.Point { own = 1 }
+new N2().x;
+new N2().own;
+N2.zero;
+class B2 extends ns.Box<number> {}
+new B2().value;
+class C2 extends merged.Deep.C {}
+new C2().c;
+namespace L { export class K { k = 1; static s = "s" } }
+class K2 extends L.K {}
+new K2().k;
+K2.s;`;
+
+		expect(statements(code, { imports: { "./b": b } })).toEqual([
+			"p.x => number",
+			"b.value => string",
+			"s.name => string",
+			"id => string",
+			"pair => ns.Pair<number>",
+			"i.a => number",
+			"c.c => boolean",
+			"j.j => string",
+			"t => number",
+			"nj.j => string",
+			"e => E",
+			"ea => ns.E.A",
+			"missing => ns.Nope",
+			"new N2().x => number",
+			"new N2().own => number",
+			"N2.zero => number",
+			"new B2().value => number",
+			"new C2().c => boolean",
+			"new K2().k => number",
+			"K2.s => string",
+		]);
+	});
+});
