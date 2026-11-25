@@ -701,6 +701,25 @@ x: string)` adds `x` to the class's member run where the constructor
   nullish type becomes `never`.
 - **`new`** on an unresolved well-known global (`new Map()`) produces a
   library reference carrying any written type arguments.
+- **A block body's return type**: a function with no return annotation
+  returns the union of what its `return` statements return, each typed
+  where it stands, so under whatever was narrowed there. `undefined` joins
+  the union when the function can also end without returning a value: it
+  has a bare `return`, or its body can run off its end. One literal is
+  widened as an initializer's is and a union is returned as it stands —
+  `1 | "a"`, `1 | undefined` — which is where the checker stops widening
+  too. A function with no `return` of a value returns `void`, or `never`
+  when it is a function expression, an arrow function, or an object
+  literal's method whose body certainly never ends; a declaration and a
+  class's method return `void` even then, as the checker has it. An
+  `async` function wraps the result in a `Promise`. Whether a body can run
+  off its end is read from its shape, and only a body that certainly
+  cannot — it ends in `return` or `throw`, in an `if` or a `try` whose
+  every way through does, or in a loop with no test and no `break` in it —
+  is taken not to, so the `undefined` is at worst one constituent too
+  many: an exhaustive `switch` and a call to a function that never
+  returns are not seen. A `return` whose value has no type leaves the
+  whole function without one, and a generator records nothing.
 - **Narrowing**: a test of a name narrows the reads of that name in the
   code that runs only when the test went one way: the branches of an `if`
   and of `?:`, the right operand of `&&` and `||`, and — when one branch
@@ -864,11 +883,14 @@ working as designed.
    `readonly T[]` is recorded as the `ReadonlyArray<T>` reference it
    abbreviates, with `TYS_READONLY` set beside `TYS_ARRAY`, and
    `readonly [A, B]` as the tuple with the same bit set.
-2. **No inference beyond single expressions.** Function return types come
-   from annotations (plus the `async` `Promise` wrapper), and from the
-   one body that is a single expression: an arrow function's. A block
-   body's `return` statements, generator types, and assignments to
-   unannotated uninitialized variables record nothing.
+2. **No inference beyond a function's own body.** A function's return type
+   comes from its annotation, or from [its body](#expressions): an arrow
+   function's expression, or a block's `return` statements. It reaches a
+   call only when the body was typed before the call was, which is source
+   order, so a call written above the function it calls, or inside it,
+   sees no return type. Generator types, an accessor's type from its
+   body, and assignments to unannotated uninitialized variables record
+   nothing.
 3. **Generics are instantiated only where a member is read.**
    `Foo<string>` keeps its written arguments and stays a reference to the
    one declaration; nothing is instantiated ahead of a read. A type

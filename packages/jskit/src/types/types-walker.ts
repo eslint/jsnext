@@ -16,7 +16,8 @@
  * syntax-directed rules — literals, operators with fixed result types,
  * initializers, member lookups, calls through typed callees, `await` through
  * `Promise` — and records a `(node, type)` pair for every node it can speak
- * for. Where the answer would need real checking, it records nothing:
+ * for, and gives a function with no return annotation the type its body
+ * returns. Where the answer would need real checking, it records nothing:
  * silence, never a guess. A read of a name is narrowed only by a plain
  * test of that name, over the code the test guards.
  *
@@ -1183,6 +1184,25 @@ export class TypesWalker {
 	 * that follow it: the guards of the branch that did not leave.
 	 */
 	#afterIf: readonly number[] = NO_GUARDS;
+
+	/**
+	 * The types of the values the function being typed returns, one for
+	 * each `return` with a value in its own body, or `null` for a function
+	 * whose return type is not being worked out.
+	 */
+	#returns: number[] | null = null;
+
+	/** Whether the function being typed has a `return` with no value. */
+	#returnsBare = false;
+
+	/** The value of the `return` last typed. */
+	#returnValue = 0;
+
+	/**
+	 * The function about to be typed that is a class's method, which the
+	 * checker gives `void` rather than `never` when it returns nothing.
+	 */
+	#methodFunction = 0;
 
 	/**
 	 * Whether the code being typed may never run: it follows a statement
@@ -9193,6 +9213,25 @@ export class TypesWalker {
 
 				return TYPE_NONE;
 
+			case N_ReturnStatement: {
+				const argument = reader.field(node, NODE_A);
+
+				if (argument === 0) {
+					this.#returnsBare = true;
+
+					return TYPE_NONE;
+				}
+
+				const type = this.#express(argument);
+
+				if (this.#returns !== null) {
+					this.#returns.push(type);
+					this.#returnValue = argument;
+				}
+
+				return TYPE_NONE;
+			}
+
 			case N_Program:
 			case N_BlockStatement:
 			case N_TSModuleBlock:
@@ -9618,6 +9657,7 @@ export class TypesWalker {
 						}
 					} else if (isMethod) {
 						this.#freeFunction = child;
+						this.#methodFunction = child;
 						this.#expressFunction(child, own);
 					} else {
 						const outer = this.#thisType;
@@ -9800,9 +9840,48 @@ export class TypesWalker {
 			}
 		}
 
+		const isMethod = this.#methodFunction === node;
+		const outerReturns = this.#returns;
+		const outerBare = this.#returnsBare;
+		const outerValue = this.#returnValue;
+
+		/*
+		 * A block body's `return` statements are collected as they are
+		 * typed, for a function that states no return type and is no
+		 * generator, whose type is its yields'.
+		 */
+		this.#methodFunction = 0;
+		this.#returns =
+			body !== 0 &&
+			reader.kind(body) === N_BlockStatement &&
+			reader.field(node, NODE_E) === 0 &&
+			(reader.flags(node) & NF_GENERATOR) === 0 &&
+			(this.#builder.typeField(type, TY_SHAPE) &
+				(TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED)) ===
+				TYS_FUNCTION
+				? []
+				: null;
+		this.#returnsBare = false;
+
 		// What follows the body in the node is type syntax, never expressed.
 		const returned = body === 0 ? TYPE_NONE : this.#express(body);
 
+		if (this.#returns !== null) {
+			const returns = this.#blockReturn(
+				node,
+				body,
+				this.#returns,
+				isMethod,
+			);
+
+			if (returns !== TYPE_NONE) {
+				this.#builder.patchType(type, TY_DATA1, returns);
+			}
+		}
+
+		this.#returns = outerReturns;
+		this.#returnsBare = outerBare;
+		this.#returnValue = outerValue;
 		this.#thisType = outer;
 		this.#narrowed = narrowed;
 
@@ -9817,7 +9896,7 @@ export class TypesWalker {
 		 */
 		if (
 			returned !== TYPE_NONE &&
-			reader.kind(node) === N_ArrowFunctionExpression &&
+			nodeKind === N_ArrowFunctionExpression &&
 			reader.kind(body) !== N_BlockStatement &&
 			reader.field(node, NODE_E) === 0
 		) {
@@ -9837,6 +9916,173 @@ export class TypesWalker {
 		this.#record(node, type);
 
 		return type;
+	}
+
+	/**
+	 * The return type of a function with a block for a body and no return
+	 * annotation: the union of what its `return` statements return, with
+	 * `undefined` beside them when the function can also end without one.
+	 *
+	 * One literal is widened as an initializer's is, and a union is
+	 * returned as it stands, which is where the checker stops widening
+	 * too. A function that returns no value returns `void` — or `never`,
+	 * for a function expression that certainly never ends. Whether a body
+	 * can run off its end is read from its shape: only a body that
+	 * certainly cannot is taken not to, so the `undefined` is at worst one
+	 * constituent too many.
+	 * @param node The function node's index.
+	 * @param body The body's node index, a block.
+	 * @param returns The types of the values returned.
+	 * @param isMethod Whether the function is a class's method.
+	 * @returns The type ID, `TYPE_NONE` when a returned value has no type.
+	 */
+	#blockReturn(
+		node: number,
+		body: number,
+		returns: number[],
+		isMethod: boolean,
+	): number {
+		const reader = this.#reader;
+
+		if (returns.includes(TYPE_NONE)) {
+			return TYPE_NONE;
+		}
+
+		const falls = this.#returnsBare || !this.#neverEnds(body);
+		let type: number;
+
+		if (returns.length === 0) {
+			type =
+				falls || isMethod || reader.kind(node) === N_FunctionDeclaration
+					? TYPE_VOID
+					: TYPE_NEVER;
+		} else {
+			const single = !falls && returns.length === 1;
+
+			if (falls) {
+				returns.push(TYPE_UNDEFINED);
+			}
+
+			type = this.#union(returns, 0);
+
+			if (
+				(this.#builder.typeField(type, TY_FLAGS) & TYF_UNION) === 0 &&
+				!(single && this.#isAssertion(this.#returnValue))
+			) {
+				type = this.#widen(type);
+			}
+		}
+
+		return (reader.flags(node) & NF_ASYNC) !== 0
+			? this.#promiseType(this.#awaited(type, node), node)
+			: type;
+	}
+
+	/**
+	 * Whether a statement certainly never runs to its end: it returns or
+	 * throws, or every way through it does, or it is a loop with nothing
+	 * to end it.
+	 * @param node The statement's node index.
+	 * @returns `true` only when that is certain.
+	 */
+	#neverEnds(node: number): boolean {
+		const reader = this.#reader;
+
+		switch (reader.kind(node)) {
+			case N_ReturnStatement:
+			case N_ThrowStatement:
+				return true;
+
+			case N_BlockStatement: {
+				const list = reader.field(node, NODE_A);
+				const size = reader.listSize(list);
+
+				return (
+					size !== 0 &&
+					this.#neverEnds(reader.listItem(list, size - 1))
+				);
+			}
+
+			case N_IfStatement: {
+				const alternate = reader.field(node, NODE_C);
+
+				return (
+					alternate !== 0 &&
+					this.#neverEnds(reader.field(node, NODE_B)) &&
+					this.#neverEnds(alternate)
+				);
+			}
+
+			case N_WhileStatement:
+				return (
+					this.#writtenTest(reader.field(node, NODE_A)) ===
+						TEST_TRUE && !this.#hasBreak(reader.field(node, NODE_B))
+				);
+
+			case N_ForStatement: {
+				const test = reader.field(node, NODE_B);
+
+				return (
+					(test === 0 || this.#writtenTest(test) === TEST_TRUE) &&
+					!this.#hasBreak(reader.field(node, NODE_D))
+				);
+			}
+
+			case N_TryStatement: {
+				const handler = reader.field(node, NODE_B);
+				const finalizer = reader.field(node, NODE_C);
+
+				return (
+					(finalizer !== 0 && this.#neverEnds(finalizer)) ||
+					(this.#neverEnds(reader.field(node, NODE_A)) &&
+						(handler === 0 ||
+							this.#neverEnds(reader.field(handler, NODE_B))))
+				);
+			}
+
+			default:
+				return false;
+		}
+	}
+
+	/**
+	 * Whether a statement holds a `break` anywhere in it, whatever it
+	 * breaks out of. A loop with no test and none of these never ends.
+	 * @param node The statement's node index.
+	 * @returns `true` when there is one.
+	 */
+	#hasBreak(node: number): boolean {
+		const reader = this.#reader;
+
+		switch (reader.kind(node)) {
+			case N_BreakStatement:
+				return true;
+
+			case N_BlockStatement:
+			case N_SwitchStatement:
+			case N_SwitchCase:
+			case N_IfStatement:
+			case N_WhileStatement:
+			case N_DoWhileStatement:
+			case N_ForStatement:
+			case N_ForInStatement:
+			case N_ForOfStatement:
+			case N_LabeledStatement:
+			case N_WithStatement:
+			case N_TryStatement:
+			case N_CatchClause: {
+				let found = false;
+
+				this.#eachChild(node, child => {
+					found ||= this.#hasBreak(child);
+				});
+
+				return found;
+			}
+
+			default:
+				return false;
+		}
 	}
 
 	/**

@@ -83,7 +83,7 @@ describe("this inside a class", () => {
 	m() { const f = () => { this.m; }; }
 }`);
 
-		expect(types).toEqual({ "this.x": "string", "this.m": "() => ?" });
+		expect(types).toEqual({ "this.x": "string", "this.m": "() => void" });
 	});
 
 	it("reads a private member apart from a public one of its name", () => {
@@ -409,7 +409,7 @@ const { a = (1, "s") } = o;`);
 function f() { return 1; }
 const { a = f() } = o; f();`);
 
-		expect(all).toEqual({ "f()": "unknown" });
+		expect(all).toEqual({ "f()": "number" });
 	});
 
 	it("binds nothing for an interface's rest element, a missing member, or an unknown source", () => {
@@ -996,7 +996,7 @@ nested()(); o.m(); ((a: number) => a + 1)(2);`);
 		});
 	});
 
-	it("leaves an annotation, a block body, and an annotated variable alone", () => {
+	it("leaves an annotation and an annotated variable alone", () => {
 		const types =
 			statementTypes(`const annotated = (): string | number => 1;
 const block = () => { return 1; };
@@ -1005,7 +1005,7 @@ annotated(); block(); ctx();`);
 
 		expect(types).toEqual({
 			"annotated()": "string | number",
-			"block()": "unknown",
+			"block()": "number",
 			"ctx()": "string | number",
 		});
 	});
@@ -1711,7 +1711,7 @@ const list = [{ j: 1, read() { this.j; } }];`);
 		expect(types).toEqual({
 			"this.n": "unknown",
 			"this.m": "unknown",
-			"take({ n: 2, m() { this.m; } })": "unknown",
+			"take({ n: 2, m() { this.m; } })": "void",
 			"this.k": "unknown",
 			"this.j": "unknown",
 		});
@@ -2849,7 +2849,7 @@ dflt(); dflt(n); con(); ret(); rest();`);
 		const types = statementTypes(`${DECLARED}
 declare const anything: Elsewhere; declare const spread: string[];
 two(s, n); two(1, 2); wrap(lit); wrap(E.A); arr(lit); rest(...spread); tup([s, n]); nul(null);
-fnp((x: string) => {}, s); fnr(function () { return 1; }); b.map(v => v.length); id(undefined);`);
+fnp((x: string) => {}, s); fnr(function (p?) { return p; }); b.map(v => v.length); id(undefined);`);
 
 		for (const [text, type] of Object.entries(types)) {
 			expect(type, text).toBe("unknown");
@@ -3027,6 +3027,96 @@ new CE().v; new CE().n; new CE().get(); new CE().get;`);
 			"new CE().n": "number",
 			"new CE().get()": "unknown",
 			"new CE().get": "unknown",
+		});
+	});
+});
+
+describe("a function with a block for a body", () => {
+	it("returns what its return statements do", () => {
+		const types =
+			statementTypes(`declare function fnr<T>(cb: () => T): T[]; declare const c: boolean; declare const s: string; declare function fail(): never;
+function f(c: boolean) { if (c) { return 1; } return "a"; }
+function g() {}
+function h(c: boolean) { if (c) return 1; }
+function one() { return 1; }
+function lit() { return "a" as const; }
+function two(c: boolean) { if (c) return true; return false; }
+function same(c: boolean) { if (c) return 1; return 1; }
+function bare(c: boolean) { if (c) return; return s; }
+function thrower() { throw new Error(); }
+const arrowThrower = () => { throw new Error(); };
+const expression = function () { throw new Error(); };
+const spin = () => { for (;;) {} };
+const loops = () => { while (true) { if (c) return 1; } };
+const breaks = () => { for (;;) { if (c) break; } };
+async function as() { return 1; }
+async function av() {}
+function nested() { const inner = () => { return "x"; }; return inner; }
+function untyped(p: any) { return p.q.r; }
+function both(c: boolean) { if (c) { return 1; } else { return s; } }
+function tried() { try { return 1; } catch { return 2; } }
+function fin() { try { s; } finally { return 1; } }
+function sw(k: 1 | 2) { switch (k) { case 1: return "a"; case 2: return "b"; } }
+function* gen() { return 1; }
+function annotated(): number { return 1; }
+function nul() { return null; }
+function und() { return undefined; }
+class C { m() { return 1; } n() { throw new Error(); } get v() { return 1; } static s() { return s; } constructor() { return; } }
+const o = { m() { return 1; }, n() { throw new Error(); }, a: () => { return s; } };
+function tf() { try { return 1; } finally { s; } }
+const sw2 = (k: 1 | 2) => { while (true) { switch (k) { case 1: break; default: return 1; } } };
+const ft = () => { for (; true; ) { if (c) { return s; } } };
+function wl() { while (c) { return 1; } }
+function lb() { out: for (;;) { for (;;) { break out; } } }
+const tc = () => { try { throw new Error(); } catch { throw new Error(); } };
+tf(); sw2(1); ft(); wl(); lb(); tc();
+f(true); g(); h(true); one(); lit(); two(c); same(c); bare(c); thrower(); arrowThrower(); expression(); spin(); loops(); breaks();
+as(); av(); nested(); untyped(1); both(c); tried(); fin(); sw(1); gen(); annotated(); nul(); und();
+new C().m(); new C().n(); C.s(); o.m(); o.n(); o.a();
+fnr(function () { return 1; }); fnr(() => { return s; });`);
+
+		delete types.s;
+		expect(types).toEqual({
+			"tf()": "number",
+			"sw2(1)": "1 | undefined",
+			"ft()": "string",
+			"wl()": "1 | undefined",
+			"lb()": "void",
+			"tc()": "never",
+			"f(true)": '1 | "a"',
+			"g()": "void",
+			"h(true)": "1 | undefined",
+			"one()": "number",
+			"lit()": '"a"',
+			"two(c)": "true | false",
+			"same(c)": "number",
+			"bare(c)": "string | undefined",
+			"thrower()": "void",
+			"arrowThrower()": "never",
+			"expression()": "never",
+			"spin()": "never",
+			"loops()": "number",
+			"breaks()": "void",
+			"as()": "Promise<number>",
+			"av()": "Promise<void>",
+			"nested()": "() => string",
+			"untyped(1)": "unknown",
+			"both(c)": "1 | string",
+			"tried()": "1 | 2",
+			"fin()": "number",
+			"sw(1)": '"a" | "b" | undefined',
+			"gen()": "unknown",
+			"annotated()": "number",
+			"nul()": "null",
+			"und()": "unknown",
+			"new C().m()": "number",
+			"new C().n()": "void",
+			"C.s()": "string",
+			"o.m()": "number",
+			"o.n()": "never",
+			"o.a()": "string",
+			"fnr(function () { return 1; })": "number[]",
+			"fnr(() => { return s; })": "string[]",
 		});
 	});
 });

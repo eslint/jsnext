@@ -729,6 +729,21 @@ pub struct TypesWalker<'a, 'b> {
     /// that follow it: the guards of the branch that did not leave.
     after_if: Vec<u32>,
 
+    /// The types of the values the function being typed returns, one for
+    /// each `return` with a value in its own body, or `None` for a
+    /// function whose return type is not being worked out.
+    returns: Option<Vec<u32>>,
+
+    /// Whether the function being typed has a `return` with no value.
+    returns_bare: bool,
+
+    /// The value of the `return` last typed.
+    return_value: u32,
+
+    /// The function about to be typed that is a class's method, which the
+    /// checker gives `void` rather than `never` when it returns nothing.
+    method_function: u32,
+
     /// Whether the code being typed may never run: it follows a statement
     /// that does not run to its end, or is the branch a test written as
     /// `true` or `false` rules out. The checker types such code without
@@ -857,6 +872,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             when_true: Vec::new(),
             when_false: Vec::new(),
             after_if: Vec::new(),
+            returns: None,
+            returns_bare: false,
+            return_value: 0,
+            method_function: 0,
             dead: false,
             never_calls: HashSet::new(),
             writes: HashMap::new(),
@@ -7620,6 +7639,25 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 TYPE_NONE
             }
 
+            N_RETURN_STATEMENT => {
+                let argument = ast.field(node, NODE_A);
+
+                if argument == 0 {
+                    self.returns_bare = true;
+
+                    return TYPE_NONE;
+                }
+
+                let type_id = self.express(argument);
+
+                if let Some(returns) = self.returns.as_mut() {
+                    returns.push(type_id);
+                    self.return_value = argument;
+                }
+
+                TYPE_NONE
+            }
+
             N_PROGRAM | N_BLOCK_STATEMENT | N_TS_MODULE_BLOCK => {
                 self.express_statements(ast.field(node, NODE_A), node);
 
@@ -7999,6 +8037,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 if value != 0 {
                     if is_method {
                         self.free_function = value;
+                        self.method_function = value;
                         self.express_function(value, own);
                     } else {
                         let outer = self.this_type;
@@ -8161,6 +8200,26 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
+        let is_method = self.method_function == node;
+        let outer_bare = self.returns_bare;
+        let outer_value = self.return_value;
+
+        // A block body's `return` statements are collected as they are
+        // typed, for a function that states no return type and is no
+        // generator, whose type is its yields'.
+        let collects = body != 0
+            && ast.kind(body) == N_BLOCK_STATEMENT
+            && ast.field(node, NODE_E) == 0
+            && (ast.flags(node) & NF_GENERATOR) == 0
+            && (self.builder.type_field(type_id, TY_SHAPE)
+                & (TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED))
+                == TYS_FUNCTION;
+        let outer_returns =
+            std::mem::replace(&mut self.returns, if collects { Some(Vec::new()) } else { None });
+
+        self.method_function = 0;
+        self.returns_bare = false;
+
         // What follows the body in the node is type syntax, never expressed.
         let returned = if body == 0 {
             TYPE_NONE
@@ -8168,6 +8227,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.express(body)
         };
 
+        if let Some(collected) = self.returns.take() {
+            let returns = self.block_return(node, body, collected, is_method);
+
+            if returns != TYPE_NONE {
+                self.builder.patch_type(type_id, TY_DATA1, returns);
+            }
+        }
+
+        self.returns = outer_returns;
+        self.returns_bare = outer_bare;
+        self.return_value = outer_value;
         self.this_type = outer;
         self.narrowed = narrowed;
 
@@ -8179,7 +8249,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // which is where the checker stops widening too. A call typed
         // before this point has already seen the signature without it.
         if returned != TYPE_NONE
-            && ast.kind(node) == N_ARROW_FUNCTION_EXPRESSION
+            && node_kind == N_ARROW_FUNCTION_EXPRESSION
             && ast.kind(body) != N_BLOCK_STATEMENT
             && ast.field(node, NODE_E) == 0
         {
@@ -8203,6 +8273,161 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.record(node, type_id);
 
         type_id
+    }
+
+    /// The return type of a function with a block for a body and no return
+    /// annotation: the union of what its `return` statements return, with
+    /// `undefined` beside them when the function can also end without one.
+    ///
+    /// One literal is widened as an initializer's is, and a union is
+    /// returned as it stands, which is where the checker stops widening
+    /// too. A function that returns no value returns `void` — or `never`,
+    /// for a function expression that certainly never ends. Whether a body
+    /// can run off its end is read from its shape: only a body that
+    /// certainly cannot is taken not to, so the `undefined` is at worst one
+    /// constituent too many. `TYPE_NONE` when a returned value has no type.
+    fn block_return(&mut self, node: u32, body: u32, mut returns: Vec<u32>, is_method: bool) -> u32 {
+        let ast = self.ast;
+
+        if returns.contains(&TYPE_NONE) {
+            return TYPE_NONE;
+        }
+
+        let falls = self.returns_bare || !self.never_ends(body);
+        let mut type_id: u32;
+
+        if returns.is_empty() {
+            type_id = if falls || is_method || ast.kind(node) == N_FUNCTION_DECLARATION {
+                TYPE_VOID
+            } else {
+                TYPE_NEVER
+            };
+        } else {
+            let single = !falls && returns.len() == 1;
+
+            if falls {
+                returns.push(TYPE_UNDEFINED);
+            }
+
+            type_id = self.union(&returns, 0);
+
+            if (self.builder.type_field(type_id, TY_FLAGS) & TYF_UNION) == 0
+                && !(single && self.is_assertion(self.return_value))
+            {
+                type_id = self.widen(type_id);
+            }
+        }
+
+        if (ast.flags(node) & NF_ASYNC) != 0 {
+            let awaited = self.awaited(type_id, node);
+
+            self.promise_type(awaited, node)
+        } else {
+            type_id
+        }
+    }
+
+    /// Whether a statement certainly never runs to its end: it returns or
+    /// throws, or every way through it does, or it is a loop with nothing
+    /// to end it.
+    fn never_ends(&self, node: u32) -> bool {
+        let ast = self.ast;
+
+        match ast.kind(node) {
+            N_RETURN_STATEMENT | N_THROW_STATEMENT => true,
+
+            N_BLOCK_STATEMENT => {
+                let list = ast.field(node, NODE_A);
+                let size = ast.raw_list_size(list);
+
+                size != 0 && self.never_ends(ast.raw_list_item(list, size - 1))
+            }
+
+            N_IF_STATEMENT => {
+                let alternate = ast.field(node, NODE_C);
+
+                alternate != 0
+                    && self.never_ends(ast.field(node, NODE_B))
+                    && self.never_ends(alternate)
+            }
+
+            N_WHILE_STATEMENT => {
+                self.written_test(ast.field(node, NODE_A)) == TEST_TRUE
+                    && !self.has_break(ast.field(node, NODE_B))
+            }
+
+            N_FOR_STATEMENT => {
+                let test = ast.field(node, NODE_B);
+
+                (test == 0 || self.written_test(test) == TEST_TRUE)
+                    && !self.has_break(ast.field(node, NODE_D))
+            }
+
+            N_TRY_STATEMENT => {
+                let handler = ast.field(node, NODE_B);
+                let finalizer = ast.field(node, NODE_C);
+
+                (finalizer != 0 && self.never_ends(finalizer))
+                    || (self.never_ends(ast.field(node, NODE_A))
+                        && (handler == 0 || self.never_ends(ast.field(handler, NODE_B))))
+            }
+
+            _ => false,
+        }
+    }
+
+    /// Whether a statement holds a `break` anywhere in it, whatever it
+    /// breaks out of. A loop with no test and none of these never ends.
+    fn has_break(&self, node: u32) -> bool {
+        let ast = self.ast;
+        let kind = ast.kind(node);
+
+        match kind {
+            N_BREAK_STATEMENT => true,
+
+            N_BLOCK_STATEMENT
+            | N_SWITCH_STATEMENT
+            | N_SWITCH_CASE
+            | N_IF_STATEMENT
+            | N_WHILE_STATEMENT
+            | N_DO_WHILE_STATEMENT
+            | N_FOR_STATEMENT
+            | N_FOR_IN_STATEMENT
+            | N_FOR_OF_STATEMENT
+            | N_LABELED_STATEMENT
+            | N_WITH_STATEMENT
+            | N_TRY_STATEMENT
+            | N_CATCH_CLAUSE => {
+                let base = kind as usize * SLOT_COUNT;
+
+                for slot in 0..SLOT_COUNT {
+                    let shape = u32::from(SLOT_TABLE[base + slot]);
+
+                    if shape == SLOT_NODE {
+                        let child = ast.field(node, NODE_A + slot);
+
+                        if child != 0 && self.has_break(child) {
+                            return true;
+                        }
+                    } else if shape == SLOT_LIST {
+                        let list = ast.field(node, NODE_A + slot);
+                        let size = ast.raw_list_size(list);
+
+                        for i in 0..size {
+                            let child = ast.raw_list_item(list, i);
+
+                            if child != 0 && self.has_break(child) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+
+                false
+            }
+
+            _ => false,
+        }
     }
 
     /// Runs the expression pass with `this` set to a type for as long as it

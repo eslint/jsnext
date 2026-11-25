@@ -1164,7 +1164,7 @@ e; u; i;`;
 	it("claims nothing for a reference it cannot follow", () => {
 		const code = `import type { X } from "x";
 declare const x: X; declare const p: Partial<string>; declare const g: Missing; declare const n: unknown[];
-function f() {}
+declare function f();
 x; p; g; n; f();`;
 		const fixture = typesOf(code);
 
@@ -2138,11 +2138,13 @@ describe("rendering what a signature does not state", () => {
 	}
 
 	it("does not claim a return type that was not written", () => {
-		expect(rendered(`function f(a: string) {} f;`)).toBe("(string) => ?");
-		expect(rendered(`const f = (a: number) => { return a; }; f;`)).toBe(
-			"(number) => ?",
+		expect(rendered(`declare function f(a: string); f;`)).toBe(
+			"(string) => ?",
 		);
-		expect(rendered(`function f(a: string) {} f;`)).not.toContain(
+		expect(rendered(`const f = (a: number, b) => { return b; }; f;`)).toBe(
+			"(number, ?) => ?",
+		);
+		expect(rendered(`declare function f(a: string); f;`)).not.toContain(
 			"unknown",
 		);
 	});
@@ -2151,7 +2153,7 @@ describe("rendering what a signature does not state", () => {
 		expect(rendered(`function f(a, b: string): void {} f;`)).toBe(
 			"(?, string) => void",
 		);
-		expect(rendered(`function f(a) {} f;`)).toBe("(?) => ?");
+		expect(rendered(`declare function f(a); f;`)).toBe("(?) => ?");
 	});
 
 	it("renders what was written as before", () => {
@@ -2161,8 +2163,8 @@ describe("rendering what a signature does not state", () => {
 		expect(rendered(`declare const f: (a: unknown) => unknown; f;`)).toBe(
 			"(unknown) => unknown",
 		);
-		expect(rendered(`async function f() {} f;`)).toBe(
-			"() => Promise<unknown>",
+		expect(rendered(`async function f(a) { return a; } f;`)).toBe(
+			"(?) => Promise<unknown>",
 		);
 	});
 
@@ -2176,7 +2178,7 @@ f;`),
 	});
 
 	it("marks the gap in a method and a nested function type", () => {
-		const code = `const o = { m(a: string) {}, n: (b) => { return 1; } }; o;`;
+		const code = `const o = { m(a: string) { return n; }, n: (b) => { return b; } }; declare const n; o;`;
 		const fixture = typesOf(code);
 
 		expect(fixture.queries.typeToString(use(code, "o;"))).toBe(
