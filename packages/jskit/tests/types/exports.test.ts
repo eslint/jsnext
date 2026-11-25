@@ -276,3 +276,75 @@ type Maybe = [string?];`;
 		]);
 	});
 });
+
+describe("a function's parameter markers", () => {
+	/**
+	 * Lists the functions whose parameters are not all required.
+	 * @param code The source text.
+	 * @param imports The type buffers of the files it imports.
+	 * @returns One entry for each such function type, in type ID order: its
+	 *      text, then how it takes each argument.
+	 */
+	function markersOf(
+		code: string,
+		imports: Record<string, ArrayBuffer> = {},
+	): string[] {
+		const parsed = parse(code, { source: true });
+		const scope = analyze(parsed, { sourceType: "module" });
+		const tree = toTypeTree(
+			inferTypes(parsed, scope, { imports }),
+			parsed,
+			scope,
+		);
+
+		return tree.types
+			.filter(type => type.parameters !== undefined)
+			.map(type => `${type.text}: ${type.parameters?.join(" ")}`);
+	}
+
+	it("say which parameters are optional, rest, or `this`", () => {
+		expect(
+			markersOf(`function plain(a: string, b: number) {}
+function open(a?: string, ...r: number[]) {}
+function defaulted(a: string, b = 1) {}
+function bound(this: Window, a: string) {}
+type Fn = (a: string, b?: number) => void;
+type Ctor = new (...args: unknown[]) => object;
+interface I { m(a?: string): void; n(a: string): void }
+class K { constructor(public p: string, private q?: number) {} }`),
+		).toEqual([
+			"(string | undefined, number[]) => void: optional rest",
+			"(string, ?) => void: required optional",
+			"(Window, string) => void: this required",
+			"(string, number | undefined) => void: required optional",
+			"new () => object: rest",
+			"(string | undefined) => void: optional",
+			"(string, number | undefined) => void: required optional",
+		]);
+	});
+
+	it("are absent for a function whose every parameter is required", () => {
+		const parsed = parse("function plain(a: string, b: number) {}");
+		const reader = new TypesBufferReader(
+			inferTypes(parsed, analyze(parsed)),
+		);
+
+		for (let type = 0; type < reader.typeCount; type++) {
+			expect(reader.parameterMarkers(type)).toBe(0);
+		}
+	});
+
+	it("come with a function brought in from another file", () => {
+		const exporting = parse(
+			"export const fn = (a: number, b?: string, ...rest: string[]) => a;",
+		);
+
+		expect(
+			markersOf(`import { fn } from "./b"; fn;`, {
+				"./b": inferTypes(exporting, analyze(exporting)),
+			}),
+		).toEqual([
+			"(number, string | undefined, string[]) => number: required optional rest",
+		]);
+	});
+});

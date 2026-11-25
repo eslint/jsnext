@@ -46,7 +46,7 @@
 export const TYPES_BUFFER_MAGIC = 0x5954534a;
 
 /** The format version this module writes and reads. */
-export const TYPES_BUFFER_VERSION = 2;
+export const TYPES_BUFFER_VERSION = 3;
 
 export const TYPES_H_MAGIC = 0;
 export const TYPES_H_VERSION = 1;
@@ -85,8 +85,9 @@ export const TYPES_H_EXPORTS_BASE = 20;
 export const TYPES_H_EXPORT_COUNT = 21;
 
 /*
- * The type-parameter index: the type parameters of a generic function,
- * class, or interface, which its record has no word for.
+ * The type index: what is known of a type that its record has no word
+ * for, such as the type parameters of a generic function, class, or
+ * interface, and which of a function's parameters are optional.
  */
 export const TYPES_H_PARAMETERS_BASE = 22;
 export const TYPES_H_PARAMETER_COUNT = 23;
@@ -224,10 +225,36 @@ export const EX_PARAMETERS = 3; // pool handle: a generic alias's type parameter
  * parameters of its own and its members mention those.
  */
 
-/** Words per type-parameter index entry. */
-export const TYPE_PARAMETERS_WORDS = 2;
+/*
+ * The same index says how a function takes its arguments, which the pool
+ * of its parameters' types cannot: `(a?: string, ...r: number[])` has the
+ * parameter types `string | undefined` and `number[]`, as
+ * `(a: string | undefined, r: number[])` has. `TP_MARKERS` is the pool
+ * handle of one `PARAMETER_*` marker for each parameter, in order, and
+ * `0` for a function whose every parameter is required — which is most
+ * of them, and why the markers are here and not in every record.
+ *
+ * An entry exists for a type with any of its fields set, and a field that
+ * does not apply to the type is `0`.
+ */
+
+/** Words per type index entry. */
+export const TYPE_PARAMETERS_WORDS = 3;
 export const TP_TYPE = 0; // type ID of the function, class, or interface
 export const TP_PARAMETERS = 1; // pool handle: the count, then the parameters
+export const TP_MARKERS = 2; // pool handle: a marker for each parameter
+
+/** A parameter that takes an argument at every call. */
+export const PARAMETER_REQUIRED = 0;
+
+/** A parameter written `a?` or given a default: its argument may be left out. */
+export const PARAMETER_OPTIONAL = 1;
+
+/** A rest parameter, which takes every argument from its position on. */
+export const PARAMETER_REST = 2;
+
+/** A `this` parameter, which takes no argument at all. */
+export const PARAMETER_THIS = 3;
 
 /** Words per symbol record. */
 export const TYPE_SYMBOL_WORDS = 5;

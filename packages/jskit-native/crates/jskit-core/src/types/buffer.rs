@@ -8,7 +8,7 @@
 pub const TYPES_BUFFER_MAGIC: u32 = 0x5954534a;
 
 /// The format version this module writes.
-pub const TYPES_BUFFER_VERSION: u32 = 2;
+pub const TYPES_BUFFER_VERSION: u32 = 3;
 
 pub const TYPES_H_MAGIC: usize = 0;
 pub const TYPES_H_VERSION: usize = 1;
@@ -43,10 +43,18 @@ pub const TYPES_H_PARAMETER_COUNT: usize = 23;
 
 pub const TYPES_HEADER_WORDS: usize = 24;
 
-/// Words per type-parameter index entry. Entries are sorted by type ID.
-pub const TYPE_PARAMETERS_WORDS: usize = 2;
+/// Words per type index entry. Entries are sorted by type ID, and a
+/// field that does not apply to the type is `0`.
+pub const TYPE_PARAMETERS_WORDS: usize = 3;
 pub const TP_TYPE: usize = 0;
 pub const TP_PARAMETERS: usize = 1;
+pub const TP_MARKERS: usize = 2;
+
+/// How a function takes one argument: a marker for each parameter.
+pub const PARAMETER_REQUIRED: u32 = 0;
+pub const PARAMETER_OPTIONAL: u32 = 1;
+pub const PARAMETER_REST: u32 = 2;
+pub const PARAMETER_THIS: u32 = 3;
 
 /// Words per export record. Exports are in source order.
 pub const EXPORT_WORDS: usize = 4;

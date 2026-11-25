@@ -30,9 +30,9 @@ pub struct TypesBuilder {
     /// Export records, `EXPORT_WORDS` words each, in source order.
     exports: Vec<u32>,
 
-    /// Generic type ID to the pool handle of its type parameters, in type
-    /// ID order.
-    type_parameters: BTreeMap<u32, u32>,
+    /// Type ID to what the type index holds for it — a word for each
+    /// `TP_*` field after the type's own ID — in type ID order.
+    indexed: BTreeMap<u32, [u32; TYPE_PARAMETERS_WORDS - 1]>,
 
     /// Interned strings, in first-use order, as UTF-16 code units.
     strings: Vec<Vec<u16>>,
@@ -66,7 +66,7 @@ impl TypesBuilder {
             pool: vec![0],
             node_types: Vec::with_capacity(1024),
             exports: Vec::new(),
-            type_parameters: BTreeMap::new(),
+            indexed: BTreeMap::new(),
             strings: Vec::new(),
             string_ids: HashMap::new(),
             type_ids: HashMap::new(),
@@ -342,13 +342,37 @@ impl TypesBuilder {
     /// interface: the pool handle of a run that holds how many type
     /// parameters one declaration has, then the parameters.
     pub fn set_type_parameters(&mut self, type_id: u32, parameters: u32) {
-        self.type_parameters.insert(type_id, parameters);
+        self.set_indexed(type_id, TP_PARAMETERS, parameters);
     }
 
     /// The pool handle of the type parameters named for a type, `0` for a
     /// type with none.
     pub fn type_parameters(&self, type_id: u32) -> u32 {
-        self.type_parameters.get(&type_id).copied().unwrap_or(0)
+        self.indexed_field(type_id, TP_PARAMETERS)
+    }
+
+    /// Says how a function takes its arguments: the pool handle of one
+    /// `PARAMETER_*` marker for each parameter.
+    pub fn set_parameter_markers(&mut self, type_id: u32, markers: u32) {
+        self.set_indexed(type_id, TP_MARKERS, markers);
+    }
+
+    /// The pool handle of a function's parameter markers, `0` for a
+    /// function whose every parameter is required.
+    pub fn parameter_markers(&self, type_id: u32) -> u32 {
+        self.indexed_field(type_id, TP_MARKERS)
+    }
+
+    /// Sets one field of a type's entry in the type index.
+    fn set_indexed(&mut self, type_id: u32, field: usize, value: u32) {
+        self.indexed.entry(type_id).or_default()[field - 1] = value;
+    }
+
+    /// One field of a type's entry in the type index, `0` for none.
+    fn indexed_field(&self, type_id: u32, field: usize) -> u32 {
+        self.indexed
+            .get(&type_id)
+            .map_or(0, |entry| entry[field - 1])
     }
 
     pub fn add_node_type(&mut self, node: u32, type_id: u32) {
@@ -445,7 +469,7 @@ impl TypesBuilder {
         let node_type_base = declared_types_base + scope_symbol_count;
         let exports_base = node_type_base + pair_count * NODE_TYPE_WORDS;
         let parameters_base = exports_base + self.exports.len();
-        let strings_base = parameters_base + self.type_parameters.len() * TYPE_PARAMETERS_WORDS;
+        let strings_base = parameters_base + self.indexed.len() * TYPE_PARAMETERS_WORDS;
         let string_data_base = strings_base + string_offsets.len();
         let total_words = string_data_base + byte_length.div_ceil(4) as usize;
 
@@ -474,7 +498,7 @@ impl TypesBuilder {
         out[TYPES_H_EXPORTS_BASE] = exports_base as u32;
         out[TYPES_H_EXPORT_COUNT] = (self.exports.len() / EXPORT_WORDS) as u32;
         out[TYPES_H_PARAMETERS_BASE] = parameters_base as u32;
-        out[TYPES_H_PARAMETER_COUNT] = self.type_parameters.len() as u32;
+        out[TYPES_H_PARAMETER_COUNT] = self.indexed.len() as u32;
 
         out[types_base..types_base + self.types.len()].copy_from_slice(&self.types);
         out[members_base..members_base + self.members.len()].copy_from_slice(&self.members);
@@ -488,11 +512,11 @@ impl TypesBuilder {
             .copy_from_slice(&self.node_types);
         out[exports_base..exports_base + self.exports.len()].copy_from_slice(&self.exports);
 
-        for (i, (&type_id, &parameters)) in self.type_parameters.iter().enumerate() {
+        for (i, (&type_id, entry)) in self.indexed.iter().enumerate() {
             let base = parameters_base + i * TYPE_PARAMETERS_WORDS;
 
             out[base + TP_TYPE] = type_id;
-            out[base + TP_PARAMETERS] = parameters;
+            out[base + 1..base + TYPE_PARAMETERS_WORDS].copy_from_slice(entry);
         }
         out[strings_base..strings_base + string_offsets.len()].copy_from_slice(&string_offsets);
 

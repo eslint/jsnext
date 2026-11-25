@@ -267,6 +267,10 @@ import {
 	EX_PARAMETERS,
 	EX_TYPE,
 	EX_VALUE,
+	PARAMETER_OPTIONAL,
+	PARAMETER_REQUIRED,
+	PARAMETER_REST,
+	PARAMETER_THIS,
 	SY_DECL,
 	SY_NAME,
 	SY_ORIGIN,
@@ -1169,6 +1173,12 @@ export class TypesWalker {
 
 	/** Whether a re-export is being written. */
 	#copying = false;
+
+	/**
+	 * The pool handle of the markers of the parameter list last read by
+	 * `#parameterPool()`, `0` when every parameter in it is required.
+	 */
+	#poolMarkers = 0;
 
 	/** Identifier node handle to the scope symbol it declares. */
 	readonly #symbolOfIdent = new Map<number, number>();
@@ -5791,7 +5801,7 @@ export class TypesWalker {
 			case N_TSConstructorType: {
 				const instance = this.#annotated(reader.field(node, NODE_B));
 
-				return this.#builder.addType(
+				const made = this.#builder.addType(
 					TYF_OBJECT,
 					TYS_FUNCTION | TYS_CONSTRUCTOR,
 					0,
@@ -5801,6 +5811,12 @@ export class TypesWalker {
 					0,
 					this.#handle(node),
 				);
+
+				if (this.#poolMarkers !== 0) {
+					this.#builder.setParameterMarkers(made, this.#poolMarkers);
+				}
+
+				return made;
 			}
 
 			case N_TSTypeLiteral: {
@@ -6880,7 +6896,48 @@ export class TypesWalker {
 			types.push(this.#parameterType(reader.listItem(params, i)));
 		}
 
-		return this.#builder.poolList(types);
+		const pool = this.#builder.poolList(types);
+
+		/*
+		 * How each parameter takes its argument, for whoever makes the
+		 * record: left where the next thing to read it is the caller, since
+		 * a parameter's own type may be a function with a list of its own.
+		 */
+		const markers: number[] = [];
+		let plain = true;
+
+		for (let i = 0; i < size; i++) {
+			let parameter = reader.listItem(params, i);
+
+			if (reader.kind(parameter) === N_TSParameterProperty) {
+				parameter = reader.field(parameter, NODE_A);
+			}
+
+			const kind = reader.kind(parameter);
+			let marker = PARAMETER_REQUIRED;
+
+			if (kind === N_RestElement) {
+				marker = PARAMETER_REST;
+			} else if (
+				kind === N_AssignmentPattern ||
+				(reader.flags(parameter) & NF_OPTIONAL) !== 0
+			) {
+				marker = PARAMETER_OPTIONAL;
+			} else if (
+				i === 0 &&
+				kind === N_Identifier &&
+				this.#ast.name(parameter) === "this"
+			) {
+				marker = PARAMETER_THIS;
+			}
+
+			plain &&= marker === PARAMETER_REQUIRED;
+			markers.push(marker);
+		}
+
+		this.#poolMarkers = plain ? 0 : this.#builder.poolList(markers);
+
+		return pool;
 	}
 
 	/**
@@ -6989,6 +7046,7 @@ export class TypesWalker {
 		this.#declareTypeParameters(typeParameters);
 
 		const pool = this.#parameterPool(params);
+		const markers = this.#poolMarkers;
 		let returns = this.#annotated(returnAnnotation);
 
 		if (returnAnnotation !== 0) {
@@ -7023,6 +7081,10 @@ export class TypesWalker {
 			this.#nameTypeParameters(type, [
 				this.#parameterTypes(typeParameters),
 			]);
+		}
+
+		if (markers !== 0) {
+			this.#builder.setParameterMarkers(type, markers);
 		}
 
 		return type;
@@ -12546,6 +12608,12 @@ export class TypesWalker {
 
 		if (own.length !== 0) {
 			builder.setTypeParameters(made, builder.poolList(own));
+		}
+
+		const markers = reader.listItems(reader.parameterMarkers(id));
+
+		if (markers.length !== 0) {
+			builder.setParameterMarkers(made, builder.poolList(markers));
 		}
 
 		return made;

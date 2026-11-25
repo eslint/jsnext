@@ -212,6 +212,19 @@ impl ForeignTypes {
     /// class, or interface, by binary search over the sorted index; `0` for
     /// a type with none.
     pub fn type_parameters(&self, type_id: u32) -> u32 {
+        self.indexed(type_id, TP_PARAMETERS)
+    }
+
+    /// The pool handle of a function's parameter markers — one
+    /// `PARAMETER_*` for each parameter — `0` for a function whose every
+    /// parameter is required.
+    pub fn parameter_markers(&self, type_id: u32) -> u32 {
+        self.indexed(type_id, TP_MARKERS)
+    }
+
+    /// One field of a type's entry in the type index, by binary search
+    /// over the sorted entries; `0` for a type with no entry.
+    fn indexed(&self, type_id: u32, field: usize) -> u32 {
         let base = self.words[TYPES_H_PARAMETERS_BASE] as usize;
         let count = self.words[TYPES_H_PARAMETER_COUNT] as usize;
         let mut low = 0;
@@ -228,7 +241,7 @@ impl ForeignTypes {
         }
 
         if low < count && self.words[base + low * TYPE_PARAMETERS_WORDS + TP_TYPE] == type_id {
-            self.words[base + low * TYPE_PARAMETERS_WORDS + TP_PARAMETERS]
+            self.words[base + low * TYPE_PARAMETERS_WORDS + field]
         } else {
             0
         }

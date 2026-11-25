@@ -69,6 +69,7 @@ import {
 	EX_VALUE,
 	TYPES_H_EXPORTS_BASE,
 	TYPES_H_EXPORT_COUNT,
+	TP_MARKERS,
 	TP_PARAMETERS,
 	TP_TYPE,
 	TYPES_H_PARAMETERS_BASE,
@@ -305,8 +306,11 @@ export class TypesBuilder {
 	/** Export records, `EXPORT_WORDS` words each, in source order. */
 	readonly #exports = new WordList(16);
 
-	/** Generic type ID to the pool handle of its type parameters. */
-	readonly #typeParameters = new Map<number, number>();
+	/**
+	 * Type ID to what the type index holds for it: a word for each `TP_*`
+	 * field after the type's own ID.
+	 */
+	readonly #indexed = new Map<number, number[]>();
 
 	/** Interned strings, in first-use order. */
 	readonly #strings: string[] = [];
@@ -695,7 +699,7 @@ export class TypesBuilder {
 	 * @returns Nothing.
 	 */
 	setTypeParameters(type: number, parameters: number): void {
-		this.#typeParameters.set(type, parameters);
+		this.#setIndexed(type, TP_PARAMETERS, parameters);
 	}
 
 	/**
@@ -704,7 +708,51 @@ export class TypesBuilder {
 	 * @returns The pool handle of the run, `0` for a type with none.
 	 */
 	typeParameters(type: number): number {
-		return this.#typeParameters.get(type) ?? 0;
+		return this.#indexed.get(type)?.[TP_PARAMETERS - 1] ?? 0;
+	}
+
+	/**
+	 * Says how a function takes its arguments.
+	 * @param type The function's type ID.
+	 * @param markers The pool handle of one `PARAMETER_*` marker for each
+	 *      parameter.
+	 * @returns Nothing.
+	 */
+	setParameterMarkers(type: number, markers: number): void {
+		this.#setIndexed(type, TP_MARKERS, markers);
+	}
+
+	/**
+	 * How a function takes its arguments.
+	 * @param type The function's type ID.
+	 * @returns The pool handle of the markers, `0` for a function whose
+	 *      every parameter is required.
+	 */
+	parameterMarkers(type: number): number {
+		return this.#indexed.get(type)?.[TP_MARKERS - 1] ?? 0;
+	}
+
+	/**
+	 * Sets one field of a type's entry in the type index.
+	 * @param type The type's ID.
+	 * @param field The `TP_*` field.
+	 * @param value The word to hold there.
+	 * @returns Nothing.
+	 */
+	#setIndexed(type: number, field: number, value: number): void {
+		let entry = this.#indexed.get(type);
+
+		if (entry === undefined) {
+			entry = [];
+
+			for (let i = 1; i < TYPE_PARAMETERS_WORDS; i++) {
+				entry.push(0);
+			}
+
+			this.#indexed.set(type, entry);
+		}
+
+		entry[field - 1] = value;
 	}
 
 	/**
@@ -822,7 +870,7 @@ export class TypesBuilder {
 		const nodeTypeBase = declaredTypesBase + scopeSymbolCount;
 		const exportsBase = nodeTypeBase + pairCount * NODE_TYPE_WORDS;
 		const parametersBase = exportsBase + this.#exports.length;
-		const generics = [...this.#typeParameters.keys()].sort((a, b) => a - b);
+		const generics = [...this.#indexed.keys()].sort((a, b) => a - b);
 		const stringsBase =
 			parametersBase + generics.length * TYPE_PARAMETERS_WORDS;
 		const stringDataBase = stringsBase + stringOffsets.length;
@@ -877,9 +925,7 @@ export class TypesBuilder {
 			const base = parametersBase + i * TYPE_PARAMETERS_WORDS;
 
 			out[base + TP_TYPE] = generics[i];
-			out[base + TP_PARAMETERS] = this.#typeParameters.get(
-				generics[i],
-			) as number;
+			out.set(this.#indexed.get(generics[i]) as number[], base + 1);
 		}
 
 		out.set(stringOffsets, stringsBase);

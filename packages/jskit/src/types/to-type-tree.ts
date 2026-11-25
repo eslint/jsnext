@@ -138,6 +138,9 @@ const SHAPE_NAMES: readonly [number, string][] = [
 	[TYS_PREDICATE, "predicate"],
 ];
 
+/** The parameter markers' names, by marker. */
+const PARAMETER_NAMES = ["required", "optional", "rest", "this"];
+
 /** The member flag bits and their names, in bit order. */
 const MEMBER_FLAG_NAMES: readonly [number, string][] = [
 	[TMF_OPTIONAL, "optional"],
@@ -209,6 +212,13 @@ export interface TypeTreeType {
 
 	/** The members, for object-like types. */
 	members: TypeTreeMember[];
+
+	/**
+	 * How a function takes each argument — `"required"`, `"optional"`,
+	 * `"rest"`, or `"this"` — present only when some parameter is not
+	 * required.
+	 */
+	parameters?: string[];
 
 	/** The node the type was read from, `null` for none. */
 	node: TypeTreeNode | null;
@@ -386,6 +396,8 @@ export function toTypeTree(
 			}
 		}
 
+		const markers = buffer.listItems(buffer.parameterMarkers(type));
+
 		typeList.push({
 			typeId: type,
 			flags: namesOf(flags, FLAG_NAMES),
@@ -399,6 +411,13 @@ export function toTypeTree(
 			related: pooled ? buffer.listItems(data0) : [],
 			data: buffer.typeField(type, TY_DATA1),
 			members,
+			...(markers.length === 0
+				? {}
+				: {
+						parameters: markers.map(
+							marker => PARAMETER_NAMES[marker],
+						),
+					}),
 			node: nodeOf(buffer.typeField(type, TY_NODE)),
 			text: queries.typeToStringById(type),
 		});

@@ -795,6 +795,10 @@ pub struct TypesWalker<'a, 'b> {
     /// Whether a re-export is being written.
     copying: bool,
 
+    /// The pool handle of the markers of the parameter list last read by
+    /// `parameter_pool()`, `0` when every parameter in it is required.
+    pool_markers: u32,
+
     /// Which of them is the standard library's, `None` when the walk reads
     /// without one.
     library: Option<usize>,
@@ -973,6 +977,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             imported_aliases: HashMap::new(),
             imported_entries: HashMap::new(),
             copying: false,
+            pool_markers: 0,
             default_export: TYPE_NONE,
             exported: HashSet::new(),
             returns: None,
@@ -4633,8 +4638,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let instance = self.annotated(ast.field(node, NODE_B));
                 let pool = self.parameter_pool(ast.field(node, NODE_A));
                 let handle = self.handle(node);
-
-                self.builder.add_type(
+                let made = self.builder.add_type(
                     TYF_OBJECT,
                     TYS_FUNCTION | TYS_CONSTRUCTOR,
                     0,
@@ -4643,7 +4647,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     0,
                     0,
                     handle,
-                )
+                );
+
+                if self.pool_markers != 0 {
+                    self.builder.set_parameter_markers(made, self.pool_markers);
+                }
+
+                made
             }
 
             N_TS_TYPE_LITERAL => {
@@ -5573,7 +5583,46 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             types.push(self.parameter_type(item));
         }
 
-        self.builder.pool_list(&types)
+        let pool = self.builder.pool_list(&types);
+
+        // How each parameter takes its argument, for whoever makes the
+        // record: left where the next thing to read it is the caller,
+        // since a parameter's own type may be a function with a list of
+        // its own.
+        let ast = self.ast;
+        let mut markers: Vec<u32> = Vec::with_capacity(size as usize);
+        let mut plain = true;
+
+        for i in 0..size {
+            let mut parameter = ast.raw_list_item(params, i);
+
+            if ast.kind(parameter) == N_TS_PARAMETER_PROPERTY {
+                parameter = ast.field(parameter, NODE_A);
+            }
+
+            let kind = ast.kind(parameter);
+            let marker = if kind == N_REST_ELEMENT {
+                PARAMETER_REST
+            } else if kind == N_ASSIGNMENT_PATTERN || (ast.flags(parameter) & NF_OPTIONAL) != 0 {
+                PARAMETER_OPTIONAL
+            } else if i == 0 && kind == N_IDENTIFIER && is_ascii_name(&ast.name(parameter), "this")
+            {
+                PARAMETER_THIS
+            } else {
+                PARAMETER_REQUIRED
+            };
+
+            plain &= marker == PARAMETER_REQUIRED;
+            markers.push(marker);
+        }
+
+        self.pool_markers = if plain {
+            0
+        } else {
+            self.builder.pool_list(&markers)
+        };
+
+        pool
     }
 
     /// An annotated parameter's type with its optionality applied: `x?: T`
@@ -5653,6 +5702,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.declare_type_parameters(type_parameters);
 
         let pool = self.parameter_pool(params);
+        let markers = self.pool_markers;
         let mut returns = self.annotated(return_annotation);
 
         if return_annotation != 0 {
@@ -5678,6 +5728,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let own = self.parameter_types(type_parameters);
 
             self.name_type_parameters(type_id, &[own]);
+        }
+
+        if markers != 0 {
+            self.builder.set_parameter_markers(type_id, markers);
         }
 
         type_id
@@ -10480,6 +10534,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let named = self.builder.pool_list(&own);
 
             self.builder.set_type_parameters(made, named);
+        }
+
+        let markers = types.list_items(types.parameter_markers(id));
+
+        if !markers.is_empty() {
+            let pool = self.builder.pool_list(&markers);
+
+            self.builder.set_parameter_markers(made, pool);
         }
 
         made

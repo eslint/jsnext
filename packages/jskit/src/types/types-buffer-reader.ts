@@ -20,6 +20,7 @@ import {
 	EXPORT_WORDS,
 	TYPES_H_EXPORTS_BASE,
 	TYPES_H_EXPORT_COUNT,
+	TP_MARKERS,
 	TP_PARAMETERS,
 	TP_TYPE,
 	TYPES_H_PARAMETERS_BASE,
@@ -277,7 +278,7 @@ export class TypesBufferReader {
 	}
 
 	//-------------------------------------------------------------------------
-	// The type-parameter index
+	// The type index
 	//-------------------------------------------------------------------------
 
 	/**
@@ -289,6 +290,28 @@ export class TypesBufferReader {
 	 *      declaration — or `0` for a type with none.
 	 */
 	typeParameters(type: number): number {
+		return this.#indexed(type, TP_PARAMETERS);
+	}
+
+	/**
+	 * How a function takes its arguments: one `PARAMETER_*` marker for
+	 * each parameter, in the order of the parameter types.
+	 * @param type The function's type ID.
+	 * @returns The pool handle of the markers, or `0` for a function
+	 *      whose every parameter is required.
+	 */
+	parameterMarkers(type: number): number {
+		return this.#indexed(type, TP_MARKERS);
+	}
+
+	/**
+	 * One field of a type's entry in the type index, by binary search over
+	 * the sorted entries.
+	 * @param type The type's ID.
+	 * @param field The `TP_*` field.
+	 * @returns The word, `0` for a type with no entry.
+	 */
+	#indexed(type: number, field: number): number {
 		const words = this.words;
 		const base = this.#parametersBase;
 		let low = 0;
@@ -306,7 +329,7 @@ export class TypesBufferReader {
 
 		return low < this.typeParameterCount &&
 			words[base + low * TYPE_PARAMETERS_WORDS + TP_TYPE] === type
-			? words[base + low * TYPE_PARAMETERS_WORDS + TP_PARAMETERS]
+			? words[base + low * TYPE_PARAMETERS_WORDS + field]
 			: 0;
 	}
 

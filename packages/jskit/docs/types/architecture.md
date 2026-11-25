@@ -813,8 +813,9 @@ declared types  1 word per scope symbol   declared types
 node-type index NODE_TYPE_WORDS (2) each  sorted (handle, type ID) pairs
 exports         EXPORT_WORDS (4) each     name, value type, declared type,
                                           a generic alias's type parameters
-type parameters TYPE_PARAMETERS_WORDS (2) sorted (type ID, pool handle)
-                each                      pairs
+type index      TYPE_PARAMETERS_WORDS (3) sorted by type ID: the type's
+                each                      type parameters, and a function's
+                                          parameter markers
 strings         offsets, then UTF-8 bytes padded to a word
 ```
 
@@ -887,15 +888,29 @@ re-export from another file — `export { x } from "y"`, `export * from
 
 A type's record has two data words, and for a generic type they are taken:
 a function's by its parameters and its return type, a class's and an
-interface's by its bases. The **type-parameter index** names what is left
-over, one entry for each generic function, class, and interface, sorted by
-type ID. Its pool run starts with how many type parameters one declaration
+interface's by its bases. The **type index** holds what is left over, one
+entry for each type with something to say, sorted by type ID and found by
+binary search. A field that does not apply to a type is `0`.
+
+`TP_PARAMETERS` names the type parameters of a generic function, class, or
+interface. Its pool run starts with how many type parameters one declaration
 has and then lists them; a class or an interface declared more than once
 has a group for each declaration, in source order, because each
 declaration writes type parameters of its own and its members mention
 those. A function the walk rewrites for a class's type arguments keeps its
 own parameters named. A generic alias has no record of its own to key an
 entry by, so its parameters are in its [export](#exports).
+
+`TP_MARKERS` says how a function takes its arguments, which the pool of
+its parameters' types cannot: `(a?: string, ...r: number[])` records the
+parameter types `string | undefined` and `number[]`, exactly as
+`(a: string | undefined, r: number[])` does. It is the pool handle of one
+marker for each parameter — `PARAMETER_REQUIRED`, `PARAMETER_OPTIONAL` for
+`a?` and for a parameter with a default, `PARAMETER_REST`, and
+`PARAMETER_THIS` for a `this` parameter, which takes no argument — and `0`
+for a function whose every parameter is required. That is most functions,
+which is why the markers are indexed and not a word in every record.
+`TypesBufferReader.parameterMarkers()` reads them.
 
 A tuple's rest and optional elements are in the record too: `TY_DATA1` is
 the pool handle of one `TUPLE_ELEMENT_*` marker per element whenever an
@@ -958,7 +973,7 @@ stays a name:
 - a reference to an alias is read through to what the alias names, with its
   type arguments applied where the buffer applied them;
 - a type parameter becomes a type parameter here, and a function's own are
-  named in the [type-parameter index](#what-the-record-does-not-hold) of
+  named in the [type index](#what-the-record-does-not-hold) of
   this buffer as they were in that one. One named `this` is the `this` type
   of its class or interface, and is replaced by the type a member was read
   through, as a `this` type the file declares is;
@@ -975,7 +990,7 @@ parameters or the call writes them out.
 
 **Applying.** A member read through `Map<string, number>` is rewritten for
 those arguments: the declaration's type parameters, read from the buffer's
-type-parameter index, give way to the arguments at their positions, or to
+type index, give way to the arguments at their positions, or to
 their defaults. This is the rewriting a member of one of the file's own
 generic types gets.
 
