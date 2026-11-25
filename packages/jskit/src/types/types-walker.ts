@@ -13322,6 +13322,15 @@ export class TypesWalker {
 		this.#freeFunction = 0;
 		this.#thisType = thisType;
 
+		// A `this` parameter says what `this` is, whatever is around.
+		if (size !== 0 && nodeKind !== N_ArrowFunctionExpression) {
+			const first = reader.listItem(params, 0);
+
+			if (this.#isThisParameter(first)) {
+				this.#thisType = this.#annotated(reader.field(first, NODE_B));
+			}
+		}
+
 		if (id !== 0) {
 			this.#express(id);
 		}

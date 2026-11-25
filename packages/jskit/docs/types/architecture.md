@@ -870,7 +870,10 @@ T`, `id<string>("a")` is `string`. A parameter the call writes no
   and `class B extends A`, `new B().self()` is `B`. Read through the
   `this` of the code being typed, it stays `this`. A `this` type written
   outside a class or an interface, in a type literal nested in one, or in
-  an annotation inside a method's body is deferred. The _expression_
+  an annotation inside a method's body is deferred. A function that
+  declares a `this` parameter, `function f(this: Window)`, has the
+  type written for it as its `this`, whatever is around the function, and
+  an arrow function inside it has the same. The _expression_
   `this` is the same type: in a class's own methods and field
   initializers it is recorded as the class's `this` type, the record its
   members wrote or one made for a class that wrote none, constrained to

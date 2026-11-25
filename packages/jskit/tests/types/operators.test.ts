@@ -219,3 +219,60 @@ k; r; f; g; i; j; h1; h3; t1; t2; all; in1; in2; m1; m2;`;
 		]);
 	});
 });
+
+describe("this in a function with a this parameter", () => {
+	it("is the type the parameter states", () => {
+		const code = `class A { x = 1; }
+interface I { v: string }
+function f(this: A) { this; this.x; const g = () => { this; }; }
+function f2(this: I, a: number) { this.v; return this; }
+const fe = function (this: string | null) { this; };
+function f3(this: void) { this; }
+function f4<T extends I>(this: T) { this; this.v; }
+function f6(this: A, cb = () => this) { cb; }
+f2;`;
+
+		expect(statements(code)).toEqual([
+			"this => A",
+			"this.x => number",
+			"this => A",
+			"this.v => string",
+			"this => string | null",
+			"this => void",
+			"this => T",
+			"this.v => string",
+			"cb => () => A",
+			"f2 => (I, number) => I",
+		]);
+	});
+
+	it("is that type inside a class and an object literal too", () => {
+		const code = `interface I { v: string }
+class A { x = 1; m(this: A) { this; this.x; } n(this: { y: string }) { this; this.y; } self() { return this; } }
+const o = { m(this: I) { this; }, k: function (this: A) { this.x; } };
+class B { static s(this: typeof B) { this; } p(this: this) { this; } }`;
+
+		expect(statements(code)).toEqual([
+			"this => A",
+			"this.x => number",
+			"this => { y: string }",
+			"this.y => string",
+			"this => I",
+			"this.x => number",
+			"this => typeof B",
+			"this => this",
+		]);
+	});
+
+	it("is nothing in a function of its own inside one", () => {
+		const code = `class A { x = 1; }
+function f(this: A) { function h() { this; } const o = { m() { this; } }; }
+function f5(this: Missing) { this; }`;
+
+		expect(statements(code)).toEqual([
+			"this => unknown",
+			"this => { m: () => void }",
+			"this => Missing",
+		]);
+	});
+});

@@ -28,6 +28,7 @@ import { typeNodeAtHandle, typeNodeHandle } from "./handles.js";
 import { TypesBufferReader } from "./types-buffer-reader.js";
 import {
 	NT_NODE,
+	PARAMETER_THIS,
 	SY_NAME,
 	SY_ORIGIN,
 	SY_SPECIFIER,
@@ -1744,7 +1745,10 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
-	 * The types of a signature's parameters, in order.
+	 * The types of a signature's parameters, in order. A `this`
+	 * parameter takes no argument and is not one of them, as it is not
+	 * one of a `ts.Signature`'s `parameters`: `thisParameterTypeIdById()`
+	 * reads it.
 	 * @param signature The signature's type ID, as `callSignaturesById()`
 	 *      lists it.
 	 * @returns One type ID for each parameter, `TYPE_NONE` for a parameter
@@ -1752,11 +1756,48 @@ export class Types<TNode extends number = number> {
 	 *      signature.
 	 */
 	parameterTypeIdsById(signature: number): number[] {
-		return this.#isSignature(signature)
-			? this.#buffer.listItems(
+		if (!this.#isSignature(signature)) {
+			return [];
+		}
+
+		const types = this.#buffer.listItems(
+			this.#buffer.typeField(signature, TY_DATA0),
+		);
+
+		return this.#hasThisParameter(signature) ? types.slice(1) : types;
+	}
+
+	/**
+	 * The type a signature states for `this`: the annotation of its
+	 * `this` parameter, `function f(this: Window)`.
+	 * @param signature The signature's type ID, as `callSignaturesById()`
+	 *      lists it.
+	 * @returns The type ID, `TYPE_NONE` for a signature that declares no
+	 *      `this` parameter and for a type that is not one signature.
+	 */
+	thisParameterTypeIdById(signature: number): number {
+		return this.#isSignature(signature) && this.#hasThisParameter(signature)
+			? this.#buffer.listItem(
 					this.#buffer.typeField(signature, TY_DATA0),
+					0,
 				)
-			: [];
+			: TYPE_NONE;
+	}
+
+	/**
+	 * Whether a signature's first parameter is a `this` parameter.
+	 * @param signature The signature's type ID.
+	 * @returns `true` when it declares one.
+	 */
+	#hasThisParameter(signature: number): boolean {
+		const buffer = this.#buffer;
+		const markers = buffer.parameterMarkers(signature);
+
+		return (
+			markers !== 0 &&
+			buffer.listCount(markers) !== 0 &&
+			buffer.listItem(markers, 0) === PARAMETER_THIS
+		);
 	}
 
 	/**

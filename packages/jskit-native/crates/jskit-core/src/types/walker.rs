@@ -11237,6 +11237,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.free_function = 0;
         self.this_type = this_type;
 
+        // A `this` parameter says what `this` is, whatever is around.
+        if size != 0 && node_kind != N_ARROW_FUNCTION_EXPRESSION {
+            let first = ast.raw_list_item(params, 0);
+
+            if self.is_this_parameter(first) {
+                self.this_type = self.annotated(ast.field(first, NODE_B));
+            }
+        }
+
         if id != 0 {
             self.express(id);
         }
