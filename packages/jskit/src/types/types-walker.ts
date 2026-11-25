@@ -1508,6 +1508,12 @@ export class TypesWalker {
 	 */
 	readonly #pathIds = new Map<string, number>();
 
+	/**
+	 * The guard keys made for `this`: one for each type `this` has been
+	 * tested as, since `this` in a function of its own is another value.
+	 */
+	readonly #thisKeys = new Set<number>();
+
 	/** For each such path, the scope symbol it starts at, `-1` for `this`. */
 	readonly #pathRoots: number[] = [];
 
@@ -12590,7 +12596,10 @@ export class TypesWalker {
 				);
 
 			case N_ThisExpression: {
-				const type = this.#selfType();
+				const self = this.#selfType();
+				const held =
+					self === TYPE_NONE ? TYPE_NONE : this.#heldThis(node);
+				const type = held === TYPE_NONE ? self : held;
 
 				this.#record(node, type);
 
@@ -13388,7 +13397,10 @@ export class TypesWalker {
 			this.#narrowed =
 				nodeKind === N_ArrowFunctionExpression ||
 				nodeKind === N_FunctionExpression
-					? this.#constantNarrowings(narrowed)
+					? this.#constantNarrowings(
+							narrowed,
+							nodeKind === N_ArrowFunctionExpression,
+						)
 					: [];
 		}
 
@@ -16655,6 +16667,23 @@ export class TypesWalker {
 					this.#narrowTruth(type, false),
 				);
 			}
+		} else if (kind === N_ThisExpression) {
+			const key = this.#testedKey(node);
+
+			if (key !== -1) {
+				const held = this.#testedType;
+
+				this.#whenTrue = this.#guard(
+					key,
+					held,
+					this.#narrowTruth(held, true),
+				);
+				this.#whenFalse = this.#guard(
+					key,
+					held,
+					this.#narrowTruth(held, false),
+				);
+			}
 		} else if (innerKind === N_MemberExpression) {
 			this.#testedMember(inner, TEST_TRUTH, 0, true);
 		} else if (innerKind === N_CallExpression) {
@@ -16825,6 +16854,25 @@ export class TypesWalker {
 			}
 
 			return key;
+		}
+
+		if (kind === N_ThisExpression) {
+			const self = this.#selfType();
+
+			if (self === TYPE_NONE) {
+				return -1;
+			}
+
+			const held = this.#heldThis(node);
+
+			/*
+			 * A class's own `this` type is weighed as the instance type it
+			 * is constrained to: what a test leaves of that is no narrower
+			 * than what the checker makes of the two together.
+			 */
+			this.#testedType = held === TYPE_NONE ? this.#thisType : held;
+
+			return this.#thisKey();
 		}
 
 		const symbol =
@@ -18438,23 +18486,81 @@ export class TypesWalker {
 	 * The narrowings a function expression keeps from the code around it:
 	 * those of the names nothing ever writes.
 	 * @param narrowed The narrowings in force outside the function.
+	 * @param arrow Whether the function is an arrow function, whose
+	 *      `this` is the one around it and so keeps what is said of it.
 	 * @returns The ones in force inside it.
 	 */
-	#constantNarrowings(narrowed: number[]): number[] {
+	#constantNarrowings(narrowed: number[], arrow: boolean): number[] {
 		const kept: number[] = [];
 
 		for (let i = 0; i < narrowed.length; i += 3) {
+			if (narrowed[i + 1] === TYPE_NONE) {
+				continue;
+			}
+
 			// A property may be written by the time the function runs.
 			if (
-				narrowed[i + 1] !== TYPE_NONE &&
-				narrowed[i] < PATH_BASE &&
-				this.#isConstant(narrowed[i])
+				narrowed[i] < PATH_BASE
+					? this.#isConstant(narrowed[i])
+					: arrow && this.#thisKeys.has(narrowed[i])
 			) {
 				kept.push(narrowed[i], narrowed[i + 1], NO_LIMIT);
 			}
 		}
 
 		return kept;
+	}
+
+	/**
+	 * The key `this` is narrowed by where the walk stands, made on first
+	 * asking. It is kept with the paths, as one that starts at `this` and
+	 * goes nowhere, so nothing ever writes it.
+	 * @returns The guard key.
+	 */
+	#thisKey(): number {
+		const text = `this:${this.#thisType}`;
+		let index = this.#pathIds.get(text);
+
+		if (index === undefined) {
+			index = this.#pathRoots.length;
+			this.#pathIds.set(text, index);
+			this.#pathRoots.push(-1);
+			this.#pathPrefixes.push([text]);
+			this.#pathWrites.push(undefined);
+			this.#thisKeys.add(PATH_BASE + index);
+		}
+
+		return PATH_BASE + index;
+	}
+
+	/**
+	 * The type a test left `this` with, where one in force covers a read.
+	 * @param node The `ThisExpression` node's index.
+	 * @returns The type ID, `TYPE_NONE` when no narrowing covers it.
+	 */
+	#heldThis(node: number): number {
+		if (this.#thisKeys.size === 0) {
+			return TYPE_NONE;
+		}
+
+		const index = this.#pathIds.get(`this:${this.#thisType}`);
+
+		if (index === undefined) {
+			return TYPE_NONE;
+		}
+
+		const narrowed = this.#narrowed;
+
+		for (let i = narrowed.length - 3; i >= 0; i -= 3) {
+			if (narrowed[i] === PATH_BASE + index) {
+				return narrowed[i + 1] !== TYPE_NONE &&
+					this.#reader.start(node) < narrowed[i + 2]
+					? narrowed[i + 1]
+					: TYPE_NONE;
+			}
+		}
+
+		return TYPE_NONE;
 	}
 
 	/**
@@ -18668,22 +18774,21 @@ export class TypesWalker {
 			);
 		}
 
-		if (mask === 0 || reader.kind(name) !== N_Identifier) {
+		if (
+			mask === 0 ||
+			(reader.kind(name) !== N_Identifier &&
+				reader.kind(name) !== N_ThisExpression)
+		) {
 			return false;
 		}
 
-		const symbol = this.#resolvedSymbol(name, RF_VALUE);
+		const symbol = this.#testedKey(name);
 
 		if (symbol === -1) {
 			return false;
 		}
 
-		const type = this.#narrowedType(name, symbol);
-
-		if (this.#guarded(name, type) === -1) {
-			return false;
-		}
-
+		const type = this.#testedType;
 		const equal = this.#guard(
 			symbol,
 			type,
@@ -18834,7 +18939,10 @@ export class TypesWalker {
 			);
 		}
 
-		if (this.#reader.kind(subject) !== N_Identifier) {
+		if (
+			this.#reader.kind(subject) !== N_Identifier &&
+			this.#reader.kind(subject) !== N_ThisExpression
+		) {
 			return false;
 		}
 
@@ -18863,20 +18971,15 @@ export class TypesWalker {
 		}
 
 		const symbol =
-			kind === N_Identifier
-				? this.#resolvedSymbol(subject, RF_VALUE)
+			kind === N_Identifier || kind === N_ThisExpression
+				? this.#testedKey(subject)
 				: -1;
 
 		if (symbol === -1) {
 			return false;
 		}
 
-		const type = this.#narrowedType(subject, symbol);
-
-		if (this.#guarded(subject, type) === -1) {
-			return false;
-		}
-
+		const type = this.#testedType;
 		const equal = this.#guard(
 			symbol,
 			type,
@@ -19216,7 +19319,8 @@ export class TypesWalker {
 
 		if (
 			(reader.flags(member) & NF_COMPUTED) !== 0 ||
-			reader.kind(object) !== N_Identifier ||
+			(reader.kind(object) !== N_Identifier &&
+				reader.kind(object) !== N_ThisExpression) ||
 			reader.kind(property) !== N_Identifier
 		) {
 			return false;
@@ -19231,18 +19335,13 @@ export class TypesWalker {
 		 */
 		const optional = (reader.flags(member) & NF_OPTIONAL) !== 0;
 
-		const symbol = this.#resolvedSymbol(object, RF_VALUE);
+		const symbol = this.#testedKey(object);
 
 		if (symbol === -1) {
 			return false;
 		}
 
-		const type = this.#narrowedType(object, symbol);
-
-		if (this.#guarded(object, type) === -1) {
-			return false;
-		}
-
+		const type = this.#testedType;
 		let parts = this.#constituents(this.#aliasedType(type));
 		const name = this.#ast.name(property);
 		const held: number[][] = [];

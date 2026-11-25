@@ -911,6 +911,10 @@ pub struct TypesWalker<'a, 'b> {
     /// its key among the guards.
     path_ids: HashMap<Vec<u16>, u32>,
 
+    /// The guard keys made for `this`: one for each type `this` has been
+    /// tested as, since `this` in a function of its own is another value.
+    this_keys: HashSet<u32>,
+
     /// For each such path, the scope symbol it starts at, `-1` for `this`.
     path_roots: Vec<i64>,
 
@@ -1234,6 +1238,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             when_false: Vec::new(),
             after_if: Vec::new(),
             path_ids: HashMap::new(),
+            this_keys: HashSet::new(),
             path_roots: Vec::new(),
             path_prefixes: Vec::new(),
             path_writes: Vec::new(),
@@ -10606,7 +10611,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             N_THIS_EXPRESSION => {
-                let type_id = self.self_type();
+                let own = self.self_type();
+                let held = if own == TYPE_NONE {
+                    TYPE_NONE
+                } else {
+                    self.held_this(node)
+                };
+                let type_id = if held == TYPE_NONE { own } else { held };
 
                 self.record(node, type_id);
 
@@ -11323,7 +11334,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         if !narrowed.is_empty()
             && (node_kind == N_ARROW_FUNCTION_EXPRESSION || node_kind == N_FUNCTION_EXPRESSION)
         {
-            self.narrowed = self.constant_narrowings(&narrowed);
+            self.narrowed =
+                self.constant_narrowings(&narrowed, node_kind == N_ARROW_FUNCTION_EXPRESSION);
         }
 
         // A declaration is typed by nothing but itself.
@@ -14044,6 +14056,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 self.when_true = guard(symbol as u32, type_id, holds);
                 self.when_false = guard(symbol as u32, type_id, fails);
             }
+        } else if kind == N_THIS_EXPRESSION {
+            if let Some((key, held)) = self.tested_name(node) {
+                let holds = self.narrow_truth(held, true);
+                let fails = self.narrow_truth(held, false);
+
+                self.when_true = guard(key, held, holds);
+                self.when_false = guard(key, held, fails);
+            }
         } else if inner_kind == N_MEMBER_EXPRESSION {
             self.tested_member(inner, TEST_TRUTH, 0, true);
         } else if inner_kind == N_CALL_EXPRESSION {
@@ -14168,6 +14188,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return Some((key, if since == TYPE_NONE { type_id } else { since }));
         }
 
+        if self.ast.kind(name) == N_THIS_EXPRESSION {
+            return self.tested_this(name);
+        }
+
         if self.ast.kind(name) != N_IDENTIFIER {
             return None;
         }
@@ -14185,6 +14209,24 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         } else {
             Some((symbol as u32, type_id))
         }
+    }
+
+    /// `tested_name()` for `this`. A class's own `this` type is weighed as
+    /// the instance type it is constrained to: what a test leaves of that
+    /// is no narrower than what the checker makes of the two together.
+    fn tested_this(&mut self, node: u32) -> Option<(u32, u32)> {
+        if self.self_type() == TYPE_NONE {
+            return None;
+        }
+
+        let held = self.held_this(node);
+        let type_id = if held == TYPE_NONE {
+            self.this_type
+        } else {
+            held
+        };
+
+        Some((self.this_key(), type_id))
     }
 
     /// Reads `name instanceof Class`. Where it held, a constituent that
@@ -15544,17 +15586,78 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// The narrowings a function expression keeps from the code around it:
     /// those of the names nothing ever writes.
-    fn constant_narrowings(&self, narrowed: &[u32]) -> Vec<u32> {
+    fn constant_narrowings(&self, narrowed: &[u32], arrow: bool) -> Vec<u32> {
         let mut kept = Vec::new();
 
         for entry in narrowed.chunks_exact(3) {
-            // A property may be written by the time the function runs.
-            if entry[1] != TYPE_NONE && entry[0] < PATH_BASE && self.is_constant(entry[0]) {
+            if entry[1] == TYPE_NONE {
+                continue;
+            }
+
+            // A property may be written by the time the function runs; an
+            // arrow function's `this` is the one around it.
+            let keeps = if entry[0] < PATH_BASE {
+                self.is_constant(entry[0])
+            } else {
+                arrow && self.this_keys.contains(&entry[0])
+            };
+
+            if keeps {
                 kept.extend_from_slice(&[entry[0], entry[1], NO_LIMIT]);
             }
         }
 
         kept
+    }
+
+    /// The text `this` is keyed by where the walk stands.
+    fn this_text(&self) -> Vec<u16> {
+        format!("this:{}", self.this_type).encode_utf16().collect()
+    }
+
+    /// The key `this` is narrowed by where the walk stands, made on first
+    /// asking. It is kept with the paths, as one that starts at `this` and
+    /// goes nowhere, so nothing ever writes it.
+    fn this_key(&mut self) -> u32 {
+        let text = self.this_text();
+
+        if let Some(&index) = self.path_ids.get(&text) {
+            return PATH_BASE + index;
+        }
+
+        let index = self.path_roots.len() as u32;
+
+        self.path_ids.insert(text.clone(), index);
+        self.path_roots.push(-1);
+        self.path_prefixes.push(vec![text]);
+        self.path_writes.push(None);
+        self.this_keys.insert(PATH_BASE + index);
+
+        PATH_BASE + index
+    }
+
+    /// The type a test left `this` with, where one in force covers a
+    /// read; `TYPE_NONE` when no narrowing covers it.
+    fn held_this(&self, node: u32) -> u32 {
+        if self.this_keys.is_empty() {
+            return TYPE_NONE;
+        }
+
+        let Some(&index) = self.path_ids.get(&self.this_text()) else {
+            return TYPE_NONE;
+        };
+
+        for entry in self.narrowed.chunks_exact(3).rev() {
+            if entry[0] == PATH_BASE + index {
+                return if entry[1] != TYPE_NONE && self.ast.start(node) < entry[2] {
+                    entry[1]
+                } else {
+                    TYPE_NONE
+                };
+            }
+        }
+
+        TYPE_NONE
     }
 
     /// Whether a name holds one value for as long as it lives: a `const`,
@@ -15729,26 +15832,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             );
         }
 
-        if mask == 0 || ast.kind(name) != N_IDENTIFIER {
+        if mask == 0 || (ast.kind(name) != N_IDENTIFIER && ast.kind(name) != N_THIS_EXPRESSION) {
             return false;
         }
 
-        let symbol = self.resolved_symbol(name, RF_VALUE);
-
-        if symbol == -1 {
+        let Some((symbol, type_id)) = self.tested_name(name) else {
             return false;
-        }
-
-        let type_id = self.narrowed_type(name, symbol as u32);
-
-        if self.guarded(name, type_id) == -1 {
-            return false;
-        }
-
+        };
         let equal_type = self.narrow_kinds(type_id, mask, true);
         let unequal_type = self.narrow_kinds(type_id, mask, false);
-        let equal = guard(symbol as u32, type_id, equal_type);
-        let unequal = guard(symbol as u32, type_id, unequal_type);
+        let equal = guard(symbol, type_id, equal_type);
+        let unequal = guard(symbol, type_id, unequal_type);
 
         if operator == T_EQ_EQ || operator == T_EQ_EQ_EQ {
             self.when_true = equal;
@@ -15862,7 +15956,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 && self.tested_member(subject, TEST_UNIT, value, operator == T_EQ_EQ_EQ);
         }
 
-        if self.ast.kind(subject) != N_IDENTIFIER {
+        if self.ast.kind(subject) != N_IDENTIFIER && self.ast.kind(subject) != N_THIS_EXPRESSION {
             return false;
         }
 
@@ -15886,26 +15980,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.tested_member(subject, TEST_UNIT, unit, holds);
         }
 
-        if kind != N_IDENTIFIER {
+        if kind != N_IDENTIFIER && kind != N_THIS_EXPRESSION {
             return false;
         }
 
-        let symbol = self.resolved_symbol(subject, RF_VALUE);
-
-        if symbol == -1 {
+        let Some((symbol, type_id)) = self.tested_name(subject) else {
             return false;
-        }
-
-        let type_id = self.narrowed_type(subject, symbol as u32);
-
-        if self.guarded(subject, type_id) == -1 {
-            return false;
-        }
-
+        };
         let equal_type = self.narrow_unit(type_id, unit, true);
         let unequal_type = self.narrow_unit(type_id, unit, false);
-        let equal = guard(symbol as u32, type_id, equal_type);
-        let unequal = guard(symbol as u32, type_id, unequal_type);
+        let equal = guard(symbol, type_id, equal_type);
+        let unequal = guard(symbol, type_id, unequal_type);
 
         if holds {
             self.when_true = equal;
@@ -16199,7 +16284,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let property = ast.field(member, NODE_B);
 
         if (ast.flags(member) & NF_COMPUTED) != 0
-            || ast.kind(object) != N_IDENTIFIER
+            || (ast.kind(object) != N_IDENTIFIER && ast.kind(object) != N_THIS_EXPRESSION)
             || ast.kind(property) != N_IDENTIFIER
         {
             return false;
@@ -16212,19 +16297,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // as well as whichever of the others the test leaves.
         let optional = (ast.flags(member) & NF_OPTIONAL) != 0;
 
-        let symbol = self.resolved_symbol(object, RF_VALUE);
-
-        if symbol == -1 {
+        let Some((symbol, type_id)) = self.tested_name(object) else {
             return false;
-        }
-
-        let symbol = symbol as u32;
-        let type_id = self.narrowed_type(object, symbol);
-
-        if self.guarded(object, type_id) == -1 {
-            return false;
-        }
-
+        };
         let mut parts = self.constituents(self.aliased_type(type_id));
         let name = ast.name(property);
         let mut held: Vec<Vec<u32>> = Vec::new();

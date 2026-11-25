@@ -1088,6 +1088,15 @@ x: string)` adds `x` to the class's member run where the constructor
     last sixteen property reads: the property's own type, without the
     `undefined` a chain that may stop short adds to the read.
 
+    **`this`** is narrowed as a name is, by every test a name is
+    narrowed by. Its guard is kept with the paths, as one that starts at
+    `this` and goes nowhere, so nothing writes it; there is one for each
+    type `this` has, since `this` in a function of its own is another
+    value, and an arrow function keeps what is said of the `this` around
+    it. A class's own `this` type is weighed as the instance type it is
+    constrained to, so inside `if (this instanceof B)` it is a `B`,
+    where the checker has `this & B`.
+
     **An optional chain** that stops short is `undefined`, so a test
     that went a way `undefined` does not go proves the chain ran to its
     end, and there everything a `?.` follows is neither `null` nor
