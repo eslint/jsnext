@@ -1321,6 +1321,12 @@ export class TypesWalker {
 	readonly #rowLiterals = new Map<number, number[][]>();
 
 	/**
+	 * The array pattern that destructures the array literal about to be
+	 * typed, `0` for none. `#expressArray()` takes it and clears it.
+	 */
+	#underPattern = 0;
+
+	/**
 	 * Type ID to what iterating it yields, for the arguments of the `new`
 	 * being typed that are neither arrays nor tuples.
 	 */
@@ -12763,10 +12769,22 @@ export class TypesWalker {
 				return TYPE_NONE;
 
 			case N_AssignmentExpression: {
-				this.#express(reader.field(node, NODE_A));
-
-				const right = this.#express(reader.field(node, NODE_B));
+				const target = reader.field(node, NODE_A);
+				const value = reader.field(node, NODE_B);
 				const operator = reader.field(node, NODE_C);
+
+				this.#express(target);
+
+				// An array literal assigned to an array pattern is a tuple.
+				if (
+					operator === T_ASSIGN &&
+					reader.kind(target) === N_ArrayPattern &&
+					reader.kind(value) === N_ArrayExpression
+				) {
+					this.#underPattern = this.#tuplePattern(target);
+				}
+
+				const right = this.#express(value);
 				const type =
 					operator === T_ASSIGN
 						? right
@@ -19601,7 +19619,11 @@ export class TypesWalker {
 	 * An array pattern that destructures the literal directly reads it as
 	 * a tuple, the way the checker does: each position has its own
 	 * element's type, widened on its own unless an assertion produced it.
-	 * Those are collected for the pattern as the literal is typed.
+	 * Those are collected for the pattern as the literal is typed, and
+	 * the literal itself is recorded as that tuple: [1, "x"] under
+	 * [a, b] is a [number, string], with a literal inside it a tuple
+	 * too where the pattern has a pattern at its position. A literal with
+	 * an element of unknown type stays an array.
 	 * @param node The `ArrayExpression` node's index.
 	 * @param positions Where to collect each position's type for a pattern
 	 *      — `TYPE_NONE` for a hole, for an element of unknown type, and
@@ -19613,6 +19635,13 @@ export class TypesWalker {
 		const list = reader.field(node, NODE_A);
 		const size = reader.listSize(list);
 		const parts: number[] = [];
+		const pattern = this.#underPattern;
+
+		this.#underPattern = 0;
+
+		// The literal as a tuple, while a pattern reads it and all is known.
+		let tuple: number[] | null = pattern === 0 ? null : [];
+		const markers: number[] = [];
 
 		// Where in `parts` the asserted elements sit, still unwidened.
 		const asserted: number[] = [];
@@ -19633,6 +19662,11 @@ export class TypesWalker {
 					positions.push(TYPE_NONE);
 				}
 
+				if (tuple !== null) {
+					tuple.push(TYPE_UNDEFINED);
+					markers.push(TUPLE_ELEMENT_FIXED);
+				}
+
 				continue;
 			}
 
@@ -19645,14 +19679,20 @@ export class TypesWalker {
 				}
 
 				// Whatever iterating the spread value yields, as written.
-				const spread = this.#elementType(
-					this.#express(reader.field(element, NODE_A)),
-				);
+				const spreadType = this.#express(reader.field(element, NODE_A));
+				const spread = this.#elementType(spreadType);
 
 				if (spread === TYPE_NONE) {
 					unknown = true;
 				} else {
 					parts.push(spread);
+				}
+
+				if (
+					tuple !== null &&
+					!this.#spreadInto(spreadType, element, tuple, markers)
+				) {
+					tuple = null;
 				}
 
 				continue;
@@ -19663,6 +19703,7 @@ export class TypesWalker {
 
 			if (reader.kind(element) === N_ArrayExpression) {
 				row = [];
+				this.#underPattern = spreads ? 0 : this.#patternAt(pattern, i);
 				type = this.#expressArray(element, row);
 			} else {
 				type = this.#express(element);
@@ -19702,6 +19743,38 @@ export class TypesWalker {
 			if (positions !== null) {
 				positions.push(spreads ? TYPE_NONE : position);
 			}
+
+			if (tuple !== null) {
+				if (position === TYPE_NONE) {
+					tuple = null;
+				} else {
+					tuple.push(position);
+					markers.push(TUPLE_ELEMENT_FIXED);
+				}
+			}
+		}
+
+		if (tuple !== null) {
+			this.#mergeRests(tuple, markers, node);
+
+			// A spread of an array and nothing else is that array.
+			if (tuple.length !== 1 || markers[0] !== TUPLE_ELEMENT_REST) {
+				const builder = this.#builder;
+				const made = builder.addType(
+					TYF_OBJECT,
+					TYS_TUPLE,
+					0,
+					builder.poolList(tuple),
+					spreads ? builder.poolList(markers) : 0,
+					0,
+					0,
+					this.#handle(node),
+				);
+
+				this.#record(node, made);
+
+				return made;
+			}
 		}
 
 		if (widens) {
@@ -19720,6 +19793,51 @@ export class TypesWalker {
 		this.#record(node, type);
 
 		return type;
+	}
+
+	/**
+	 * The array pattern at one position of an array pattern, which reads
+	 * the array literal at that position of the literal it destructures.
+	 * @param pattern The `ArrayPattern` node's index, `0` for none.
+	 * @param index The position.
+	 * @returns The pattern's node index, `0` when the position holds none.
+	 */
+	#patternAt(pattern: number, index: number): number {
+		const reader = this.#reader;
+
+		if (pattern === 0) {
+			return 0;
+		}
+
+		const list = reader.field(pattern, NODE_A);
+		let target =
+			index < reader.listSize(list) ? reader.listItem(list, index) : 0;
+
+		if (target !== 0 && reader.kind(target) === N_AssignmentPattern) {
+			target = reader.field(target, NODE_A);
+		}
+
+		return target !== 0 && reader.kind(target) === N_ArrayPattern
+			? this.#tuplePattern(target)
+			: 0;
+	}
+
+	/**
+	 * An array pattern, when it makes a tuple of the array literal it
+	 * destructures: one with a position to read. An empty pattern and one
+	 * that is a rest element alone ask for an array.
+	 * @param pattern The `ArrayPattern` node's index.
+	 * @returns The pattern, or `0`.
+	 */
+	#tuplePattern(pattern: number): number {
+		const reader = this.#reader;
+		const list = reader.field(pattern, NODE_A);
+		const size = reader.listSize(list);
+		const only = size === 1 ? reader.listItem(list, 0) : 0;
+
+		return size === 0 || (only !== 0 && reader.kind(only) === N_RestElement)
+			? 0
+			: pattern;
 	}
 
 	/**
@@ -23235,10 +23353,22 @@ export class TypesWalker {
 				sourceKind === N_TSNonNullExpression);
 
 		if (reader.kind(pattern) !== N_ObjectPattern) {
+			/*
+			 * A literal read as a tuple says what each position holds, and
+			 * so does one a pattern with no position to read left an array.
+			 */
+			const read =
+				sourceKind === N_ArrayExpression &&
+				type !== TYPE_NONE &&
+				((this.#builder.typeField(type, TY_SHAPE) & TYS_TUPLE) !== 0 ||
+					this.#tuplePattern(pattern) === 0);
+
 			this.#bindElements(
 				list,
 				size,
-				forwards || sourceKind === N_ArrayExpression ? TYPE_NONE : type,
+				forwards || (sourceKind === N_ArrayExpression && !read)
+					? TYPE_NONE
+					: type,
 			);
 			return;
 		}
@@ -23570,17 +23700,26 @@ export class TypesWalker {
 	 * @param pattern The `ArrayPattern` node's index.
 	 * @param literal The `ArrayExpression` node's index.
 	 * @param positions The literal's types, position by position.
+	 * @param type The literal's type ID: the tuple it was read as, where
+	 *      it was, which is what a rest element and a position a spread
+	 *      fills read.
 	 * @returns Nothing.
 	 */
 	#bindPositions(
 		pattern: number,
 		literal: number,
 		positions: number[],
+		type: number,
 	): void {
 		const reader = this.#reader;
 		const list = reader.field(pattern, NODE_A);
 		const size = reader.listSize(list);
 		const elements = reader.field(literal, NODE_A);
+		const tuple =
+			type !== TYPE_NONE &&
+			(this.#builder.typeField(type, TY_SHAPE) & TYS_TUPLE) !== 0
+				? type
+				: TYPE_NONE;
 
 		for (let i = 0; i < size; i++) {
 			const target = reader.listItem(list, i);
@@ -23589,20 +23728,41 @@ export class TypesWalker {
 				continue;
 			}
 
-			// What is left of the literal is a tuple no record holds.
+			/*
+			 * What is left of the literal is a shorter tuple, and what is
+			 * left of one read as an array is that array.
+			 */
 			if (reader.kind(target) === N_RestElement) {
-				this.#bindTarget(reader.field(target, NODE_A), TYPE_NONE, 0);
+				let rest = TYPE_NONE;
+
+				if (tuple !== TYPE_NONE) {
+					rest = this.#restOfTuple(tuple, i, target);
+				} else if (
+					type !== TYPE_NONE &&
+					(this.#builder.typeField(type, TY_SHAPE) & TYS_ARRAY) !== 0
+				) {
+					rest = type;
+				}
+
+				this.#bindTarget(reader.field(target, NODE_A), rest, 0);
 				continue;
 			}
 
-			if (i < positions.length) {
+			if (i < positions.length && positions[i] !== TYPE_NONE) {
 				this.#bindTarget(
 					target,
 					positions[i],
 					reader.listItem(elements, i),
 				);
 			} else {
-				this.#bindTarget(target, TYPE_NONE, 0);
+				// A hole, or what a spread put there.
+				this.#bindTarget(
+					target,
+					tuple === TYPE_NONE
+						? TYPE_NONE
+						: this.#tupleIndexType(tuple, i),
+					0,
+				);
 			}
 		}
 	}
@@ -23953,6 +24113,7 @@ export class TypesWalker {
 			let expressed = TYPE_NONE;
 
 			if (positions !== null) {
+				this.#underPattern = this.#tuplePattern(id);
 				expressed = this.#expressArray(init, positions);
 			} else if (
 				init !== 0 &&
@@ -23995,7 +24156,7 @@ export class TypesWalker {
 						annotation === TYPE_NONE && !loop ? init : 0,
 					);
 				} else {
-					this.#bindPositions(id, init, positions);
+					this.#bindPositions(id, init, positions, expressed);
 				}
 
 				continue;

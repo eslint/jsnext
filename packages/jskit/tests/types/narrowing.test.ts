@@ -1049,7 +1049,7 @@ if (s === 1 || s === "a") { s; } else { s; }`;
 			"o.q => { r: string | null } | undefined",
 			"{ q: o.q } = { q: undefined } => { q: undefined }",
 			"o.q => { r: string | null } | undefined",
-			"[o.q] = [undefined] => undefined[]",
+			"[o.q] = [undefined] => [undefined]",
 			"o.q => { r: string | null } | undefined",
 			'{ ...o.q } = { r: "" } => { r: string }',
 			"o.q => { r: string | null } | undefined",

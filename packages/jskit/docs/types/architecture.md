@@ -514,16 +514,22 @@ The rules are fixed and conservative. The ones worth knowing:
     written in the brackets or a name bound to one literal; any other
     computed key binds nothing, and leaves a rest element after it untyped.
 
-    One reading is the checker's alone: an array literal under an array
-    pattern is a tuple to it, wherever in the initializer the literal sits,
-    while the literal's own record is an array of the union of its
-    elements. So the expression a pattern destructures is followed beside
-    its type. An array literal destructured directly is read position by
-    position, each element widened on its own unless an assertion produced
-    it; an array pattern over a literal deeper in — a property's value, an
-    element of the outer literal — or over an expression that hands the
-    pattern's context on to one (`?:`, `||`, a comma, `satisfies`, `!`)
-    binds nothing.
+    An array literal under an array pattern is a tuple to the checker,
+    wherever in the initializer the literal sits. One destructured
+    directly — by a declaration's pattern, or by the pattern an `=`
+    assigns to — is recorded as that tuple: each element widened on its
+    own unless an assertion produced it, a hole `undefined`, a spread of a
+    tuple its elements and a spread of an array a rest element, and a
+    literal inside it a tuple too where the pattern has a pattern at its
+    position. A pattern with no position to read, `[]` or `[...rest]`,
+    asks for an array and gets one, and so does a literal with an element
+    of unknown type. The names are bound from the positions as the
+    literal is typed, and a rest element from the tuple. A literal deeper
+    in — a property's value under an object pattern — or behind an
+    expression that hands the pattern's context on to one (`?:`, `||`, a
+    comma, `satisfies`, `!`) is still recorded as an array, so the
+    expression a pattern destructures is followed beside its type and an
+    array pattern over one of those binds nothing.
 
 - **A member read through a union** is the union of what each
   constituent declares for the name — an optional member with

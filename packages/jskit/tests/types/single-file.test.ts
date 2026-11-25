@@ -524,25 +524,36 @@ a; b; c; d; e; f; g; h; i; j;`);
 			e: "number[]",
 			f: "null",
 			g: "undefined",
-			h: "unknown",
-			i: "unknown",
-			j: "unknown",
+			h: "[number]",
+			i: "string | number",
+			j: "string | number",
+		});
+	});
+
+	it("reads a literal under a pattern inside the pattern as a tuple too", () => {
+		const types = statementTypes(`const [[a, b], c] = [[1, "x"], true];
+const [[...d], [e, [f]]] = [[1, "x"], [1n, [null]]];
+a; b; c; d; e; f;`);
+
+		expect(types).toEqual({
+			a: "number",
+			b: "string",
+			c: "boolean",
+			d: "(number | string)[]",
+			e: "bigint",
+			f: "null",
 		});
 	});
 
 	it("binds nothing from a literal the checker reads as a tuple deeper in", () => {
 		const types = statementTypes(`declare const cond: boolean;
-const [[a, b], c] = [[1, "x"], true];
 const [d] = cond ? [1, "x"] : [2];
 const { p: [e], q: { r: [f] }, s } = { p: [1, "x"], q: { r: [true, 1] }, s: [1, "x"] };
 const { p: [g] } = cond ? { p: [1, "x"] } : { p: [2, "y"] };
 const { p: [h] } = { ...{ p: [1, "x"] } };
-a; b; c; d; e; f; s; g; h;`);
+d; e; f; s; g; h;`);
 
 		expect(types).toEqual({
-			a: "unknown",
-			b: "unknown",
-			c: "boolean",
 			d: "unknown",
 			e: "unknown",
 			f: "unknown",
