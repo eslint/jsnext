@@ -200,8 +200,10 @@ export const TMF_ENUM_UNSETTLED = 256;
  * what its `export` declarations name, a default export under `default`;
  * a script — a file with no `import` or `export` — makes every name it
  * declares at its top level global, and lists those. Either way a name is
- * listed once, in source order. A re-export from another file is not
- * listed: what it names is that file's to say.
+ * listed once, in source order. A name exported from another file is
+ * listed when the walk was given that file's buffer, and not otherwise:
+ * what it names is that file's to say. The type a namespace's name
+ * declares is the record of the types the namespace exports.
  */
 
 /** Words per export record. */

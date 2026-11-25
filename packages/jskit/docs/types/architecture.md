@@ -970,9 +970,19 @@ the specifier gives it, and a default export under `default`. A **script**
 applies — makes every name it declares at its top level a global, and
 lists those instead; that is how a declaration file for a global library
 reads. Either way a name is listed once, by its first export, in source
-order. What is not listed: a name a destructuring pattern declares, and a
-re-export from another file — `export { x } from "y"`, `export * from
-"y"` — since what that names is the other file's to say.
+order. A name a destructuring pattern declares is not listed.
+
+A name the file exports **from another file** — `export { x } from "y"`,
+`export * from "y"`, a name imported and then exported — is listed when
+the walk was given that file's buffer, and described in full
+[in this one](#imported-files). Without that buffer the name is not
+listed: what it names is the other file's to say, and nothing here says
+it.
+
+A **namespace**'s name declares no type of its own, so the type its
+record lists is [the record of the types the namespace
+exports](#namespaces), which is how a name inside it is found from
+another buffer.
 
 ### What the record does not hold
 
