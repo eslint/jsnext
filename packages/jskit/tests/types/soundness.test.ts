@@ -1124,7 +1124,7 @@ o(u);
 o(y);
 o(z);
 o(null);`),
-		).toEqual([null, null, null, null]);
+		).toEqual([null, null, "2", null]);
 	});
 
 	it("does not compare what a rest or object parameter takes", () => {

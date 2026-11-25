@@ -906,6 +906,15 @@ const IB_UNDEFINED = 7;
 /** A type one value of which is the type it is weighed against. */
 const FIT_NARROWER = 3;
 
+/** A way out of a test that never reaches the code after it. */
+const END_NEVER = -1;
+
+/** A way out of a test that leaves a name as nothing in particular. */
+const END_OPEN = -2;
+
+/** A way out of a test that leaves a name as it was before the test. */
+const END_SAME = -3;
+
 /**
  * Where the keys of narrowed property reads start: a guard's key is a
  * scope symbol below this, and a path's index above it.
@@ -1466,6 +1475,25 @@ export class TypesWalker {
 
 	/** Where in `#recentMembers` the next one goes. */
 	#recentAt = 0;
+
+	/**
+	 * What holds of names at the end of the list of statements last
+	 * typed, in pairs of a key and a type; `null` when part of the list
+	 * may never run to its end.
+	 */
+	#blockEnd: number[] | null = null;
+
+	/** The assignment last typed. */
+	#assignedNode = 0;
+
+	/** What that assignment assigned, `TYPE_NONE` for a compound one. */
+	#assignedType = TYPE_NONE;
+
+	/**
+	 * The names the declaration last typed gave both a type and a value:
+	 * each scope symbol, then the value's type.
+	 */
+	#initialized: number[] = [];
 
 	/** The call last typed. */
 	#calledNode = 0;
@@ -12476,12 +12504,62 @@ export class TypesWalker {
 				}
 
 				const mark = this.#withhold(node);
+				let after: readonly number[] = NO_GUARDS;
+				let body: number;
 
-				this.#eachChild(node, child => this.#express(child));
+				/*
+				 * The body runs where the test held, each time round, and
+				 * the code after the loop where it did not — unless a
+				 * `break` is another way out.
+				 */
+				if (kind === N_WhileStatement) {
+					body = reader.field(node, NODE_B);
+					this.#condition(reader.field(node, NODE_A));
+					after = this.#whenFalse;
+					this.#branch(this.#whenTrue, body, false);
+				} else if (kind === N_DoWhileStatement) {
+					body = reader.field(node, NODE_A);
+					this.#express(body);
+					this.#condition(reader.field(node, NODE_B));
+					after = this.#whenFalse;
+				} else {
+					const init = reader.field(node, NODE_A);
+					const test = reader.field(node, NODE_B);
+					const update = reader.field(node, NODE_C);
+					let whenTrue: readonly number[] = NO_GUARDS;
+
+					body = reader.field(node, NODE_D);
+
+					if (init !== 0) {
+						this.#express(init);
+					}
+
+					if (test !== 0) {
+						this.#condition(test);
+						whenTrue = this.#whenTrue;
+						after = this.#whenFalse;
+					}
+
+					if (update !== 0) {
+						this.#express(update);
+					}
+
+					this.#branch(whenTrue, body, false);
+				}
+
 				this.#narrowed.length = mark;
+				this.#afterIf =
+					after.length === 0 || this.#holdsBreak(body)
+						? NO_GUARDS
+						: after;
 
 				return TYPE_NONE;
 			}
+
+			case N_SwitchStatement:
+				this.#expressSwitch(node);
+
+				return TYPE_NONE;
 
 			case N_AssignmentExpression: {
 				this.#express(reader.field(node, NODE_A));
@@ -12493,6 +12571,8 @@ export class TypesWalker {
 						? right
 						: this.#compoundResult(node, right);
 
+				this.#assignedNode = node;
+				this.#assignedType = operator === T_ASSIGN ? right : TYPE_NONE;
 				this.#record(node, type);
 
 				return type;
@@ -16830,25 +16910,149 @@ export class TypesWalker {
 		const whenTrue = this.#whenTrue;
 		const whenFalse = this.#whenFalse;
 
+		this.#blockEnd = [];
+		this.#afterIf = NO_GUARDS;
 		this.#branch(whenTrue, consequent, written === TEST_FALSE);
 
+		const thenEnd = this.#branchEnd(consequent);
+		let elseEnd: readonly number[] | null = [];
+
 		if (alternate !== 0) {
+			this.#blockEnd = [];
+			this.#afterIf = NO_GUARDS;
 			this.#branch(whenFalse, alternate, written === TEST_TRUE);
+			elseEnd = this.#branchEnd(alternate);
 		}
 
-		let after = NO_GUARDS;
+		const thenLeaves = this.#leaves(consequent);
+		const elseLeaves = alternate !== 0 && this.#leaves(alternate);
+		const after: number[] = [];
 
-		if (whenTrue.length !== 0 || whenFalse.length !== 0) {
-			const leaves = this.#leaves(consequent);
+		/*
+		 * After the statement, a name is what either branch left it as:
+		 * the union of the two, where both say something, and what one
+		 * says, where the other never gets there. A branch written so as
+		 * never to run counts for nothing, and one that may stop part of
+		 * the way through leaves nothing said.
+		 */
+		if (
+			written === TEST_OPEN &&
+			!(thenLeaves && elseLeaves) &&
+			(thenLeaves || thenEnd !== null) &&
+			(elseLeaves || elseEnd !== null)
+		) {
+			const keys: number[] = [];
+			const lists = [whenTrue, whenFalse, thenEnd ?? [], elseEnd ?? []];
+			const at = reader.start(node);
 
-			if (alternate === 0) {
-				after = leaves ? whenFalse : NO_GUARDS;
-			} else if (leaves !== this.#leaves(alternate)) {
-				after = leaves ? whenFalse : whenTrue;
+			for (let i = 0; i < lists.length; i++) {
+				for (let j = 0; j < lists[i].length; j += 2) {
+					if (!keys.includes(lists[i][j])) {
+						keys.push(lists[i][j]);
+					}
+				}
+			}
+
+			for (let i = 0; i < keys.length; i++) {
+				const key = keys[i];
+				let first = thenLeaves
+					? END_NEVER
+					: this.#endType(key, consequent, thenEnd, whenTrue);
+				let second = END_NEVER;
+
+				if (!elseLeaves && alternate !== 0) {
+					second = this.#endType(key, alternate, elseEnd, whenFalse);
+				} else if (!elseLeaves) {
+					second = END_SAME;
+
+					for (let j = 0; j < whenFalse.length; j += 2) {
+						if (whenFalse[j] === key) {
+							second = whenFalse[j + 1];
+						}
+					}
+				}
+
+				if (first === END_OPEN || second === END_OPEN) {
+					continue;
+				}
+
+				const standing = this.#standingType(key, at);
+
+				if (first === END_SAME) {
+					first = standing;
+				}
+
+				if (second === END_SAME) {
+					second = standing;
+				}
+
+				if (first === TYPE_NONE || second === TYPE_NONE) {
+					continue;
+				}
+
+				let joined = first === END_NEVER ? second : first;
+
+				if (first !== END_NEVER && second !== END_NEVER) {
+					joined = this.#union([first, second], 0);
+				}
+
+				// Said again in another order, it is nothing new.
+				if (!this.#sameParts(joined, standing)) {
+					after.push(key, joined);
+				}
 			}
 		}
 
 		this.#afterIf = after;
+	}
+
+	/**
+	 * Whether two types have the same constituents, in any order.
+	 * @param a One type's ID.
+	 * @param b The other's.
+	 * @returns `true` when they do.
+	 */
+	#sameParts(a: number, b: number): boolean {
+		if (a === b) {
+			return true;
+		}
+
+		const first = this.#constituents(this.#aliasedType(a));
+		const second = this.#constituents(this.#aliasedType(b));
+
+		if (first.length !== second.length) {
+			return false;
+		}
+
+		for (let i = 0; i < first.length; i++) {
+			if (!second.includes(first[i])) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * What held where a branch of a test ended: what its list of
+	 * statements left, for a block; what an `if` it is left after
+	 * itself, for an `else if`; nothing, for any other statement that
+	 * runs to its end.
+	 * @param branch The branch's node index.
+	 * @returns The pairs of keys and types, or `null` when the branch may
+	 *      stop part of the way through.
+	 */
+	#branchEnd(branch: number): readonly number[] | null {
+		switch (this.#reader.kind(branch)) {
+			case N_BlockStatement:
+				return this.#blockEnd;
+
+			case N_IfStatement:
+				return this.#afterIf;
+
+			default:
+				return this.#mayLeave(branch) ? null : [];
+		}
 	}
 
 	/**
@@ -16973,32 +17177,21 @@ export class TypesWalker {
 		const mark = narrowed.length;
 		const dead = this.#dead;
 
+		let open = true;
+
 		for (let i = 0; i < size; i++) {
 			const statement = reader.listItem(list, i);
+			const kind = reader.kind(statement);
 
-			if (reader.kind(statement) !== N_IfStatement) {
+			if (
+				kind === N_IfStatement ||
+				kind === N_WhileStatement ||
+				kind === N_DoWhileStatement ||
+				kind === N_ForStatement
+			) {
+				// A test, and what it leaves of names in what follows it.
+				this.#afterIf = NO_GUARDS;
 				this.#express(statement);
-
-				// A call that asserts narrows what follows it.
-				const called =
-					reader.kind(statement) === N_ExpressionStatement
-						? reader.field(statement, NODE_A)
-						: 0;
-
-				if (
-					i + 1 < size &&
-					called !== 0 &&
-					reader.kind(called) === N_CallExpression &&
-					this.#testedCall(called, true)
-				) {
-					this.#narrow(
-						this.#whenTrue,
-						reader.listItem(list, i + 1),
-						last,
-					);
-				}
-			} else {
-				this.#expressIf(statement);
 
 				if (i + 1 < size) {
 					this.#narrow(
@@ -17007,17 +17200,344 @@ export class TypesWalker {
 						last,
 					);
 				}
+			} else {
+				this.#initialized.length = 0;
+				this.#express(statement);
+
+				// A call that asserts narrows what follows it.
+				const written =
+					kind === N_ExpressionStatement
+						? reader.field(statement, NODE_A)
+						: 0;
+
+				/*
+				 * What follows the statement, to the end of the list; with
+				 * nothing after it, the statement itself, so that what it
+				 * says still holds where the list ends.
+				 */
+				const next = i + 1 < size ? reader.listItem(list, i + 1) : last;
+
+				if (
+					written !== 0 &&
+					reader.kind(written) === N_CallExpression &&
+					this.#testedCall(written, true)
+				) {
+					this.#narrowFrom(this.#whenTrue, statement, next, last);
+				} else if (
+					written !== 0 &&
+					written === this.#assignedNode &&
+					reader.kind(written) === N_AssignmentExpression
+				) {
+					// A name is what it was just assigned.
+					this.#narrowFrom(
+						this.#assigned(
+							reader.field(written, NODE_A),
+							this.#assignedType,
+						),
+						statement,
+						next,
+						last,
+					);
+				} else if (kind === N_VariableDeclaration) {
+					const initialized = this.#initialized.slice();
+
+					for (let j = 0; j < initialized.length; j += 2) {
+						this.#narrowFrom(
+							this.#assignedTo(
+								initialized[j],
+								initialized[j + 1],
+							),
+							statement,
+							next,
+							last,
+						);
+					}
+				}
 			}
 
 			if (i + 1 < size && !this.#dead && this.#mayLeave(statement)) {
 				this.#narrowed = [];
 				this.#dead = true;
+				open = false;
+			}
+		}
+
+		/*
+		 * What holds where the list ends, for the test it may be a branch
+		 * of: the last thing said of each name in it that no write has
+		 * ended since.
+		 */
+		let ended: number[] | null = null;
+
+		if (open && !this.#dead) {
+			const end = reader.end(last);
+
+			ended = [];
+
+			for (let i = narrowed.length - 3; i >= mark; i -= 3) {
+				let seen = false;
+
+				for (let j = 0; j < ended.length && !seen; j += 2) {
+					seen = ended[j] === narrowed[i];
+				}
+
+				if (!seen) {
+					ended.push(
+						narrowed[i],
+						narrowed[i + 2] >= end ? narrowed[i + 1] : TYPE_NONE,
+					);
+				}
 			}
 		}
 
 		narrowed.length = mark;
 		this.#narrowed = narrowed;
 		this.#dead = dead;
+		this.#blockEnd = ended;
+	}
+
+	/**
+	 * Puts guards in force from the statement after one to the end of
+	 * its list. With no statement after it, they are in force over
+	 * nothing, and are there only to be found where the list ends.
+	 * @param guards The guards.
+	 * @param statement The statement that says them.
+	 * @param next The statement after it, or the list's last node.
+	 * @param last The node the list ends with.
+	 * @returns Nothing.
+	 */
+	#narrowFrom(
+		guards: readonly number[],
+		statement: number,
+		next: number,
+		last: number,
+	): void {
+		if (
+			next !== last ||
+			this.#reader.end(statement) < this.#reader.start(next)
+		) {
+			this.#narrow(guards, next, last);
+		} else if (!this.#dead) {
+			for (let i = 0; i < guards.length; i += 2) {
+				this.#narrowed.push(guards[i], guards[i + 1], NO_LIMIT);
+			}
+		}
+	}
+
+	/**
+	 * What an assignment leaves a name as: the type it is declared with,
+	 * less the constituents the value assigned certainly is none of.
+	 * @param target The node assigned to.
+	 * @param assigned The type ID of the value, or `TYPE_NONE`.
+	 * @returns The guards: one for a plain name of a union type, else none.
+	 */
+	#assigned(target: number, assigned: number): readonly number[] {
+		const symbol =
+			this.#reader.kind(target) === N_Identifier
+				? this.#resolvedSymbol(target, RF_VALUE)
+				: -1;
+
+		return symbol === -1 ? NO_GUARDS : this.#assignedTo(symbol, assigned);
+	}
+
+	/**
+	 * `#assigned()`, for a name by its scope symbol.
+	 * @param symbol The scope symbol ID.
+	 * @param assigned The type ID of the value, or `TYPE_NONE`.
+	 * @returns The guards.
+	 */
+	#assignedTo(symbol: number, assigned: number): readonly number[] {
+		const builder = this.#builder;
+		const declared = builder.symbolType(symbol);
+
+		if (
+			declared === TYPE_NONE ||
+			assigned === TYPE_NONE ||
+			assigned === TYPE_ANY ||
+			assigned === TYPE_UNKNOWN ||
+			this.#writesOf(symbol) === CLOSURE_WRITES
+		) {
+			return NO_GUARDS;
+		}
+
+		const parts = this.#constituents(this.#aliasedType(declared));
+		const values = this.#constituents(this.#aliasedType(assigned)).map(
+			part => this.#aliasedType(part),
+		);
+		const kept: number[] = [];
+
+		if (parts.length < 2) {
+			return NO_GUARDS;
+		}
+
+		for (let i = 0; i < parts.length; i++) {
+			const part = this.#aliasedType(parts[i]);
+
+			if (
+				values.some(value => this.#assertedFit(value, part) !== FIT_NO)
+			) {
+				kept.push(parts[i]);
+			}
+		}
+
+		return kept.length === 0 || kept.length === parts.length
+			? NO_GUARDS
+			: [symbol, this.#union(kept, 0)];
+	}
+
+	/**
+	 * Whether a loop's body holds a `break` at all, which may be a way
+	 * out of the loop that its test did not fail on.
+	 * @param node The node index of the body, or of something in it.
+	 * @returns `true` when there is one.
+	 */
+	#holdsBreak(node: number): boolean {
+		if (this.#reader.kind(node) === N_BreakStatement) {
+			return true;
+		}
+
+		let found = false;
+
+		this.#eachChild(node, child => {
+			found ||= this.#holdsBreak(child);
+		});
+
+		return found;
+	}
+
+	/**
+	 * Types a `switch`. A clause entered only by its own `case` runs
+	 * where what is switched on equals that case's value, and the
+	 * `default` clause where it equals none of them; clauses with nothing
+	 * between them share the union of theirs. A clause the one before may
+	 * run on into is typed with nothing said.
+	 * @param node The `SwitchStatement` node's index.
+	 * @returns Nothing.
+	 */
+	#expressSwitch(node: number): void {
+		const reader = this.#reader;
+		const subject = reader.field(node, NODE_A);
+		const cases = reader.field(node, NODE_B);
+		const count = reader.listSize(cases);
+		const narrowed = this.#narrowed;
+		const mark = narrowed.length;
+		const entered: (readonly number[])[] = [];
+		let otherwise: readonly number[] = NO_GUARDS;
+
+		this.#express(subject);
+
+		// Each case's value in turn, where none before it was the one.
+		for (let i = 0; i < count; i++) {
+			const test = reader.field(reader.listItem(cases, i), NODE_A);
+			const unit = test === 0 ? TYPE_NONE : this.#unitOf(test);
+
+			this.#whenTrue = NO_GUARDS;
+			this.#whenFalse = NO_GUARDS;
+
+			if (unit !== TYPE_NONE) {
+				this.#unitGuards(subject, unit, true);
+			}
+
+			// None before it was the one, and this one is.
+			entered.push(joinGuards(otherwise, this.#whenTrue));
+
+			if (this.#whenFalse.length !== 0) {
+				otherwise = joinGuards(otherwise, this.#whenFalse);
+				this.#narrow(this.#whenFalse, node, node);
+			}
+		}
+
+		narrowed.length = mark;
+
+		let shared: readonly number[] | null = null;
+		let runsOn = false;
+
+		for (let i = 0; i < count; i++) {
+			const clause = reader.listItem(cases, i);
+			const list = reader.field(clause, NODE_B);
+			const size = reader.listSize(list);
+			let guards =
+				reader.field(clause, NODE_A) === 0 ? otherwise : entered[i];
+
+			if (runsOn) {
+				guards = NO_GUARDS;
+			} else if (shared !== null) {
+				guards = this.#eitherGuards(shared, guards);
+			}
+
+			if (size === 0) {
+				shared = guards;
+				this.#express(clause);
+				continue;
+			}
+
+			shared = null;
+			this.#branch(guards, clause, false);
+			runsOn = !this.#leaves(reader.listItem(list, size - 1));
+		}
+	}
+
+	/**
+	 * What one way out of a test leaves a name as, where the code after
+	 * the test is reached.
+	 * @param key The guard key: a scope symbol or a path.
+	 * @param branch The branch's node index.
+	 * @param ended What held at the end of the branch, or `null`.
+	 * @param guards What the test said of names in the branch.
+	 * @returns A type ID, `END_OPEN` for a name the branch wrote and
+	 *      said nothing of since, or `END_SAME`.
+	 */
+	#endType(
+		key: number,
+		branch: number,
+		ended: readonly number[] | null,
+		guards: readonly number[],
+	): number {
+		const reader = this.#reader;
+
+		for (let i = 0; ended !== null && i < ended.length; i += 2) {
+			if (ended[i] === key && ended[i + 1] !== TYPE_NONE) {
+				return ended[i + 1];
+			}
+		}
+
+		if (
+			this.#firstWrite(key, reader.start(branch), reader.end(branch)) !==
+			NO_LIMIT
+		) {
+			return END_OPEN;
+		}
+
+		for (let i = 0; i < guards.length; i += 2) {
+			if (guards[i] === key) {
+				return guards[i + 1];
+			}
+		}
+
+		return END_SAME;
+	}
+
+	/**
+	 * What is said of a name where the walk stands, a test's branches
+	 * aside: a narrowing in force, or the type the name holds.
+	 * @param key The guard key.
+	 * @param at The position asked about.
+	 * @returns The type ID, `TYPE_NONE` for a path nothing has narrowed.
+	 */
+	#standingType(key: number, at: number): number {
+		const narrowed = this.#narrowed;
+
+		for (let i = narrowed.length - 3; i >= 0; i -= 3) {
+			if (narrowed[i] === key) {
+				if (narrowed[i + 1] !== TYPE_NONE && at < narrowed[i + 2]) {
+					return narrowed[i + 1];
+				}
+
+				break;
+			}
+		}
+
+		return key >= PATH_BASE ? TYPE_NONE : this.#builder.symbolType(key);
 	}
 
 	/**
@@ -17126,9 +17646,17 @@ export class TypesWalker {
 				);
 				const size = reader.listSize(list);
 
+				if (size === 0) {
+					return false;
+				}
+
+				// A `break` there only ends the `switch`.
+				const end = reader.listItem(list, size - 1);
+
 				return (
-					size !== 0 &&
-					this.#mayLeave(reader.listItem(list, size - 1))
+					(reader.kind(end) !== N_BreakStatement ||
+						reader.field(end, NODE_A) !== 0) &&
+					this.#mayLeave(end)
 				);
 			}
 
@@ -17618,8 +18146,32 @@ export class TypesWalker {
 		}
 
 		const unit = this.#unitOf(other);
+
+		return (
+			unit !== TYPE_NONE &&
+			this.#unitGuards(subject, unit, operator === T_EQ_EQ_EQ)
+		);
+	}
+
+	/**
+	 * Sets `#whenTrue` and `#whenFalse` for a name or a property read
+	 * compared with one value.
+	 * @param subject The node compared: a name, or a property read.
+	 * @param unit The value's type ID, a unit type.
+	 * @param holds Whether the comparison holding means they are equal.
+	 * @returns `true` when the comparison was read.
+	 */
+	#unitGuards(subject: number, unit: number, holds: boolean): boolean {
+		const kind = this.#reader.kind(subject);
+
+		if (kind === N_MemberExpression) {
+			return this.#testedMember(subject, TEST_UNIT, unit, holds);
+		}
+
 		const symbol =
-			unit === TYPE_NONE ? -1 : this.#resolvedSymbol(subject, RF_VALUE);
+			kind === N_Identifier
+				? this.#resolvedSymbol(subject, RF_VALUE)
+				: -1;
 
 		if (symbol === -1) {
 			return false;
@@ -17641,7 +18193,6 @@ export class TypesWalker {
 			type,
 			this.#narrowUnit(type, unit, false),
 		);
-		const holds = operator === T_EQ_EQ_EQ;
 
 		this.#whenTrue = holds ? equal : unequal;
 		this.#whenFalse = holds ? unequal : equal;
@@ -22943,6 +23494,16 @@ export class TypesWalker {
 
 			if (symbol === -1) {
 				continue;
+			}
+
+			// A name with a type of its own starts as its value's.
+			if (
+				!loop &&
+				init !== 0 &&
+				initType !== TYPE_NONE &&
+				reader.field(id, NODE_B) !== 0
+			) {
+				this.#initialized.push(symbol, initType);
 			}
 
 			if (

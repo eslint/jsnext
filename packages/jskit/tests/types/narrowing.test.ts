@@ -212,26 +212,26 @@ function v() { var x: string | null = null as string | null; if (x !== null) { x
 		expect(statements(code)).toEqual([
 			"x => string",
 			"x = null => null",
-			"x => string | null",
-			"x => string | null",
-			"x = null => null",
-			"x => string",
-			"x => string",
-			"x => string",
-			"x => string",
-			"x => string | null",
-			"x => string | null",
-			"x => string | null",
-			"x = null => null",
+			"x => null",
 			"x => string | null",
 			"x = null => null",
 			"x => string",
+			"x => string",
+			"x => string",
+			"x => string",
+			"x => string | null",
+			"x => string | null",
+			"x => string | null",
 			"x = null => null",
 			"x => string | null",
+			"x = null => null",
+			"x => string",
+			"x = null => null",
+			"x => null",
 			"x = null => null",
 			"x => string | null",
 			"x => string",
-			"x => string | null",
+			"x => null",
 		]);
 	});
 
@@ -795,6 +795,122 @@ if (p.v !== null) { p.v = null; p.v; }`;
 			"o.v => string",
 			"p.v = null => null",
 			"p.v => string | null",
+		]);
+	});
+});
+
+describe("a narrowing carried past the code its test guards", () => {
+	it("follows an assignment, a loop's test, and what two branches leave", () => {
+		const code = `declare let x: string | null;
+if (x === null) { x = ""; }
+x;
+declare let w: string | null;
+while (w !== null) { w; w = null; }
+w;
+let a: string | null = "a";
+a;
+let b: string | number = 1;
+b;
+b = "s";
+b;
+declare let c: string | null;
+if (c === null) { c = "d"; } else { c; }
+c;
+declare const d: "a" | "b" | "c";
+switch (d) { case "a": d; break; case "b": d; break; default: d; }
+declare let e: string | null;
+for (; e !== null; ) { e; break; }
+do { e; } while (e !== null);
+declare let g: string | number | null;
+if (typeof g === "string") { g; } else if (g === null) { g; } else { g; }
+g;
+declare let h: string | null;
+if (h === null) { throw new Error(); }
+h;
+declare let i: string | undefined;
+i = "x";
+i;
+i = undefined;
+i;
+declare let j: string | null;
+j ??= "d";
+j;
+declare let k: string | null;
+if (!k) { k = "z"; }
+k;
+declare let m: string | number | null;
+if (typeof m === "string") { m = 1; } else if (m === null) { m = 2; }
+m;
+declare let q: string | null;
+for (let i = 0; q !== null && i < 3; i++) { q; }
+do { q = null; } while (q !== null);
+q;
+declare let r: string | null;
+while (r !== null) { if (r.length > 2) { break; } r = null; }
+r;`;
+
+		expect(statements(code)).toEqual([
+			'x = "" => ""',
+			"x => string",
+			"w => string",
+			"w = null => null",
+			"w => null",
+			"a => string",
+			"b => number",
+			'b = "s" => "s"',
+			"b => string",
+			'c = "d" => "d"',
+			"c => string",
+			"c => string",
+			'd => "a"',
+			'd => "b"',
+			'd => "c"',
+			"e => string",
+			"e => string | null",
+			"g => string",
+			"g => null",
+			"g => number",
+			"g => string | number | null",
+			"h => string",
+			'i = "x" => "x"',
+			"i => string",
+			"i = undefined => undefined",
+			"i => undefined",
+			'j ??= "d" => unknown',
+			"j => string | null",
+			'k = "z" => "z"',
+			"k => string",
+			"m = 1 => 1",
+			"m = 2 => 2",
+			"m => number",
+			"q => string",
+			"q = null => null",
+			"q => null",
+			"r = null => null",
+			"r => string | null",
+		]);
+	});
+
+	it("narrows each clause of a switch by its case", () => {
+		const code = `declare const s: { kind: "a"; x: number } | { kind: "b"; y: string };
+declare const x: "a" | "b" | number;
+switch (x) { case "a": x; break; case "b": x; break; default: x; }
+switch (x) { case "a": case "b": x; break; case 1: x; default: x; }
+x;
+switch (s.kind) { case "a": s; s.x; break; case "b": s; s.y; break; }`;
+
+		expect(statements(code)).toEqual([
+			'x => "a"',
+			'x => "b"',
+			"x => number",
+			'x => "a" | "b" | number',
+			"x => 1",
+			'x => "a" | "b" | number',
+			'x => "a" | "b" | number',
+			's => { kind: "a"; x: number }',
+			"s.x => number",
+			's => { kind: "b"; y: string }',
+			"s.y => string",
 		]);
 	});
 });

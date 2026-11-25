@@ -320,6 +320,15 @@ const IB_UNDEFINED: u32 = 7;
 /// A type one value of which is the type it is weighed against.
 const FIT_NARROWER: u32 = 3;
 
+/// A way out of a test that never reaches the code after it.
+const END_NEVER: u32 = u32::MAX;
+
+/// A way out of a test that leaves a name as nothing in particular.
+const END_OPEN: u32 = u32::MAX - 1;
+
+/// A way out of a test that leaves a name as it was before the test.
+const END_SAME: u32 = u32::MAX - 2;
+
 /// Where the keys of narrowed property reads start: a guard's key is a
 /// scope symbol below this, and a path's index above it.
 const PATH_BASE: u32 = 0x4000_0000;
@@ -848,6 +857,21 @@ pub struct TypesWalker<'a, 'b> {
     /// Where in `recent_members` the next one goes.
     recent_at: usize,
 
+    /// What holds of names at the end of the list of statements last
+    /// typed, in pairs of a key and a type; `None` when part of the list
+    /// may never run to its end.
+    block_end: Option<Vec<u32>>,
+
+    /// The assignment last typed.
+    assigned_node: u32,
+
+    /// What that assignment assigned, `TYPE_NONE` for a compound one.
+    assigned_type: u32,
+
+    /// The names the declaration last typed gave both a type and a value:
+    /// each scope symbol, then the value's type.
+    initialized: Vec<u32>,
+
     /// The call last typed.
     called_node: u32,
 
@@ -1124,6 +1148,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             member_writes: None,
             recent_members: Vec::new(),
             recent_at: 0,
+            block_end: None,
+            assigned_node: 0,
+            assigned_type: TYPE_NONE,
+            initialized: Vec::new(),
             called_node: 0,
             called_predicate: TYPE_NONE,
             called_this: false,
@@ -10486,9 +10514,62 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 }
 
                 let mark = self.withhold(node);
+                let mut after: Vec<u32> = Vec::new();
+                let body: u32;
 
-                self.express_children(node);
+                // The body runs where the test held, each time round, and
+                // the code after the loop where it did not — unless a
+                // `break` is another way out.
+                if kind == N_WHILE_STATEMENT {
+                    body = ast.field(node, NODE_B);
+                    self.condition(ast.field(node, NODE_A));
+                    after = std::mem::take(&mut self.when_false);
+
+                    let when_true = std::mem::take(&mut self.when_true);
+
+                    self.branch(&when_true, body, false);
+                } else if kind == N_DO_WHILE_STATEMENT {
+                    body = ast.field(node, NODE_A);
+                    self.express(body);
+                    self.condition(ast.field(node, NODE_B));
+                    after = std::mem::take(&mut self.when_false);
+                } else {
+                    let init = ast.field(node, NODE_A);
+                    let test = ast.field(node, NODE_B);
+                    let update = ast.field(node, NODE_C);
+                    let mut when_true: Vec<u32> = Vec::new();
+
+                    body = ast.field(node, NODE_D);
+
+                    if init != 0 {
+                        self.express(init);
+                    }
+
+                    if test != 0 {
+                        self.condition(test);
+                        when_true = std::mem::take(&mut self.when_true);
+                        after = std::mem::take(&mut self.when_false);
+                    }
+
+                    if update != 0 {
+                        self.express(update);
+                    }
+
+                    self.branch(&when_true, body, false);
+                }
+
                 self.narrowed.truncate(mark);
+                self.after_if = if after.is_empty() || self.holds_break(body) {
+                    Vec::new()
+                } else {
+                    after
+                };
+
+                TYPE_NONE
+            }
+
+            N_SWITCH_STATEMENT => {
+                self.express_switch(node);
 
                 TYPE_NONE
             }
@@ -10504,6 +10585,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     self.compound_result(node, right)
                 };
 
+                self.assigned_node = node;
+                self.assigned_type = if operator == T_ASSIGN {
+                    right
+                } else {
+                    TYPE_NONE
+                };
                 self.record(node, type_id);
 
                 type_id
@@ -14163,27 +14250,348 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let when_true = std::mem::take(&mut self.when_true);
         let when_false = std::mem::take(&mut self.when_false);
 
+        self.block_end = Some(Vec::new());
+        self.after_if = Vec::new();
         self.branch(&when_true, consequent, written == TEST_FALSE);
 
+        let then_end = self.branch_end(consequent);
+        let mut else_end: Option<Vec<u32>> = Some(Vec::new());
+
         if alternate != 0 {
+            self.block_end = Some(Vec::new());
+            self.after_if = Vec::new();
             self.branch(&when_false, alternate, written == TEST_TRUE);
+            else_end = self.branch_end(alternate);
         }
 
-        let mut after = Vec::new();
+        let then_leaves = self.leaves(consequent);
+        let else_leaves = alternate != 0 && self.leaves(alternate);
+        let mut after: Vec<u32> = Vec::new();
 
-        if !when_true.is_empty() || !when_false.is_empty() {
-            let leaves = self.leaves(consequent);
+        // After the statement, a name is what either branch left it as:
+        // the union of the two, where both say something, and what one
+        // says, where the other never gets there. A branch written so as
+        // never to run counts for nothing, and one that may stop part of
+        // the way through leaves nothing said.
+        if written == TEST_OPEN
+            && !(then_leaves && else_leaves)
+            && (then_leaves || then_end.is_some())
+            && (else_leaves || else_end.is_some())
+        {
+            let then_pairs = then_end.clone().unwrap_or_default();
+            let else_pairs = else_end.clone().unwrap_or_default();
+            let mut keys: Vec<u32> = Vec::new();
+            let at = ast.start(node);
 
-            if alternate == 0 {
-                if leaves {
-                    after = when_false;
+            for list in [&when_true, &when_false, &then_pairs, &else_pairs] {
+                for pair in list.chunks_exact(2) {
+                    if !keys.contains(&pair[0]) {
+                        keys.push(pair[0]);
+                    }
                 }
-            } else if leaves != self.leaves(alternate) {
-                after = if leaves { when_false } else { when_true };
+            }
+
+            for &key in &keys {
+                let mut first = if then_leaves {
+                    END_NEVER
+                } else {
+                    self.end_type(key, consequent, then_end.as_deref(), &when_true)
+                };
+                let mut second = END_NEVER;
+
+                if !else_leaves && alternate != 0 {
+                    second = self.end_type(key, alternate, else_end.as_deref(), &when_false);
+                } else if !else_leaves {
+                    second = END_SAME;
+
+                    for pair in when_false.chunks_exact(2) {
+                        if pair[0] == key {
+                            second = pair[1];
+                        }
+                    }
+                }
+
+                if first == END_OPEN || second == END_OPEN {
+                    continue;
+                }
+
+                let standing = self.standing_type(key, at);
+
+                if first == END_SAME {
+                    first = standing;
+                }
+
+                if second == END_SAME {
+                    second = standing;
+                }
+
+                if first == TYPE_NONE || second == TYPE_NONE {
+                    continue;
+                }
+
+                let mut joined = if first == END_NEVER { second } else { first };
+
+                if first != END_NEVER && second != END_NEVER {
+                    joined = self.union(&[first, second], 0);
+                }
+
+                // Said again in another order, it is nothing new.
+                if !self.same_parts(joined, standing) {
+                    after.push(key);
+                    after.push(joined);
+                }
             }
         }
 
         self.after_if = after;
+    }
+
+    /// Whether two types have the same constituents, in any order.
+    fn same_parts(&self, a: u32, b: u32) -> bool {
+        if a == b {
+            return true;
+        }
+
+        let first = self.constituents(self.aliased_type(a));
+        let second = self.constituents(self.aliased_type(b));
+
+        first.len() == second.len() && first.iter().all(|part| second.contains(part))
+    }
+
+    /// What held where a branch of a test ended: what its list of
+    /// statements left, for a block; what an `if` it is left after itself,
+    /// for an `else if`; nothing, for any other statement that runs to
+    /// its end. `None` when the branch may stop part of the way through.
+    fn branch_end(&mut self, branch: u32) -> Option<Vec<u32>> {
+        match self.ast.kind(branch) {
+            N_BLOCK_STATEMENT => self.block_end.clone(),
+            N_IF_STATEMENT => Some(self.after_if.clone()),
+            _ => {
+                if self.may_leave(branch) {
+                    None
+                } else {
+                    Some(Vec::new())
+                }
+            }
+        }
+    }
+
+    /// What one way out of a test leaves a name as, where the code after
+    /// the test is reached: a type, `END_OPEN` for a name the branch wrote
+    /// and said nothing of since, or `END_SAME`.
+    fn end_type(&mut self, key: u32, branch: u32, ended: Option<&[u32]>, guards: &[u32]) -> u32 {
+        if let Some(ended) = ended {
+            for pair in ended.chunks_exact(2) {
+                if pair[0] == key && pair[1] != TYPE_NONE {
+                    return pair[1];
+                }
+            }
+        }
+
+        let start = self.ast.start(branch);
+        let end = self.ast.end(branch);
+
+        if self.first_write(key, start, end) != NO_LIMIT {
+            return END_OPEN;
+        }
+
+        for pair in guards.chunks_exact(2) {
+            if pair[0] == key {
+                return pair[1];
+            }
+        }
+
+        END_SAME
+    }
+
+    /// What is said of a name where the walk stands, a test's branches
+    /// aside: a narrowing in force, or the type the name holds.
+    /// `TYPE_NONE` for a path nothing has narrowed.
+    fn standing_type(&self, key: u32, at: u32) -> u32 {
+        for entry in self.narrowed.chunks_exact(3).rev() {
+            if entry[0] == key {
+                if entry[1] != TYPE_NONE && at < entry[2] {
+                    return entry[1];
+                }
+
+                break;
+            }
+        }
+
+        if key >= PATH_BASE {
+            TYPE_NONE
+        } else {
+            self.builder.symbol_type(key)
+        }
+    }
+
+    /// Puts guards in force from the statement after one to the end of
+    /// its list. With no statement after it, they are in force over
+    /// nothing, and are there only to be found where the list ends.
+    fn narrow_from(&mut self, guards: &[u32], statement: u32, next: u32, last: u32) {
+        if next != last || self.ast.end(statement) < self.ast.start(next) {
+            self.narrow(guards, next, last);
+        } else if !self.dead {
+            for pair in guards.chunks_exact(2) {
+                self.narrowed.extend_from_slice(&[pair[0], pair[1], NO_LIMIT]);
+            }
+        }
+    }
+
+    /// What an assignment leaves a name as: the type it is declared with,
+    /// less the constituents the value assigned certainly is none of. One
+    /// guard for a plain name of a union type, else none.
+    fn assigned(&mut self, target: u32, assigned: u32) -> Vec<u32> {
+        if self.ast.kind(target) != N_IDENTIFIER {
+            return Vec::new();
+        }
+
+        let symbol = self.resolved_symbol(target, RF_VALUE);
+
+        if symbol == -1 {
+            Vec::new()
+        } else {
+            self.assigned_to(symbol as u32, assigned)
+        }
+    }
+
+    /// `assigned()`, for a name by its scope symbol.
+    fn assigned_to(&mut self, symbol: u32, assigned: u32) -> Vec<u32> {
+        let declared = self.builder.symbol_type(symbol);
+
+        if declared == TYPE_NONE
+            || assigned == TYPE_NONE
+            || assigned == TYPE_ANY
+            || assigned == TYPE_UNKNOWN
+            || !self.note_writes(symbol)
+        {
+            return Vec::new();
+        }
+
+        let parts = self.constituents(self.aliased_type(declared));
+        let values: Vec<u32> = self
+            .constituents(self.aliased_type(assigned))
+            .into_iter()
+            .map(|part| self.aliased_type(part))
+            .collect();
+        let mut kept: Vec<u32> = Vec::new();
+
+        if parts.len() < 2 {
+            return Vec::new();
+        }
+
+        for &written in &parts {
+            let part = self.aliased_type(written);
+            let mut fits = false;
+
+            for &value in &values {
+                if self.asserted_fit(value, part) != FIT_NO {
+                    fits = true;
+                    break;
+                }
+            }
+
+            if fits {
+                kept.push(written);
+            }
+        }
+
+        if kept.is_empty() || kept.len() == parts.len() {
+            Vec::new()
+        } else {
+            let narrowed = self.union(&kept, 0);
+
+            vec![symbol, narrowed]
+        }
+    }
+
+    /// Whether a loop's body holds a `break` at all, which may be a way
+    /// out of the loop that its test did not fail on.
+    fn holds_break(&self, node: u32) -> bool {
+        self.ast.kind(node) == N_BREAK_STATEMENT
+            || self
+                .child_nodes(node)
+                .into_iter()
+                .any(|child| self.holds_break(child))
+    }
+
+    /// Types a `switch`. A clause entered only by its own `case` runs
+    /// where what is switched on equals that case's value, and the
+    /// `default` clause where it equals none of them; clauses with nothing
+    /// between them share the union of theirs. A clause the one before may
+    /// run on into is typed with nothing said.
+    fn express_switch(&mut self, node: u32) {
+        let ast = self.ast;
+        let subject = ast.field(node, NODE_A);
+        let cases = ast.field(node, NODE_B);
+        let count = ast.raw_list_size(cases);
+        let mark = self.narrowed.len();
+        let mut entered: Vec<Vec<u32>> = Vec::new();
+        let mut otherwise: Vec<u32> = Vec::new();
+
+        self.express(subject);
+
+        // Each case's value in turn, where none before it was the one.
+        for i in 0..count {
+            let test = ast.field(ast.raw_list_item(cases, i), NODE_A);
+            let unit = if test == 0 {
+                TYPE_NONE
+            } else {
+                self.unit_of(test)
+            };
+
+            self.when_true = Vec::new();
+            self.when_false = Vec::new();
+
+            if unit != TYPE_NONE {
+                self.unit_guards(subject, unit, true);
+            }
+
+            // None before it was the one, and this one is.
+            let mut own = otherwise.clone();
+
+            own.extend_from_slice(&self.when_true);
+            entered.push(own);
+
+            if !self.when_false.is_empty() {
+                let fails = std::mem::take(&mut self.when_false);
+
+                otherwise.extend_from_slice(&fails);
+                self.narrow(&fails, node, node);
+            }
+        }
+
+        self.narrowed.truncate(mark);
+
+        let mut shared: Option<Vec<u32>> = None;
+        let mut runs_on = false;
+
+        for i in 0..count {
+            let clause = ast.raw_list_item(cases, i);
+            let list = ast.field(clause, NODE_B);
+            let size = ast.raw_list_size(list);
+            let mut guards = if ast.field(clause, NODE_A) == 0 {
+                otherwise.clone()
+            } else {
+                entered[i as usize].clone()
+            };
+
+            if runs_on {
+                guards = Vec::new();
+            } else if let Some(shared) = &shared {
+                guards = self.either_guards(shared, &guards);
+            }
+
+            if size == 0 {
+                shared = Some(guards);
+                self.express(clause);
+                continue;
+            }
+
+            shared = None;
+            self.branch(&guards, clause, false);
+            runs_on = !self.leaves(ast.raw_list_item(list, size - 1));
+        }
     }
 
     /// Whether a statement never runs to its end: it is a jump, or a block
@@ -14277,42 +14685,105 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let dead = self.dead;
         let mut outer: Option<Vec<u32>> = None;
 
+        let mut open = true;
+
         for i in 0..size {
             let statement = ast.raw_list_item(list, i);
+            let kind = ast.kind(statement);
 
-            if ast.kind(statement) != N_IF_STATEMENT {
+            if kind == N_IF_STATEMENT
+                || kind == N_WHILE_STATEMENT
+                || kind == N_DO_WHILE_STATEMENT
+                || kind == N_FOR_STATEMENT
+            {
+                // A test, and what it leaves of names in what follows it.
+                self.after_if = Vec::new();
+                self.express(statement);
+
+                if i + 1 < size {
+                    let after = self.after_if.clone();
+
+                    self.narrow(&after, ast.raw_list_item(list, i + 1), last);
+                }
+            } else {
+                self.initialized.clear();
                 self.express(statement);
 
                 // A call that asserts narrows what follows it.
-                let called = if ast.kind(statement) == N_EXPRESSION_STATEMENT {
+                let written = if kind == N_EXPRESSION_STATEMENT {
                     ast.field(statement, NODE_A)
                 } else {
                     0
                 };
 
-                if i + 1 < size
-                    && called != 0
-                    && ast.kind(called) == N_CALL_EXPRESSION
-                    && self.tested_call(called, true)
+                // What follows the statement, to the end of the list; with
+                // nothing after it, the statement itself, so that what it
+                // says still holds where the list ends.
+                let next = if i + 1 < size {
+                    ast.raw_list_item(list, i + 1)
+                } else {
+                    last
+                };
+
+                if written != 0
+                    && ast.kind(written) == N_CALL_EXPRESSION
+                    && self.tested_call(written, true)
                 {
                     let after = std::mem::take(&mut self.when_true);
 
-                    self.narrow(&after, ast.raw_list_item(list, i + 1), last);
-                }
-            } else {
-                self.express_if(statement);
+                    self.narrow_from(&after, statement, next, last);
+                } else if written != 0
+                    && written == self.assigned_node
+                    && ast.kind(written) == N_ASSIGNMENT_EXPRESSION
+                {
+                    // A name is what it was just assigned.
+                    let after = self.assigned(ast.field(written, NODE_A), self.assigned_type);
 
-                if i + 1 < size {
-                    let after = std::mem::take(&mut self.after_if);
+                    self.narrow_from(&after, statement, next, last);
+                } else if kind == N_VARIABLE_DECLARATION {
+                    let initialized = self.initialized.clone();
 
-                    self.narrow(&after, ast.raw_list_item(list, i + 1), last);
+                    for pair in initialized.chunks_exact(2) {
+                        let after = self.assigned_to(pair[0], pair[1]);
+
+                        self.narrow_from(&after, statement, next, last);
+                    }
                 }
             }
 
             if i + 1 < size && !self.dead && self.may_leave(statement) {
                 outer = Some(std::mem::take(&mut self.narrowed));
                 self.dead = true;
+                open = false;
             }
+        }
+
+        // What holds where the list ends, for the test it may be a branch
+        // of: the last thing said of each name in it that no write has
+        // ended since.
+        let mut ended: Option<Vec<u32>> = None;
+
+        if open && !self.dead {
+            let end = ast.end(last);
+            let mut pairs: Vec<u32> = Vec::new();
+            let mut at = self.narrowed.len();
+
+            while at >= mark + 3 {
+                at -= 3;
+
+                let key = self.narrowed[at];
+
+                if !pairs.chunks_exact(2).any(|pair| pair[0] == key) {
+                    pairs.push(key);
+                    pairs.push(if self.narrowed[at + 2] >= end {
+                        self.narrowed[at + 1]
+                    } else {
+                        TYPE_NONE
+                    });
+                }
+            }
+
+            ended = Some(pairs);
         }
 
         if let Some(narrowed) = outer {
@@ -14321,6 +14792,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         self.narrowed.truncate(mark);
         self.dead = dead;
+        self.block_end = ended;
     }
 
     /// Whether a statement may be one the checker reads as never running
@@ -14398,7 +14870,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let list = ast.field(ast.raw_list_item(cases, count - 1), NODE_B);
                 let size = ast.raw_list_size(list);
 
-                size != 0 && self.may_leave(ast.raw_list_item(list, size - 1))
+                if size == 0 {
+                    return false;
+                }
+
+                // A `break` there only ends the `switch`.
+                let end = ast.raw_list_item(list, size - 1);
+
+                (ast.kind(end) != N_BREAK_STATEMENT || ast.field(end, NODE_A) != 0)
+                    && self.may_leave(end)
             }
 
             _ => false,
@@ -14799,6 +15279,23 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return false;
         }
 
+        self.unit_guards(subject, unit, operator == T_EQ_EQ_EQ)
+    }
+
+    /// Sets `when_true` and `when_false` for a name or a property read
+    /// compared with one value. `holds` is whether the comparison holding
+    /// means they are equal. Says whether the comparison was read.
+    fn unit_guards(&mut self, subject: u32, unit: u32, holds: bool) -> bool {
+        let kind = self.ast.kind(subject);
+
+        if kind == N_MEMBER_EXPRESSION {
+            return self.tested_member(subject, TEST_UNIT, unit, holds);
+        }
+
+        if kind != N_IDENTIFIER {
+            return false;
+        }
+
         let symbol = self.resolved_symbol(subject, RF_VALUE);
 
         if symbol == -1 {
@@ -14816,7 +15313,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let equal = guard(symbol as u32, type_id, equal_type);
         let unequal = guard(symbol as u32, type_id, unequal_type);
 
-        if operator == T_EQ_EQ_EQ {
+        if holds {
             self.when_true = equal;
             self.when_false = unequal;
         } else {
@@ -18800,6 +19297,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             if symbol == -1 {
                 continue;
+            }
+
+            // A name with a type of its own starts as its value's.
+            if !loop_head && init != 0 && init_type != TYPE_NONE && ast.field(id, NODE_B) != 0 {
+                self.initialized.push(symbol as u32);
+                self.initialized.push(init_type);
             }
 
             if self.builder.symbol_type(symbol as u32) == TYPE_NONE && init_type != TYPE_NONE {

@@ -1019,7 +1019,36 @@ x: string)` adds `x` to the class's member run where the constructor
     type parameter, an imported type, an enum, `{}` — stays whichever way the
     test went. So a narrowed type is never narrower than the checker's, and
     is wider wherever the checker knows more. A test of truth
-    also splits `boolean` into the half that passed. Four things end a
+    also splits `boolean` into the half that passed.
+
+    Beyond the branches of a test, a narrowing is carried four ways, each
+    read from the syntax, with no flow graph:
+
+    - **An assignment** to a name declared with a union type leaves it as
+      the constituents the value assigned may be one of, from the
+      statement after it to the end of its list: after `x = ""` a
+      `string | null` is a `string`. So does the initializer of a name
+      that states a type, `let a: string | null = "a"`. Only a plain `=`
+      that is a statement of its own is read.
+    - **A loop's test** narrows its body each time round, and where no
+      `break` is anywhere in the body, what follows the loop is where the
+      test failed. A `do…while` narrows only what follows it.
+    - **A `switch`** types a clause entered only by its own `case` where
+      what is switched on equals that case's value and none before it,
+      and the `default` clause where it equals none. Clauses with nothing
+      between them share the union of theirs, and a clause the one before
+      may run on into has nothing said of it. What is switched on may be
+      a name, a property read, or a member that tells constituents apart.
+    - **A join.** After an `if`, a name is what either branch left it as:
+      the union of the two where both say something, and what one says
+      where the other never gets there. What a branch leaves is the last
+      thing said of the name in it that no write has ended since — an
+      assignment's, a test's that left, an inner `if`'s own join — or,
+      where the branch says nothing and writes nothing, what its test
+      said. A branch that wrote the name and said nothing after leaves it
+      open, and so does one that may stop part of the way through.
+
+    Four things end a
     narrowing, each the way the checker ends it or sooner:
     - **A write.** The name is read as declared from the first write inside
       the guarded code on, and throughout any loop in that code that writes
@@ -1718,10 +1747,13 @@ version break:
   copied in; a section recording which buffer each `TYS_FOREIGN` symbol
   was resolved against would let a store tell when a buffer is stale.
 - **Narrowing by the flow graph.** Narrowing reads the syntax around a
-  test, so it stops at the end of the code the test guards. A pass reading
-  the flow buffer could carry it through joins and loops without touching
-  the format; `EK_TRUE`/`EK_FALSE`/`EK_NULLISH` edges already carry the
-  conditions it would need.
+  test. It carries what a test says through an `if`'s join, a loop, and a
+  `switch` by their shapes, which covers the code people write and not
+  every path: a `try`, a labeled jump, a `break` inside a loop, and a
+  loop's body that assigns before it reads are where it stops short. A
+  pass reading the flow buffer could carry it along every edge without
+  touching the format; `EK_TRUE`/`EK_FALSE`/`EK_NULLISH` edges already
+  carry the conditions it would need.
 - **Deeper structure.** `TY_NODE` points every deferred record back at its
   source, so a version that models more syntax converts in place; the shape
   word and the flag tables grow by appending.
