@@ -1039,7 +1039,7 @@ if (s === 1 || s === "a") { s; } else { s; }`;
 			"ab => A",
 			"ab => B",
 			"o.p => A",
-			"box => Box",
+			"box => Full",
 			"box => Box",
 			"o.q?.r => string | null | undefined",
 			'o["p"] => A',
@@ -1262,5 +1262,57 @@ function h(m: { p: A | B }) { if (m.p instanceof A) { m.p; m.p = new B(); } if (
 			"m = { p: new B() } => { p: B }",
 			"m.p => A | B",
 		]);
+	});
+});
+
+describe("narrowing the receiver of a this predicate", () => {
+	it("narrows what the method is called on", () => {
+		const code = `class Box { v = 1; isFull(): this is Full { return true; } }
+class Full extends Box { w = 2; }
+interface Sh { isSq(): this is Sq; } interface Sq extends Sh { side: number }
+declare const box: Box; declare const h2: { box: Box }; declare const sh: Sh;
+if (box.isFull()) { box; box.w; } else { box; }
+if (h2.box.isFull()) { h2.box; }
+if (!box.isFull()) { box; } else { box; }
+if (sh.isSq()) { sh; sh.side; }
+box;`;
+
+		expect(statements(code)).toEqual([
+			"box => Full",
+			"box.w => number",
+			"box => Box",
+			"h2.box => Full",
+			"box => Box",
+			"box => Full",
+			"sh => Sq",
+			"sh.side => number",
+			"box => Box",
+		]);
+	});
+
+	it("narrows nothing it is not called on by name", () => {
+		const code = `class Box { v = 1; isFull(): this is Full { return true; } }
+class Full extends Box { w = 2; }
+declare const box: Box; declare function mk(): Box; declare const list: Box[];
+if (mk().isFull()) { box; }
+if (list[0].isFull()) { list[0]; }
+const full = box.isFull;
+if (full()) { box; }`;
+
+		expect(statements(code)).toEqual([
+			"box => Box",
+			"list[0] => Full",
+			"box => Box",
+		]);
+	});
+
+	it("says the declared type again after both branches", () => {
+		const code = `class A { v = 1; }
+class C extends A { w = 2; }
+declare const a: A;
+if (a instanceof C) { a; } else { a; }
+a;`;
+
+		expect(statements(code)).toEqual(["a => C", "a => A", "a => A"]);
 	});
 });

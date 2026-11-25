@@ -14725,6 +14725,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let mut joined = if first == END_NEVER { second } else { first };
 
                 if first != END_NEVER && second != END_NEVER {
+                    // Whatever joins the type a name was declared with is it.
+                    if key < PATH_BASE {
+                        let declared = self.builder.symbol_type(key);
+
+                        if first == declared || second == declared {
+                            if standing != declared {
+                                after.push(key);
+                                after.push(declared);
+                            }
+
+                            continue;
+                        }
+                    }
+
                     joined = self.union(&[first, second], 0);
                 }
 
@@ -15742,25 +15756,38 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         let position = self.builder.type_field(predicate, TY_DATA0);
-        let skipped = if self.called_this { 2 } else { 1 };
-        let args = ast.field(call, NODE_B);
+        let subject = if position == 0 {
+            // `this is T`: about what the method is called on.
+            let callee = ast.field(call, NODE_A);
 
-        if position < skipped || position - skipped >= ast.raw_list_size(args) {
-            return false;
-        }
+            if ast.kind(callee) != N_MEMBER_EXPRESSION || (ast.flags(callee) & NF_OPTIONAL) != 0 {
+                return false;
+            }
 
-        let at = position - skipped;
+            ast.field(callee, NODE_A)
+        } else {
+            let skipped = if self.called_this { 2 } else { 1 };
+            let args = ast.field(call, NODE_B);
 
-        if (0..at).any(|i| ast.kind(ast.raw_list_item(args, i)) == N_SPREAD_ELEMENT) {
-            return false;
-        }
+            if position < skipped || position - skipped >= ast.raw_list_size(args) {
+                return false;
+            }
+
+            let at = position - skipped;
+
+            if (0..at).any(|i| ast.kind(ast.raw_list_item(args, i)) == N_SPREAD_ELEMENT) {
+                return false;
+            }
+
+            ast.raw_list_item(args, at)
+        };
 
         let asserted = self.builder.type_field(predicate, TY_DATA1);
 
         self.when_true = Vec::new();
         self.when_false = Vec::new();
 
-        let Some((symbol, type_id)) = self.tested_name(ast.raw_list_item(args, at)) else {
+        let Some((symbol, type_id)) = self.tested_name(subject) else {
             return false;
         };
         let (holds, fails) = if asserted == TYPE_NONE {

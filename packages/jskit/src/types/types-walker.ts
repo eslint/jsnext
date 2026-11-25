@@ -17440,6 +17440,19 @@ export class TypesWalker {
 				let joined = first === END_NEVER ? second : first;
 
 				if (first !== END_NEVER && second !== END_NEVER) {
+					// Whatever joins the type a name was declared with is it.
+					if (
+						key < PATH_BASE &&
+						(first === this.#builder.symbolType(key) ||
+							second === this.#builder.symbolType(key))
+					) {
+						if (standing !== this.#builder.symbolType(key)) {
+							after.push(key, this.#builder.symbolType(key));
+						}
+
+						continue;
+					}
+
 					joined = this.#union([first, second], 0);
 				}
 
@@ -18675,25 +18688,43 @@ export class TypesWalker {
 			return false;
 		}
 
-		const at =
-			builder.typeField(predicate, TY_DATA0) - (this.#calledThis ? 2 : 1);
-		const args = reader.field(call, NODE_B);
+		const position = builder.typeField(predicate, TY_DATA0);
+		let subject: number;
 
-		if (at < 0 || at >= reader.listSize(args)) {
-			return false;
-		}
+		if (position === 0) {
+			// `this is T`: about what the method is called on.
+			const callee = reader.field(call, NODE_A);
 
-		for (let i = 0; i < at; i++) {
-			if (reader.kind(reader.listItem(args, i)) === N_SpreadElement) {
+			if (
+				reader.kind(callee) !== N_MemberExpression ||
+				(reader.flags(callee) & NF_OPTIONAL) !== 0
+			) {
 				return false;
 			}
+
+			subject = reader.field(callee, NODE_A);
+		} else {
+			const at = position - (this.#calledThis ? 2 : 1);
+			const args = reader.field(call, NODE_B);
+
+			if (at < 0 || at >= reader.listSize(args)) {
+				return false;
+			}
+
+			for (let i = 0; i < at; i++) {
+				if (reader.kind(reader.listItem(args, i)) === N_SpreadElement) {
+					return false;
+				}
+			}
+
+			subject = reader.listItem(args, at);
 		}
 
 		const asserted = builder.typeField(predicate, TY_DATA1);
 
 		this.#whenTrue = NO_GUARDS;
 		this.#whenFalse = NO_GUARDS;
-		this.#guardName(reader.listItem(args, at), (type, holds) =>
+		this.#guardName(subject, (type, holds) =>
 			asserted === TYPE_NONE
 				? this.#narrowTruth(type, holds)
 				: this.#narrowTo(type, asserted, holds),

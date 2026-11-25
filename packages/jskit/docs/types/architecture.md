@@ -1064,7 +1064,10 @@ x: string)` adds `x` to the class's member run where the constructor
     type asserted. An `asserts` predicate is read when the call is a
     statement of its own, and narrows the statements after it to the end
     of their list: `asserts x is T` as the predicate holding, and
-    `asserts x` as `x` being true.
+    `asserts x` as `x` being true. A predicate written `this is T` is
+    about what the method is called on, so a call through one is a test
+    of its receiver, where that is a name or a property read:
+    `box.isFull()` narrows `box`.
 
     **A property read** is narrowed as a name is, by every test a name
     is narrowed by, wherever it is written the same way: `o.v` inside
@@ -1113,7 +1116,9 @@ x: string)` adds `x` to the class's member run where the constructor
       string `typeof` is compared with.
     - **A join.** After an `if`, a name is what either branch left it as:
       the union of the two where both say something, and what one says
-      where the other never gets there. What a branch leaves is the last
+      where the other never gets there. Where one branch left it the
+      type it was declared with, that is what it is, since nothing a
+      name holds is outside it. What a branch leaves is the last
       thing said of the name in it that no write has ended since — an
       assignment's, a test's that left, an inner `if`'s own join — or,
       where the branch says nothing and writes nothing, what its test
