@@ -1254,7 +1254,12 @@ Three things read it:
   `String` for a string, a string literal, and a template literal type,
   `Number`, `BigInt`, `Boolean`, and `Symbol` for the others. A tuple is
   read the same way for every member but `length` and its indexes: as an
-  `Array`, or a `ReadonlyArray`, of the union of its elements;
+  `Array`, or a `ReadonlyArray`, of the union of its elements. An
+  enum and a member of one are read as the primitive their values are:
+  `Number` when every member is a number, `String` when every member is
+  a string, and for an enum with some of each, the union of what both
+  interfaces say, when both say something. A member whose value the file
+  does not settle may be either, so an enum with one is not read at all;
 - **a global value** — `Math`, `JSON`, `parseInt`, `NaN` — which is a name
   that resolves to nothing in the file and that the library exports a value
   for.

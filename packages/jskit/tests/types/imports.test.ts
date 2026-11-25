@@ -450,9 +450,9 @@ function f(x: Mode | string) { if (typeof x === "string") { x; } else { x; } }`;
 			"m === Mode.On => boolean",
 			"!m => boolean",
 			"[m, c] => (Mode | Color)[]",
-			"m.toFixed() => unknown",
-			"c.length => unknown",
-			"c.toUpperCase() => unknown",
+			"m.toFixed() => string",
+			"c.length => number",
+			"c.toUpperCase() => string",
 			"ns.Mode.Off => Mode.Off",
 			"ns.mode => Mode.On",
 			"Mode[0] => unknown",
@@ -571,6 +571,79 @@ E.A;`;
 			"K.s => number",
 			"E.z => true",
 			"E.A => E.A",
+		]);
+	});
+});
+
+describe("a member of a value of an imported enum", () => {
+	it("is read through the primitive the enum's members are", () => {
+		const b = typesOf(
+			`export enum Mode { On, Off }
+export enum Color { Red = "r", Blue = "b" }
+export enum Mixed { A = 1, B = "b" }
+declare const outside: any;
+export enum Loose { A = outside, B = 2 }
+export const enum CE { X = 1 }`,
+			{ imports: {} },
+		);
+		const code = `import { Mode, Color, Mixed, Loose, CE } from "./b";
+declare const mode: Mode;
+declare const color: Color;
+declare const mixed: Mixed;
+declare const loose: Loose;
+mode.toFixed();
+color.toUpperCase();
+Mode.On.toFixed();
+Color.Red.length;
+mixed.valueOf();
+loose.toFixed();
+Loose.A.toFixed();
+Loose.B.toFixed();
+CE.X.toFixed();`;
+
+		expect(statements(code, { imports: { "./b": b } })).toEqual([
+			"mode.toFixed() => string",
+			"color.toUpperCase() => string",
+			"Mode.On.toFixed() => string",
+			"Color.Red.length => number",
+			"mixed.valueOf() => string | number",
+			"loose.toFixed() => string",
+			"Loose.A.toFixed() => string",
+			"Loose.B.toFixed() => string",
+			"CE.X.toFixed() => string",
+		]);
+	});
+});
+
+describe("an imported enum with a member the file does not settle", () => {
+	it("is not read as a primitive", () => {
+		const c = typesOf(
+			`export const s = "x";
+export const n = 1;`,
+			{ imports: {} },
+		);
+		const b = typesOf(
+			`import { s, n } from "./c";
+export enum L { A = s, B = n, C = 3 }
+L.A;`,
+			{ imports: { "./c": c } },
+		);
+		const code = `import { L } from "./b";
+declare const l: L;
+L.A.toFixed();
+L.A.length;
+L.B.toFixed();
+L.C.toFixed();
+l.toFixed();
+l.toString();`;
+
+		expect(statements(code, { imports: { "./c": c, "./b": b } })).toEqual([
+			"L.A.toFixed() => unknown",
+			"L.A.length => unknown",
+			"L.B.toFixed() => unknown",
+			"L.C.toFixed() => string",
+			"l.toFixed() => unknown",
+			"l.toString() => unknown",
 		]);
 	});
 });

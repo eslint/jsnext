@@ -514,6 +514,12 @@ function indexOfName(name: string): number {
 	return value;
 }
 
+/** An enum whose values, some or all, are numbers: see `#enumBoxes()`. */
+const ENUM_BOX_NUMBER = 1;
+
+/** An enum whose values, some or all, are strings. */
+const ENUM_BOX_STRING = 2;
+
 /** A member entry collected before its run is written contiguously. */
 interface MemberEntry {
 	/** The name's string ID, `0` for an index signature. */
@@ -5814,6 +5820,32 @@ export class TypesWalker {
 		}
 
 		/*
+		 * An enum, or a member of one, is read as the primitive its
+		 * members are: a member of both kinds is what both interfaces
+		 * say of it.
+		 */
+		const boxes = this.#enumBoxes(type);
+
+		if (boxes !== 0) {
+			const asNumber =
+				(boxes & ENUM_BOX_NUMBER) !== 0
+					? this.#libraryMember("Number", name, depth)
+					: TYPE_NONE;
+			const asString =
+				(boxes & ENUM_BOX_STRING) !== 0
+					? this.#libraryMember("String", name, depth)
+					: TYPE_NONE;
+
+			if (boxes !== (ENUM_BOX_NUMBER | ENUM_BOX_STRING)) {
+				return boxes === ENUM_BOX_NUMBER ? asNumber : asString;
+			}
+
+			return asNumber === TYPE_NONE || asString === TYPE_NONE
+				? TYPE_NONE
+				: this.#union([asString, asNumber], 0);
+		}
+
+		/*
 		 * A namespace this file declares has no member run until the walk
 		 * is done, and is read by what its declarations export.
 		 */
@@ -5860,6 +5892,22 @@ export class TypesWalker {
 				return exported === TYPE_NONE
 					? this.#importedStatic(symbol - 1, name, depth - 1)
 					: exported;
+			}
+
+			// An imported enum was brought in whole, and is read here.
+			if (
+				target !== 0 &&
+				builder.declaredType(target - 1) !== TYPE_NONE &&
+				builder.typeField(
+					builder.declaredType(target - 1),
+					TY_FLAGS,
+				) === TYF_ENUM
+			) {
+				return this.#namedMember(
+					builder.declaredType(target - 1),
+					name,
+					depth - 1,
+				);
 			}
 
 			if (
@@ -12561,6 +12609,61 @@ export class TypesWalker {
 			declared !== TYPE_NONE &&
 			(reader.typeField(declared, TY_SHAPE) & TYS_NAMESPACE) === 0
 		);
+	}
+
+	/**
+	 * Which primitives the values of an enum are: numbers, strings, or
+	 * some of each. A member whose value the file does not settle may be
+	 * either, so an enum with one says nothing.
+	 * @param type The type ID.
+	 * @returns `ENUM_BOX_NUMBER`, `ENUM_BOX_STRING`, both, or `0` for a
+	 *      type that is no enum and no member of one, an enum with no
+	 *      members, and one with a member that is not settled.
+	 */
+	#enumBoxes(type: number): number {
+		if (type < TYPE_INTRINSIC_COUNT) {
+			return 0;
+		}
+
+		const builder = this.#builder;
+		const flags = builder.typeField(type, TY_FLAGS);
+
+		if ((flags & TYF_ENUM_LITERAL) !== 0) {
+			if (this.#unknownEnumMembers.has(type)) {
+				return 0;
+			}
+
+			return (flags & TYF_STRING_LITERAL) !== 0
+				? ENUM_BOX_STRING
+				: ENUM_BOX_NUMBER;
+		}
+
+		if (flags !== TYF_ENUM) {
+			return 0;
+		}
+
+		const first = builder.typeField(type, TY_MEMBER_FIRST);
+		const count = builder.typeField(type, TY_MEMBER_COUNT);
+		let boxes = 0;
+
+		for (let i = 0; i < count; i++) {
+			const member = builder.memberField(first + i, TM_TYPE);
+
+			if (
+				(builder.typeField(member, TY_FLAGS) & TYF_ENUM_LITERAL) ===
+					0 ||
+				this.#unknownEnumMembers.has(member)
+			) {
+				return 0;
+			}
+
+			boxes |=
+				(builder.typeField(member, TY_FLAGS) & TYF_STRING_LITERAL) !== 0
+					? ENUM_BOX_STRING
+					: ENUM_BOX_NUMBER;
+		}
+
+		return boxes;
 	}
 
 	/**

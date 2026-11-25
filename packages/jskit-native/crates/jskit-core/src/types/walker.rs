@@ -158,6 +158,12 @@ const PRIMITIVE_KINDS: [(u32, u32); 4] = [
     (TYF_BOOLEAN_LIKE, TYF_BOOLEAN),
 ];
 
+/// An enum whose values, some or all, are numbers: see `enum_boxes()`.
+const ENUM_BOX_NUMBER: u32 = 1;
+
+/// An enum whose values, some or all, are strings.
+const ENUM_BOX_STRING: u32 = 2;
+
 /// A member entry collected before its run is written contiguously.
 #[derive(Clone, Copy)]
 struct MemberEntry {
@@ -4640,6 +4646,38 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.library_member(boxed, name, depth);
         }
 
+        // An enum, or a member of one, is read as the primitive its
+        // members are: a member of both kinds is what both interfaces say
+        // of it.
+        let boxes = self.enum_boxes(type_id);
+
+        if boxes != 0 {
+            let as_number = if (boxes & ENUM_BOX_NUMBER) != 0 {
+                self.library_member("Number", name, depth)
+            } else {
+                TYPE_NONE
+            };
+            let as_string = if (boxes & ENUM_BOX_STRING) != 0 {
+                self.library_member("String", name, depth)
+            } else {
+                TYPE_NONE
+            };
+
+            if boxes != (ENUM_BOX_NUMBER | ENUM_BOX_STRING) {
+                return if boxes == ENUM_BOX_NUMBER {
+                    as_number
+                } else {
+                    as_string
+                };
+            }
+
+            return if as_number == TYPE_NONE || as_string == TYPE_NONE {
+                TYPE_NONE
+            } else {
+                self.union(&[as_string, as_number], 0)
+            };
+        }
+
         // A namespace this file declares has no member run until the walk
         // is done, and is read by what its declarations export.
         if (shape & TYS_NAMESPACE) != 0 && self.builder.type_field(type_id, TY_MEMBER_COUNT) == 0 {
@@ -4690,6 +4728,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 } else {
                     exported
                 };
+            }
+
+            // An imported enum was brought in whole, and is read here.
+            if target != 0 {
+                let declared = self.builder.declared_type(target - 1);
+
+                if declared != TYPE_NONE && self.builder.type_field(declared, TY_FLAGS) == TYF_ENUM
+                {
+                    return self.named_member(declared, name, depth - 1);
+                }
             }
 
             if target == 0
@@ -10552,6 +10600,57 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     //-------------------------------------------------------------------------
     // Types from another buffer
     //-------------------------------------------------------------------------
+
+    /// Which primitives the values of an enum are: numbers, strings, or
+    /// some of each. A member whose value the file does not settle may be
+    /// either, so an enum with one says nothing. `0` for a type that is no
+    /// enum and no member of one, an enum with no members, and one with a
+    /// member that is not settled.
+    fn enum_boxes(&self, type_id: u32) -> u32 {
+        if type_id < TYPE_INTRINSIC_COUNT {
+            return 0;
+        }
+
+        let flags = self.builder.type_field(type_id, TY_FLAGS);
+
+        if (flags & TYF_ENUM_LITERAL) != 0 {
+            if self.unknown_enum_members.contains(&type_id) {
+                return 0;
+            }
+
+            return if (flags & TYF_STRING_LITERAL) != 0 {
+                ENUM_BOX_STRING
+            } else {
+                ENUM_BOX_NUMBER
+            };
+        }
+
+        if flags != TYF_ENUM {
+            return 0;
+        }
+
+        let first = self.builder.type_field(type_id, TY_MEMBER_FIRST);
+        let count = self.builder.type_field(type_id, TY_MEMBER_COUNT);
+        let mut boxes = 0;
+
+        for i in 0..count {
+            let member = self.builder.member_field(first + i, TM_TYPE);
+            let member_flags = self.builder.type_field(member, TY_FLAGS);
+
+            if (member_flags & TYF_ENUM_LITERAL) == 0 || self.unknown_enum_members.contains(&member)
+            {
+                return 0;
+            }
+
+            boxes |= if (member_flags & TYF_STRING_LITERAL) != 0 {
+                ENUM_BOX_STRING
+            } else {
+                ENUM_BOX_NUMBER
+            };
+        }
+
+        boxes
+    }
 
     /// The standard-library interface a primitive is read through: a member
     /// of a string is `String`'s, as the checker reads it. A literal is

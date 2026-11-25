@@ -351,3 +351,59 @@ describe("the standard library's buffer", () => {
 		);
 	});
 });
+
+describe("a member of an enum value", () => {
+	it("is read through the primitive the enum's members are", () => {
+		const code = `enum Mode { On, Off }
+enum Color { Red = "r", Blue = "b" }
+enum Mixed { A = 1, B = "b" }
+declare const mode: Mode;
+declare const color: Color;
+declare const mixed: Mixed;
+mode.toFixed();
+color.toUpperCase();
+Mode.On.toFixed();
+Color.Red.length;
+mixed.toString();
+mixed.valueOf();
+color.length;
+mode.toFixed;
+declare const on: Mode.On;
+on.toFixed(2);
+const enum CE { X = 1 }
+declare const ce: CE;
+ce.toFixed();
+color.charAt(0);
+\`\${color}\`;
+declare const outside: any;
+enum Loose { A = outside, B = 2, C = "x".length }
+declare const loose: Loose;
+loose.toFixed();
+Loose.B.toFixed();
+Loose.C.toFixed();
+enum None {}
+declare const none: None;
+none.toFixed;
+function g<T extends Color>(t: T) { t.toLowerCase(); }`;
+
+		expect(statements(code)).toEqual([
+			"mode.toFixed() => string",
+			"color.toUpperCase() => string",
+			"Mode.On.toFixed() => string",
+			"Color.Red.length => number",
+			"mixed.toString() => string",
+			"mixed.valueOf() => string | number",
+			"color.length => number",
+			"mode.toFixed => (number | undefined) => string",
+			"on.toFixed(2) => string",
+			"ce.toFixed() => string",
+			"color.charAt(0) => string",
+			"`${color}` => string",
+			"loose.toFixed() => unknown",
+			"Loose.B.toFixed() => string",
+			"Loose.C.toFixed() => unknown",
+			"none.toFixed => unknown",
+			"t.toLowerCase() => string",
+		]);
+	});
+});
