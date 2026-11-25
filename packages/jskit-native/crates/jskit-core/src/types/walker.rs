@@ -6372,7 +6372,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             .export_of(&names[0])
             .map_or(TYPE_NONE, |entry| types.export_field(entry, EX_TYPE));
 
-        self.foreign_qualified(source, start, &names, 1, args, node)
+        self.foreign_qualified(source, start, &names, 1, args, node, 0)
     }
 
     /// A qualified name whose first name is an import binding of a file
@@ -6406,13 +6406,31 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         };
         let start = entry.map_or(TYPE_NONE, |entry| types.export_field(entry, EX_TYPE));
 
-        self.foreign_qualified(source, start, names, if whole { 2 } else { 1 }, args, node)
+        // A generic alias the file exports lists its type parameters.
+        let parameters = match entry {
+            Some(entry) if whole && names.len() == 2 => types.export_field(entry, EX_PARAMETERS),
+            _ => 0,
+        };
+
+        self.foreign_qualified(
+            source,
+            start,
+            names,
+            if whole { 2 } else { 1 },
+            args,
+            node,
+            parameters,
+        )
     }
 
     /// The type the rest of a qualified name names in another buffer, each
     /// name looked up in the record of the types the namespace before it
-    /// exports. `TYPE_NONE` when the buffer declares no such type, or it
-    /// takes type arguments and is no class or interface.
+    /// exports. `parameters` is the pool handle, in that buffer, of the
+    /// type parameters of the alias `start` is, when no name is left to
+    /// look up. `TYPE_NONE` when the buffer declares no such type, or it
+    /// takes type arguments and is neither a class, an interface, nor an
+    /// alias whose parameters are known.
+    #[allow(clippy::too_many_arguments)]
     fn foreign_qualified(
         &mut self,
         source: usize,
@@ -6421,11 +6439,28 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         from: usize,
         args: &[u32],
         node: u32,
+        parameters: u32,
     ) -> u32 {
         let types = self.sources[source].types;
         let mut record = start;
 
-        for name in &names[from..] {
+        for (at, name) in names.iter().enumerate().skip(from) {
+            // The last name may be a member of an enum: `ns.E.A`.
+            if record != TYPE_NONE
+                && types.type_field(record, TY_FLAGS) == TYF_ENUM
+                && at == names.len() - 1
+                && args.is_empty()
+            {
+                return match types.member_of(record, name) {
+                    Some(member) => self.import_type(
+                        source,
+                        types.member_field(member, TM_TYPE),
+                        FOREIGN_DEPTH,
+                    ),
+                    None => TYPE_NONE,
+                };
+            }
+
             if record == TYPE_NONE
                 || types.type_field(record, TY_FLAGS) != TYF_OBJECT
                 || (types.type_field(record, TY_SHAPE) & TYS_NAMESPACE) == 0
@@ -6452,7 +6487,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return named;
         }
 
-        // Type arguments are written on a name, and only a name takes them.
+        // Type arguments are written on a name, and a name takes them.
         if self.builder.type_field(named, TY_SHAPE) == TYS_REFERENCE
             && self.builder.type_field(named, TY_DATA0) == 0
         {
@@ -6461,11 +6496,33 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let pool = self.builder.pool_list(args);
             let handle = self.handle(node);
 
-            self.builder
-                .add_type(flags, TYS_REFERENCE, symbol, pool, 0, 0, 0, handle)
-        } else {
-            TYPE_NONE
+            return self
+                .builder
+                .add_type(flags, TYS_REFERENCE, symbol, pool, 0, 0, 0, handle);
         }
+
+        // Or on a generic alias, which is applied to them.
+        let own = self.import_list(source, parameters, FOREIGN_DEPTH);
+
+        if own.is_empty() || own.contains(&TYPE_NONE) {
+            return TYPE_NONE;
+        }
+
+        let mut to: Vec<u32> = Vec::new();
+
+        for i in 0..own.len() {
+            let value = if i < args.len() {
+                args[i]
+            } else {
+                let fallback = self.builder.type_field(own[i], TY_DATA1);
+
+                self.instantiate(fallback, &own[..i], &to, MEMBER_LOOKUP_DEPTH)
+            };
+
+            to.push(value);
+        }
+
+        self.instantiate(named, &own, &to, MEMBER_LOOKUP_DEPTH)
     }
 
     /// What type arguments make of a generic alias: the alias's target with
@@ -11975,6 +12032,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.builder.patch_type(made, TY_MEMBER_COUNT, count);
         self.import_signatures(source, id, made, FOREIGN_DEPTH);
 
+        // A class's static members are on its constructor, which is copied
+        // beside it, so a reader finds them for a class that extends this
+        // one.
+        if (shape & TYS_CLASS) != 0 {
+            if let Some(constructor) = types.constructor_of(id) {
+                if !self.sources[source].known.contains_key(&constructor) {
+                    self.import_constructor(source, constructor, FOREIGN_DEPTH);
+                }
+            }
+        }
+
         made
     }
 
@@ -13083,11 +13151,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let symbol = types.type_field(base, TY_SYMBOL) - 1;
             let target = types.symbol_field(symbol, SY_TARGET);
 
-            if target == 0 || types.symbol_field(symbol, SY_ORIGIN) != TYO_LOCAL {
-                return None;
-            }
-
-            base = types.declared_type(target - 1);
+            // One the buffer copied from a third file is found by its symbol.
+            base = if target == 0 {
+                types.record_of(symbol).unwrap_or(TYPE_NONE)
+            } else {
+                types.declared_type(target - 1)
+            };
         }
 
         if base == TYPE_NONE {

@@ -784,14 +784,14 @@ K2.s;`;
 			"b.value => string",
 			"s.name => string",
 			"id => string",
-			"pair => ns.Pair<number>",
+			"pair => [number, number]",
 			"i.a => number",
 			"c.c => boolean",
 			"j.j => string",
 			"t => number",
 			"nj.j => string",
 			"e => E",
-			"ea => ns.E.A",
+			"ea => E.A",
 			"missing => ns.Nope",
 			"new N2().x => number",
 			"new N2().own => number",
@@ -888,6 +888,35 @@ mine.shape.deep.depth;`;
 			"viaNs().legs => number",
 			"maybe?.name => string | undefined",
 			"mine.shape.deep.depth => number",
+		]);
+	});
+});
+
+describe("a static member of a class that extends one its file imported", () => {
+	it("is read from the constructor copied with the base", () => {
+		const c = typesOf(
+			`export class Animal { legs = 4; static kinds = 2; static make(): Animal { return new Animal(); } }`,
+			{ imports: {} },
+		);
+		const b = typesOf(
+			`import { Animal } from "./c";
+export class Dog extends Animal { bark = true }
+export { Animal as Beast };`,
+			{ imports: { "./c": c } },
+		);
+		const code = `import { Dog, Beast } from "./b";
+Dog.kinds;
+Dog.make();
+new Dog().legs;
+Beast.kinds;
+new Beast().legs;`;
+
+		expect(statements(code, { imports: { "./b": b } })).toEqual([
+			"Dog.kinds => number",
+			"Dog.make() => Animal",
+			"new Dog().legs => number",
+			"Beast.kinds => number",
+			"new Beast().legs => number",
 		]);
 	});
 });

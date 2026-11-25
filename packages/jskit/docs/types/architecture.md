@@ -198,9 +198,12 @@ type it declares is the answer; after `import { merged }`, the names of
 `merged.I` are looked up in the record the file exports as the type
 `merged`. A class may name its base either way, `extends ns.Point` or
 `extends N.C` for a namespace of this file, and inherits instance and
-static members as from any other base. A generic alias written with type
-arguments, `ns.Pair<number>`, and an enum member, `ns.E.A`, stay the
-text they were written as.
+static members as from any other base. A generic alias the file exports,
+written with type arguments, is applied to them, the export listing its
+type parameters: `ns.Pair<number>` is `[number, number]`. A last name
+that is a member of an enum is that member, `ns.E.A`. An alias inside
+an imported namespace has no listed parameters, and written with type
+arguments it stays the text it was written as.
 
 A namespace that **merges** with a function, a class, or an enum exports
 its types the same way. Its values are not read off its own object,
@@ -1326,7 +1329,9 @@ was given, that some type of this file names, is **copied**: a record of
 this buffer's own, with its members, its type parameters, and the bases it
 names without type arguments — and so is every class or interface the copy
 mentions, to any depth a member read can reach. A base named with type
-arguments is left out and the copy marked inexact.
+arguments is left out and the copy marked inexact. A class's constructor
+is copied beside it, with the static members it has and inherits, so a
+class of this file that extends the copy still has them for a reader.
 
 The copy carries the symbol this file names the type by: the name with
 the origin and specifier of the file it is from, or the symbol of its own

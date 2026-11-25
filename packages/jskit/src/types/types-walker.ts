@@ -7703,6 +7703,7 @@ export class TypesWalker {
 			1,
 			args,
 			node,
+			0,
 		);
 	}
 
@@ -7743,6 +7744,7 @@ export class TypesWalker {
 			? source.types.exportOf(names[1])
 			: (this.#importedEntries.get(root) ?? -1);
 
+		// A generic alias the file exports lists its type parameters.
 		return this.#foreignQualified(
 			source,
 			entry === -1
@@ -7752,6 +7754,9 @@ export class TypesWalker {
 			whole ? 2 : 1,
 			args,
 			node,
+			entry !== -1 && whole && names.length === 2
+				? source.types.reader.exportField(entry, EX_PARAMETERS)
+				: 0,
 		);
 	}
 
@@ -7765,8 +7770,12 @@ export class TypesWalker {
 	 * @param from The first name still to look up.
 	 * @param args The type arguments' type IDs.
 	 * @param node The node the type is written at.
+	 * @param parameters The pool handle, in that buffer, of the type
+	 *      parameters of the alias `start` is, when no name is left to
+	 *      look up; `0` for none.
 	 * @returns The type ID, `TYPE_NONE` when the buffer declares no such
-	 *      type, or it takes type arguments and is no class or interface.
+	 *      type, or it takes type arguments and is neither a class, an
+	 *      interface, nor an alias whose parameters are known.
 	 */
 	#foreignQualified(
 		source: ForeignSource,
@@ -7775,11 +7784,30 @@ export class TypesWalker {
 		from: number,
 		args: number[],
 		node: number,
+		parameters: number,
 	): number {
 		const reader = source.types.reader;
 		let record = start;
 
 		for (let i = from; i < names.length; i++) {
+			// The last name may be a member of an enum: `ns.E.A`.
+			if (
+				record !== TYPE_NONE &&
+				reader.typeField(record, TY_FLAGS) === TYF_ENUM &&
+				i === names.length - 1 &&
+				args.length === 0
+			) {
+				const member = source.types.memberOf(record, names[i]);
+
+				return member === -1
+					? TYPE_NONE
+					: this.#importType(
+							source,
+							reader.memberField(member, TM_TYPE),
+							FOREIGN_DEPTH,
+						);
+			}
+
 			if (
 				record === TYPE_NONE ||
 				reader.typeField(record, TY_FLAGS) !== TYF_OBJECT ||
@@ -7810,20 +7838,46 @@ export class TypesWalker {
 			return named;
 		}
 
-		// Type arguments are written on a name, and only a name takes them.
-		return builder.typeField(named, TY_SHAPE) === TYS_REFERENCE &&
+		// Type arguments are written on a name, and a name takes them.
+		if (
+			builder.typeField(named, TY_SHAPE) === TYS_REFERENCE &&
 			builder.typeField(named, TY_DATA0) === 0
-			? builder.addType(
-					builder.typeField(named, TY_FLAGS),
-					TYS_REFERENCE,
-					builder.typeField(named, TY_SYMBOL),
-					builder.poolList(args),
-					0,
-					0,
-					0,
-					this.#handle(node),
-				)
-			: TYPE_NONE;
+		) {
+			return builder.addType(
+				builder.typeField(named, TY_FLAGS),
+				TYS_REFERENCE,
+				builder.typeField(named, TY_SYMBOL),
+				builder.poolList(args),
+				0,
+				0,
+				0,
+				this.#handle(node),
+			);
+		}
+
+		// Or on a generic alias, which is applied to them.
+		const own = this.#importList(source, parameters, FOREIGN_DEPTH);
+
+		if (own.length === 0 || own.includes(TYPE_NONE)) {
+			return TYPE_NONE;
+		}
+
+		const to: number[] = [];
+
+		for (let i = 0; i < own.length; i++) {
+			to.push(
+				i < args.length
+					? args[i]
+					: this.#instantiate(
+							builder.typeField(own[i], TY_DATA1),
+							own.slice(0, i),
+							to,
+							MEMBER_LOOKUP_DEPTH,
+						),
+			);
+		}
+
+		return this.#instantiate(named, own, to, MEMBER_LOOKUP_DEPTH);
 	}
 
 	/**
@@ -14239,6 +14293,19 @@ export class TypesWalker {
 		builder.patchType(made, TY_MEMBER_COUNT, count);
 		this.#importSignatures(source, id, made, FOREIGN_DEPTH);
 
+		/*
+		 * A class's static members are on its constructor, which is copied
+		 * beside it, so a reader finds them for a class that extends this
+		 * one.
+		 */
+		if ((shape & TYS_CLASS) !== 0) {
+			const constructor = source.types.constructorOf(id);
+
+			if (constructor !== -1 && !source.known.has(constructor)) {
+				this.#importConstructor(source, constructor, FOREIGN_DEPTH);
+			}
+		}
+
 		return made;
 	}
 
@@ -15586,14 +15653,11 @@ export class TypesWalker {
 			const symbol = reader.typeField(base, TY_SYMBOL) - 1;
 			const target = reader.symbolField(symbol, SY_TARGET);
 
-			if (
-				target === 0 ||
-				reader.symbolField(symbol, SY_ORIGIN) !== TYO_LOCAL
-			) {
-				return -1;
-			}
-
-			base = reader.declaredType(target - 1);
+			// One the buffer copied from a third file is found by its symbol.
+			base =
+				target === 0
+					? Math.max(source.types.recordOf(symbol), TYPE_NONE)
+					: reader.declaredType(target - 1);
 		}
 
 		return base === TYPE_NONE ? -1 : source.types.constructorOf(base);
