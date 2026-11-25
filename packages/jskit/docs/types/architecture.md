@@ -1119,7 +1119,8 @@ header          24 words                  TYPES_H_*
 types           TYPE_WORDS (8) each       flags, shape, symbol+1, data0,
                                           data1, memberFirst, memberCount,
                                           node handle
-members         MEMBER_WORDS (3) each     name string ID, type ID, TMF_*
+members         MEMBER_WORDS (4) each     name string ID, type ID, TMF_*,
+                                          node handle of the declaration
 pool            [count, items...] runs    handle 0 = empty list
 symbols         TYPE_SYMBOL_WORDS (5)     name, origin, specifier+1,
                                           decl handle, scope symbol+1
@@ -1142,6 +1143,15 @@ and is part of the format. The first `TYPE_INTRINSIC_COUNT` records are the
 pinned intrinsics, in `TYPE_*` order, so `any` is type `1` in every buffer
 ever written. Record `0` is the sentinel: it exists, and it means "no type
 recorded".
+
+A member's node handle names what declared it: the property or method
+signature of an interface or a type literal, the field, method, or accessor
+of a class, a constructor's parameter property, the property of an object
+literal, the member of an enum, the name a namespace exports. A method with
+overloads names the first of them. A copy the walk makes of a member — for
+type arguments, for an object rest — keeps the handle, and a member read
+from another file's buffer or the standard library's has `0`: its node is in
+a parse buffer this one does not travel with.
 
 Every flag table — `TYF_*`, `TYS_*`, `TMF_*`, `TYO_*` — and the intrinsic
 order are **append-only**.

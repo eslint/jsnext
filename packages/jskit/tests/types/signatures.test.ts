@@ -6,9 +6,12 @@
 import { describe, expect, it } from "vitest";
 import {
 	analyze,
+	AstReader,
 	inferTypes,
+	NODE_KIND_NAMES,
 	parse,
 	toAST,
+	toTypeTree,
 	Types,
 	TYPE_NONE,
 } from "../../src/index.js";
@@ -332,5 +335,143 @@ describe("a property read through type arguments", () => {
 				"missing",
 			),
 		).toBe("unknown");
+	});
+});
+
+describe("where a member was declared", () => {
+	/**
+	 * The node that declares a property of the last statement's
+	 * expression.
+	 * @param code The source text.
+	 * @param name The property's name.
+	 * @returns The node's type and text, or `null`.
+	 */
+	function declaration(code: string, name: string): string | null {
+		const parsed = parse(code, { source: true });
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" })),
+			parsed,
+		);
+		const reader = new AstReader(parsed);
+		const body = toAST(parsed).body;
+		const last = body[body.length - 1] as unknown as { expression: never };
+		const node = queries.getPropertyDeclaration(last.expression, name);
+
+		return node === null
+			? null
+			: `${NODE_KIND_NAMES[reader.kind(node)]}: ${code.slice(
+					reader.start(node),
+					reader.end(node),
+				)}`;
+	}
+
+	it("names the signature an interface or a type literal wrote", () => {
+		const code = `interface I { a: string; m(x: number): void; readonly [k: string]: unknown }
+		declare const i: I; i;`;
+
+		expect(declaration(code, "a")).toBe("TSPropertySignature: a: string;");
+		expect(declaration(code, "m")).toBe(
+			"TSMethodSignature: m(x: number): void;",
+		);
+		expect(declaration(`declare const o: { p: 1 }; o;`, "p")).toBe(
+			"TSPropertySignature: p: 1",
+		);
+	});
+
+	it("names the member of a class, and a parameter property", () => {
+		const code = `class C {
+			f = 1;
+			m() {}
+			get g() { return 1; }
+			static s = "";
+			constructor(public p: string, q: number) {}
+		}
+		declare const c: C;`;
+
+		expect(declaration(`${code} c;`, "f")).toBe(
+			"PropertyDefinition: f = 1;",
+		);
+		expect(declaration(`${code} c;`, "m")).toBe("MethodDefinition: m() {}");
+		expect(declaration(`${code} c;`, "g")).toBe(
+			"MethodDefinition: get g() { return 1; }",
+		);
+		expect(declaration(`${code} c;`, "p")).toBe(
+			"TSParameterProperty: public p: string",
+		);
+		expect(declaration(`${code} c;`, "q")).toBeNull();
+		expect(declaration(`${code} C;`, "s")).toBe(
+			`PropertyDefinition: static s = "";`,
+		);
+	});
+
+	it("names the first of a method's overloads, and a base's member", () => {
+		expect(
+			declaration(
+				`interface I { m(a: string): 1; m(a: number): 2 }
+				declare const i: I; i;`,
+				"m",
+			),
+		).toBe("TSMethodSignature: m(a: string): 1;");
+		expect(
+			declaration(
+				`class A { v = 1 } class B extends A {} declare const b: B; b;`,
+				"v",
+			),
+		).toBe("PropertyDefinition: v = 1");
+	});
+
+	it("names an object literal's property and an enum's member", () => {
+		expect(declaration(`const o = { k: 1, m() {} }; o;`, "k")).toBe(
+			"Property: k: 1",
+		);
+		expect(declaration(`const o = { k: 1, m() {} }; o;`, "m")).toBe(
+			"Property: m() {}",
+		);
+		expect(declaration(`enum E { A, B = 2 } E;`, "B")).toBe(
+			"TSEnumMember: B = 2",
+		);
+	});
+
+	it("keeps the node through type arguments, a rest, and a namespace", () => {
+		expect(
+			declaration(
+				`class Box<T> { value!: T } declare const b: Box<string>; b;`,
+				"value",
+			),
+		).toBe("PropertyDefinition: value!: T");
+		expect(
+			declaration(
+				`declare const o: { a: 1; b: 2 }; const { a, ...rest } = o; rest;`,
+				"b",
+			),
+		).toBe("TSPropertySignature: b: 2");
+		expect(declaration(`namespace N { export const v = 1; } N;`, "v")).toBe(
+			"Identifier: v",
+		);
+	});
+
+	it("names nothing for an unknown member or one declared elsewhere", () => {
+		expect(declaration(`declare const o: { p: 1 }; o;`, "z")).toBeNull();
+		expect(
+			declaration(`declare const s: string[]; s;`, "length"),
+		).toBeNull();
+		expect(declaration(`nothing;`, "p")).toBeNull();
+	});
+
+	it("lists the declaring node in the JSON view", () => {
+		const code = `interface I { a: string } declare const i: I;`;
+		const parsed = parse(code, { source: true });
+		const scope = analyze(parsed, { sourceType: "module" });
+		const tree = toTypeTree(inferTypes(parsed, scope), parsed, scope);
+		const record = tree.types.find(type => type.name === "I")!;
+
+		expect(record.members).toEqual([
+			{
+				name: "a",
+				type: expect.any(Number),
+				flags: [],
+				node: { type: "TSPropertySignature", start: 14, end: 23 },
+			},
+		]);
 	});
 });

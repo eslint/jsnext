@@ -46,7 +46,7 @@
 export const TYPES_BUFFER_MAGIC = 0x5954534a;
 
 /** The format version this module writes and reads. */
-export const TYPES_BUFFER_VERSION = 3;
+export const TYPES_BUFFER_VERSION = 4;
 
 export const TYPES_H_MAGIC = 0;
 export const TYPES_H_VERSION = 1;
@@ -164,11 +164,23 @@ export const TY_NODE = 7; // node handle the type was read from, 0 for none
  *   type ID, `TYPE_NONE` for a bare `asserts x`.
  */
 
+/*
+ * A member also says where it was declared: `TM_NODE` is the handle of
+ * the node that wrote it — the property or method signature of an
+ * interface or a type literal, the field, method, or accessor of a class,
+ * the parameter property of a constructor, the property of an object
+ * literal, the member of an enum, the name a namespace exports. A method
+ * with overloads names its first. It is `0` for a member read from
+ * another file's buffer or the standard library's, whose node is in a
+ * parse buffer this one does not travel with.
+ */
+
 /** Words per member record. Members are grouped by type, in source order. */
-export const MEMBER_WORDS = 3;
+export const MEMBER_WORDS = 4;
 export const TM_NAME = 0; // string ID, 0 for an index signature
 export const TM_TYPE = 1; // type ID
 export const TM_FLAGS = 2;
+export const TM_NODE = 3; // node handle of the declaration, 0 for none
 
 export const TMF_OPTIONAL = 1;
 export const TMF_READONLY = 2;

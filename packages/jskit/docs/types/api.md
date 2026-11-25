@@ -157,7 +157,12 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       for it: `value` on a `Box<string>` is `string`. A parameter given
       no argument answers with its default, or with nothing. A type that
       holds a parameter any deeper, `T[]`, is answered as declared, since
-      a query cannot write a new type; `getElementTypeId(node)`;
+      a query cannot write a new type;
+      `getPropertyDeclaration(node, name)` — the node that declares the
+      member, as a node index: a property or method signature, a class
+      member, a parameter property, an object literal's property, an
+      enum's member. `null` for an unknown member and for one declared in
+      another file or the standard library; `getElementTypeId(node)`;
       `getTypePredicate(node)` — for a function whose signature is
       written `x is T`, `this is T`, or `asserts x`: the position of the
       parameter it is about (`-1` for `this`), the asserted type's ID, and

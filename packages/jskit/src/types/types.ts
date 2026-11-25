@@ -34,6 +34,7 @@ import {
 	SY_TARGET,
 	TM_FLAGS,
 	TM_NAME,
+	TM_NODE,
 	TM_TYPE,
 	TUPLE_ELEMENT_OPTIONAL,
 	TUPLE_ELEMENT_REST,
@@ -1225,6 +1226,47 @@ export class Types<TNode extends number = number> {
 	 */
 	propertyTypeIdById(type: number, name: string): number {
 		return this.#propertyType(type, name, LOOKUP_DEPTH);
+	}
+
+	/**
+	 * The node that declares a property of a node's value.
+	 * @param node The node index or reference.
+	 * @param name The property's name.
+	 * @returns The declaring node's index, or `null` when the property is
+	 *      unknown or was declared in another file.
+	 */
+	getPropertyDeclaration(node: TNode | NodeRef, name: string): TNode | null {
+		return this.propertyDeclarationById(this.getTypeId(node), name);
+	}
+
+	/**
+	 * The node that declares a property of a type: the property or method
+	 * signature of an interface or a type literal, the field, method, or
+	 * accessor of a class, the parameter property of a constructor, the
+	 * property of an object literal, the member of an enum. A method with
+	 * overloads answers with the first of them, and a property with a
+	 * getter and a setter with whichever is written first.
+	 *
+	 * The member is looked up as `propertyTypeIdById()` looks it up,
+	 * through `extends` bases. One read from another file's buffer or
+	 * the standard library's has no node in this program.
+	 * @param type The type ID.
+	 * @param name The property's name.
+	 * @returns The declaring node's index, or `null` when the property is
+	 *      unknown or was declared in another file.
+	 */
+	propertyDeclarationById(type: number, name: string): TNode | null {
+		const member = this.#findMember(
+			this.resolveTypeId(type),
+			name,
+			LOOKUP_DEPTH,
+		);
+		const handle =
+			member === -1 ? 0 : this.#buffer.memberField(member, TM_NODE);
+
+		return handle === 0
+			? null
+			: (typeNodeAtHandle(this.#reader, handle) as TNode);
 	}
 
 	/**

@@ -26,6 +26,7 @@ import {
 	SY_SPECIFIER,
 	TM_FLAGS,
 	TM_NAME,
+	TM_NODE,
 	TM_TYPE,
 	TMF_ENUM_COMPUTED,
 	TMF_ENUM_UNSETTLED,
@@ -180,6 +181,12 @@ export interface TypeTreeMember {
 
 	/** The member's flags, spelled out. */
 	flags: string[];
+
+	/**
+	 * The node that declares the member, `null` for one read from another
+	 * file's buffer.
+	 */
+	node: TypeTreeNode | null;
 }
 
 /**
@@ -384,6 +391,7 @@ export function toTypeTree(
 						: buffer.string(nameId),
 				type: buffer.memberField(memberFirst + i, TM_TYPE),
 				flags: namesOf(memberFlags, MEMBER_FLAG_NAMES),
+				node: nodeOf(buffer.memberField(memberFirst + i, TM_NODE)),
 			});
 		}
 

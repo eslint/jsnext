@@ -219,7 +219,7 @@ impl TypesBuilder {
     }
 
     /// Appends a member record.
-    pub fn add_member(&mut self, name: u32, type_id: u32, flags: u32) -> u32 {
+    pub fn add_member(&mut self, name: u32, type_id: u32, flags: u32, node: u32) -> u32 {
         let id = self.member_count();
         let base = self.members.len();
 
@@ -227,6 +227,7 @@ impl TypesBuilder {
         self.members[base + TM_NAME] = name;
         self.members[base + TM_TYPE] = type_id;
         self.members[base + TM_FLAGS] = flags;
+        self.members[base + TM_NODE] = node;
 
         id
     }

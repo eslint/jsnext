@@ -8,7 +8,7 @@
 pub const TYPES_BUFFER_MAGIC: u32 = 0x5954534a;
 
 /// The format version this module writes.
-pub const TYPES_BUFFER_VERSION: u32 = 3;
+pub const TYPES_BUFFER_VERSION: u32 = 4;
 
 pub const TYPES_H_MAGIC: usize = 0;
 pub const TYPES_H_VERSION: usize = 1;
@@ -78,10 +78,11 @@ pub const TY_MEMBER_COUNT: usize = 6;
 pub const TY_NODE: usize = 7;
 
 /// Words per member record.
-pub const MEMBER_WORDS: usize = 3;
+pub const MEMBER_WORDS: usize = 4;
 pub const TM_NAME: usize = 0;
 pub const TM_TYPE: usize = 1;
 pub const TM_FLAGS: usize = 2;
+pub const TM_NODE: usize = 3;
 
 pub const TMF_OPTIONAL: u32 = 1;
 pub const TMF_READONLY: u32 = 2;

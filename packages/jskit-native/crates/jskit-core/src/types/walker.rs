@@ -176,6 +176,9 @@ struct MemberEntry {
     /// The `TMF_*` flags, and for an entry that is no member but a call
     /// or construct signature, `ENTRY_CALL` or `ENTRY_CONSTRUCT`.
     flags: u32,
+
+    /// The handle of the node that declares the member, `0` for none.
+    node: u32,
 }
 
 /// The name a call signature is collected under, and a construct
@@ -1699,11 +1702,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         .unwrap_or(TYPE_NONE)
                 };
 
+                let node = self.handle(id);
+
                 if value != TYPE_NONE {
                     values.push(MemberEntry {
                         name,
                         type_id: value,
                         flags: TMF_READONLY,
+                        node,
                     });
                 }
 
@@ -1712,6 +1718,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         name,
                         type_id: declared,
                         flags: TMF_READONLY,
+                        node,
                     });
                 }
             }
@@ -1752,6 +1759,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         name: self.builder.member_field(first + j, TM_NAME),
                         type_id: self.builder.member_field(first + j, TM_TYPE),
                         flags: self.builder.member_field(first + j, TM_FLAGS),
+                        node: self.builder.member_field(first + j, TM_NODE),
                     });
                 }
 
@@ -4830,7 +4838,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         for i in 0..count {
             let name = self.builder.member_field(first + i, TM_NAME);
             let member_flags = self.builder.member_field(first + i, TM_FLAGS);
-            let member = self.builder.add_member(name, types[i as usize], member_flags);
+            let member_node = self.builder.member_field(first + i, TM_NODE);
+            let member =
+                self.builder
+                    .add_member(name, types[i as usize], member_flags, member_node);
 
             if i == 0 {
                 run = member;
@@ -7173,6 +7184,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     type_id,
                     flags: (if (flags & NF_OPTIONAL) != 0 { TMF_OPTIONAL } else { 0 })
                         | (if (flags & NF_READONLY) != 0 { TMF_READONLY } else { 0 }),
+                    node: self.handle(member),
                 });
                 continue;
             }
@@ -7206,7 +7218,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let name = self.member_name(ast.field(member, NODE_A));
                 let extra = if (flags & NF_OPTIONAL) != 0 { TMF_OPTIONAL } else { 0 };
 
-                entries.push(self.accessor_entry(name, signature, method_kind, extra));
+                entries.push(self.accessor_entry(name, signature, method_kind, extra, member));
                 continue;
             }
 
@@ -7226,6 +7238,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         type_id,
                         flags: index_kind
                             | (if (flags & NF_READONLY) != 0 { TMF_READONLY } else { 0 }),
+                        node: self.handle(member),
                     });
                 }
 
@@ -7267,6 +7280,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         } else {
                             ENTRY_CONSTRUCT
                         },
+                    node: self.handle(member),
                 });
             }
         }
@@ -7311,14 +7325,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         signature: u32,
         method_kind: u32,
         extra_flags: u32,
+        declaration: u32,
     ) -> MemberEntry {
         let builder = &self.builder;
+        let node = self.handle(declaration);
 
         if method_kind == MKIND_GET {
             return MemberEntry {
                 name,
                 type_id: builder.type_field(signature, TY_DATA1),
                 flags: TMF_GETTER | extra_flags,
+                node,
             };
         }
 
@@ -7333,6 +7350,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     TYPE_NONE
                 },
                 flags: TMF_SETTER | extra_flags,
+                node,
             };
         }
 
@@ -7340,6 +7358,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             name,
             type_id: signature,
             flags: TMF_METHOD | extra_flags,
+            node,
         }
     }
 
@@ -7376,7 +7395,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             } else if (entry.flags & ENTRY_CONSTRUCT) != 0 {
                 self.written_construct = entry.type_id;
             } else {
-                self.builder.add_member(entry.name, entry.type_id, entry.flags);
+                self.builder
+                    .add_member(entry.name, entry.type_id, entry.flags, entry.node);
                 count += 1;
             }
         }
@@ -9108,7 +9128,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 let name = self.member_name(ast.field(member, NODE_A));
                 let signature = self.function_type(value);
-                let entry = self.accessor_entry(name, signature, method_kind, 0);
+                let entry = self.accessor_entry(name, signature, method_kind, 0, member);
 
                 // A method with a body that follows others of its name is
                 // the implementation behind their overload signatures, and
@@ -9144,6 +9164,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     type_id,
                     flags: (if (flags & NF_OPTIONAL) != 0 { TMF_OPTIONAL } else { 0 })
                         | (if (flags & NF_READONLY) != 0 { TMF_READONLY } else { 0 }),
+                    node: self.handle(member),
                 });
                 continue;
             }
@@ -9159,6 +9180,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         type_id,
                         flags: index_kind
                             | (if (flags & NF_READONLY) != 0 { TMF_READONLY } else { 0 }),
+                        node: self.handle(member),
                     });
                 } else if !is_static {
                     inexact = true;
@@ -9220,6 +9242,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 } else {
                     0
                 }),
+                node: self.handle(parameter),
             });
         }
 
@@ -10089,6 +10112,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     name: name_id,
                     type_id: member_type,
                     flags: said,
+                    node: self.handle(member),
                 });
                 self.record(member, member_type);
 
@@ -12189,7 +12213,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         for i in 0..names.len() {
             let member_name = self.builder.intern(types.string(names[i]));
-            let member = self.builder.add_member(member_name, values[i], TMF_READONLY);
+            let member = self
+                .builder
+                .add_member(member_name, values[i], TMF_READONLY, 0);
 
             if i == 0 {
                 run = member;
@@ -12358,7 +12384,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 self.builder
                     .intern(types.string(types.member_field(first + i, TM_NAME)))
             };
-            let member = self.builder.add_member(name, member_types[i as usize], flags);
+            let member = self
+                .builder
+                .add_member(name, member_types[i as usize], flags, 0);
 
             if i == 0 {
                 run = member;
@@ -12937,6 +12965,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 member_name,
                 member_types[i as usize],
                 types.member_field(first + i, TM_FLAGS),
+                0,
             );
 
             if i == 0 {
@@ -13027,7 +13056,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let name = self.builder.member_field(own_first + i, TM_NAME);
             let member_type = self.builder.member_field(own_first + i, TM_TYPE);
             let flags = self.builder.member_field(own_first + i, TM_FLAGS);
-            let member = self.builder.add_member(name, member_type, flags);
+            let own_node = self.builder.member_field(own_first + i, TM_NODE);
+            let member = self.builder.add_member(name, member_type, flags, own_node);
 
             if i == 0 {
                 run = member;
@@ -13041,7 +13071,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let flags = types.member_field(first + i, TM_FLAGS);
             let member = self
                 .builder
-                .add_member(name, member_types[(i - from) as usize], flags);
+                .add_member(name, member_types[(i - from) as usize], flags, 0);
 
             if i == from && own_count == 0 {
                 run = member;
@@ -13447,9 +13477,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let name = self
                 .builder
                 .intern(types.string(types.member_field(member, TM_NAME)));
-            let added =
-                self.builder
-                    .add_member(name, member_types[i], types.member_field(member, TM_FLAGS));
+            let added = self.builder.add_member(
+                name,
+                member_types[i],
+                types.member_field(member, TM_FLAGS),
+                0,
+            );
 
             if i == 0 {
                 run = added;
@@ -13624,7 +13657,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 self.builder
                     .intern(types.string(types.member_field(first + i, TM_NAME)))
             };
-            let member = self.builder.add_member(name, member_types[i as usize], flags);
+            let member = self
+                .builder
+                .add_member(name, member_types[i as usize], flags, 0);
 
             if i == 0 {
                 run = member;
@@ -16528,7 +16563,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             if method_kind == MKIND_GET || method_kind == MKIND_SET {
                 // The value is a function expression, so it always typed.
-                entries.push(self.accessor_entry(name, value_type, method_kind, 0));
+                entries.push(self.accessor_entry(name, value_type, method_kind, 0, property));
                 continue;
             }
 
@@ -16543,6 +16578,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 type_id: member_type,
                 flags: (if (flags & NF_METHOD) != 0 { TMF_METHOD } else { 0 })
                     | (if const_context { TMF_READONLY } else { 0 }),
+                node: self.handle(property),
             });
         }
 
@@ -19592,6 +19628,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 name,
                 type_id: self.builder.member_field(first + i, TM_TYPE),
                 flags: flags & !TMF_READONLY,
+                node: self.builder.member_field(first + i, TM_NODE),
             });
         }
 

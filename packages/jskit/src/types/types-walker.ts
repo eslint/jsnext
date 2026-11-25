@@ -281,6 +281,7 @@ import {
 	SY_TARGET,
 	TM_FLAGS,
 	TM_NAME,
+	TM_NODE,
 	TM_TYPE,
 	TMF_ENUM_COMPUTED,
 	TMF_ENUM_UNSETTLED,
@@ -537,6 +538,9 @@ interface MemberEntry {
 	 * construct signature, `ENTRY_CALL` or `ENTRY_CONSTRUCT`.
 	 */
 	flags: number;
+
+	/** The handle of the node that declares the member, `0` for none. */
+	node: number;
 }
 
 /**
@@ -2310,12 +2314,24 @@ export class TypesWalker {
 						? builder.declaredType(exported)
 						: (this.#namespaceTypes.get(exported) ?? TYPE_NONE);
 
+				const node = this.#handle(id);
+
 				if (value !== TYPE_NONE) {
-					values.push({ name, type: value, flags: TMF_READONLY });
+					values.push({
+						name,
+						type: value,
+						flags: TMF_READONLY,
+						node,
+					});
 				}
 
 				if (declared !== TYPE_NONE) {
-					types.push({ name, type: declared, flags: TMF_READONLY });
+					types.push({
+						name,
+						type: declared,
+						flags: TMF_READONLY,
+						node,
+					});
 				}
 			});
 
@@ -2362,6 +2378,7 @@ export class TypesWalker {
 						name: builder.memberField(first + j, TM_NAME),
 						type: builder.memberField(first + j, TM_TYPE),
 						flags: builder.memberField(first + j, TM_FLAGS),
+						node: builder.memberField(first + j, TM_NODE),
 					});
 				}
 
@@ -5975,6 +5992,7 @@ export class TypesWalker {
 				builder.memberField(first + i, TM_NAME),
 				types[i],
 				builder.memberField(first + i, TM_FLAGS),
+				builder.memberField(first + i, TM_NODE),
 			);
 
 			if (i === 0) {
@@ -8642,6 +8660,7 @@ export class TypesWalker {
 					flags:
 						((flags & NF_OPTIONAL) !== 0 ? TMF_OPTIONAL : 0) |
 						((flags & NF_READONLY) !== 0 ? TMF_READONLY : 0),
+					node: this.#handle(member),
 				});
 				continue;
 			}
@@ -8685,6 +8704,7 @@ export class TypesWalker {
 						signature,
 						methodKind,
 						(flags & NF_OPTIONAL) !== 0 ? TMF_OPTIONAL : 0,
+						member,
 					),
 				);
 				continue;
@@ -8711,6 +8731,7 @@ export class TypesWalker {
 						flags:
 							indexKind |
 							((flags & NF_READONLY) !== 0 ? TMF_READONLY : 0),
+						node: this.#handle(member),
 					});
 				}
 
@@ -8743,6 +8764,7 @@ export class TypesWalker {
 						member,
 					),
 					flags: TMF_METHOD | (isCall ? ENTRY_CALL : ENTRY_CONSTRUCT),
+					node: this.#handle(member),
 				});
 			}
 		}
@@ -8789,6 +8811,7 @@ export class TypesWalker {
 	 * @param signature The signature's type ID.
 	 * @param methodKind The `MKIND_*` value.
 	 * @param extraFlags Flags to carry through.
+	 * @param declaration The index of the node that declares it.
 	 * @returns The entry.
 	 */
 	#accessorEntry(
@@ -8796,14 +8819,17 @@ export class TypesWalker {
 		signature: number,
 		methodKind: number,
 		extraFlags: number,
+		declaration: number,
 	): MemberEntry {
 		const builder = this.#builder;
+		const node = this.#handle(declaration);
 
 		if (methodKind === MKIND_GET) {
 			return {
 				name,
 				type: builder.typeField(signature, TY_DATA1),
 				flags: TMF_GETTER | extraFlags,
+				node,
 			};
 		}
 
@@ -8817,10 +8843,11 @@ export class TypesWalker {
 						? builder.poolItem(pool, 0)
 						: TYPE_NONE,
 				flags: TMF_SETTER | extraFlags,
+				node,
 			};
 		}
 
-		return { name, type: signature, flags: TMF_METHOD | extraFlags };
+		return { name, type: signature, flags: TMF_METHOD | extraFlags, node };
 	}
 
 	/**
@@ -8867,6 +8894,7 @@ export class TypesWalker {
 					entries[i].name,
 					entries[i].type,
 					entries[i].flags,
+					entries[i].node,
 				);
 				count++;
 			}
@@ -9219,7 +9247,12 @@ export class TypesWalker {
 				this.#rememberCandidates(type, signatures, declarations);
 
 				// A new entry: the list an interface keeps shares this one.
-				entries[i] = { name: entry.name, type, flags: entry.flags };
+				entries[i] = {
+					name: entry.name,
+					type,
+					flags: entry.flags,
+					node: entry.node,
+				};
 			}
 		}
 	}
@@ -10865,6 +10898,7 @@ export class TypesWalker {
 					this.#functionType(value),
 					methodKind,
 					0,
+					member,
 				);
 
 				/*
@@ -10901,6 +10935,7 @@ export class TypesWalker {
 					flags:
 						((flags & NF_OPTIONAL) !== 0 ? TMF_OPTIONAL : 0) |
 						((flags & NF_READONLY) !== 0 ? TMF_READONLY : 0),
+					node: this.#handle(member),
 				});
 				continue;
 			}
@@ -10919,6 +10954,7 @@ export class TypesWalker {
 						flags:
 							indexKind |
 							((flags & NF_READONLY) !== 0 ? TMF_READONLY : 0),
+						node: this.#handle(member),
 					});
 				} else if (!isStatic) {
 					inexact = true;
@@ -10979,6 +11015,7 @@ export class TypesWalker {
 					((reader.flags(parameter) & NF_READONLY) !== 0
 						? TMF_READONLY
 						: 0),
+				node: this.#handle(parameter),
 			});
 		}
 
@@ -11644,6 +11681,7 @@ export class TypesWalker {
 						(this.#unknownEnumMembers.has(memberType)
 							? TMF_ENUM_UNSETTLED
 							: 0),
+					node: this.#handle(member),
 				});
 				this.#record(member, memberType);
 
@@ -14462,6 +14500,7 @@ export class TypesWalker {
 				builder.intern(foreign.string(names[i])),
 				types[i],
 				TMF_READONLY,
+				0,
 			);
 
 			if (i === 0) {
@@ -14661,6 +14700,7 @@ export class TypesWalker {
 						),
 				types[i],
 				flags,
+				0,
 			);
 
 			if (i === 0) {
@@ -15343,6 +15383,7 @@ export class TypesWalker {
 				),
 				types[i],
 				reader.memberField(first + i, TM_FLAGS),
+				0,
 			);
 
 			if (i === 0) {
@@ -15474,6 +15515,7 @@ export class TypesWalker {
 				builder.memberField(ownFirst + i, TM_NAME),
 				builder.memberField(ownFirst + i, TM_TYPE),
 				builder.memberField(ownFirst + i, TM_FLAGS),
+				builder.memberField(ownFirst + i, TM_NODE),
 			);
 		}
 
@@ -15484,6 +15526,7 @@ export class TypesWalker {
 				),
 				types[i - from],
 				reader.memberField(first + i, TM_FLAGS),
+				0,
 			);
 		}
 
@@ -15976,6 +16019,7 @@ export class TypesWalker {
 				),
 				types[i],
 				reader.memberField(members[i], TM_FLAGS),
+				0,
 			);
 
 			if (i === 0) {
@@ -16175,6 +16219,7 @@ export class TypesWalker {
 					: builder.intern(reader.string(name)),
 				types[i],
 				flags,
+				0,
 			);
 
 			if (i === 0) {
@@ -19539,7 +19584,13 @@ export class TypesWalker {
 			if (methodKind === MKIND_GET || methodKind === MKIND_SET) {
 				// The value is a function expression, so it always typed.
 				entries.push(
-					this.#accessorEntry(name, valueType, methodKind, 0),
+					this.#accessorEntry(
+						name,
+						valueType,
+						methodKind,
+						0,
+						property,
+					),
 				);
 				continue;
 			}
@@ -19553,6 +19604,7 @@ export class TypesWalker {
 				flags:
 					((flags & NF_METHOD) !== 0 ? TMF_METHOD : 0) |
 					(constContext ? TMF_READONLY : 0),
+				node: this.#handle(property),
 			});
 		}
 
@@ -22963,6 +23015,7 @@ export class TypesWalker {
 				name,
 				type: builder.memberField(first + i, TM_TYPE),
 				flags: flags & ~TMF_READONLY,
+				node: builder.memberField(first + i, TM_NODE),
 			});
 		}
 

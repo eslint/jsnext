@@ -26,6 +26,7 @@ import {
 	SY_TARGET,
 	TM_FLAGS,
 	TM_NAME,
+	TM_NODE,
 	TM_TYPE,
 	TYF_ANY,
 	TYF_BIGINT,
@@ -569,7 +570,7 @@ export class TypesBuilder {
 	 * @param flags The `TMF_*` flags.
 	 * @returns The member's ID.
 	 */
-	addMember(name: number, type: number, flags: number): number {
+	addMember(name: number, type: number, flags: number, node: number): number {
 		const id = this.memberCount;
 		const base = this.#members.reserve(MEMBER_WORDS);
 		const words = this.#members.data;
@@ -577,6 +578,7 @@ export class TypesBuilder {
 		words[base + TM_NAME] = name;
 		words[base + TM_TYPE] = type;
 		words[base + TM_FLAGS] = flags;
+		words[base + TM_NODE] = node;
 
 		return id;
 	}
