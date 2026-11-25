@@ -4830,10 +4830,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                     // A base written with type arguments is a reference.
                     if (self.builder.type_field(base, TY_SHAPE) & TYS_REFERENCE) != 0 {
-                        let target = self.builder.symbol_field(
-                            self.builder.type_field(base, TY_SYMBOL) - 1,
-                            SY_TARGET,
-                        );
+                        let named = self.builder.type_field(base, TY_SYMBOL) - 1;
+                        let target = self.builder.symbol_field(named, SY_TARGET);
+
+                        // An imported base's static members are in its file.
+                        if self.builder.symbol_field(named, SY_ORIGIN) != TYO_LOCAL {
+                            let found = self.imported_static(named, name, depth - 1);
+
+                            if found != TYPE_NONE {
+                                return found;
+                            }
+                        }
 
                         base = if target == 0 {
                             TYPE_NONE
@@ -8000,7 +8007,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 if base != TYPE_NONE {
                     let args_node = ast.field(node, NODE_E);
-                    let base = if args_node == 0 {
+                    // An imported class is named, and read where it is
+                    // declared.
+                    let named = self.symbol_for(base_symbol as u32);
+                    let base = if args_node == 0
+                        && self.builder.symbol_field(named, SY_ORIGIN) == TYO_LOCAL
+                    {
                         base
                     } else {
                         self.heritage_reference(super_class, args_node)

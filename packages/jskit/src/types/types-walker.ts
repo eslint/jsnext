@@ -6017,10 +6017,24 @@ export class TypesWalker {
 							TYS_REFERENCE) !==
 						0
 					) {
-						const target = builder.symbolField(
-							builder.typeField(extended, TY_SYMBOL) - 1,
-							SY_TARGET,
-						);
+						const named =
+							builder.typeField(extended, TY_SYMBOL) - 1;
+						const target = builder.symbolField(named, SY_TARGET);
+
+						// An imported base's static members are in its file.
+						if (
+							builder.symbolField(named, SY_ORIGIN) !== TYO_LOCAL
+						) {
+							const found = this.#importedStatic(
+								named,
+								name,
+								depth - 1,
+							);
+
+							if (found !== TYPE_NONE) {
+								return found;
+							}
+						}
 
 						extended =
 							target === 0
@@ -9637,8 +9651,13 @@ export class TypesWalker {
 				if (base !== TYPE_NONE) {
 					const argsNode = reader.field(node, NODE_E);
 
+					// An imported class is named, and read where it is declared.
 					heritage = builder.poolList([
-						argsNode === 0
+						argsNode === 0 &&
+						builder.symbolField(
+							this.#symbolFor(baseSymbol),
+							SY_ORIGIN,
+						) === TYO_LOCAL
 							? base
 							: this.#heritageReference(superClass, argsNode),
 					]);

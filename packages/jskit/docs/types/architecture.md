@@ -219,7 +219,11 @@ An interface's `extends` bases are pooled references too, each with the
 type arguments its clause writes. A class's `TY_DATA0` pools its one base:
 the instance type of a class this file declares — a reference to it when
 the clause writes type arguments, `extends Base<string>` — or a reference,
-with its type arguments, to one the standard library does. A base named any
+with its type arguments, to one the standard library declares or the file
+imports. An imported base is always a reference, since the class is the
+other file's: its instance members are read
+[where it is declared](#imported-files), and its static members are read
+off the constructor that file exports. A base named any
 other way — `extends React.FC<P>` — becomes a deferred record rather than
 being dropped, so an inherited member or call signature the analysis cannot
 see reads as _unknown_ rather than _absent_. That is what lets `Types`

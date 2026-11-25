@@ -533,8 +533,8 @@ Point.prototype; Point.name; Point.length; typeof Point; Point;`;
 			"Renamed.make() => Far",
 			"new Far().z => number",
 			"new Renamed().z => number",
-			"new Mine().x => unknown",
-			"Mine.zero => unknown",
+			"new Mine().x => number",
+			"Mine.zero => number",
 			"new Mine().own => number",
 			"Point.prototype => unknown",
 			"Point.name => unknown",
@@ -644,6 +644,83 @@ l.toString();`;
 			"L.C.toFixed() => string",
 			"l.toFixed() => unknown",
 			"l.toString() => unknown",
+		]);
+	});
+});
+
+describe("a class that extends an imported class", () => {
+	it("inherits its instance members and its static members", () => {
+		const b = typesOf(
+			`export class Point { x = 0; static zero = 0; static make(): Point { return new Point(); } dist(o: Point): number { return 0; } self(): this { return this; } }
+export class Box<T> { value!: T; static of<U>(u: U): Box<U> { return new Box<U>(); } map<R>(f: (t: T) => R): Box<R> { return null!; } }
+export interface Shape { name: string; area(): number }
+export abstract class Base { abstract id: string; protected p = 1; }
+class Hidden { h = true }
+export class Sub extends Hidden { s = 1 }
+export default class Def { d = "d" }`,
+			{ imports: {} },
+		);
+		const code = `import Def, { Point, Box, Shape, Base, Sub } from "./b";
+class Mine extends Point { y = 1; }
+new Mine().x;
+new Mine().y;
+Mine.zero;
+Mine.make();
+new Mine().dist(new Mine());
+new Mine().self();
+class Deep extends Mine {}
+new Deep().x;
+Deep.zero;
+class NumBox extends Box<number> {}
+new NumBox().value;
+new NumBox().map(n => "s");
+NumBox.of("a");
+class Gen<T> extends Box<T[]> {}
+new Gen<string>().value;
+interface Named extends Shape { extra: boolean }
+declare const named: Named;
+named.name;
+named.area();
+named.extra;
+class Impl extends Base { id = "i"; m() { return this.p; } }
+new Impl().id;
+new Impl().m();
+class S2 extends Sub {}
+new S2().s;
+new S2().h;
+class D2 extends Def {}
+new D2().d;
+class Over extends Point { x = 5; }
+new Over().x;
+declare const mine: Mine;
+mine.x;
+const E = class extends Point {};
+new E().x;`;
+
+		expect(statements(code, { imports: { "./b": b } })).toEqual([
+			"new Mine().x => number",
+			"new Mine().y => number",
+			"Mine.zero => number",
+			"Mine.make() => Point",
+			"new Mine().dist(new Mine()) => number",
+			"new Mine().self() => Mine",
+			"new Deep().x => number",
+			"Deep.zero => number",
+			"new NumBox().value => number",
+			'new NumBox().map(n => "s") => Box<string>',
+			'NumBox.of("a") => Box<string>',
+			"new Gen<string>().value => string[]",
+			"named.name => string",
+			"named.area() => number",
+			"named.extra => boolean",
+			"new Impl().id => string",
+			"new Impl().m() => number",
+			"new S2().s => number",
+			"new S2().h => boolean",
+			"new D2().d => string",
+			"new Over().x => number",
+			"mine.x => number",
+			"new E().x => number",
 		]);
 	});
 });
