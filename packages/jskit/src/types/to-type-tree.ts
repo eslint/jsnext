@@ -30,6 +30,9 @@ import {
 	TM_TYPE,
 	TMF_ENUM_COMPUTED,
 	TMF_ENUM_UNSETTLED,
+	TMF_PRIVATE,
+	TMF_PROTECTED,
+	TMF_STATIC,
 	TMF_GETTER,
 	TMF_INDEX_NUMBER,
 	TMF_INDEX_STRING,
@@ -153,6 +156,9 @@ const MEMBER_FLAG_NAMES: readonly [number, string][] = [
 	[TMF_INDEX_NUMBER, "index-number"],
 	[TMF_ENUM_COMPUTED, "computed"],
 	[TMF_ENUM_UNSETTLED, "unsettled"],
+	[TMF_PRIVATE, "private"],
+	[TMF_PROTECTED, "protected"],
+	[TMF_STATIC, "static"],
 ];
 
 /**

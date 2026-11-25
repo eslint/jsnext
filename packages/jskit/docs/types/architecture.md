@@ -1153,6 +1153,14 @@ type arguments, for an object rest — keeps the handle, and a member read
 from another file's buffer or the standard library's has `0`: its node is in
 a parse buffer this one does not travel with.
 
+A class member carries the access it is written with, `TMF_PRIVATE` or
+`TMF_PROTECTED`, and `TMF_STATIC` when it is static — on a field, a method,
+an accessor, an index signature, and a constructor's parameter property.
+`public` is no flag, since it is what a member with neither is. A member
+named `#x` is private by its name and carries no flag for it. No answer
+the walk gives turns on these: a read of a private member from outside its
+class is an error to the checker and is typed all the same, here as there.
+
 Every flag table — `TYF_*`, `TYS_*`, `TMF_*`, `TYO_*` — and the intrinsic
 order are **append-only**.
 

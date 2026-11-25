@@ -207,6 +207,18 @@ export const TMF_ENUM_COMPUTED = 128;
  */
 export const TMF_ENUM_UNSETTLED = 256;
 
+/** A class member written `private`: `private x = 1`, never `#x`. */
+export const TMF_PRIVATE = 512;
+
+/** A class member written `protected`. */
+export const TMF_PROTECTED = 1024;
+
+/**
+ * A class member written `static`. Such a member is in the member run of
+ * the class's constructor type, never in the instance type's.
+ */
+export const TMF_STATIC = 2048;
+
 /*
  * An export is a name and the two things a name can mean. A module exports
  * what its `export` declarations name, a default export under `default`;

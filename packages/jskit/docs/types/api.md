@@ -162,7 +162,13 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       member, as a node index: a property or method signature, a class
       member, a parameter property, an object literal's property, an
       enum's member. `null` for an unknown member and for one declared in
-      another file or the standard library; `getElementTypeId(node)`;
+      another file or the standard library;
+      `getPropertyFlags(node, name)` — the member's `TMF_*` flags:
+      optional, readonly, method, getter, setter, and for a class member
+      `TMF_PRIVATE` or `TMF_PROTECTED` and `TMF_STATIC`. A static member
+      is a property of the class's own name, never of an instance, and
+      `#x` is not `private`: it is told by its name;
+      `getElementTypeId(node)`;
       `getTypePredicate(node)` — for a function whose signature is
       written `x is T`, `this is T`, or `asserts x`: the position of the
       parameter it is about (`-1` for `this`), the asserted type's ID, and

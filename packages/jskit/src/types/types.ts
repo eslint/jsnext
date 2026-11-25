@@ -1270,6 +1270,42 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
+	 * How a property of a node's value was declared.
+	 * @param node The node index or reference.
+	 * @param name The property's name.
+	 * @returns The member's `TMF_*` flags, `0` when the property is
+	 *      unknown.
+	 */
+	getPropertyFlags(node: TNode | NodeRef, name: string): number {
+		return this.propertyFlagsById(this.getTypeId(node), name);
+	}
+
+	/**
+	 * How a property of a type was declared: the `TMF_*` flags of its
+	 * member record — optional, readonly, a method, a getter or a setter,
+	 * and for a class member, `TMF_PRIVATE` or `TMF_PROTECTED` and
+	 * `TMF_STATIC`. A static member is a property of the class's
+	 * constructor type, the type of the class's own name, and never of an
+	 * instance.
+	 *
+	 * A member that declares nothing special answers `0`, as an unknown
+	 * one does; `propertyTypeIdById()` tells the two apart.
+	 * @param type The type ID.
+	 * @param name The property's name.
+	 * @returns The member's `TMF_*` flags, `0` when the property is
+	 *      unknown.
+	 */
+	propertyFlagsById(type: number, name: string): number {
+		const member = this.#findMember(
+			this.resolveTypeId(type),
+			name,
+			LOOKUP_DEPTH,
+		);
+
+		return member === -1 ? 0 : this.#buffer.memberField(member, TM_FLAGS);
+	}
+
+	/**
 	 * The recursive core of `propertyTypeIdById()`.
 	 * @param type The type ID.
 	 * @param name The property's name.

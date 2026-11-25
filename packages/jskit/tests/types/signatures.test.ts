@@ -11,6 +11,13 @@ import {
 	NODE_KIND_NAMES,
 	parse,
 	toAST,
+	TMF_GETTER,
+	TMF_METHOD,
+	TMF_OPTIONAL,
+	TMF_PRIVATE,
+	TMF_PROTECTED,
+	TMF_READONLY,
+	TMF_STATIC,
 	toTypeTree,
 	Types,
 	TYPE_NONE,
@@ -473,5 +480,101 @@ describe("where a member was declared", () => {
 				node: { type: "TSPropertySignature", start: 14, end: 23 },
 			},
 		]);
+	});
+});
+
+describe("how a class member was written", () => {
+	const code = `class P {
+		private a = 1;
+		protected b = "";
+		public d = 1;
+		#f = 2;
+		readonly r?: string;
+		private m() {}
+		protected get g() { return 1; }
+		static c = true;
+		private static s() {}
+		static #e = 1;
+		static [key: string]: unknown;
+		constructor(private pp: string, protected readonly qq: number, public rr = 1, plain: boolean) {}
+	}
+	declare const p: P;`;
+
+	/**
+	 * The flags of a property of the last statement's expression.
+	 * @param program The source text.
+	 * @param name The property's name.
+	 * @returns The member's flags.
+	 */
+	function flags(program: string, name: string): number {
+		const { queries, node } = ask(program);
+
+		return queries.getPropertyFlags(node, name);
+	}
+
+	it("marks private and protected instance members", () => {
+		expect(flags(`${code} p;`, "a")).toBe(TMF_PRIVATE);
+		expect(flags(`${code} p;`, "b")).toBe(TMF_PROTECTED);
+		expect(flags(`${code} p;`, "d")).toBe(0);
+		expect(flags(`${code} p;`, "#f")).toBe(0);
+		expect(flags(`${code} p;`, "r")).toBe(TMF_READONLY | TMF_OPTIONAL);
+		expect(flags(`${code} p;`, "m")).toBe(TMF_METHOD | TMF_PRIVATE);
+		expect(flags(`${code} p;`, "g")).toBe(TMF_GETTER | TMF_PROTECTED);
+	});
+
+	it("marks a parameter property with its access", () => {
+		expect(flags(`${code} p;`, "pp")).toBe(TMF_PRIVATE);
+		expect(flags(`${code} p;`, "qq")).toBe(TMF_PROTECTED | TMF_READONLY);
+		expect(flags(`${code} p;`, "rr")).toBe(0);
+		expect(flags(`${code} p;`, "plain")).toBe(0);
+	});
+
+	it("marks static members, on the class's own name", () => {
+		expect(flags(`${code} P;`, "c")).toBe(TMF_STATIC);
+		expect(flags(`${code} P;`, "s")).toBe(
+			TMF_METHOD | TMF_PRIVATE | TMF_STATIC,
+		);
+		expect(flags(`${code} P;`, "#e")).toBe(TMF_STATIC);
+		expect(flags(`${code} p;`, "c")).toBe(0);
+		expect(flags(`${code} P;`, "a")).toBe(0);
+	});
+
+	it("names the flags in the JSON view, a static index signature too", () => {
+		const parsed = parse(code, { source: true });
+		const scope = analyze(parsed, { sourceType: "module" });
+		const tree = toTypeTree(inferTypes(parsed, scope), parsed, scope);
+		const named = (shape: string): string[] =>
+			tree.types
+				.find(type => type.name === "P" && type.shape.includes(shape))!
+				.members.map(
+					member => `${member.name}: ${member.flags.join(" ")}`,
+				);
+
+		expect(named("class")).toEqual([
+			"a: private",
+			"b: protected",
+			"d: ",
+			"#f: ",
+			"r: optional readonly",
+			"m: method private",
+			"g: getter protected",
+			"pp: private",
+			"qq: readonly protected",
+			"rr: ",
+		]);
+		expect(named("constructor")).toEqual([
+			"c: static",
+			"s: method private static",
+			"#e: static",
+			"null: index-string static",
+		]);
+	});
+
+	it("leaves an interface's and an object's members unmarked", () => {
+		expect(flags(`interface I { a: 1 } declare const i: I; i;`, "a")).toBe(
+			0,
+		);
+		expect(flags(`const o = { m() {} }; o;`, "m")).toBe(TMF_METHOD);
+		expect(flags(`nothing;`, "a")).toBe(0);
 	});
 });

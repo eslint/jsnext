@@ -32,6 +32,10 @@
  */
 
 import {
+	ACCESS_MASK,
+	ACCESS_PRIVATE,
+	ACCESS_PROTECTED,
+	ACCESS_SHIFT,
 	AstReader,
 	DECL_AWAIT_USING,
 	DECL_CONST,
@@ -290,11 +294,14 @@ import {
 	TMF_INDEX_STRING,
 	TMF_METHOD,
 	TMF_OPTIONAL,
+	TMF_PRIVATE,
+	TMF_PROTECTED,
 	TMF_READONLY,
 	TUPLE_ELEMENT_FIXED,
 	TUPLE_ELEMENT_OPTIONAL,
 	TUPLE_ELEMENT_REST,
 	TMF_SETTER,
+	TMF_STATIC,
 	TYF_ANY,
 	TYF_BIGINT,
 	TYF_BIGINT_LIKE,
@@ -10842,6 +10849,10 @@ export class TypesWalker {
 			const isStatic = (flags & NF_STATIC) !== 0;
 			const entries = isStatic ? staticEntries : instanceEntries;
 
+			// What the member is written with: its access, and `static`.
+			const modifiers =
+				this.#accessFlags(flags) | (isStatic ? TMF_STATIC : 0);
+
 			if (
 				kind === N_MethodDefinition ||
 				kind === N_TSAbstractMethodDefinition
@@ -10897,7 +10908,7 @@ export class TypesWalker {
 					this.#memberName(reader.field(member, NODE_A)),
 					this.#functionType(value),
 					methodKind,
-					0,
+					modifiers,
 					member,
 				);
 
@@ -10934,7 +10945,8 @@ export class TypesWalker {
 					type: this.#annotated(reader.field(member, NODE_D)),
 					flags:
 						((flags & NF_OPTIONAL) !== 0 ? TMF_OPTIONAL : 0) |
-						((flags & NF_READONLY) !== 0 ? TMF_READONLY : 0),
+						((flags & NF_READONLY) !== 0 ? TMF_READONLY : 0) |
+						modifiers,
 					node: this.#handle(member),
 				});
 				continue;
@@ -10953,7 +10965,8 @@ export class TypesWalker {
 						type,
 						flags:
 							indexKind |
-							((flags & NF_READONLY) !== 0 ? TMF_READONLY : 0),
+							((flags & NF_READONLY) !== 0 ? TMF_READONLY : 0) |
+							modifiers,
 						node: this.#handle(member),
 					});
 				} else if (!isStatic) {
@@ -10970,6 +10983,22 @@ export class TypesWalker {
 		const [staticFirst, staticCount] = this.#writeMembers(staticEntries);
 
 		return [first, count, inexact, staticFirst, staticCount];
+	}
+
+	/**
+	 * The member flags for the access a class member is written with.
+	 * @param flags The member node's flags.
+	 * @returns `TMF_PRIVATE`, `TMF_PROTECTED`, or `0` for a member that
+	 *      is public, written so or not.
+	 */
+	#accessFlags(flags: number): number {
+		const access = (flags & ACCESS_MASK) >>> ACCESS_SHIFT;
+
+		if (access === ACCESS_PRIVATE) {
+			return TMF_PRIVATE;
+		}
+
+		return access === ACCESS_PROTECTED ? TMF_PROTECTED : 0;
 	}
 
 	/**
@@ -11014,7 +11043,8 @@ export class TypesWalker {
 						: 0) |
 					((reader.flags(parameter) & NF_READONLY) !== 0
 						? TMF_READONLY
-						: 0),
+						: 0) |
+					this.#accessFlags(reader.flags(parameter)),
 				node: this.#handle(parameter),
 			});
 		}

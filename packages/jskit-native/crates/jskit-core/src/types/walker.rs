@@ -112,6 +112,17 @@ fn index_of_name(name: &[u16]) -> i64 {
 }
 
 const MKIND_MASK: u32 = 7 << MKIND_SHIFT;
+
+/// The member flags for the access a class member is written with:
+/// `TMF_PRIVATE`, `TMF_PROTECTED`, or `0` for a member that is public,
+/// written so or not.
+fn access_flags(flags: u32) -> u32 {
+    match (flags & ACCESS_MASK) >> ACCESS_SHIFT {
+        ACCESS_PRIVATE => TMF_PRIVATE,
+        ACCESS_PROTECTED => TMF_PROTECTED,
+        _ => 0,
+    }
+}
 const DECL_MASK: u32 = 7 << DECL_SHIFT;
 
 /// A signature cannot take the call.
@@ -9077,6 +9088,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let kind = ast.kind(member);
             let flags = ast.flags(member);
             let is_static = (flags & NF_STATIC) != 0;
+
+            // What the member is written with: its access, and `static`.
+            let modifiers = access_flags(flags) | if is_static { TMF_STATIC } else { 0 };
             let entries = if is_static {
                 &mut static_entries
             } else {
@@ -9128,7 +9142,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 let name = self.member_name(ast.field(member, NODE_A));
                 let signature = self.function_type(value);
-                let entry = self.accessor_entry(name, signature, method_kind, 0, member);
+                let entry = self.accessor_entry(name, signature, method_kind, modifiers, member);
 
                 // A method with a body that follows others of its name is
                 // the implementation behind their overload signatures, and
@@ -9163,7 +9177,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     name,
                     type_id,
                     flags: (if (flags & NF_OPTIONAL) != 0 { TMF_OPTIONAL } else { 0 })
-                        | (if (flags & NF_READONLY) != 0 { TMF_READONLY } else { 0 }),
+                        | (if (flags & NF_READONLY) != 0 { TMF_READONLY } else { 0 })
+                        | modifiers,
                     node: self.handle(member),
                 });
                 continue;
@@ -9179,7 +9194,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         name: 0,
                         type_id,
                         flags: index_kind
-                            | (if (flags & NF_READONLY) != 0 { TMF_READONLY } else { 0 }),
+                            | (if (flags & NF_READONLY) != 0 { TMF_READONLY } else { 0 })
+                            | modifiers,
                         node: self.handle(member),
                     });
                 } else if !is_static {
@@ -9241,7 +9257,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     TMF_READONLY
                 } else {
                     0
-                }),
+                }) | access_flags(ast.flags(parameter)),
                 node: self.handle(parameter),
             });
         }
