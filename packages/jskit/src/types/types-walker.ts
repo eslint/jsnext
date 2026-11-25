@@ -50,6 +50,7 @@ import {
 	MKIND_SET,
 	MKIND_SHIFT,
 	NF_COMPUTED,
+	NF_DECLARE,
 	NF_TYPE_ONLY,
 	NF_ASYNC,
 	NF_GENERATOR,
@@ -1201,6 +1202,27 @@ export class TypesWalker {
 	 */
 	#fixed: boolean[] | null = null;
 
+	/**
+	 * Every namespace declaration with a name, in source order: the scope
+	 * symbol it declares, the object made for it, its node, and whether
+	 * it is ambient, which makes every declaration in it an export.
+	 */
+	readonly #namespaces: {
+		symbol: number;
+		type: number;
+		node: number;
+		ambient: boolean;
+	}[] = [];
+
+	/** The namespace declarations that sit inside an ambient one. */
+	readonly #ambientNamespaces = new Set<number>();
+
+	/**
+	 * Scope symbol of a namespace to the record of the types it exports,
+	 * once the walk is done and there are any.
+	 */
+	readonly #namespaceTypes = new Map<number, number>();
+
 	/** The call signature the member run last written set apart. */
 	#writtenCall = TYPE_NONE;
 
@@ -1625,6 +1647,7 @@ export class TypesWalker {
 		this.#interfaces.clear();
 		this.#express(this.#reader.root);
 		this.#nameDeclaredParameters();
+		this.#writeNamespaces();
 		this.#writeExports();
 	}
 
@@ -1850,6 +1873,219 @@ export class TypesWalker {
 	}
 
 	/**
+	 * Visits each statement of a namespace declaration's body, with an
+	 * `export` in front of a declaration taken off.
+	 * @param node The `TSModuleDeclaration` node's index.
+	 * @param visit What to do with each statement or exported declaration.
+	 * @returns Nothing.
+	 */
+	#eachNamespaceStatement(
+		node: number,
+		visit: (statement: number, exported: boolean) => void,
+	): void {
+		const reader = this.#reader;
+		const body = reader.field(node, NODE_B);
+
+		if (body === 0 || reader.kind(body) !== N_TSModuleBlock) {
+			return;
+		}
+
+		const list = reader.field(body, NODE_A);
+		const size = reader.listSize(list);
+
+		for (let i = 0; i < size; i++) {
+			const statement = reader.listItem(list, i);
+
+			if (reader.kind(statement) !== N_ExportNamedDeclaration) {
+				visit(statement, false);
+			} else if (reader.field(statement, NODE_A) !== 0) {
+				visit(reader.field(statement, NODE_A), true);
+			}
+		}
+	}
+
+	/**
+	 * Visits each name a namespace exports: what its declarations write
+	 * `export` before, or every declaration in an ambient one. A
+	 * namespace declared more than once exports from each declaration.
+	 * @param symbol The namespace's scope symbol ID.
+	 * @param visit What to do with each exported name's identifier node.
+	 * @returns Nothing.
+	 */
+	#eachNamespaceExport(symbol: number, visit: (id: number) => void): void {
+		const reader = this.#reader;
+		const namespaces = this.#namespaces;
+
+		for (let i = 0; i < namespaces.length; i++) {
+			if (namespaces[i].symbol !== symbol) {
+				continue;
+			}
+
+			const ambient = namespaces[i].ambient;
+
+			this.#eachNamespaceStatement(
+				namespaces[i].node,
+				(statement, exported) => {
+					if (!exported && !ambient) {
+						return;
+					}
+
+					switch (reader.kind(statement)) {
+						case N_VariableDeclaration: {
+							const list = reader.field(statement, NODE_A);
+							const size = reader.listSize(list);
+
+							for (let j = 0; j < size; j++) {
+								const id = reader.field(
+									reader.listItem(list, j),
+									NODE_A,
+								);
+
+								if (reader.kind(id) === N_Identifier) {
+									visit(id);
+								}
+							}
+
+							break;
+						}
+
+						case N_FunctionDeclaration:
+						case N_TSDeclareFunction:
+						case N_ClassDeclaration:
+						case N_TSInterfaceDeclaration:
+						case N_TSTypeAliasDeclaration:
+						case N_TSEnumDeclaration:
+						case N_TSModuleDeclaration: {
+							const id = reader.field(statement, NODE_A);
+
+							if (id !== 0 && reader.kind(id) === N_Identifier) {
+								visit(id);
+							}
+
+							break;
+						}
+
+						default:
+							break;
+					}
+				},
+			);
+		}
+	}
+
+	/**
+	 * The scope symbol a namespace exports under a name.
+	 * @param symbol The namespace's scope symbol ID.
+	 * @param name The exported name.
+	 * @returns The scope symbol ID, `-1` when the namespace exports no
+	 *      such name.
+	 */
+	#namespaceExport(symbol: number, name: string): number {
+		let found = -1;
+
+		this.#eachNamespaceExport(symbol, id => {
+			if (found === -1 && this.#ast.name(id) === name) {
+				found = this.#declaredSymbol(id);
+			}
+		});
+
+		return found;
+	}
+
+	/**
+	 * Writes what every namespace exports, now that the walk has typed
+	 * it: the values as the member run of the namespace's object, and the
+	 * types as a record of their own, one member for each name that
+	 * declares a type, a namespace inside counting as the record of its
+	 * own types. The record is what the file's exports list for the
+	 * namespace's name as a type, which is how `Intl.DateTimeFormat` is
+	 * found by a file that reads this one's buffer.
+	 * @returns Nothing.
+	 */
+	#writeNamespaces(): void {
+		const builder = this.#builder;
+		const namespaces = this.#namespaces;
+		const done = new Set<number>();
+
+		// Last first: a namespace inside another is declared after it.
+		for (let i = namespaces.length - 1; i >= 0; i--) {
+			const symbol = namespaces[i].symbol;
+
+			if (done.has(symbol)) {
+				continue;
+			}
+
+			done.add(symbol);
+
+			const values: MemberEntry[] = [];
+			const types: MemberEntry[] = [];
+			const seen = new Set<number>();
+
+			this.#eachNamespaceExport(symbol, id => {
+				const exported = this.#declaredSymbol(id);
+				const name = builder.intern(this.#ast.name(id));
+
+				if (exported === -1 || seen.has(name)) {
+					return;
+				}
+
+				seen.add(name);
+
+				const value = builder.symbolType(exported);
+				const declared =
+					builder.declaredType(exported) !== TYPE_NONE
+						? builder.declaredType(exported)
+						: (this.#namespaceTypes.get(exported) ?? TYPE_NONE);
+
+				if (value !== TYPE_NONE) {
+					values.push({ name, type: value, flags: TMF_READONLY });
+				}
+
+				if (declared !== TYPE_NONE) {
+					types.push({ name, type: declared, flags: TMF_READONLY });
+				}
+			});
+
+			if (values.length > 0) {
+				const [first, count] = this.#writeMembers(values);
+
+				for (let j = 0; j < namespaces.length; j++) {
+					if (namespaces[j].symbol === symbol) {
+						builder.patchType(
+							namespaces[j].type,
+							TY_MEMBER_FIRST,
+							first,
+						);
+						builder.patchType(
+							namespaces[j].type,
+							TY_MEMBER_COUNT,
+							count,
+						);
+					}
+				}
+			}
+
+			if (types.length > 0) {
+				const [first, count] = this.#writeMembers(types);
+
+				this.#namespaceTypes.set(
+					symbol,
+					builder.addType(
+						TYF_OBJECT,
+						TYS_NAMESPACE,
+						this.#symbolFor(symbol) + 1,
+						0,
+						0,
+						first,
+						count,
+						0,
+					),
+				);
+			}
+		}
+	}
+
+	/**
 	 * Lists the name an identifier declares. A pattern declares several
 	 * and is passed over, and so is a module named by a string.
 	 * @param id The declaring node's index, `0` for none.
@@ -1896,11 +2132,15 @@ export class TypesWalker {
 
 		const builder = this.#builder;
 		const parameters = this.#aliasParameters(symbol);
+		const declared = builder.declaredType(symbol);
 
+		// A namespace's name declares the types the namespace exports.
 		builder.addExport(
 			builder.intern(name),
 			builder.symbolType(symbol),
-			builder.declaredType(symbol),
+			declared !== TYPE_NONE
+				? declared
+				: (this.#namespaceTypes.get(symbol) ?? TYPE_NONE),
 			parameters.length === 0 ? 0 : builder.poolList(parameters),
 		);
 	}
@@ -5500,6 +5740,23 @@ export class TypesWalker {
 			return this.#libraryMember(boxed, name, depth);
 		}
 
+		/*
+		 * A namespace this file declares has no member run until the walk
+		 * is done, and is read by what its declarations export.
+		 */
+		if (
+			(shape & TYS_NAMESPACE) !== 0 &&
+			builder.typeField(type, TY_MEMBER_COUNT) === 0
+		) {
+			const symbol = builder.typeField(type, TY_SYMBOL);
+			const target =
+				symbol === 0 ? 0 : builder.symbolField(symbol - 1, SY_TARGET);
+			const exported =
+				target === 0 ? -1 : this.#namespaceExport(target - 1, name);
+
+			return exported === -1 ? TYPE_NONE : builder.symbolType(exported);
+		}
+
 		// A reference is asked through the symbol it names.
 		if ((shape & TYS_REFERENCE) !== 0) {
 			if ((shape & TYS_ARRAY) !== 0) {
@@ -6851,6 +7108,24 @@ export class TypesWalker {
 				}
 			}
 
+			// A name a namespace exports: of this file's, or the library's.
+			const exported =
+				rootSymbol !== -1
+					? this.#qualifiedSymbol(typeName, rootSymbol)
+					: -1;
+
+			if (exported !== -1) {
+				return this.#namedReference(exported, args, node);
+			}
+
+			if (rootSymbol === -1 && this.#isUnresolved(root)) {
+				const named = this.#libraryQualified(typeName, args, node);
+
+				if (named !== TYPE_NONE) {
+					return named;
+				}
+			}
+
 			const name = builder.intern(reader.text(typeName));
 
 			if (rootSymbol !== -1) {
@@ -6931,6 +7206,154 @@ export class TypesWalker {
 			0,
 			this.#handle(node),
 		);
+	}
+
+	/**
+	 * The names a qualified type name is made of, outermost first: `A`,
+	 * `B`, `C` for `A.B.C`.
+	 * @param typeName The `TSQualifiedName` node's index.
+	 * @returns The names; empty when the name does not start at a plain
+	 *      identifier.
+	 */
+	#qualifiedNames(typeName: number): string[] {
+		const reader = this.#reader;
+		const names: string[] = [];
+		let at = typeName;
+
+		while (reader.kind(at) === N_TSQualifiedName) {
+			names.unshift(this.#ast.name(reader.field(at, NODE_B)));
+			at = reader.field(at, NODE_A);
+		}
+
+		if (reader.kind(at) !== N_Identifier) {
+			return [];
+		}
+
+		names.unshift(this.#ast.name(at));
+
+		return names;
+	}
+
+	/**
+	 * The scope symbol a qualified type name names, when each name before
+	 * the last is a namespace this file declares that exports the next.
+	 * @param typeName The `TSQualifiedName` node's index.
+	 * @param root The scope symbol the first name resolves to.
+	 * @returns The scope symbol ID, `-1` when the chain breaks.
+	 */
+	#qualifiedSymbol(typeName: number, root: number): number {
+		const names = this.#qualifiedNames(typeName);
+		let symbol = names.length === 0 ? -1 : root;
+
+		for (let i = 1; i < names.length && symbol !== -1; i++) {
+			symbol = this.#namespaceExport(symbol, names[i]);
+		}
+
+		return symbol;
+	}
+
+	/**
+	 * A reference to a type this file declares, by its scope symbol: what
+	 * a plain name that resolved to the symbol would be.
+	 * @param symbol The scope symbol ID.
+	 * @param args The type arguments' type IDs.
+	 * @param node The `TSTypeReference` node's index.
+	 * @returns The reference's type ID.
+	 */
+	#namedReference(symbol: number, args: number[], node: number): number {
+		const builder = this.#builder;
+		const named = this.#symbolFor(symbol);
+
+		if (args.length === 0) {
+			return builder.internType(
+				TYF_OBJECT,
+				TYS_REFERENCE,
+				named + 1,
+				0,
+				0,
+			);
+		}
+
+		return builder.addType(
+			TYF_OBJECT,
+			TYS_REFERENCE,
+			named + 1,
+			builder.poolList(args),
+			this.#appliedTarget(symbol, args),
+			0,
+			0,
+			this.#handle(node),
+		);
+	}
+
+	/**
+	 * A qualified type name whose first name is a namespace the standard
+	 * library declares: `Intl.DateTimeFormat`. Each name is looked up in
+	 * the record of the types the namespace before it exports.
+	 * @param typeName The `TSQualifiedName` node's index.
+	 * @param args The type arguments' type IDs.
+	 * @param node The `TSTypeReference` node's index.
+	 * @returns The type ID, `TYPE_NONE` when the library declares no such
+	 *      type, or it takes type arguments and is no class or interface.
+	 */
+	#libraryQualified(typeName: number, args: number[], node: number): number {
+		const source = this.#library;
+		const names = this.#qualifiedNames(typeName);
+
+		if (source === null || names.length === 0) {
+			return TYPE_NONE;
+		}
+
+		const reader = source.types.reader;
+		const entry = source.types.exportOf(names[0]);
+		let record =
+			entry === -1 ? TYPE_NONE : reader.exportField(entry, EX_TYPE);
+
+		for (let i = 1; i < names.length; i++) {
+			if (
+				record === TYPE_NONE ||
+				reader.typeField(record, TY_FLAGS) !== TYF_OBJECT ||
+				(reader.typeField(record, TY_SHAPE) & TYS_NAMESPACE) === 0
+			) {
+				return TYPE_NONE;
+			}
+
+			const member = source.types.memberOf(record, names[i]);
+
+			record =
+				member === -1 ? TYPE_NONE : reader.memberField(member, TM_TYPE);
+		}
+
+		// The last name has to declare a type, not more names.
+		if (
+			record === TYPE_NONE ||
+			(reader.typeField(record, TY_FLAGS) === TYF_OBJECT &&
+				(reader.typeField(record, TY_SHAPE) & TYS_NAMESPACE) !== 0)
+		) {
+			return TYPE_NONE;
+		}
+
+		const builder = this.#builder;
+		const named = this.#importType(source, record, FOREIGN_DEPTH);
+
+		if (args.length === 0 || named === TYPE_NONE) {
+			return named;
+		}
+
+		// Type arguments are written on a name, and only a name takes them.
+		return builder.typeField(named, TY_SHAPE) === TYS_REFERENCE &&
+			builder.typeField(named, TY_DATA0) === 0
+			? builder.addType(
+					builder.typeField(named, TY_FLAGS),
+					TYS_REFERENCE,
+					builder.typeField(named, TY_SYMBOL),
+					builder.poolList(args),
+					0,
+					0,
+					0,
+					this.#handle(node),
+				)
+			: TYPE_NONE;
 	}
 
 	/**
@@ -7928,6 +8351,25 @@ export class TypesWalker {
 
 				if (symbol !== -1 && !merged) {
 					this.#builder.setSymbolType(symbol, type);
+				}
+
+				if (symbol !== -1) {
+					const ambient =
+						(reader.flags(node) & NF_DECLARE) !== 0 ||
+						this.#ambientNamespaces.has(node);
+
+					this.#namespaces.push({ symbol, type, node, ambient });
+
+					// A namespace inside an ambient one is ambient too.
+					if (ambient) {
+						this.#eachNamespaceStatement(node, statement => {
+							if (
+								reader.kind(statement) === N_TSModuleDeclaration
+							) {
+								this.#ambientNamespaces.add(statement);
+							}
+						});
+					}
 				}
 
 				this.#record(
@@ -12028,11 +12470,15 @@ export class TypesWalker {
 			return false;
 		}
 
+		const reader = source.types.reader;
 		const entry = source.types.exportOf(name);
+		const declared =
+			entry === -1 ? TYPE_NONE : reader.exportField(entry, EX_TYPE);
 
+		// What a namespace's name declares is its types, not a type.
 		return (
-			entry !== -1 &&
-			source.types.reader.exportField(entry, EX_TYPE) !== TYPE_NONE
+			declared !== TYPE_NONE &&
+			(reader.typeField(declared, TY_SHAPE) & TYS_NAMESPACE) === 0
 		);
 	}
 
@@ -13131,11 +13577,13 @@ export class TypesWalker {
 						TM_TYPE,
 					);
 
-		if (
-			member === TYPE_NONE ||
-			(reader.typeField(member, TY_FLAGS) & TYF_ENUM_LITERAL) === 0
-		) {
+		if (member === TYPE_NONE) {
 			return this.#opaque();
+		}
+
+		// A namespace's: the values it exports, as an object's members.
+		if ((reader.typeField(member, TY_FLAGS) & TYF_ENUM_LITERAL) === 0) {
+			return this.#importObject(source, id, depth);
 		}
 
 		const made = this.#importType(

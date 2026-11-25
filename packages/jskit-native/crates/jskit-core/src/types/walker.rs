@@ -811,6 +811,18 @@ pub struct TypesWalker<'a, 'b> {
     /// Whether a re-export is being written.
     copying: bool,
 
+    /// Every namespace declaration with a name, in source order: the scope
+    /// symbol it declares, the object made for it, its node, and whether
+    /// it is ambient, which makes every declaration in it an export.
+    namespaces: Vec<(u32, u32, u32, bool)>,
+
+    /// The namespace declarations that sit inside an ambient one.
+    ambient_namespaces: HashSet<u32>,
+
+    /// Scope symbol of a namespace to the record of the types it exports,
+    /// once the walk is done and there are any.
+    namespace_types: HashMap<u32, u32>,
+
     /// The call signature the member run last written set apart.
     written_call: u32,
 
@@ -1005,6 +1017,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             imported_aliases: HashMap::new(),
             imported_entries: HashMap::new(),
             copying: false,
+            namespaces: Vec::new(),
+            ambient_namespaces: HashSet::new(),
+            namespace_types: HashMap::new(),
             written_call: TYPE_NONE,
             written_construct: TYPE_NONE,
             pool_markers: 0,
@@ -1077,6 +1092,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         self.express(self.ast.root);
         self.name_declared_parameters();
+        self.write_namespaces();
         self.write_exports();
     }
 
@@ -1288,6 +1304,188 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
     }
 
+    /// Each statement of a namespace declaration's body, with an `export`
+    /// in front of a declaration taken off, and whether one was there.
+    fn namespace_statements(&self, node: u32) -> Vec<(u32, bool)> {
+        let ast = self.ast;
+        let body = ast.field(node, NODE_B);
+        let mut statements: Vec<(u32, bool)> = Vec::new();
+
+        if body == 0 || ast.kind(body) != N_TS_MODULE_BLOCK {
+            return statements;
+        }
+
+        let list = ast.field(body, NODE_A);
+        let size = ast.raw_list_size(list);
+
+        for i in 0..size {
+            let statement = ast.raw_list_item(list, i);
+
+            if ast.kind(statement) != N_EXPORT_NAMED_DECLARATION {
+                statements.push((statement, false));
+            } else if ast.field(statement, NODE_A) != 0 {
+                statements.push((ast.field(statement, NODE_A), true));
+            }
+        }
+
+        statements
+    }
+
+    /// The identifier node of each name a namespace exports: what its
+    /// declarations write `export` before, or every declaration in an
+    /// ambient one. A namespace declared more than once exports from each
+    /// declaration.
+    fn namespace_exports(&self, symbol: u32) -> Vec<u32> {
+        let ast = self.ast;
+        let mut ids: Vec<u32> = Vec::new();
+
+        for &(declared, _, node, ambient) in &self.namespaces {
+            if declared != symbol {
+                continue;
+            }
+
+            for (statement, exported) in self.namespace_statements(node) {
+                if !exported && !ambient {
+                    continue;
+                }
+
+                match ast.kind(statement) {
+                    N_VARIABLE_DECLARATION => {
+                        let list = ast.field(statement, NODE_A);
+                        let size = ast.raw_list_size(list);
+
+                        for j in 0..size {
+                            let id = ast.field(ast.raw_list_item(list, j), NODE_A);
+
+                            if ast.kind(id) == N_IDENTIFIER {
+                                ids.push(id);
+                            }
+                        }
+                    }
+
+                    N_FUNCTION_DECLARATION
+                    | N_TS_DECLARE_FUNCTION
+                    | N_CLASS_DECLARATION
+                    | N_TS_INTERFACE_DECLARATION
+                    | N_TS_TYPE_ALIAS_DECLARATION
+                    | N_TS_ENUM_DECLARATION
+                    | N_TS_MODULE_DECLARATION => {
+                        let id = ast.field(statement, NODE_A);
+
+                        if id != 0 && ast.kind(id) == N_IDENTIFIER {
+                            ids.push(id);
+                        }
+                    }
+
+                    _ => {}
+                }
+            }
+        }
+
+        ids
+    }
+
+    /// The scope symbol a namespace exports under a name, `None` when the
+    /// namespace exports no such name.
+    fn namespace_export(&self, symbol: u32, name: &[u16]) -> Option<u32> {
+        let ast = self.ast;
+        let id = self
+            .namespace_exports(symbol)
+            .into_iter()
+            .find(|&id| ast.name(id) == name)?;
+        let found = self.declared_symbol(id);
+
+        if found == -1 {
+            None
+        } else {
+            Some(found as u32)
+        }
+    }
+
+    /// Writes what every namespace exports, now that the walk has typed
+    /// it: the values as the member run of the namespace's object, and the
+    /// types as a record of their own, one member for each name that
+    /// declares a type, a namespace inside counting as the record of its
+    /// own types. The record is what the file's exports list for the
+    /// namespace's name as a type, which is how `Intl.DateTimeFormat` is
+    /// found by a file that reads this one's buffer.
+    fn write_namespaces(&mut self) {
+        let ast = self.ast;
+        let mut done: HashSet<u32> = HashSet::new();
+
+        // Last first: a namespace inside another is declared after it.
+        for i in (0..self.namespaces.len()).rev() {
+            let symbol = self.namespaces[i].0;
+
+            if !done.insert(symbol) {
+                continue;
+            }
+
+            let mut values: Vec<MemberEntry> = Vec::new();
+            let mut types: Vec<MemberEntry> = Vec::new();
+            let mut seen: HashSet<u32> = HashSet::new();
+
+            for id in self.namespace_exports(symbol) {
+                let exported = self.declared_symbol(id);
+                let name = self.builder.intern(&ast.name(id));
+
+                if exported == -1 || !seen.insert(name) {
+                    continue;
+                }
+
+                let exported = exported as u32;
+                let value = self.builder.symbol_type(exported);
+                let declared = if self.builder.declared_type(exported) != TYPE_NONE {
+                    self.builder.declared_type(exported)
+                } else {
+                    self.namespace_types
+                        .get(&exported)
+                        .copied()
+                        .unwrap_or(TYPE_NONE)
+                };
+
+                if value != TYPE_NONE {
+                    values.push(MemberEntry {
+                        name,
+                        type_id: value,
+                        flags: TMF_READONLY,
+                    });
+                }
+
+                if declared != TYPE_NONE {
+                    types.push(MemberEntry {
+                        name,
+                        type_id: declared,
+                        flags: TMF_READONLY,
+                    });
+                }
+            }
+
+            if !values.is_empty() {
+                let (first, count) = self.write_members(&values);
+
+                for j in 0..self.namespaces.len() {
+                    if self.namespaces[j].0 == symbol {
+                        let object = self.namespaces[j].1;
+
+                        self.builder.patch_type(object, TY_MEMBER_FIRST, first);
+                        self.builder.patch_type(object, TY_MEMBER_COUNT, count);
+                    }
+                }
+            }
+
+            if !types.is_empty() {
+                let (first, count) = self.write_members(&types);
+                let named = self.symbol_for(symbol) + 1;
+                let record = self
+                    .builder
+                    .add_type(TYF_OBJECT, TYS_NAMESPACE, named, 0, 0, first, count, 0);
+
+                self.namespace_types.insert(symbol, record);
+            }
+        }
+    }
+
     /// Lists one export: a name, and what the symbol behind it holds and
     /// declares. A name is listed once, by its first export.
     fn export(&mut self, name: Vec<u16>, symbol: u32) {
@@ -1309,7 +1507,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let parameters = self.alias_parameters(symbol);
         let id = self.builder.intern(&name);
         let value = self.builder.symbol_type(symbol);
-        let declared = self.builder.declared_type(symbol);
+
+        // A namespace's name declares the types the namespace exports.
+        let declared = if self.builder.declared_type(symbol) != TYPE_NONE {
+            self.builder.declared_type(symbol)
+        } else {
+            self.namespace_types
+                .get(&symbol)
+                .copied()
+                .unwrap_or(TYPE_NONE)
+        };
         let pool = if parameters.is_empty() {
             0
         } else {
@@ -4372,6 +4579,26 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.library_member(boxed, name, depth);
         }
 
+        // A namespace this file declares has no member run until the walk
+        // is done, and is read by what its declarations export.
+        if (shape & TYS_NAMESPACE) != 0 && self.builder.type_field(type_id, TY_MEMBER_COUNT) == 0 {
+            let symbol = self.builder.type_field(type_id, TY_SYMBOL);
+            let target = if symbol == 0 {
+                0
+            } else {
+                self.builder.symbol_field(symbol - 1, SY_TARGET)
+            };
+
+            if target == 0 {
+                return TYPE_NONE;
+            }
+
+            return match self.namespace_export(target - 1, name) {
+                Some(exported) => self.builder.symbol_type(exported),
+                None => TYPE_NONE,
+            };
+        }
+
         // A reference is asked through the symbol it names.
         if (shape & TYS_REFERENCE) != 0 {
             if (shape & TYS_ARRAY) != 0 {
@@ -5569,6 +5796,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 }
             }
 
+            // A name a namespace exports: of this file's, or the library's.
+            if root_symbol != -1 {
+                if let Some(exported) = self.qualified_symbol(type_name, root_symbol as u32) {
+                    return self.named_reference(exported, &args, node);
+                }
+            } else if self.is_unresolved(root) {
+                let named = self.library_qualified(type_name, &args, node);
+
+                if named != TYPE_NONE {
+                    return named;
+                }
+            }
+
             let text = self.text(type_name).to_vec();
             let name = self.builder.intern(&text);
 
@@ -5637,6 +5877,136 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         self.builder
             .add_type(TYF_OBJECT, shape, symbol + 1, pool, applied, 0, 0, handle)
+    }
+
+    /// The names a qualified type name is made of, outermost first: `A`,
+    /// `B`, `C` for `A.B.C`. Empty when the name does not start at a plain
+    /// identifier.
+    fn qualified_names(&self, type_name: u32) -> Vec<Vec<u16>> {
+        let ast = self.ast;
+        let mut names: Vec<Vec<u16>> = Vec::new();
+        let mut at = type_name;
+
+        while ast.kind(at) == N_TS_QUALIFIED_NAME {
+            names.insert(0, ast.name(ast.field(at, NODE_B)));
+            at = ast.field(at, NODE_A);
+        }
+
+        if ast.kind(at) != N_IDENTIFIER {
+            return Vec::new();
+        }
+
+        names.insert(0, ast.name(at));
+
+        names
+    }
+
+    /// The scope symbol a qualified type name names, when each name before
+    /// the last is a namespace this file declares that exports the next.
+    fn qualified_symbol(&self, type_name: u32, root: u32) -> Option<u32> {
+        let names = self.qualified_names(type_name);
+
+        if names.is_empty() {
+            return None;
+        }
+
+        let mut symbol = root;
+
+        for name in &names[1..] {
+            symbol = self.namespace_export(symbol, name)?;
+        }
+
+        Some(symbol)
+    }
+
+    /// A reference to a type this file declares, by its scope symbol: what
+    /// a plain name that resolved to the symbol would be.
+    fn named_reference(&mut self, symbol: u32, args: &[u32], node: u32) -> u32 {
+        let named = self.symbol_for(symbol);
+
+        if args.is_empty() {
+            return self
+                .builder
+                .intern_type(TYF_OBJECT, TYS_REFERENCE, named + 1, 0, 0);
+        }
+
+        let pool = self.builder.pool_list(args);
+        let applied = self.applied_target(symbol, args);
+        let handle = self.handle(node);
+
+        self.builder.add_type(
+            TYF_OBJECT,
+            TYS_REFERENCE,
+            named + 1,
+            pool,
+            applied,
+            0,
+            0,
+            handle,
+        )
+    }
+
+    /// A qualified type name whose first name is a namespace the standard
+    /// library declares: `Intl.DateTimeFormat`. Each name is looked up in
+    /// the record of the types the namespace before it exports.
+    /// `TYPE_NONE` when the library declares no such type, or it takes
+    /// type arguments and is no class or interface.
+    fn library_qualified(&mut self, type_name: u32, args: &[u32], node: u32) -> u32 {
+        let names = self.qualified_names(type_name);
+        let Some(source) = self.library else {
+            return TYPE_NONE;
+        };
+
+        if names.is_empty() {
+            return TYPE_NONE;
+        }
+
+        let types = self.sources[source].types;
+        let mut record = types
+            .export_of(&names[0])
+            .map_or(TYPE_NONE, |entry| types.export_field(entry, EX_TYPE));
+
+        for name in &names[1..] {
+            if record == TYPE_NONE
+                || types.type_field(record, TY_FLAGS) != TYF_OBJECT
+                || (types.type_field(record, TY_SHAPE) & TYS_NAMESPACE) == 0
+            {
+                return TYPE_NONE;
+            }
+
+            record = types
+                .member_of(record, name)
+                .map_or(TYPE_NONE, |member| types.member_field(member, TM_TYPE));
+        }
+
+        // The last name has to declare a type, not more names.
+        if record == TYPE_NONE
+            || (types.type_field(record, TY_FLAGS) == TYF_OBJECT
+                && (types.type_field(record, TY_SHAPE) & TYS_NAMESPACE) != 0)
+        {
+            return TYPE_NONE;
+        }
+
+        let named = self.import_type(source, record, FOREIGN_DEPTH);
+
+        if args.is_empty() || named == TYPE_NONE {
+            return named;
+        }
+
+        // Type arguments are written on a name, and only a name takes them.
+        if self.builder.type_field(named, TY_SHAPE) == TYS_REFERENCE
+            && self.builder.type_field(named, TY_DATA0) == 0
+        {
+            let flags = self.builder.type_field(named, TY_FLAGS);
+            let symbol = self.builder.type_field(named, TY_SYMBOL);
+            let pool = self.builder.pool_list(args);
+            let handle = self.handle(node);
+
+            self.builder
+                .add_type(flags, TYS_REFERENCE, symbol, pool, 0, 0, 0, handle)
+        } else {
+            TYPE_NONE
+        }
     }
 
     /// What type arguments make of a generic alias: the alias's target with
@@ -6526,6 +6896,23 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 if symbol != -1 && !merged {
                     self.builder.set_symbol_type(symbol as u32, type_id);
+                }
+
+                if symbol != -1 {
+                    let ambient = (ast.flags(node) & NF_DECLARE) != 0
+                        || self.ambient_namespaces.contains(&node);
+
+                    self.namespaces
+                        .push((symbol as u32, type_id, node, ambient));
+
+                    // A namespace inside an ambient one is ambient too.
+                    if ambient {
+                        for (statement, _) in self.namespace_statements(node) {
+                            if ast.kind(statement) == N_TS_MODULE_DECLARATION {
+                                self.ambient_namespaces.insert(statement);
+                            }
+                        }
+                    }
                 }
 
                 let recorded = if merged {
@@ -10152,9 +10539,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         };
         let types = self.sources[source].types;
 
-        types
+        let declared = types
             .export_of(name)
-            .is_some_and(|entry| types.export_field(entry, EX_TYPE) != TYPE_NONE)
+            .map_or(TYPE_NONE, |entry| types.export_field(entry, EX_TYPE));
+
+        // What a namespace's name declares is its types, not a type.
+        declared != TYPE_NONE && (types.type_field(declared, TY_SHAPE) & TYS_NAMESPACE) == 0
     }
 
     /// The buffer a symbol's declaration lives in, when the walk was given
@@ -11012,8 +11402,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             types.member_field(types.type_field(id, TY_MEMBER_FIRST), TM_TYPE)
         };
 
-        if member == TYPE_NONE || (types.type_field(member, TY_FLAGS) & TYF_ENUM_LITERAL) == 0 {
+        if member == TYPE_NONE {
             return self.opaque();
+        }
+
+        // A namespace's: the values it exports, as an object's members.
+        if (types.type_field(member, TY_FLAGS) & TYF_ENUM_LITERAL) == 0 {
+            return self.import_object(source, id, depth);
         }
 
         let made = self.import_type(source, types.type_field(member, TY_DATA1), depth);

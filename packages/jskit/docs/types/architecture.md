@@ -154,6 +154,45 @@ later declaration that does change a value type is a second overload
 signature, which turns the symbol's function record into an
 [overloaded one](#deliberate-silence).
 
+### Namespaces
+
+A namespace is two things, and a name inside it can be reached two ways:
+`N.x` reads a value it exports, and `N.I` in a type position names a type
+it exports. What a namespace exports is what its declarations write
+`export` before; in an ambient one — `declare namespace`, or any namespace
+inside one — every declaration is an export. A namespace declared more
+than once exports from every declaration.
+
+While the walk runs, both are read from the syntax: a member of a
+namespace object, and a qualified type name whose first name is a
+namespace of this file, find the declaration that exports the name and
+answer with its symbol. `N.x` is then the type the symbol holds, and
+`N.I` is the reference a plain `I` would be inside the namespace. A
+value that is typed by its initializer has a type only once the walk
+reaches the initializer, so a read written above it finds nothing.
+
+When the walk is done, what each namespace exports is written down, so
+that a reader with only the buffer can do the same:
+
+- the **values** become the member run of the namespace's
+  `TYS_NAMESPACE` object, the type the namespace's name holds as a value;
+- the **types** become a second `TYS_NAMESPACE` record with one member
+  for each exported name that declares a type — an interface, a class, an
+  alias, an enum — whose "type" is the type declared. A namespace inside
+  is a member too, and its type is its own record of types. This record
+  is what the file's [exports](#exports) list as the type the namespace's
+  name declares, since a bare namespace name declares no type of its own.
+
+That is how the standard library's namespaces are read.
+`Intl.NumberFormat`, the value, is a member of the object the library's
+buffer exports as the value `Intl`. `Intl.DateTimeFormat`, the type, is
+found by looking `DateTimeFormat` up in the record the buffer exports as
+the type `Intl`, and is brought in as a
+[name that remembers what it declares](#imported-files), because the
+buffer does not export it under its own name. A namespace that merges
+with a function, a class, or a variable still exports its types, and
+none of its values, since its object is not what the name holds.
+
 ### References do not copy their targets
 
 A written type name — `Foo`, `Promise<T>` — becomes a **reference** record:
@@ -1059,8 +1098,8 @@ stays a name:
   this buffer as they were in that one. One named `this` is the `this` type
   of its class or interface, and is replaced by the type a member was read
   through, as a `this` type the file declares is;
-- anything else — a conditional or a mapped type, an enum, a constructor, a
-  namespace — becomes a record that claims nothing.
+- anything else — a conditional or a mapped type — becomes a record that
+  claims nothing.
 
 A record is brought in once, and nothing brought in has a node: every
 question the walk would put to the syntax tree is answered from the record
@@ -1277,8 +1316,8 @@ working as designed.
     - a member of a function — `f.bind`, `f.name` — or of an object type
       that it has from `Function` or `Object` and not from its own
       declaration, and a character read from a string by index;
-    - anything in a namespace — `Intl.DateTimeFormat` — and anything the
-      DOM library declares, which is not part of the buffer;
+    - anything the DOM library declares, which is not part of the
+      buffer;
     - a member the program itself adds to a library interface, which the
       buffer cannot know about.
 

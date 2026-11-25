@@ -190,7 +190,7 @@ function shadow(Math: { max: string }, parseInt: number) { Math.max; parseInt; }
 			"Date.now() => number",
 			"Number.MAX_SAFE_INTEGER => number",
 			"Symbol.iterator => ?",
-			"Reflect.ownKeys({}) => unknown",
+			"Reflect.ownKeys({}) => (string | symbol)[]",
 			'encodeURIComponent("a") => string',
 			"Object.defineProperty => (T, string | number | symbol, PropertyDescriptor & ThisType<any>) => T",
 			"String.raw => ({ raw: readonly string[] | ArrayLike<string> }, any[]) => string",
