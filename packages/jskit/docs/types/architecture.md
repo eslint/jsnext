@@ -1088,9 +1088,30 @@ reference's type arguments applied, and through the interfaces an
 interface extends. This is what types `String(x)`, `Symbol()`, and
 `Date()`, and what makes `new Map()` a `Map<any, any>`: the library
 declares `Map` the value as a `MapConstructor`, and that interface's
-construct signatures say what `new` makes. Where they do not settle it —
-`new Map([["a", 1]])`, which two generic signatures might take — `new` of
-a library name is still the bare reference it always was.
+construct signatures say what `new` makes.
+
+`Map`, `Set`, and their like each have a signature that takes an array
+and one that takes an `Iterable`, so an argument has to be seen to fit
+one of them for certain. Two judgements do that. An array fits
+`readonly T[]`, and anything known to be iterable fits `Iterable<T>`,
+where `T` is the signature's own type parameter with no constraint. And
+what holds tuples of the right length fits the same of a tuple of them,
+`readonly (readonly [K, V])[]` and `Iterable<readonly [K, V]>`. An array
+literal whose every element is an array literal of one length counts as
+holding such tuples, which is how the checker reads it there, and the
+walk keeps each row's position types for that purpose: `K` and `V` are
+then inferred row by row, so `new Map([["a", 1]])` is a
+`Map<string, number>`. What an `Iterable` parameter yields is inferred
+from what iterating the argument yields, the same answer a `for…of`
+over it gets, so `new Set(otherSet)` and `new Map(otherMap)` follow.
+
+Where the signatures still do not settle it — `new Map(null)`, a
+`WeakMap` whose key parameter is constrained — `new` of a library name
+is the bare reference it always was, when the library declares a type of
+that name. `Proxy` is a value with no type of its name, and `new Proxy`
+is what its construct signature returns or nothing: an object written
+`{}` says nothing of the type parameters of the parameter it is passed
+to, so `new Proxy(target, {})` is the type of `target`.
 
 A tuple's rest and optional elements are in the record too: `TY_DATA1` is
 the pool handle of one `TUPLE_ELEMENT_*` marker per element whenever an
@@ -1400,8 +1421,8 @@ working as designed.
       `numbers.reduce((a, b) => a + b, 0)`, `Array.from(list)`,
       `list.filter(x => x !== null)`;
     - `new` of a library class whose construct signatures the arguments
-      do not settle — `new Map([["a", 1]])`, `new Set(list)` — which is
-      the bare reference, `Map`, with no type arguments;
+      do not settle — `new Map(null)`, `new WeakMap([[key, 1]])` — which
+      is the bare reference, `Map`, with no type arguments;
     - a member of a function — `f.bind`, `f.name` — or of an object type
       that it has from `Function` or `Object` and not from its own
       declaration, and a character read from a string by index;

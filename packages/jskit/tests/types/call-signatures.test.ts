@@ -141,11 +141,11 @@ export {};`;
 			"new Array<string>(3).length => number",
 			"[1, 2].map(x => String(x)) => string[]",
 			'["1"].map(x => Number(x)) => number[]',
-			'new Map([["a", 1]]) => Map',
-			"new Set([1]) => Set",
+			'new Map([["a", 1]]) => Map<string, number>',
+			"new Set([1]) => Set<number>",
 			"new WeakMap() => WeakMap",
 			"new Array(1, 2) => unknown[]",
-			"new Proxy({}, {}) => Proxy",
+			"new Proxy({}, {}) => {}",
 			"[1, 2].map(String) => unknown",
 		]);
 	});
@@ -195,5 +195,138 @@ interface Neither { name: string }`;
 		]);
 		expect(reader.callSignature(0)).toBe(0);
 		expect(reader.constructSignature(0)).toBe(0);
+	});
+});
+
+describe("new of a standard-library collection", () => {
+	it("infers its type arguments from an array, an iterable, or rows written out", () => {
+		const code = `new Map([["a", 1]]);
+new Map<string, number>();
+new Map();
+new Map([["a", 1], ["b", 2]]);
+declare const pairs: [string, boolean][];
+new Map(pairs);
+declare const roPairs: readonly (readonly [number, string])[];
+new Map(roPairs);
+new Set([1]);
+new Set(["a", "b"]);
+new Set();
+declare const strs: string[];
+new Set(strs);
+declare const other: Set<number>;
+new Set(other);
+declare const m: Map<string, number>;
+new Map(m);
+new Map(m.entries());
+new WeakMap([[{}, 1]]);
+new WeakSet([{}]);
+new Proxy({}, {});
+declare const target: { a: number };
+new Proxy(target, {});
+new Array(3);
+new Array<string>(3);
+new Array("a", "b");
+new Promise<number>(resolve => resolve(1));
+new Promise(resolve => resolve(1));
+new Error("x");
+new Date(0);
+new RegExp("a");
+new Map([[1, "a"]]).get(1);
+new Set([1]).has(1);
+new Map(null);
+new Set(null);
+new Uint8Array(4);
+new Uint8Array([1, 2]);
+new WeakRef(target);
+new Boolean(1);
+new Number("1");
+new String(1);
+new Object();
+new Int32Array(new ArrayBuffer(8));
+declare function mk<K, V>(entries?: readonly (readonly [K, V])[] | null): Map<K, V>;
+mk(pairs);
+mk(roPairs);
+mk([["a", 1]]);
+mk([["a", 1], ["b", 2]]);
+mk();
+mk(null);
+declare function st<T>(values?: readonly T[] | null): Set<T>;
+st([1]);
+st(strs);
+st(["a", "b"]);
+st([1, "a"]);
+st();
+st(null);
+declare function it<T>(iterable?: Iterable<T> | null): Set<T>;
+it(other);
+it(strs);
+it("abc");
+declare function itm<K, V>(iterable?: Iterable<readonly [K, V]> | null): Map<K, V>;
+itm(m);
+itm(m.entries());
+itm(pairs);
+declare function px<T extends object>(target: T, handler: ProxyHandler<T>): T;
+px({}, {});
+px(target, {});`;
+
+		expect(statements(code)).toEqual([
+			'new Map([["a", 1]]) => Map<string, number>',
+			"new Map<string, number>() => Map<string, number>",
+			"new Map() => Map<any, any>",
+			'new Map([["a", 1], ["b", 2]]) => Map<string, number>',
+			"new Map(pairs) => Map<string, boolean>",
+			"new Map(roPairs) => Map<number, string>",
+			"new Set([1]) => Set<number>",
+			'new Set(["a", "b"]) => Set<string>',
+			"new Set() => Set<unknown>",
+			"new Set(strs) => Set<string>",
+			"new Set(other) => Set<number>",
+			"new Map(m) => Map<string, number>",
+			"new Map(m.entries()) => Map<string, number>",
+			"new WeakMap([[{}, 1]]) => WeakMap",
+			"new WeakSet([{}]) => WeakSet",
+			"new Proxy({}, {}) => {}",
+			"new Proxy(target, {}) => { a: number }",
+			"new Array(3) => any[]",
+			"new Array<string>(3) => string[]",
+			'new Array("a", "b") => unknown[]',
+			"new Promise<number>(resolve => resolve(1)) => Promise<number>",
+			"new Promise(resolve => resolve(1)) => Promise<unknown>",
+			'new Error("x") => Error',
+			"new Date(0) => Date",
+			'new RegExp("a") => RegExp',
+			'new Map([[1, "a"]]).get(1) => string | undefined',
+			"new Set([1]).has(1) => boolean",
+			"new Map(null) => Map",
+			"new Set(null) => Set",
+			"new Uint8Array(4) => Uint8Array",
+			"new Uint8Array([1, 2]) => Uint8Array",
+			"new WeakRef(target) => WeakRef<{ a: number }>",
+			"new Boolean(1) => Boolean",
+			'new Number("1") => Number',
+			"new String(1) => String",
+			"new Object() => Object",
+			"new Int32Array(new ArrayBuffer(8)) => Int32Array",
+			"mk(pairs) => Map<string, boolean>",
+			"mk(roPairs) => Map<number, string>",
+			'mk([["a", 1]]) => Map<string, number>',
+			'mk([["a", 1], ["b", 2]]) => Map<string, number>',
+			"mk() => Map<unknown, unknown>",
+			"mk(null) => unknown",
+			"st([1]) => Set<number>",
+			"st(strs) => Set<string>",
+			'st(["a", "b"]) => Set<string>',
+			'st([1, "a"]) => Set<number | string>',
+			"st() => Set<unknown>",
+			"st(null) => unknown",
+			"it(other) => Set<number>",
+			"it(strs) => Set<string>",
+			'it("abc") => Set<string>',
+			"itm(m) => Map<string, number>",
+			"itm(m.entries()) => Map<string, number>",
+			"itm(pairs) => Map<string, boolean>",
+			"px({}, {}) => {}",
+			"px(target, {}) => { a: number }",
+		]);
 	});
 });

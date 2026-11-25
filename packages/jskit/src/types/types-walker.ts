@@ -1252,6 +1252,20 @@ export class TypesWalker {
 	 */
 	readonly #contextualPatterns = new Map<number, number>();
 
+	/**
+	 * Type ID of an array literal whose every element is an array literal
+	 * of one length, to the types at each position of each: the rows of
+	 * `[["a", 1], ["b", 2]]`, which the checker reads as tuples where a
+	 * signature asks for them.
+	 */
+	readonly #rowLiterals = new Map<number, number[][]>();
+
+	/**
+	 * Type ID to what iterating it yields, for the arguments of the `new`
+	 * being typed that are neither arrays nor tuples.
+	 */
+	readonly #yielded = new Map<number, number>();
+
 	/** The namespace declarations that sit inside an ambient one. */
 	readonly #ambientNamespaces = new Set<number>();
 
@@ -9424,9 +9438,180 @@ export class TypesWalker {
 			return FIT_NO;
 		}
 
+		if (this.#collectionFit(arg, parameter, own)) {
+			return FIT_YES;
+		}
+
 		return this.#indexedBy(parameter, own) !== -1 && this.#isListed(arg)
 			? FIT_YES
 			: FIT_MAYBE;
+	}
+
+	/**
+	 * Whether a type is one of the signature's own type parameters with no
+	 * constraint, which takes anything.
+	 * @param type The type ID.
+	 * @param own The signature's own type parameters.
+	 * @returns `true` when it is.
+	 */
+	#isFreeOwn(type: number, own: number[]): boolean {
+		return (
+			type !== TYPE_NONE &&
+			own.includes(type) &&
+			this.#builder.typeField(type, TY_DATA0) === TYPE_NONE
+		);
+	}
+
+	/**
+	 * Whether a type is the standard library's `Iterable` of one type.
+	 * @param type The type ID.
+	 * @returns `true` for a reference to it with one type argument.
+	 */
+	#isIterableReference(type: number): boolean {
+		const builder = this.#builder;
+		const symbol = builder.typeField(type, TY_SYMBOL);
+		const pool = builder.typeField(type, TY_DATA0);
+
+		return (
+			(builder.typeField(type, TY_SHAPE) & TYS_REFERENCE) !== 0 &&
+			symbol !== 0 &&
+			pool !== 0 &&
+			builder.poolCount(pool) === 1 &&
+			builder.symbolField(symbol - 1, SY_ORIGIN) === TYO_LIB &&
+			builder.symbolField(symbol - 1, SY_NAME) ===
+				builder.stringId("Iterable")
+		);
+	}
+
+	/**
+	 * Whether an argument certainly fits a parameter that collects the
+	 * signature's own type parameters: `readonly T[]` and `Iterable<T>`,
+	 * which take any array and anything known to be iterable, and the
+	 * same of a tuple of them, `readonly (readonly [K, V])[]`, which take
+	 * what holds tuples of that length — an array literal of array
+	 * literals among them, which the checker reads as tuples there. This
+	 * is how `new Map(pairs)` and `new Set(values)` are told from the
+	 * signatures beside them.
+	 * @param arg The argument's type ID.
+	 * @param parameter The parameter's type ID.
+	 * @param own The signature's own type parameters.
+	 * @returns `true` when it certainly fits.
+	 */
+	#collectionFit(arg: number, parameter: number, own: number[]): boolean {
+		const builder = this.#builder;
+		const expected = this.#givenPart(parameter);
+
+		if (expected === TYPE_NONE) {
+			return false;
+		}
+
+		const expectedShape = builder.typeField(expected, TY_SHAPE);
+		const listed =
+			(expectedShape & (TYS_REFERENCE | TYS_ARRAY)) ===
+			(TYS_REFERENCE | TYS_ARRAY);
+
+		if (!listed && !this.#isIterableReference(expected)) {
+			return false;
+		}
+
+		const element = this.#aliasedType(
+			builder.poolItem(builder.typeField(expected, TY_DATA0), 0),
+		);
+		const actual = this.#aliasedType(arg);
+		const actualShape = builder.typeField(actual, TY_SHAPE);
+		const isArray = (actualShape & (TYS_ARRAY | TYS_TUPLE)) !== 0;
+
+		// An array that cannot be written is not one that can.
+		if (
+			listed &&
+			(!isArray ||
+				((actualShape & TYS_READONLY) !== 0 &&
+					(expectedShape & TYS_READONLY) === 0))
+		) {
+			return false;
+		}
+
+		let yielded = TYPE_NONE;
+
+		if ((actualShape & (TYS_ARRAY | TYS_TUPLE)) === TYS_ARRAY) {
+			yielded = builder.poolItem(builder.typeField(actual, TY_DATA0), 0);
+		} else if (!isArray) {
+			yielded = this.#yielded.get(arg) ?? TYPE_NONE;
+		}
+
+		if (this.#isFreeOwn(element, own)) {
+			return isArray || yielded !== TYPE_NONE;
+		}
+
+		if (
+			element === TYPE_NONE ||
+			(builder.typeField(element, TY_SHAPE) & TYS_TUPLE) === 0 ||
+			!this.#tuplePlain(element)
+		) {
+			return false;
+		}
+
+		const items = builder.typeField(element, TY_DATA0);
+		const count = builder.poolCount(items);
+
+		for (let i = 0; i < count; i++) {
+			if (!this.#isFreeOwn(builder.poolItem(items, i), own)) {
+				return false;
+			}
+		}
+
+		const rows = this.#rowLiterals.get(arg);
+
+		if (rows !== undefined) {
+			return rows[0].length === count;
+		}
+
+		const row =
+			yielded === TYPE_NONE ? TYPE_NONE : this.#aliasedType(yielded);
+
+		return (
+			row !== TYPE_NONE &&
+			(builder.typeField(row, TY_SHAPE) & TYS_TUPLE) !== 0 &&
+			this.#tuplePlain(row) &&
+			builder.poolCount(builder.typeField(row, TY_DATA0)) === count &&
+			((builder.typeField(row, TY_SHAPE) & TYS_READONLY) === 0 ||
+				(builder.typeField(element, TY_SHAPE) & TYS_READONLY) !== 0)
+		);
+	}
+
+	/**
+	 * The tuple a parameter collects rows of: the element of an array, or
+	 * what an `Iterable` yields, when that is a tuple of a given length.
+	 * @param parameter The parameter's type ID.
+	 * @param length How many positions a row has.
+	 * @returns The tuple's type ID, `TYPE_NONE` when the parameter
+	 *      collects nothing of that shape.
+	 */
+	#rowTuple(parameter: number, length: number): number {
+		const builder = this.#builder;
+		const expected =
+			parameter === TYPE_NONE ? TYPE_NONE : this.#givenPart(parameter);
+
+		if (
+			expected === TYPE_NONE ||
+			((builder.typeField(expected, TY_SHAPE) &
+				(TYS_REFERENCE | TYS_ARRAY)) !==
+				(TYS_REFERENCE | TYS_ARRAY) &&
+				!this.#isIterableReference(expected))
+		) {
+			return TYPE_NONE;
+		}
+
+		const element = this.#aliasedType(
+			builder.poolItem(builder.typeField(expected, TY_DATA0), 0),
+		);
+
+		return element !== TYPE_NONE &&
+			(builder.typeField(element, TY_SHAPE) & TYS_TUPLE) !== 0 &&
+			this.#tuplePlain(element) &&
+			builder.poolCount(builder.typeField(element, TY_DATA0)) === length
+			? element
+			: TYPE_NONE;
 	}
 
 	/**
@@ -16489,10 +16674,15 @@ export class TypesWalker {
 		let unknown = size === 0;
 		let spreads = false;
 
+		// Each element's positions, while every one is a literal of one length.
+		let rows: number[][] | null = size === 0 ? null : [];
+
 		for (let i = 0; i < size; i++) {
 			const element = reader.listItem(list, i);
 
 			if (element === 0) {
+				rows = null;
+
 				if (positions !== null) {
 					positions.push(TYPE_NONE);
 				}
@@ -16502,6 +16692,7 @@ export class TypesWalker {
 
 			if (reader.kind(element) === N_SpreadElement) {
 				spreads = true;
+				rows = null;
 
 				if (positions !== null) {
 					positions.push(TYPE_NONE);
@@ -16521,7 +16712,28 @@ export class TypesWalker {
 				continue;
 			}
 
-			const type = this.#express(element);
+			let row: number[] | null = null;
+			let type: number;
+
+			if (reader.kind(element) === N_ArrayExpression) {
+				row = [];
+				type = this.#expressArray(element, row);
+			} else {
+				type = this.#express(element);
+			}
+
+			if (
+				rows !== null &&
+				row !== null &&
+				row.length !== 0 &&
+				!row.includes(TYPE_NONE) &&
+				(rows.length === 0 || rows[0].length === row.length)
+			) {
+				rows.push(row);
+			} else {
+				rows = null;
+			}
+
 			let position = TYPE_NONE;
 
 			if (type === TYPE_NONE) {
@@ -16554,6 +16766,10 @@ export class TypesWalker {
 
 		const element = unknown ? TYPE_UNKNOWN : this.#union(parts, 0);
 		const type = this.#arrayType(element, node);
+
+		if (rows !== null) {
+			this.#rowLiterals.set(type, rows);
+		}
 
 		this.#record(node, type);
 
@@ -18152,6 +18368,41 @@ export class TypesWalker {
 				continue;
 			}
 
+			/*
+			 * An array literal of array literals, where the parameter
+			 * collects tuples, is read row by row as the tuples it holds.
+			 */
+			const rows = this.#rowLiterals.get(args[i]);
+			const tuple =
+				rows === undefined
+					? TYPE_NONE
+					: this.#rowTuple(
+							collecting ? rest : parameter,
+							rows[0].length,
+						);
+
+			if (rows !== undefined && tuple !== TYPE_NONE) {
+				const items = builder.typeField(tuple, TY_DATA0);
+
+				for (let r = 0; r < rows.length; r++) {
+					for (let p = 0; p < rows[r].length; p++) {
+						if (
+							!this.#infer(
+								builder.poolItem(items, p),
+								rows[r][p],
+								state,
+								false,
+								false,
+							)
+						) {
+							return null;
+						}
+					}
+				}
+
+				continue;
+			}
+
 			if (
 				!this.#infer(
 					collecting ? rest : parameter,
@@ -18687,6 +18938,37 @@ export class TypesWalker {
 		}
 
 		if ((shape & TYS_REFERENCE) !== 0) {
+			// An object with no members says nothing of any of them.
+			if (
+				actualFlags === TYF_OBJECT &&
+				actualShape === TYS_ANONYMOUS &&
+				builder.typeField(actual, TY_MEMBER_COUNT) === 0 &&
+				builder.callSignature(actual) === TYPE_NONE &&
+				builder.constructSignature(actual) === TYPE_NONE
+			) {
+				return true;
+			}
+
+			// What an `Iterable` yields is what iterating the argument does.
+			if (
+				this.#isIterableReference(parameter) &&
+				builder.typeField(actual, TY_SYMBOL) !==
+					builder.typeField(parameter, TY_SYMBOL)
+			) {
+				const yielded = this.#elementType(arg);
+
+				return (
+					yielded !== TYPE_NONE &&
+					this.#infer(
+						builder.poolItem(pool, 0),
+						yielded,
+						state,
+						false,
+						false,
+					)
+				);
+			}
+
 			if (
 				(actualShape & TYS_REFERENCE) === 0 ||
 				actualPool === 0 ||
@@ -18896,6 +19178,25 @@ export class TypesWalker {
 			);
 
 			if (signature !== TYPE_NONE) {
+				// What each argument yields helps tell signatures apart.
+				for (let i = 0; i < types.length; i++) {
+					if (
+						types[i] !== TYPE_NONE &&
+						!this.#yielded.has(types[i]) &&
+						(this.#builder.typeField(
+							this.#aliasedType(types[i]),
+							TY_SHAPE,
+						) &
+							(TYS_ARRAY | TYS_TUPLE)) ===
+							0
+					) {
+						this.#yielded.set(
+							types[i],
+							this.#elementType(types[i]),
+						);
+					}
+				}
+
 				type = this.#constructedThrough(signature, node, types);
 			}
 		}
@@ -18929,7 +19230,12 @@ export class TypesWalker {
 		) {
 			const name = this.#ast.name(calleeNode);
 
-			if (this.#namesLibType(name)) {
+			// A value with no type of its name, `Proxy`, makes no such type.
+			if (
+				this.#namesLibType(name) &&
+				(this.#library === null ||
+					this.#foreignDeclared(this.#library, name) !== TYPE_NONE)
+			) {
 				const argsNode = reader.field(node, NODE_C);
 				const argIds: number[] = [];
 

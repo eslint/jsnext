@@ -822,6 +822,16 @@ pub struct TypesWalker<'a, 'b> {
     /// it is ambient, which makes every declaration in it an export.
     namespaces: Vec<(u32, u32, u32, bool)>,
 
+    /// Type ID of an array literal whose every element is an array literal
+    /// of one length, to the types at each position of each: the rows of
+    /// `[["a", 1], ["b", 2]]`, which the checker reads as tuples where a
+    /// signature asks for them.
+    row_literals: HashMap<u32, Vec<Vec<u32>>>,
+
+    /// Type ID to what iterating it yields, for the arguments of the `new`
+    /// being typed that are neither arrays nor tuples.
+    yielded: HashMap<u32, u32>,
+
     /// Function expression node to what `this` is inside it, for one
     /// written as an argument where a signature says:
     /// `(this: Date) => void`.
@@ -1047,6 +1057,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             imported_entries: HashMap::new(),
             copying: false,
             namespaces: Vec::new(),
+            row_literals: HashMap::new(),
+            yielded: HashMap::new(),
             contextual_this: HashMap::new(),
             contextual_patterns: HashMap::new(),
             contextual_passed: HashSet::new(),
@@ -7893,10 +7905,155 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
+        if self.collection_fit(arg, parameter, own) {
+            return FIT_YES;
+        }
+
         if self.indexed_by(parameter, own).is_some() && self.is_listed(arg) {
             FIT_YES
         } else {
             FIT_MAYBE
+        }
+    }
+
+    /// Whether a type is one of the signature's own type parameters with no
+    /// constraint, which takes anything.
+    fn is_free_own(&self, type_id: u32, own: &[u32]) -> bool {
+        type_id != TYPE_NONE
+            && own.contains(&type_id)
+            && self.builder.type_field(type_id, TY_DATA0) == TYPE_NONE
+    }
+
+    /// Whether a type is the standard library's `Iterable` of one type: a
+    /// reference to it with one type argument.
+    fn is_iterable_reference(&self, type_id: u32) -> bool {
+        let builder = &self.builder;
+        let symbol = builder.type_field(type_id, TY_SYMBOL);
+        let pool = builder.type_field(type_id, TY_DATA0);
+
+        (builder.type_field(type_id, TY_SHAPE) & TYS_REFERENCE) != 0
+            && symbol != 0
+            && pool != 0
+            && builder.pool_count(pool) == 1
+            && builder.symbol_field(symbol - 1, SY_ORIGIN) == TYO_LIB
+            && i64::from(builder.symbol_field(symbol - 1, SY_NAME))
+                == builder.string_id_ascii("Iterable")
+    }
+
+    /// Whether an argument certainly fits a parameter that collects the
+    /// signature's own type parameters: `readonly T[]` and `Iterable<T>`,
+    /// which take any array and anything known to be iterable, and the
+    /// same of a tuple of them, `readonly (readonly [K, V])[]`, which take
+    /// what holds tuples of that length — an array literal of array
+    /// literals among them, which the checker reads as tuples there. This
+    /// is how `new Map(pairs)` and `new Set(values)` are told from the
+    /// signatures beside them.
+    fn collection_fit(&self, arg: u32, parameter: u32, own: &[u32]) -> bool {
+        let builder = &self.builder;
+        let expected = self.given_part(parameter);
+
+        if expected == TYPE_NONE {
+            return false;
+        }
+
+        let expected_shape = builder.type_field(expected, TY_SHAPE);
+        let listed =
+            (expected_shape & (TYS_REFERENCE | TYS_ARRAY)) == (TYS_REFERENCE | TYS_ARRAY);
+
+        if !listed && !self.is_iterable_reference(expected) {
+            return false;
+        }
+
+        let element =
+            self.aliased_type(builder.pool_item(builder.type_field(expected, TY_DATA0), 0));
+        let actual = self.aliased_type(arg);
+        let actual_shape = builder.type_field(actual, TY_SHAPE);
+        let is_array = (actual_shape & (TYS_ARRAY | TYS_TUPLE)) != 0;
+
+        // An array that cannot be written is not one that can.
+        if listed
+            && (!is_array
+                || ((actual_shape & TYS_READONLY) != 0 && (expected_shape & TYS_READONLY) == 0))
+        {
+            return false;
+        }
+
+        let mut yielded = TYPE_NONE;
+
+        if (actual_shape & (TYS_ARRAY | TYS_TUPLE)) == TYS_ARRAY {
+            yielded = builder.pool_item(builder.type_field(actual, TY_DATA0), 0);
+        } else if !is_array {
+            yielded = self.yielded.get(&arg).copied().unwrap_or(TYPE_NONE);
+        }
+
+        if self.is_free_own(element, own) {
+            return is_array || yielded != TYPE_NONE;
+        }
+
+        if element == TYPE_NONE
+            || (builder.type_field(element, TY_SHAPE) & TYS_TUPLE) == 0
+            || !self.tuple_plain(element)
+        {
+            return false;
+        }
+
+        let items = builder.type_field(element, TY_DATA0);
+        let count = builder.pool_count(items);
+
+        for i in 0..count {
+            if !self.is_free_own(builder.pool_item(items, i), own) {
+                return false;
+            }
+        }
+
+        if let Some(rows) = self.row_literals.get(&arg) {
+            return rows[0].len() as u32 == count;
+        }
+
+        let row = if yielded == TYPE_NONE {
+            TYPE_NONE
+        } else {
+            self.aliased_type(yielded)
+        };
+
+        row != TYPE_NONE
+            && (builder.type_field(row, TY_SHAPE) & TYS_TUPLE) != 0
+            && self.tuple_plain(row)
+            && builder.pool_count(builder.type_field(row, TY_DATA0)) == count
+            && ((builder.type_field(row, TY_SHAPE) & TYS_READONLY) == 0
+                || (builder.type_field(element, TY_SHAPE) & TYS_READONLY) != 0)
+    }
+
+    /// The tuple a parameter collects rows of: the element of an array, or
+    /// what an `Iterable` yields, when that is a tuple of a given length.
+    /// `TYPE_NONE` when the parameter collects nothing of that shape.
+    fn row_tuple(&self, parameter: u32, length: usize) -> u32 {
+        let builder = &self.builder;
+        let expected = if parameter == TYPE_NONE {
+            TYPE_NONE
+        } else {
+            self.given_part(parameter)
+        };
+
+        if expected == TYPE_NONE
+            || ((builder.type_field(expected, TY_SHAPE) & (TYS_REFERENCE | TYS_ARRAY))
+                != (TYS_REFERENCE | TYS_ARRAY)
+                && !self.is_iterable_reference(expected))
+        {
+            return TYPE_NONE;
+        }
+
+        let element =
+            self.aliased_type(builder.pool_item(builder.type_field(expected, TY_DATA0), 0));
+
+        if element != TYPE_NONE
+            && (builder.type_field(element, TY_SHAPE) & TYS_TUPLE) != 0
+            && self.tuple_plain(element)
+            && builder.pool_count(builder.type_field(element, TY_DATA0)) as usize == length
+        {
+            element
+        } else {
+            TYPE_NONE
         }
     }
 
@@ -13810,10 +13967,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut unknown = size == 0;
         let mut spreads = false;
 
+        // Each element's positions, while every one is a literal of one length.
+        let mut rows: Option<Vec<Vec<u32>>> = if size == 0 { None } else { Some(Vec::new()) };
+
         for i in 0..size {
             let element = ast.raw_list_item(list, i);
 
             if element == 0 {
+                rows = None;
+
                 if let Some(positions) = positions.as_deref_mut() {
                     positions.push(TYPE_NONE);
                 }
@@ -13823,6 +13985,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             if ast.kind(element) == N_SPREAD_ELEMENT {
                 spreads = true;
+                rows = None;
 
                 if let Some(positions) = positions.as_deref_mut() {
                     positions.push(TYPE_NONE);
@@ -13841,7 +14004,29 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 continue;
             }
 
-            let type_id = self.express(element);
+            let mut row: Option<Vec<u32>> = None;
+            let type_id = if ast.kind(element) == N_ARRAY_EXPRESSION {
+                let mut inner: Vec<u32> = Vec::new();
+                let made = self.express_array(element, Some(&mut inner));
+
+                row = Some(inner);
+                made
+            } else {
+                self.express(element)
+            };
+
+            rows = match (rows, row) {
+                (Some(mut rows), Some(row))
+                    if !row.is_empty()
+                        && !row.contains(&TYPE_NONE)
+                        && (rows.is_empty() || rows[0].len() == row.len()) =>
+                {
+                    rows.push(row);
+                    Some(rows)
+                }
+                _ => None,
+            };
+
             let mut position = TYPE_NONE;
 
             if type_id == TYPE_NONE {
@@ -13878,6 +14063,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.union(&parts, 0)
         };
         let type_id = self.array_type(element, node, false);
+
+        if let Some(rows) = rows {
+            self.row_literals.insert(type_id, rows);
+        }
 
         self.record(node, type_id);
 
@@ -14312,6 +14501,22 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let signature = self.signature_of(callee, TP_CONSTRUCT, MEMBER_LOOKUP_DEPTH);
 
             if signature != TYPE_NONE {
+                // What each argument yields helps tell signatures apart.
+                for i in 0..types.len() {
+                    let arg = types[i];
+
+                    if arg != TYPE_NONE
+                        && !self.yielded.contains_key(&arg)
+                        && (self.builder.type_field(self.aliased_type(arg), TY_SHAPE)
+                            & (TYS_ARRAY | TYS_TUPLE))
+                            == 0
+                    {
+                        let yielded = self.element_type(arg);
+
+                        self.yielded.insert(arg, yielded);
+                    }
+                }
+
                 type_id = self.constructed_through(signature, node, &types);
             }
         }
@@ -14335,7 +14540,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         {
             let name_units = ast.name(callee_node);
 
-            if self.names_lib_type(&name_units) {
+            // A value with no type of its name, `Proxy`, makes no such type.
+            if self.names_lib_type(&name_units)
+                && self
+                    .library
+                    .is_none_or(|library| self.foreign_declared(library, &name_units) != TYPE_NONE)
+            {
                 let args_node = ast.field(node, NODE_C);
                 let mut arg_ids: Vec<u32> = Vec::new();
 
@@ -15296,6 +15506,30 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             let against = if collecting { rest } else { parameter };
 
+            // An array literal of array literals, where the parameter
+            // collects tuples, is read row by row as the tuples it holds.
+            let rows = self.row_literals.get(&args[i as usize]).cloned();
+            let tuple = match &rows {
+                Some(rows) => self.row_tuple(against, rows[0].len()),
+                None => TYPE_NONE,
+            };
+
+            if let (Some(rows), true) = (rows, tuple != TYPE_NONE) {
+                let items = self.builder.type_field(tuple, TY_DATA0);
+
+                for row in &rows {
+                    for (p, &position) in row.iter().enumerate() {
+                        let item = self.builder.pool_item(items, p as u32);
+
+                        if !self.infer(item, position, &mut state, false, false) {
+                            return None;
+                        }
+                    }
+                }
+
+                continue;
+            }
+
             if !self.infer(against, args[i as usize], &mut state, true, fresh) {
                 return None;
             }
@@ -15711,6 +15945,32 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         if (shape & TYS_REFERENCE) != 0 {
+            // An object with no members says nothing of any of them.
+            if actual_flags == TYF_OBJECT
+                && actual_shape == TYS_ANONYMOUS
+                && self.builder.type_field(actual, TY_MEMBER_COUNT) == 0
+                && self.builder.call_signature(actual) == TYPE_NONE
+                && self.builder.construct_signature(actual) == TYPE_NONE
+            {
+                return true;
+            }
+
+            // What an `Iterable` yields is what iterating the argument does.
+            if self.is_iterable_reference(parameter)
+                && self.builder.type_field(actual, TY_SYMBOL)
+                    != self.builder.type_field(parameter, TY_SYMBOL)
+            {
+                let yielded = self.element_type(arg);
+
+                if yielded == TYPE_NONE {
+                    return false;
+                }
+
+                let item = self.builder.pool_item(pool, 0);
+
+                return self.infer(item, yielded, state, false, false);
+            }
+
             if (actual_shape & TYS_REFERENCE) == 0
                 || actual_pool == 0
                 || ((shape & actual_shape & TYS_ARRAY) == 0
