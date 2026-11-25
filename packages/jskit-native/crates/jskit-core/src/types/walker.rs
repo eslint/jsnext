@@ -346,6 +346,12 @@ const TK_NULL: u32 = 256;
 const TK_TRUE: u32 = 512;
 const TK_FALSE: u32 = 1024;
 
+/// The kinds a value that passes for false cannot be.
+const TK_TRUTHY: u32 = TK_OBJECT | TK_FUNCTION | TK_SYMBOL | TK_TRUE;
+
+/// The kinds a value that passes for true cannot be.
+const TK_FALSY: u32 = TK_NULL | TK_UNDEFINED | TK_FALSE;
+
 /// The kinds a `typeof` result names, `0` for a string `typeof` never
 /// answers.
 fn typeof_mask(tag: &[u16]) -> u32 {
@@ -8364,9 +8370,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     ///
     /// A guard only ever takes constituents out of a union, and only ones
     /// the checker takes out too, so a narrowed type is never narrower than
-    /// the checker's. The tests read are `!`, `&&` and `||`, a name compared
-    /// with `null` or `undefined`, and `typeof` of a name compared with a
-    /// string.
+    /// the checker's. The tests read are a name on its own, `!`, `&&` and
+    /// `||`, a name compared with `null` or `undefined`, and `typeof` of a
+    /// name compared with a string.
     fn condition(&mut self, node: u32) -> u32 {
         let ast = self.ast;
         let kind = ast.kind(node);
@@ -8388,7 +8394,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.when_true.clear();
         self.when_false.clear();
 
-        if kind == N_BINARY_EXPRESSION {
+        if kind == N_IDENTIFIER {
+            let symbol = self.guarded(node, type_id);
+
+            if symbol != -1 {
+                let holds = self.narrow_truth(type_id, true);
+                let fails = self.narrow_truth(type_id, false);
+
+                self.when_true = guard(symbol as u32, type_id, holds);
+                self.when_false = guard(symbol as u32, type_id, fails);
+            }
+        } else if kind == N_BINARY_EXPRESSION {
             let operator = ast.field(node, NODE_C);
 
             if (T_EQ_EQ..=T_NOT_EQ_EQ).contains(&operator) {
@@ -9018,6 +9034,43 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             TYPE_NEVER
         } else {
             self.union(&parts, 0)
+        }
+    }
+
+    /// A type with what a test of its truth rules out taken away: the
+    /// constituents that are never true, or never false, and one half of
+    /// `boolean`.
+    fn narrow_truth(&mut self, type_id: u32, holds: bool) -> u32 {
+        let half = if holds { TYPE_TRUE } else { TYPE_FALSE };
+        let narrowed = self.narrow_kinds(type_id, if holds { TK_FALSY } else { TK_TRUTHY }, false);
+        let union = self.aliased_type(narrowed);
+
+        if union == TYPE_BOOLEAN {
+            return half;
+        }
+
+        if union < TYPE_INTRINSIC_COUNT
+            || (self.builder.type_field(union, TY_FLAGS) & TYF_UNION) == 0
+        {
+            return narrowed;
+        }
+
+        let pool = self.builder.type_field(union, TY_DATA0);
+        let count = self.builder.pool_count(pool);
+        let mut parts: Vec<u32> = Vec::new();
+        let mut changed = false;
+
+        for i in 0..count {
+            let part = self.builder.pool_item(pool, i);
+
+            changed |= part == TYPE_BOOLEAN;
+            parts.push(if part == TYPE_BOOLEAN { half } else { part });
+        }
+
+        if changed {
+            self.union(&parts, 0)
+        } else {
+            narrowed
         }
     }
 

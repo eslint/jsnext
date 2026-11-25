@@ -12,7 +12,7 @@ initializers, signatures, declarations — combined by simple syntax-directed
 rules. Where a real answer would need checking or inference across files, it
 records nothing, and every query answers `false` or "unknown" rather than
 guessing. A read of a name is narrowed only inside the code a plain test of
-that name guards: `x !== null`, `typeof x === "string"`.
+that name guards: `x !== null`, `typeof x === "string"`, `if (x)`.
 
 The result is built for the question type-aware lint rules ask most:
 classification — "what kind of value is this, in one word?" A type is first

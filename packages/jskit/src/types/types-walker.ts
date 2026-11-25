@@ -906,6 +906,12 @@ const TK_NULL = 256;
 const TK_TRUE = 512;
 const TK_FALSE = 1024;
 
+/** The kinds a value that passes for false cannot be. */
+const TK_TRUTHY = TK_OBJECT | TK_FUNCTION | TK_SYMBOL | TK_TRUE;
+
+/** The kinds a value that passes for true cannot be. */
+const TK_FALSY = TK_NULL | TK_UNDEFINED | TK_FALSE;
+
 /**
  * The kinds a `typeof` result names.
  * @param tag The string compared against.
@@ -10032,9 +10038,9 @@ export class TypesWalker {
 	 *
 	 * A guard only ever takes constituents out of a union, and only ones
 	 * the checker takes out too, so a narrowed type is never narrower than
-	 * the checker's. The tests read are `!`, `&&` and `||`, a name compared
-	 * with `null` or `undefined`, and `typeof` of a name compared with a
-	 * string.
+	 * the checker's. The tests read are a name on its own, `!`, `&&` and
+	 * `||`, a name compared with `null` or `undefined`, and `typeof` of a
+	 * name compared with a string.
 	 * @param node The expression's node index.
 	 * @returns The expression's type ID.
 	 */
@@ -10066,7 +10072,22 @@ export class TypesWalker {
 		this.#whenTrue = NO_GUARDS;
 		this.#whenFalse = NO_GUARDS;
 
-		if (kind === N_BinaryExpression) {
+		if (kind === N_Identifier) {
+			const symbol = this.#guarded(node, type);
+
+			if (symbol !== -1) {
+				this.#whenTrue = this.#guard(
+					symbol,
+					type,
+					this.#narrowTruth(type, true),
+				);
+				this.#whenFalse = this.#guard(
+					symbol,
+					type,
+					this.#narrowTruth(type, false),
+				);
+			}
+		} else if (kind === N_BinaryExpression) {
 			const operator = reader.field(node, NODE_C);
 
 			if (operator >= T_EQ_EQ && operator <= T_NOT_EQ_EQ) {
@@ -10839,6 +10860,50 @@ export class TypesWalker {
 		}
 
 		return parts.length === 0 ? TYPE_NEVER : this.#union(parts, 0);
+	}
+
+	/**
+	 * A type with what a test of its truth rules out taken away: the
+	 * constituents that are never true, or never false, and one half of
+	 * `boolean`.
+	 * @param type The type ID the name has where it is tested.
+	 * @param holds Whether the value passed for true.
+	 * @returns The type ID; the one passed in when nothing is taken away.
+	 */
+	#narrowTruth(type: number, holds: boolean): number {
+		const builder = this.#builder;
+		const half = holds ? TYPE_TRUE : TYPE_FALSE;
+		const narrowed = this.#narrowKinds(
+			type,
+			holds ? TK_FALSY : TK_TRUTHY,
+			false,
+		);
+		const union = this.#aliasedType(narrowed);
+
+		if (union === TYPE_BOOLEAN) {
+			return half;
+		}
+
+		if (
+			union < TYPE_INTRINSIC_COUNT ||
+			(builder.typeField(union, TY_FLAGS) & TYF_UNION) === 0
+		) {
+			return narrowed;
+		}
+
+		const pool = builder.typeField(union, TY_DATA0);
+		const count = builder.poolCount(pool);
+		const parts: number[] = [];
+		let changed = false;
+
+		for (let i = 0; i < count; i++) {
+			const part = builder.poolItem(pool, i);
+
+			changed ||= part === TYPE_BOOLEAN;
+			parts.push(part === TYPE_BOOLEAN ? half : part);
+		}
+
+		return changed ? this.#union(parts, 0) : narrowed;
 	}
 
 	/**

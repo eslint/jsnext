@@ -462,3 +462,47 @@ if (typeof v12 === "object") { v12; } else { v12; }`;
 		]);
 	});
 });
+
+describe("narrowing on truth", () => {
+	it("takes out what is never true, or never false", () => {
+		const code = `declare const a: string | null; declare const o: { k: 1 } | undefined | 0; declare const t: boolean;
+declare const m: string | boolean | null; declare const y: symbol | (() => void) | "" | false | true;
+declare const s: string; declare const al: Flag; type Flag = boolean;
+if (a) { a; } else { a; }
+if (o) { o; } else { o; }
+if (t) { t; } else { t; }
+if (!m) { m; } else { m; }
+if (y) { y; } else { y; }
+if (s) { s; } else { s; }
+if (al) { al; } else { al; }
+a && a; a || a; a ? a : 0; !a || a;
+function f(x?: string, z?: { q: 1 }) { if (!x) return; x; if (z) { z; } else { z; } }
+function g<T>(p: T | null) { if (p) { p; } else { p; } }`;
+
+		expect(statements(code)).toEqual([
+			"a => string",
+			"a => string | null",
+			"o => { k: 1 } | 0",
+			"o => undefined | 0",
+			"t => true",
+			"t => false",
+			"m => string | false | null",
+			"m => string | true",
+			'y => symbol | (() => void) | "" | true',
+			'y => "" | false',
+			"s => string",
+			"s => string",
+			"al => true",
+			"al => false",
+			"a && a => string | null",
+			"a || a => string | null",
+			"a ? a : 0 => string | 0",
+			"!a || a => boolean | string",
+			"x => string",
+			"z => { q: 1 }",
+			"z => undefined",
+			"p => T",
+			"p => T | null",
+		]);
+	});
+});
