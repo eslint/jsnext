@@ -1105,6 +1105,89 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.name_declared_parameters();
         self.write_namespaces();
         self.write_exports();
+        self.copy_foreign();
+    }
+
+    /// Copies every class and interface of another file that a type of
+    /// this file names, when that file's buffer was given. A reader of
+    /// this buffer is not given the buffers this file read, so a name it
+    /// cannot follow into them is followed into the copy: an import
+    /// binding declares its copy, and any other name is the symbol the
+    /// copy carries.
+    fn copy_foreign(&mut self) {
+        if self.imports.is_empty() {
+            return;
+        }
+
+        let count = self.builder.type_count();
+        let mut named: Vec<u32> = Vec::new();
+
+        for type_id in TYPE_INTRINSIC_COUNT..count {
+            let symbol = self.builder.type_field(type_id, TY_SYMBOL);
+
+            if symbol != 0 && (self.builder.type_field(type_id, TY_SHAPE) & TYS_REFERENCE) != 0 {
+                named.push(symbol - 1);
+            }
+        }
+
+        named.sort_unstable();
+        named.dedup();
+
+        for symbol in named {
+            let origin = self.builder.symbol_field(symbol, SY_ORIGIN);
+
+            if origin != TYO_FILE && origin != TYO_PACKAGE {
+                continue;
+            }
+
+            let Some(source) = self.source_of(symbol) else {
+                continue;
+            };
+            let types = self.sources[source].types;
+            let target = self.builder.symbol_field(symbol, SY_TARGET);
+            let declared = if target == 0 {
+                match self.hidden_declared.get(&symbol) {
+                    Some(&hidden) => hidden,
+                    None => {
+                        let name = self
+                            .builder
+                            .string_at(self.builder.symbol_field(symbol, SY_NAME))
+                            .to_vec();
+
+                        self.foreign_declared(source, &name)
+                    }
+                }
+            } else {
+                match self.imported_entries.get(&(target - 1)) {
+                    Some(&entry) => types.export_field(entry, EX_TYPE),
+                    None => TYPE_NONE,
+                }
+            };
+            let shape = if declared == TYPE_NONE {
+                0
+            } else {
+                types.type_field(declared, TY_SHAPE)
+            };
+
+            if (shape & (TYS_CLASS | TYS_INTERFACE)) == 0 || (shape & TYS_REFERENCE) != 0 {
+                continue;
+            }
+
+            let known = std::mem::take(&mut self.sources[source].known);
+
+            self.sources[source].known = std::mem::take(&mut self.sources[source].rewritten);
+            self.copying = true;
+
+            let copy = self.copy_declared(source, declared, MEMBER_LOOKUP_DEPTH);
+
+            self.sources[source].rewritten =
+                std::mem::replace(&mut self.sources[source].known, known);
+            self.copying = false;
+
+            if target != 0 {
+                self.builder.replace_declared_type(target - 1, copy);
+            }
+        }
     }
 
     /// Lists what the file makes visible to other files. A module exports
@@ -11018,6 +11101,44 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.builder.add_export(id, made, TYPE_NONE, 0);
     }
 
+    /// The symbol this file names a class or an interface of another
+    /// buffer by, where no import binding does: the name the buffer exports
+    /// it under, or for one it does not export under its name, a symbol of
+    /// its own that remembers what it declares.
+    fn foreign_symbol(&mut self, source: usize, declared: u32) -> u32 {
+        let types = self.sources[source].types;
+        let text = types.string(types.symbol_field(types.type_field(declared, TY_SYMBOL) - 1, SY_NAME));
+        let name = self.builder.intern(text);
+
+        if types
+            .export_of(text)
+            .is_some_and(|entry| types.export_field(entry, EX_TYPE) == declared)
+        {
+            return self.builder.intern_symbol(
+                name,
+                self.sources[source].origin,
+                self.sources[source].specifier,
+                0,
+                0,
+            );
+        }
+
+        if let Some(&known) = self.sources[source].hidden.get(&declared) {
+            return known;
+        }
+
+        let named = self.builder.add_symbol(
+            name,
+            self.sources[source].origin,
+            self.sources[source].specifier,
+        );
+
+        self.sources[source].hidden.insert(declared, named);
+        self.hidden_declared.insert(named, declared);
+
+        named
+    }
+
     /// What a name declares in another buffer, as this file re-exports it.
     /// A class or an interface is copied: a record of this buffer's own,
     /// with the members, the type parameters, and the bases it names
@@ -11042,15 +11163,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return known;
         }
 
-        let symbol = types.type_field(id, TY_SYMBOL);
-        let named = if symbol == 0 {
+        let named = if types.type_field(id, TY_SYMBOL) == 0 {
             0
         } else {
-            let name = self
-                .builder
-                .intern(types.string(types.symbol_field(symbol - 1, SY_NAME)));
-
-            self.builder.add_symbol(name, TYO_LOCAL, 0) + 1
+            self.foreign_symbol(source, id) + 1
         };
         let made = self
             .builder
@@ -11074,7 +11190,28 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut kept: Vec<u32> = Vec::new();
         let mut inexact = false;
 
-        for &base in &bases {
+        for &written in &bases {
+            let mut base = written;
+
+            // A base the buffer names bare, which is one it imports, is
+            // the record the name declares there: its own copy of it.
+            if (types.type_field(base, TY_SHAPE) & TYS_REFERENCE) != 0
+                && types.type_field(base, TY_DATA0) == 0
+                && types.type_field(base, TY_SYMBOL) != 0
+            {
+                let symbol = types.type_field(base, TY_SYMBOL) - 1;
+                let target = types.symbol_field(symbol, SY_TARGET);
+                let named = if target == 0 {
+                    types.record_of(symbol).unwrap_or(TYPE_NONE)
+                } else {
+                    types.declared_type(target - 1)
+                };
+
+                if named != TYPE_NONE {
+                    base = named;
+                }
+            }
+
             let base_shape = types.type_field(base, TY_SHAPE);
 
             if depth > 0
@@ -11328,8 +11465,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let target = types.symbol_field(symbol, SY_TARGET);
 
                 args = types.type_field(base, TY_DATA0);
-                base = if target == 0 || types.symbol_field(symbol, SY_ORIGIN) != TYO_LOCAL {
-                    TYPE_NONE
+                // One the buffer copied from a third file is found by its
+                // symbol.
+                base = if target == 0 {
+                    types.record_of(symbol).unwrap_or(TYPE_NONE)
                 } else {
                     types.declared_type(target - 1)
                 };
@@ -11857,8 +11996,26 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let symbol = types.type_field(id, TY_SYMBOL) - 1;
         let target = types.symbol_field(symbol, SY_TARGET);
 
-        if types.symbol_field(symbol, SY_ORIGIN) != TYO_LOCAL {
-            return self.import_name(source, id, depth, TYPE_NONE);
+        let origin = types.symbol_field(symbol, SY_ORIGIN);
+
+        // A name the buffer read from a third file is followed when the
+        // buffer says what it is: an import binding declares what was
+        // brought in for it. One it declares nothing for stays a name.
+        if origin != TYO_LOCAL {
+            let third = origin == TYO_FILE || origin == TYO_PACKAGE;
+            let declared = if third && target != 0 {
+                types.declared_type(target - 1)
+            } else {
+                TYPE_NONE
+            };
+
+            if !third
+                || (target != 0
+                    && (declared == TYPE_NONE
+                        || (types.type_field(declared, TY_SHAPE) & TYS_FOREIGN) != 0))
+            {
+                return self.import_name(source, id, depth, TYPE_NONE);
+            }
         }
 
         // A name with no scope symbol behind it is one the buffer made for
@@ -11967,7 +12124,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 0
             };
 
-        if origin == TYO_LOCAL {
+        if origin == TYO_LOCAL || is_record {
             // A name is followed back into the buffer by looking it up
             // among the exports. One that would find something else there,
             // or nothing, is given a symbol of its own that remembers what

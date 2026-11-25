@@ -48,8 +48,11 @@ package, or imported from a file — the same three-way provenance
     The same option says what a file exports from another file. Given the
     buffer of `./shapes.js`, a file that writes
     `export * from "./shapes.js"` lists those names among its own exports,
-    so a third file that imports them from it finds them. Infer files in
-    dependency order and each buffer carries what the next one needs.
+    so a third file that imports them from it finds them. It also copies
+    in each class and interface the file names from those buffers, so a
+    type that reaches a reader through two files or more is still
+    followed. Infer files in dependency order and each buffer carries
+    what the next one needs.
 
 ## Usage
 

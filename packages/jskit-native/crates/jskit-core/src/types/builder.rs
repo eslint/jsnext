@@ -436,6 +436,13 @@ impl TypesBuilder {
         }
     }
 
+    /// Records the type a scope symbol declares in place of the one
+    /// recorded: an import binding, once the walk is done, declares the
+    /// copy made of what it names.
+    pub fn replace_declared_type(&mut self, symbol: u32, type_id: u32) {
+        self.declared_types[symbol as usize] = type_id;
+    }
+
     /// The recorded declared type of a scope symbol.
     #[inline]
     pub fn declared_type(&self, symbol: u32) -> u32 {

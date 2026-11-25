@@ -868,6 +868,18 @@ export class TypesBuilder {
 	}
 
 	/**
+	 * Records the type a scope symbol declares in place of the one
+	 * recorded: an import binding, once the walk is done, declares the
+	 * copy made of what it names.
+	 * @param symbol The scope symbol's ID.
+	 * @param type The type's ID.
+	 * @returns Nothing.
+	 */
+	replaceDeclaredType(symbol: number, type: number): void {
+		this.#declaredTypes[symbol] = type;
+	}
+
+	/**
 	 * The recorded declared type of a scope symbol.
 	 * @param symbol The scope symbol's ID.
 	 * @returns The type ID, `TYPE_NONE` for none.

@@ -1661,6 +1661,102 @@ export class TypesWalker {
 		this.#nameDeclaredParameters();
 		this.#writeNamespaces();
 		this.#writeExports();
+		this.#copyForeign();
+	}
+
+	/**
+	 * Copies every class and interface of another file that a type of
+	 * this file names, when that file's buffer was given. A reader of
+	 * this buffer is not given the buffers this file read, so a name it
+	 * cannot follow into them is followed into the copy: an import
+	 * binding declares its copy, and any other name is the symbol the
+	 * copy carries.
+	 * @returns Nothing.
+	 */
+	#copyForeign(): void {
+		if (this.#imports === null) {
+			return;
+		}
+
+		const builder = this.#builder;
+		const count = builder.typeCount;
+		const named = new Set<number>();
+
+		for (let type = TYPE_INTRINSIC_COUNT; type < count; type++) {
+			const symbol = builder.typeField(type, TY_SYMBOL);
+
+			if (
+				symbol !== 0 &&
+				(builder.typeField(type, TY_SHAPE) & TYS_REFERENCE) !== 0
+			) {
+				named.add(symbol - 1);
+			}
+		}
+
+		const symbols = Array.from(named).sort((a, b) => a - b);
+
+		for (let i = 0; i < symbols.length; i++) {
+			const symbol = symbols[i];
+			const origin = builder.symbolField(symbol, SY_ORIGIN);
+			const source =
+				origin === TYO_FILE || origin === TYO_PACKAGE
+					? this.#sourceOf(symbol)
+					: null;
+
+			if (source === null) {
+				continue;
+			}
+
+			const reader = source.types.reader;
+			const target = builder.symbolField(symbol, SY_TARGET);
+			let declared: number;
+
+			if (target === 0) {
+				declared =
+					this.#hiddenDeclared.get(symbol) ??
+					this.#foreignDeclared(
+						source,
+						builder.stringAt(builder.symbolField(symbol, SY_NAME)),
+					);
+			} else {
+				const entry = this.#importedEntries.get(target - 1);
+
+				declared =
+					entry === undefined
+						? TYPE_NONE
+						: reader.exportField(entry, EX_TYPE);
+			}
+
+			const shape =
+				declared === TYPE_NONE
+					? 0
+					: reader.typeField(declared, TY_SHAPE);
+
+			if (
+				(shape & (TYS_CLASS | TYS_INTERFACE)) === 0 ||
+				(shape & TYS_REFERENCE) !== 0
+			) {
+				continue;
+			}
+
+			const known = source.known;
+
+			source.known = source.rewritten;
+			this.#copying = true;
+
+			const copy = this.#copyDeclared(
+				source,
+				declared,
+				MEMBER_LOOKUP_DEPTH,
+			);
+
+			source.known = known;
+			this.#copying = false;
+
+			if (target !== 0) {
+				builder.replaceDeclaredType(target - 1, copy);
+			}
+		}
 	}
 
 	/**
@@ -13124,6 +13220,54 @@ export class TypesWalker {
 	}
 
 	/**
+	 * The symbol this file names a class or an interface of another
+	 * buffer by, where no import binding does: the name the buffer exports
+	 * it under, or for one it does not export under its name, a symbol of
+	 * its own that remembers what it declares.
+	 * @param source The buffer.
+	 * @param declared The class's or interface's type ID in that buffer.
+	 * @returns The symbol ID in this buffer.
+	 */
+	#foreignSymbol(source: ForeignSource, declared: number): number {
+		const reader = source.types.reader;
+		const builder = this.#builder;
+		const text = reader.string(
+			reader.symbolField(
+				reader.typeField(declared, TY_SYMBOL) - 1,
+				SY_NAME,
+			),
+		);
+		const entry = source.types.exportOf(text);
+
+		if (entry !== -1 && reader.exportField(entry, EX_TYPE) === declared) {
+			return builder.internSymbol(
+				builder.intern(text),
+				source.origin,
+				source.specifier,
+				0,
+				0,
+			);
+		}
+
+		const known = source.hidden.get(declared);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		const named = builder.addSymbol(
+			builder.intern(text),
+			source.origin,
+			source.specifier,
+		);
+
+		source.hidden.set(declared, named);
+		this.#hiddenDeclared.set(named, declared);
+
+		return named;
+	}
+
+	/**
 	 * What a name declares in another buffer, as this file re-exports it.
 	 * A class or an interface is copied: a record of this buffer's own,
 	 * with the members, the type parameters, and the bases it names
@@ -13155,21 +13299,12 @@ export class TypesWalker {
 		}
 
 		const builder = this.#builder;
-		const symbol = reader.typeField(id, TY_SYMBOL);
 		const made = builder.addType(
 			TYF_OBJECT,
 			shape,
-			symbol === 0
+			reader.typeField(id, TY_SYMBOL) === 0
 				? 0
-				: builder.addSymbol(
-						builder.intern(
-							reader.string(
-								reader.symbolField(symbol - 1, SY_NAME),
-							),
-						),
-						TYO_LOCAL,
-						0,
-					) + 1,
+				: this.#foreignSymbol(source, id) + 1,
 			0,
 			0,
 			0,
@@ -13194,14 +13329,37 @@ export class TypesWalker {
 		let inexact = false;
 
 		for (let i = 0; i < bases.length; i++) {
-			const baseShape = reader.typeField(bases[i], TY_SHAPE);
+			let base = bases[i];
+
+			/*
+			 * A base the buffer names bare, which is one it imports, is
+			 * the record the name declares there: its own copy of it.
+			 */
+			if (
+				(reader.typeField(base, TY_SHAPE) & TYS_REFERENCE) !== 0 &&
+				reader.typeField(base, TY_DATA0) === 0 &&
+				reader.typeField(base, TY_SYMBOL) !== 0
+			) {
+				const symbol = reader.typeField(base, TY_SYMBOL) - 1;
+				const target = reader.symbolField(symbol, SY_TARGET);
+				const named =
+					target === 0
+						? Math.max(source.types.recordOf(symbol), TYPE_NONE)
+						: reader.declaredType(target - 1);
+
+				if (named !== TYPE_NONE) {
+					base = named;
+				}
+			}
+
+			const baseShape = reader.typeField(base, TY_SHAPE);
 
 			if (
 				depth > 0 &&
 				(baseShape & (TYS_CLASS | TYS_INTERFACE)) !== 0 &&
 				(baseShape & TYS_REFERENCE) === 0
 			) {
-				kept.push(this.#copyDeclared(source, bases[i], depth - 1));
+				kept.push(this.#copyDeclared(source, base, depth - 1));
 			} else {
 				inexact = true;
 			}
@@ -13511,11 +13669,11 @@ export class TypesWalker {
 				const symbol = reader.typeField(base, TY_SYMBOL) - 1;
 				const target = reader.symbolField(symbol, SY_TARGET);
 
+				// One the buffer copied from a third file is found by its symbol.
 				args = reader.typeField(base, TY_DATA0);
 				base =
-					target === 0 ||
-					reader.symbolField(symbol, SY_ORIGIN) !== TYO_LOCAL
-						? TYPE_NONE
+					target === 0
+						? Math.max(source.types.recordOf(symbol), TYPE_NONE)
 						: reader.declaredType(target - 1);
 			}
 
@@ -14143,8 +14301,28 @@ export class TypesWalker {
 		const symbol = reader.typeField(id, TY_SYMBOL) - 1;
 		const target = reader.symbolField(symbol, SY_TARGET);
 
-		if (reader.symbolField(symbol, SY_ORIGIN) !== TYO_LOCAL) {
-			return this.#importName(source, id, depth);
+		const origin = reader.symbolField(symbol, SY_ORIGIN);
+
+		/*
+		 * A name the buffer read from a third file is followed when the
+		 * buffer says what it is: an import binding declares what was
+		 * brought in for it. One it declares nothing for stays a name.
+		 */
+		if (origin !== TYO_LOCAL) {
+			const declared =
+				(origin === TYO_FILE || origin === TYO_PACKAGE) && target !== 0
+					? reader.declaredType(target - 1)
+					: TYPE_NONE;
+
+			if (
+				(origin !== TYO_FILE && origin !== TYO_PACKAGE) ||
+				(target !== 0 &&
+					(declared === TYPE_NONE ||
+						(reader.typeField(declared, TY_SHAPE) & TYS_FOREIGN) !==
+							0))
+			) {
+				return this.#importName(source, id, depth);
+			}
 		}
 
 		/*
@@ -14282,7 +14460,7 @@ export class TypesWalker {
 						TYS_FOREIGN)
 				: 0);
 
-		if (origin === TYO_LOCAL) {
+		if (origin === TYO_LOCAL || isRecord) {
 			const entry = source.types.exportOf(name);
 
 			/*

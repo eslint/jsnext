@@ -1208,11 +1208,17 @@ through it is found there as an exported type's is. The same is done for a
 name the exports list as something else, such as an interface declared
 inside a function beside an exported interface of the same name.
 
-A type the imported file itself got from **a third file** keeps the origin
-that file recorded for it and loses the specifier: `"./c"` was written for
-the imported file and says nothing from this one, where the same string may
-name another file. Such a name is never followed, even when this file
-imports a `"./c"` of its own.
+A type the imported file itself got from **a third file** cannot be
+followed by its specifier: `"./c"` was written for the imported file and
+says nothing from this one, where the same string may name another file.
+It is followed into the imported file's own buffer instead, which holds
+[a copy of every class and interface it names](#copies-of-foreign-types)
+when the walk that wrote it was given `./c`. An import binding there
+declares its copy, and what an alias or an enum it imports stands for, so
+a reference to the binding is read through what it declares; any other
+name is found by the record that carries its symbol. A name the buffer
+holds no copy for keeps the origin recorded for it, loses the specifier,
+and is not followed, even when this file imports a `"./c"` of its own.
 
 A file's buffer also lists what the file **exports from another file**,
 when the walk that wrote it was given that file's buffer: the names of
@@ -1220,14 +1226,33 @@ when the walk that wrote it was given that file's buffer: the names of
 `export * from "./c"`, the one name of `export * as all from "./c"`, and a
 name imported and then exported. The export is described in full in the
 buffer that lists it, because a reader of that buffer was given no `./c`.
-The value's type is brought in; a class or an interface is **copied** — a
-record of the exporting buffer's own, with its members, its type parameters,
-and the bases it names without type arguments — and so is every class or
-interface the export mentions, to any depth a member read can reach. A base
-named with type arguments is left out and the copy marked inexact. The copy
-has a symbol with no scope symbol behind it, which is how a reader tells it
-from the file's own types: a reference to it is resolved by finding the
-record that carries the symbol.
+The value's type is brought in, and a class or an interface is
+[copied](#copies-of-foreign-types), with every class or interface the
+export mentions.
+
+#### Copies of foreign types
+
+A reader of a buffer is given that buffer and no other, so whatever the
+buffer names of another file's classes and interfaces has to be in it.
+When the walk is done, every class and interface of a file whose buffer
+was given, that some type of this file names, is **copied**: a record of
+this buffer's own, with its members, its type parameters, and the bases it
+names without type arguments — and so is every class or interface the copy
+mentions, to any depth a member read can reach. A base named with type
+arguments is left out and the copy marked inexact.
+
+The copy carries the symbol this file names the type by: the name with
+the origin and specifier of the file it is from, or the symbol of its own
+given to a type that file does not export under its name. That symbol has
+no scope symbol behind it, which is how a reader tells the copy from the
+file's own types, and a reference to it is resolved by finding the record
+that carries the symbol. An import binding has a scope symbol, and names
+its copy the other way: the copy replaces the name as the type the
+binding declares.
+
+The cost is size. A file's buffer grows by what it names of other files,
+and that is the price of each buffer being readable on its own, to any
+number of files away, with no specifier resolved twice.
 
 Explicit exports win over `export *`, whatever the order, and a name two
 `export *` declarations would both export is exported by neither. That is

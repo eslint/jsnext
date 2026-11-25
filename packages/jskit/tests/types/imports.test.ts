@@ -275,12 +275,11 @@ make(); make().inner; make().outer; local.outer; local.inner;`;
 		]);
 	});
 
-	it("is not followed when the imported file read it from a third", () => {
+	it("is followed into the imported file's copy when that file read it from a third", () => {
 		const third = typesOf("export interface Shape { name: string }");
 		const code = `import { shape } from "./b"; import { Shape } from "./c"; declare const mine: Shape;
 shape(); shape().name; mine.name;`;
 
-		// The checker answers `string`: `./c` is not known to be one file.
 		expect(
 			statements(code, {
 				imports: {
@@ -290,7 +289,7 @@ shape(); shape().name; mine.name;`;
 			}),
 		).toEqual([
 			"shape() => Shape",
-			"shape().name => unknown",
+			"shape().name => string",
 			"mine.name => string",
 		]);
 	});
@@ -801,6 +800,94 @@ K2.s;`;
 			"new C2().c => boolean",
 			"new K2().k => number",
 			"K2.s => string",
+		]);
+	});
+});
+
+describe("a type that reaches a file through two files or more", () => {
+	it("is followed into the copy the imported file's buffer holds", () => {
+		const d = typesOf(
+			`export interface Deep { depth: number }
+export class Root { root = "r" }`,
+			{ imports: {} },
+		);
+		const c = typesOf(
+			`import { Deep, Root } from "./d";
+export interface Shape { name: string; deep: Deep; self(): Shape }
+export class Animal extends Root { legs = 4; static kinds = 2 }
+export class Box<T> { value!: T; get(): T { return this.value; } }
+export type Id = string;
+export type Pair<T> = [T, T];
+export enum Mode { On, Off }
+interface Hidden { h: boolean }
+export function hidden(): Hidden { return null!; }
+export function deep(): Deep { return null!; }`,
+			{ imports: { "./d": d } },
+		);
+		const b = typesOf(
+			`import { Shape, Animal, Box, Id, Pair, Mode, hidden, deep } from "./c";
+import * as cns from "./c";
+export function shape(): Shape { return null!; }
+export function animal(): Animal { return new Animal(); }
+export function box(): Box<number> { return null!; }
+export function id(): Id { return ""; }
+export function pair(): Pair<number> { return [1, 2]; }
+export function mode(): Mode { return Mode.On; }
+export const h = hidden();
+export const dp = deep();
+export class Dog extends Animal { bark = true }
+export interface Wrapper { shape: Shape; boxes: Box<Shape>[] }
+export declare const w: Wrapper;
+export function viaNs(): cns.Animal { return null!; }
+export const maybe: Shape | undefined = undefined;`,
+			{ imports: { "./d": d, "./c": c } },
+		);
+		const code = `import { shape, animal, box, id, pair, mode, h, dp, Dog, w, viaNs, maybe, Wrapper } from "./b";
+shape().name;
+shape().deep.depth;
+shape().self().name;
+animal().legs;
+animal().root;
+box().value;
+box().get();
+id();
+pair();
+mode();
+mode().toFixed();
+h.h;
+dp.depth;
+new Dog().bark;
+new Dog().legs;
+new Dog().root;
+w.shape.name;
+w.boxes[0].value.name;
+viaNs().legs;
+maybe?.name;
+declare const mine: Wrapper;
+mine.shape.deep.depth;`;
+
+		expect(statements(code, { imports: { "./b": b } })).toEqual([
+			"shape().name => string",
+			"shape().deep.depth => number",
+			"shape().self().name => string",
+			"animal().legs => number",
+			"animal().root => string",
+			"box().value => number",
+			"box().get() => number",
+			"id() => string",
+			"pair() => [number, number]",
+			"mode() => Mode",
+			"mode().toFixed() => string",
+			"h.h => boolean",
+			"dp.depth => number",
+			"new Dog().bark => boolean",
+			"new Dog().legs => number",
+			"new Dog().root => string",
+			"w.shape.name => string",
+			"w.boxes[0].value.name => string",
+			"viaNs().legs => number",
+			"maybe?.name => string | undefined",
+			"mine.shape.deep.depth => number",
 		]);
 	});
 });
