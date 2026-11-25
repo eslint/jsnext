@@ -517,6 +517,21 @@ fn typeof_primitive(mask: u32) -> u32 {
     }
 }
 
+/// Whether `undefined` goes a given way through a test: what an optional
+/// chain that stopped short would do, so a chain that went the other way
+/// ran to its end.
+fn undefined_goes(test: u32, operand: u32, holds: bool) -> bool {
+    if test == TEST_TRUTH {
+        return !holds;
+    }
+
+    if test == TEST_KINDS {
+        ((operand & TK_UNDEFINED) != 0) == holds
+    } else {
+        (operand == TYPE_UNDEFINED) == holds
+    }
+}
+
 /// One guard as a list, or none when the test took nothing away.
 fn guard(symbol: u32, type_id: u32, narrowed: u32) -> Vec<u32> {
     if narrowed == type_id {
@@ -14013,6 +14028,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         let type_id = self.express(node);
+        let inner = self.unchained(node);
+        let inner_kind = ast.kind(inner);
 
         self.when_true.clear();
         self.when_false.clear();
@@ -14027,10 +14044,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 self.when_true = guard(symbol as u32, type_id, holds);
                 self.when_false = guard(symbol as u32, type_id, fails);
             }
-        } else if kind == N_MEMBER_EXPRESSION {
-            self.tested_member(node, TEST_TRUTH, 0, true);
-        } else if kind == N_CALL_EXPRESSION {
-            self.tested_call(node, false);
+        } else if inner_kind == N_MEMBER_EXPRESSION {
+            self.tested_member(inner, TEST_TRUTH, 0, true);
+        } else if inner_kind == N_CALL_EXPRESSION {
+            if !self.tested_call(inner, false) {
+                self.tested_presence(inner, TEST_TRUTH, 0, true);
+            }
         } else if kind == N_BINARY_EXPRESSION {
             let operator = ast.field(node, NODE_C);
 
@@ -14054,10 +14073,80 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         type_id
     }
 
+    /// What an optional chain wraps: the chain's last link.
+    fn unchained(&self, node: u32) -> u32 {
+        if self.ast.kind(node) == N_CHAIN_EXPRESSION {
+            self.ast.field(node, NODE_A)
+        } else {
+            node
+        }
+    }
+
+    /// What a chain's having run to its end says of it: everything a `?.`
+    /// in it follows is neither `null` nor `undefined`. One guard for each
+    /// name or property read a `?.` follows that loses something by it.
+    fn present_guards(&mut self, node: u32) -> Vec<u32> {
+        let ast = self.ast;
+        let mut guards: Vec<u32> = Vec::new();
+        let mut at = node;
+
+        loop {
+            let kind = ast.kind(at);
+
+            if kind != N_MEMBER_EXPRESSION && kind != N_CALL_EXPRESSION {
+                break;
+            }
+
+            let object = ast.field(at, NODE_A);
+
+            if (ast.flags(at) & NF_OPTIONAL) != 0 {
+                if let Some((key, type_id)) = self.tested_name(object) {
+                    let present = self.non_nullable(type_id);
+
+                    if present != type_id {
+                        guards.push(key);
+                        guards.push(present);
+                    }
+                }
+            }
+
+            at = object;
+        }
+
+        guards
+    }
+
+    /// Reads a test of a call at the end of an optional chain, which says
+    /// nothing of what the call returned but may say the chain ran: sets
+    /// `when_true` and `when_false` to what that says of the chain. Says
+    /// whether the chain has a `?.` the test says something of.
+    fn tested_presence(&mut self, call: u32, test: u32, operand: u32, positive: bool) -> bool {
+        let present = self.present_guards(call);
+
+        if present.is_empty() {
+            return false;
+        }
+
+        self.when_true = if undefined_goes(test, operand, positive) {
+            Vec::new()
+        } else {
+            present.clone()
+        };
+        self.when_false = if undefined_goes(test, operand, !positive) {
+            Vec::new()
+        } else {
+            present
+        };
+
+        true
+    }
+
     /// The key a tested name or property read is narrowed by — a scope
     /// symbol, or a path — and the type it has where it is tested, when a
     /// test can narrow it.
-    fn tested_name(&mut self, name: u32) -> Option<(u32, u32)> {
+    fn tested_name(&mut self, tested: u32) -> Option<(u32, u32)> {
+        let name = self.unchained(tested);
+
         if self.ast.kind(name) == N_MEMBER_EXPRESSION {
             let mut type_id = TYPE_NONE;
 
@@ -14111,13 +14200,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return;
         }
 
-        let Some((symbol, type_id)) = self.tested_name(subject) else {
+        let tested = self.tested_name(subject);
+        let inner = self.unchained(subject);
+        let mut present = self.present_guards(inner);
+        let Some((symbol, type_id)) = tested else {
+            self.when_true = present;
             return;
         };
         let holds = self.narrow_instance(type_id, instance, true);
         let fails = self.narrow_instance(type_id, instance, false);
 
-        self.when_true = guard(symbol, type_id, holds);
+        present.extend(guard(symbol, type_id, holds));
+        self.when_true = present;
         self.when_false = guard(symbol, type_id, fails);
     }
 
@@ -15615,6 +15709,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
+        name = self.unchained(name);
+
+        if mask != 0 && ast.kind(name) == N_CALL_EXPRESSION {
+            return self.tested_presence(
+                name,
+                TEST_KINDS,
+                mask,
+                operator == T_EQ_EQ || operator == T_EQ_EQ_EQ,
+            );
+        }
+
         if mask != 0 && ast.kind(name) == N_MEMBER_EXPRESSION {
             return self.tested_member(
                 name,
@@ -15736,9 +15841,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// Reads one side of `===` or `!==` as a name and the other as one
     /// value it is compared with. Sets `when_true` and `when_false` when
     /// it is that, and says whether it was.
-    fn compared_unit(&mut self, subject: u32, other: u32, operator: u32) -> bool {
+    fn compared_unit(&mut self, tested: u32, other: u32, operator: u32) -> bool {
         if operator != T_EQ_EQ_EQ && operator != T_NOT_EQ_EQ {
             return false;
+        }
+
+        let subject = self.unchained(tested);
+
+        if self.ast.kind(subject) == N_CALL_EXPRESSION {
+            let value = self.unit_of(other);
+
+            return value != TYPE_NONE
+                && self.tested_presence(subject, TEST_UNIT, value, operator == T_EQ_EQ_EQ);
         }
 
         if self.ast.kind(subject) == N_MEMBER_EXPRESSION {
@@ -15764,7 +15878,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// Sets `when_true` and `when_false` for a name or a property read
     /// compared with one value. `holds` is whether the comparison holding
     /// means they are equal. Says whether the comparison was read.
-    fn unit_guards(&mut self, subject: u32, unit: u32, holds: bool) -> bool {
+    fn unit_guards(&mut self, tested: u32, unit: u32, holds: bool) -> bool {
+        let subject = self.unchained(tested);
         let kind = self.ast.kind(subject);
 
         if kind == N_MEMBER_EXPRESSION {
@@ -15824,7 +15939,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             // `this is T`: about what the method is called on.
             let callee = ast.field(call, NODE_A);
 
-            if ast.kind(callee) != N_MEMBER_EXPRESSION || (ast.flags(callee) & NF_OPTIONAL) != 0 {
+            if ast.kind(callee) != N_MEMBER_EXPRESSION {
                 return false;
             }
 
@@ -16083,12 +16198,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let object = ast.field(member, NODE_A);
         let property = ast.field(member, NODE_B);
 
-        if (ast.flags(member) & (NF_COMPUTED | NF_OPTIONAL)) != 0
+        if (ast.flags(member) & NF_COMPUTED) != 0
             || ast.kind(object) != N_IDENTIFIER
             || ast.kind(property) != N_IDENTIFIER
         {
             return false;
         }
+
+        // Read through `?.`, the member tells apart the constituents that
+        // have it, and only where the test went a way `undefined` does
+        // not: there the object is none of the ones that are `null` or
+        // `undefined`, and elsewhere nothing is said of it.
+        let optional = (ast.flags(member) & NF_OPTIONAL) != 0;
 
         let symbol = self.resolved_symbol(object, RF_VALUE);
 
@@ -16103,12 +16224,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return false;
         }
 
-        let parts = self.constituents(self.aliased_type(type_id));
+        let mut parts = self.constituents(self.aliased_type(type_id));
         let name = ast.name(property);
         let mut held: Vec<Vec<u32>> = Vec::new();
         let mut all: Vec<u32> = Vec::new();
         let mut telling = false;
         let mut uniform = true;
+
+        if optional {
+            parts.retain(|&part| {
+                let flags = self.builder.type_field(self.aliased_type(part), TY_FLAGS);
+
+                flags == 0 || (flags & !TYF_NULLISH) != 0
+            });
+        }
 
         if parts.len() < 2 {
             return false;
@@ -16182,7 +16311,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 }
             }
 
-            guards.push(if kept.len() == parts.len() {
+            let silent = if optional {
+                undefined_goes(test, operand, side == 0)
+            } else {
+                kept.len() == parts.len()
+            };
+
+            guards.push(if silent {
                 Vec::new()
             } else if kept.is_empty() {
                 vec![symbol, TYPE_NEVER]
@@ -19608,11 +19743,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             type_id = narrowed;
         }
 
-        if type_id != TYPE_NONE && self.chain_short {
-            type_id = self.union(&[type_id, TYPE_UNDEFINED], node);
-        }
-
-        // Kept for a test that is made of this read.
+        // Kept for a test that is made of this read: the property's own
+        // type, without the `undefined` of a chain that stops short, which
+        // says nothing of the property.
         if self.recent_members.len() < self.recent_at + 2 {
             self.recent_members.resize(self.recent_at + 2, 0);
         }
@@ -19620,13 +19753,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.recent_members[self.recent_at] = node;
         self.recent_members[self.recent_at + 1] = type_id;
         self.recent_at = (self.recent_at + 2) % (RECENT_MEMBERS * 2);
+
+        if type_id != TYPE_NONE && self.chain_short {
+            type_id = self.union(&[type_id, TYPE_UNDEFINED], node);
+        }
+
         self.record(node, type_id);
 
         type_id
     }
 
     /// How a property read is written, when it is a path a test can
-    /// narrow: names and literal keys off a name or `this`, with no `?.`.
+    /// narrow: names and literal keys off a name or `this`. A link written
+    /// `?.` reads the same property, so it is the same path.
     /// The text of every path it goes through, itself last, and the scope
     /// symbol it starts at, `-1` for `this`; `None` for any other read.
     fn path_of(&self, node: u32) -> Option<(Vec<Vec<u16>>, i64)> {
@@ -19638,7 +19777,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let flags = ast.flags(at);
             let property = ast.field(at, NODE_B);
 
-            if (flags & NF_OPTIONAL) != 0 || segments.len() == 6 {
+            if segments.len() == 6 {
                 return None;
             }
 
@@ -19943,6 +20082,28 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         } else {
             Vec::new()
         };
+
+        // A chain that went a way `undefined` does not go ran to its end.
+        // What that says of a name comes first, so that what a
+        // discriminant says of the same name stands.
+        let present = self.present_guards(member);
+
+        if !present.is_empty() {
+            if !undefined_goes(test, operand, positive) {
+                let mut joined = present.clone();
+
+                joined.append(&mut when_true);
+                when_true = joined;
+            }
+
+            if !undefined_goes(test, operand, !positive) {
+                let mut joined = present;
+
+                joined.append(&mut when_false);
+                when_false = joined;
+            }
+        }
+
         let mut type_id = TYPE_NONE;
 
         for entry in self.recent_members.chunks_exact(2) {
@@ -19957,12 +20118,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.path_key(member)
         };
         let Some(key) = key else {
-            if told {
-                self.when_true = when_true;
-                self.when_false = when_false;
-            }
+            let read = told || !when_true.is_empty() || !when_false.is_empty();
 
-            return told;
+            self.when_true = when_true;
+            self.when_false = when_false;
+
+            return read;
         };
 
         // A test made since the read was typed may have narrowed it: a

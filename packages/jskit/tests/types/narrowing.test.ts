@@ -1041,7 +1041,7 @@ if (s === 1 || s === "a") { s; } else { s; }`;
 			"o.p => A",
 			"box => Full",
 			"box => Box",
-			"o.q?.r => string | null | undefined",
+			"o.q?.r => string | undefined",
 			'o["p"] => A',
 			"o.q => { r: string | null }",
 			"o.q.r => string",
@@ -1513,6 +1513,135 @@ function f18() { missing ??= 1; other += 1; }`;
 			"a => any",
 			"missing ??= 1 => unknown",
 			"other += 1 => unknown",
+		]);
+	});
+});
+
+describe("narrowing through an optional chain", () => {
+	it("narrows the read, and what a ?. follows where the chain ran", () => {
+		const code = `declare const o: { q?: { r: string | null; s?: { t: number | undefined } } };
+if (o.q?.r !== null) { o.q?.r; o.q; }
+if (o.q?.r !== undefined) { o.q; o.q.r; o.q?.r; }
+if (o.q?.r === undefined) { o.q; } else { o.q; o.q.r; }
+if (o.q?.r) { o.q; o.q.r; } else { o.q; }
+if (typeof o.q?.r === "string") { o.q; o.q.r; o.q?.r; }
+if (o.q?.r === "x") { o.q; o.q.r; }
+if (o.q?.r != null) { o.q; o.q.r; }
+if (o.q?.r == null) { o.q; }
+if (o.q?.r === null) { o.q; o.q?.r; }
+if (o.q?.s?.t !== undefined) { o.q; o.q.s; o.q.s.t; }`;
+
+		expect(statements(code)).toEqual([
+			"o.q?.r => string | undefined",
+			"o.q => { r: string | null; s?: { t: number | undefined } } | undefined",
+			"o.q => { r: string | null; s?: { t: number | undefined } }",
+			"o.q.r => string | null",
+			"o.q?.r => string | null",
+			"o.q => { r: string | null; s?: { t: number | undefined } } | undefined",
+			"o.q => { r: string | null; s?: { t: number | undefined } }",
+			"o.q.r => string | null",
+			"o.q => { r: string | null; s?: { t: number | undefined } }",
+			"o.q.r => string",
+			"o.q => { r: string | null; s?: { t: number | undefined } } | undefined",
+			"o.q => { r: string | null; s?: { t: number | undefined } }",
+			"o.q.r => string",
+			"o.q?.r => string",
+			"o.q => { r: string | null; s?: { t: number | undefined } }",
+			'o.q.r => "x"',
+			"o.q => { r: string | null; s?: { t: number | undefined } }",
+			"o.q.r => string",
+			"o.q => { r: string | null; s?: { t: number | undefined } } | undefined",
+			"o.q => { r: string | null; s?: { t: number | undefined } }",
+			"o.q?.r => null",
+			"o.q => { r: string | null; s?: { t: number | undefined } }",
+			"o.q.s => { t: number | undefined }",
+			"o.q.s.t => number",
+		]);
+	});
+
+	it("narrows the name a chain starts at", () => {
+		const code = `declare const u: { a: string; b?: { c: number } } | undefined;
+declare const n: { k: "x"; v: number } | { k: "y"; w: string } | null;
+if (u?.a) { u; } else { u; }
+if (u?.a !== undefined) { u; }
+if (u?.a === "z") { u; u.a; }
+if (typeof u?.a === "string") { u; }
+if (u?.a.length) { u; }
+if (u?.a instanceof Object) { u; }
+if (u?.b?.c === 1) { u; u.b; u.b.c; } else { u; }
+if (n?.k === "x") { n; n.v; } else { n; }
+if (u?.["a"]) { u; }
+function f(p?: { z: { y: string | null } }) { if (p?.z.y) { p; p.z.y; } if (p?.z.y === null) { p; } }`;
+
+		expect(statements(code)).toEqual([
+			"u => { a: string; b?: { c: number } }",
+			"u => { a: string; b?: { c: number } } | undefined",
+			"u => { a: string; b?: { c: number } }",
+			"u => { a: string; b?: { c: number } }",
+			'u.a => "z"',
+			"u => { a: string; b?: { c: number } }",
+			"u => { a: string; b?: { c: number } }",
+			"u => { a: string; b?: { c: number } }",
+			"u => { a: string; b?: { c: number } }",
+			"u.b => { c: number }",
+			"u.b.c => 1",
+			"u => { a: string; b?: { c: number } } | undefined",
+			'n => { k: "x"; v: number }',
+			"n.v => number",
+			'n => { k: "x"; v: number } | { k: "y"; w: string } | null',
+			"u => { a: string; b?: { c: number } }",
+			"p => { z: { y: string | null } }",
+			"p.z.y => string",
+			"p => { z: { y: string | null } }",
+		]);
+	});
+
+	it("says nothing of the chain where undefined goes the same way", () => {
+		const code = `declare const u: { a: string } | undefined;
+if (u?.a !== "z") { u; }
+if (u?.a === undefined) { u; }
+if (u?.a == undefined) { u; }
+if (!u?.a) { u; }
+if (typeof u?.a !== "string") { u; }
+if (typeof u?.a === "undefined") { u; } else { u; }
+switch (u?.a) { case "z": u; break; case undefined: u; break; default: u; }`;
+
+		expect(statements(code)).toEqual([
+			"u => { a: string } | undefined",
+			"u => { a: string } | undefined",
+			"u => { a: string } | undefined",
+			"u => { a: string } | undefined",
+			"u => { a: string } | undefined",
+			"u => { a: string } | undefined",
+			"u => { a: string }",
+			"u => { a: string }",
+			"u => { a: string } | undefined",
+			"u => { a: string } | undefined",
+		]);
+	});
+
+	it("reads a call at the end of a chain", () => {
+		const code = `declare const o: { m?: () => string | null; arr?: (string | null)[]; f?: { g(): number | undefined } };
+class Box { isFull(): this is Full { return true; } } class Full extends Box { w = 1; }
+declare const box: Box | undefined;
+if (o.m?.()) { o.m; } else { o.m; }
+if (o.arr?.[0]) { o.arr; o.arr[0]; }
+if (o.f?.g() !== undefined) { o.f; } else { o.f; }
+if (o.f?.g() === 1) { o.f; }
+if (o.f?.g() === undefined) { o.f; }
+if (box?.isFull()) { box; } else { box; }`;
+
+		expect(statements(code)).toEqual([
+			"o.m => () => string | null",
+			"o.m => (() => string | null) | undefined",
+			"o.arr => (string | null)[]",
+			"o.arr[0] => string",
+			"o.f => { g: () => number | undefined }",
+			"o.f => { g: () => number | undefined } | undefined",
+			"o.f => { g: () => number | undefined }",
+			"o.f => { g: () => number | undefined } | undefined",
+			"box => Full",
+			"box => Box | undefined",
 		]);
 	});
 });

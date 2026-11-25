@@ -16634,6 +16634,8 @@ export class TypesWalker {
 		}
 
 		const type = this.#express(node);
+		const inner = this.#unchained(node);
+		const innerKind = reader.kind(inner);
 
 		this.#whenTrue = NO_GUARDS;
 		this.#whenFalse = NO_GUARDS;
@@ -16653,10 +16655,12 @@ export class TypesWalker {
 					this.#narrowTruth(type, false),
 				);
 			}
-		} else if (kind === N_MemberExpression) {
-			this.#testedMember(node, TEST_TRUTH, 0, true);
-		} else if (kind === N_CallExpression) {
-			this.#testedCall(node, false);
+		} else if (innerKind === N_MemberExpression) {
+			this.#testedMember(inner, TEST_TRUTH, 0, true);
+		} else if (innerKind === N_CallExpression) {
+			if (!this.#testedCall(inner, false)) {
+				this.#testedPresence(inner, TEST_TRUTH, 0, true);
+			}
 		} else if (kind === N_BinaryExpression) {
 			const operator = reader.field(node, NODE_C);
 
@@ -16688,13 +16692,117 @@ export class TypesWalker {
 	}
 
 	/**
+	 * What an optional chain wraps: the chain's last link.
+	 * @param node The node index.
+	 * @returns The wrapped node for a `ChainExpression`, else the node.
+	 */
+	#unchained(node: number): number {
+		return this.#reader.kind(node) === N_ChainExpression
+			? this.#reader.field(node, NODE_A)
+			: node;
+	}
+
+	/**
+	 * What a chain's having run to its end says of it: everything a `?.`
+	 * in it follows is neither `null` nor `undefined`.
+	 * @param node The chain's last link.
+	 * @returns The guards: one for each name or property read a `?.`
+	 *      follows that loses something by it.
+	 */
+	#presentGuards(node: number): readonly number[] {
+		const reader = this.#reader;
+		const guards: number[] = [];
+		let at = node;
+
+		for (;;) {
+			const kind = reader.kind(at);
+
+			if (kind !== N_MemberExpression && kind !== N_CallExpression) {
+				break;
+			}
+
+			const object = reader.field(at, NODE_A);
+
+			if ((reader.flags(at) & NF_OPTIONAL) !== 0) {
+				const key = this.#testedKey(object);
+
+				if (key !== -1) {
+					const type = this.#testedType;
+					const present = this.#nonNullable(type);
+
+					if (present !== type) {
+						guards.push(key, present);
+					}
+				}
+			}
+
+			at = object;
+		}
+
+		return guards.length === 0 ? NO_GUARDS : guards;
+	}
+
+	/**
+	 * Reads a test of a call at the end of an optional chain, which says
+	 * nothing of what the call returned but may say the chain ran: sets
+	 * `#whenTrue` and `#whenFalse` to what that says of the chain.
+	 * @param call The `CallExpression` tested.
+	 * @param test `TEST_TRUTH`, `TEST_KINDS`, or `TEST_UNIT`.
+	 * @param operand What the test is about: see `#applyTest()`.
+	 * @param positive Whether the test holding means true, of those
+	 *      kinds, or equal, rather than the opposite.
+	 * @returns `true` when the chain has a `?.` the test says something of.
+	 */
+	#testedPresence(
+		call: number,
+		test: number,
+		operand: number,
+		positive: boolean,
+	): boolean {
+		const present = this.#presentGuards(call);
+
+		if (present.length === 0) {
+			return false;
+		}
+
+		this.#whenTrue = this.#undefinedGoes(test, operand, positive)
+			? NO_GUARDS
+			: present;
+		this.#whenFalse = this.#undefinedGoes(test, operand, !positive)
+			? NO_GUARDS
+			: present;
+
+		return true;
+	}
+
+	/**
+	 * Whether `undefined` goes a given way through a test: what an
+	 * optional chain that stopped short would do, so a chain that went the
+	 * other way ran to its end.
+	 * @param test `TEST_TRUTH`, `TEST_KINDS`, or `TEST_UNIT`.
+	 * @param operand What the test is about: see `#applyTest()`.
+	 * @param holds Whether the value was true, of those kinds, or equal.
+	 * @returns `true` when `undefined` goes that way.
+	 */
+	#undefinedGoes(test: number, operand: number, holds: boolean): boolean {
+		if (test === TEST_TRUTH) {
+			return !holds;
+		}
+
+		return test === TEST_KINDS
+			? ((operand & TK_UNDEFINED) !== 0) === holds
+			: (operand === TYPE_UNDEFINED) === holds;
+	}
+
+	/**
 	 * The key a tested name or property read is narrowed by, with the type
 	 * it has where it is tested left in `#testedType`.
-	 * @param node The node tested.
+	 * @param tested The node tested.
 	 * @returns The guard key — a scope symbol, or a path — or `-1` for
 	 *      anything a test cannot narrow.
 	 */
-	#testedKey(node: number): number {
+	#testedKey(tested: number): number {
+		const node = this.#unchained(tested);
 		const kind = this.#reader.kind(node);
 
 		if (kind === N_MemberExpression) {
@@ -16739,21 +16847,30 @@ export class TypesWalker {
 	 * @param name The node tested.
 	 * @param narrow What the test leaves of a type where it held, and
 	 *      where it did not.
+	 * @param defined Whether the test never holds for `undefined`, so
+	 *      that an optional chain it held for ran to its end.
 	 * @returns Nothing.
 	 */
 	#guardName(
 		name: number,
 		narrow: (type: number, holds: boolean) => number,
+		defined = false,
 	): void {
 		const key = this.#testedKey(name);
+		const type = this.#testedType;
+		const present = defined
+			? this.#presentGuards(this.#unchained(name))
+			: NO_GUARDS;
 
 		if (key === -1) {
+			this.#whenTrue = present;
 			return;
 		}
 
-		const type = this.#testedType;
-
-		this.#whenTrue = this.#guard(key, type, narrow(type, true));
+		this.#whenTrue = joinGuards(
+			present,
+			this.#guard(key, type, narrow(type, true)),
+		);
 		this.#whenFalse = this.#guard(key, type, narrow(type, false));
 	}
 
@@ -16775,61 +16892,65 @@ export class TypesWalker {
 			return;
 		}
 
-		this.#guardName(subject, (type, holds) => {
-			const whole = this.#aliasedType(type);
+		this.#guardName(
+			subject,
+			(type, holds) => {
+				const whole = this.#aliasedType(type);
 
-			// Nothing is known of the value but this.
-			if (whole === TYPE_UNKNOWN) {
-				return holds ? instance : type;
-			}
-
-			// An `any` is the instance, but stays `any` for the two
-			// classes everything callable or not is an instance of.
-			if (whole === TYPE_ANY) {
-				const name = this.#libTypeName(instance);
-
-				return holds && name !== "Object" && name !== "Function"
-					? instance
-					: type;
-			}
-
-			const parts = this.#constituents(whole);
-			const kept: number[] = [];
-			let changed = false;
-			let narrowed = false;
-			let named = false;
-
-			for (let i = 0; i < parts.length; i++) {
-				const relation = this.#instanceRelation(parts[i], instance);
-
-				if (holds && relation === FIT_NARROWER) {
-					// The class may be a kind of this: then it is the class.
-					changed = true;
-					narrowed = true;
-				} else if (relation === (holds ? FIT_NO : FIT_YES)) {
-					changed = true;
-				} else {
-					kept.push(parts[i]);
-					named ||= this.#recordOf(parts[i]) === instance;
+				// Nothing is known of the value but this.
+				if (whole === TYPE_UNKNOWN) {
+					return holds ? instance : type;
 				}
-			}
 
-			// Once, and not beside the class named as a constituent.
-			if (narrowed && !named) {
-				kept.push(instance);
-			}
+				// An `any` is the instance, but stays `any` for the two
+				// classes everything callable or not is an instance of.
+				if (whole === TYPE_ANY) {
+					const name = this.#libTypeName(instance);
 
-			if (!changed) {
-				return type;
-			}
+					return holds && name !== "Object" && name !== "Function"
+						? instance
+						: type;
+				}
 
-			// Where none is left, the checker makes a type of both.
-			if (kept.length === 0) {
-				return holds ? type : TYPE_NEVER;
-			}
+				const parts = this.#constituents(whole);
+				const kept: number[] = [];
+				let changed = false;
+				let narrowed = false;
+				let named = false;
 
-			return this.#union(kept, 0);
-		});
+				for (let i = 0; i < parts.length; i++) {
+					const relation = this.#instanceRelation(parts[i], instance);
+
+					if (holds && relation === FIT_NARROWER) {
+						// The class may be a kind of this: then it is the class.
+						changed = true;
+						narrowed = true;
+					} else if (relation === (holds ? FIT_NO : FIT_YES)) {
+						changed = true;
+					} else {
+						kept.push(parts[i]);
+						named ||= this.#recordOf(parts[i]) === instance;
+					}
+				}
+
+				// Once, and not beside the class named as a constituent.
+				if (narrowed && !named) {
+					kept.push(instance);
+				}
+
+				if (!changed) {
+					return type;
+				}
+
+				// Where none is left, the checker makes a type of both.
+				if (kept.length === 0) {
+					return holds ? type : TYPE_NEVER;
+				}
+
+				return this.#union(kept, 0);
+			},
+			true,
+		);
 	}
 
 	/**
@@ -18527,6 +18648,17 @@ export class TypesWalker {
 			}
 		}
 
+		name = this.#unchained(name);
+
+		if (mask !== 0 && reader.kind(name) === N_CallExpression) {
+			return this.#testedPresence(
+				name,
+				TEST_KINDS,
+				mask,
+				operator === T_EQ_EQ || operator === T_EQ_EQ_EQ,
+			);
+		}
+
 		if (mask !== 0 && reader.kind(name) === N_MemberExpression) {
 			return this.#testedMember(
 				name,
@@ -18667,9 +18799,25 @@ export class TypesWalker {
 	 * @param operator The operator's token kind.
 	 * @returns `true` when the comparison was read.
 	 */
-	#comparedUnit(subject: number, other: number, operator: number): boolean {
+	#comparedUnit(tested: number, other: number, operator: number): boolean {
 		if (operator !== T_EQ_EQ_EQ && operator !== T_NOT_EQ_EQ) {
 			return false;
+		}
+
+		const subject = this.#unchained(tested);
+
+		if (this.#reader.kind(subject) === N_CallExpression) {
+			const value = this.#unitOf(other);
+
+			return (
+				value !== TYPE_NONE &&
+				this.#testedPresence(
+					subject,
+					TEST_UNIT,
+					value,
+					operator === T_EQ_EQ_EQ,
+				)
+			);
 		}
 
 		if (this.#reader.kind(subject) === N_MemberExpression) {
@@ -18701,12 +18849,13 @@ export class TypesWalker {
 	/**
 	 * Sets `#whenTrue` and `#whenFalse` for a name or a property read
 	 * compared with one value.
-	 * @param subject The node compared: a name, or a property read.
+	 * @param tested The node compared: a name, or a property read.
 	 * @param unit The value's type ID, a unit type.
 	 * @param holds Whether the comparison holding means they are equal.
 	 * @returns `true` when the comparison was read.
 	 */
-	#unitGuards(subject: number, unit: number, holds: boolean): boolean {
+	#unitGuards(tested: number, unit: number, holds: boolean): boolean {
+		const subject = this.#unchained(tested);
 		const kind = this.#reader.kind(subject);
 
 		if (kind === N_MemberExpression) {
@@ -18775,10 +18924,7 @@ export class TypesWalker {
 			// `this is T`: about what the method is called on.
 			const callee = reader.field(call, NODE_A);
 
-			if (
-				reader.kind(callee) !== N_MemberExpression ||
-				(reader.flags(callee) & NF_OPTIONAL) !== 0
-			) {
+			if (reader.kind(callee) !== N_MemberExpression) {
 				return false;
 			}
 
@@ -19069,12 +19215,20 @@ export class TypesWalker {
 		const property = reader.field(member, NODE_B);
 
 		if (
-			(reader.flags(member) & (NF_COMPUTED | NF_OPTIONAL)) !== 0 ||
+			(reader.flags(member) & NF_COMPUTED) !== 0 ||
 			reader.kind(object) !== N_Identifier ||
 			reader.kind(property) !== N_Identifier
 		) {
 			return false;
 		}
+
+		/*
+		 * Read through `?.`, the member tells apart the constituents that
+		 * have it, and only where the test went a way `undefined` does
+		 * not: there the object is none of the ones that are `null` or
+		 * `undefined`, and elsewhere nothing is said of it.
+		 */
+		const optional = (reader.flags(member) & NF_OPTIONAL) !== 0;
 
 		const symbol = this.#resolvedSymbol(object, RF_VALUE);
 
@@ -19088,12 +19242,23 @@ export class TypesWalker {
 			return false;
 		}
 
-		const parts = this.#constituents(this.#aliasedType(type));
+		let parts = this.#constituents(this.#aliasedType(type));
 		const name = this.#ast.name(property);
 		const held: number[][] = [];
 		const all: number[] = [];
 		let telling = false;
 		let uniform = true;
+
+		if (optional) {
+			parts = parts.filter(part => {
+				const flags = this.#builder.typeField(
+					this.#aliasedType(part),
+					TY_FLAGS,
+				);
+
+				return flags === 0 || (flags & ~TYF_NULLISH) !== 0;
+			});
+		}
 
 		if (parts.length < 2) {
 			return false;
@@ -19156,16 +19321,19 @@ export class TypesWalker {
 				}
 			}
 
-			guards.push(
-				kept.length === parts.length
-					? NO_GUARDS
-					: [
-							symbol,
-							kept.length === 0
-								? TYPE_NEVER
-								: this.#union(kept, 0),
-						],
-			);
+			if (
+				optional
+					? this.#undefinedGoes(test, operand, side === 0)
+					: kept.length === parts.length
+			) {
+				guards.push(NO_GUARDS);
+				continue;
+			}
+
+			guards.push([
+				symbol,
+				kept.length === 0 ? TYPE_NEVER : this.#union(kept, 0),
+			]);
 		}
 
 		this.#whenTrue = guards[positive ? 0 : 1];
@@ -23284,14 +23452,19 @@ export class TypesWalker {
 			type = narrowed;
 		}
 
+		/*
+		 * Kept for a test that is made of this read: the property's own
+		 * type, without the `undefined` of a chain that stops short, which
+		 * says nothing of the property.
+		 */
+		this.#recentMembers[this.#recentAt] = node;
+		this.#recentMembers[this.#recentAt + 1] = type;
+		this.#recentAt = (this.#recentAt + 2) % (RECENT_MEMBERS * 2);
+
 		if (type !== TYPE_NONE && this.#chainShort) {
 			type = this.#union([type, TYPE_UNDEFINED], node);
 		}
 
-		// Kept for a test that is made of this read.
-		this.#recentMembers[this.#recentAt] = node;
-		this.#recentMembers[this.#recentAt + 1] = type;
-		this.#recentAt = (this.#recentAt + 2) % (RECENT_MEMBERS * 2);
 		this.#record(node, type);
 
 		return type;
@@ -23299,7 +23472,8 @@ export class TypesWalker {
 
 	/**
 	 * How a property read is written, when it is a path a test can
-	 * narrow: names and literal keys off a name or `this`, with no `?.`.
+	 * narrow: names and literal keys off a name or `this`. A link written
+	 * `?.` reads the same property, so it is the same path.
 	 * @param node The `MemberExpression` node's index.
 	 * @returns The text of every path it goes through, itself last, and
 	 *      the scope symbol it starts at, `-1` for `this`; `null` for
@@ -23314,7 +23488,7 @@ export class TypesWalker {
 			const flags = reader.flags(at);
 			const property = reader.field(at, NODE_B);
 
-			if ((flags & NF_OPTIONAL) !== 0 || segments.length === 6) {
+			if (segments.length === 6) {
 				return null;
 			}
 
@@ -23607,8 +23781,26 @@ export class TypesWalker {
 		positive: boolean,
 	): boolean {
 		const told = this.#discriminated(member, test, operand, positive);
-		const whenTrue = told ? this.#whenTrue : NO_GUARDS;
-		const whenFalse = told ? this.#whenFalse : NO_GUARDS;
+		let whenTrue = told ? this.#whenTrue : NO_GUARDS;
+		let whenFalse = told ? this.#whenFalse : NO_GUARDS;
+
+		/*
+		 * A chain that went a way `undefined` does not go ran to its end.
+		 * What that says of a name comes first, so that what a
+		 * discriminant says of the same name stands.
+		 */
+		const present = this.#presentGuards(member);
+
+		if (present.length !== 0) {
+			if (!this.#undefinedGoes(test, operand, positive)) {
+				whenTrue = joinGuards(present, whenTrue);
+			}
+
+			if (!this.#undefinedGoes(test, operand, !positive)) {
+				whenFalse = joinGuards(present, whenFalse);
+			}
+		}
+
 		const recent = this.#recentMembers;
 		let type = TYPE_NONE;
 
@@ -23621,7 +23813,10 @@ export class TypesWalker {
 		const key = type === TYPE_NONE ? -1 : this.#pathKey(member);
 
 		if (key === -1) {
-			return told;
+			this.#whenTrue = whenTrue;
+			this.#whenFalse = whenFalse;
+
+			return told || whenTrue.length !== 0 || whenFalse.length !== 0;
 		}
 
 		// A test made since the read was typed may have narrowed it: a

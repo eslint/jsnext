@@ -1073,7 +1073,8 @@ x: string)` adds `x` to the class's member run where the constructor
     is narrowed by, wherever it is written the same way: `o.v` inside
     `if (o.v !== null)`, `o.p` inside `if (o.p instanceof A)` or
     `if (isA(o.p))`, `this.v`, `o.n.d`, `arr[0]`. A read is such a path when it is names and literal keys off
-    a name or `this`, with no `?.`, up to six deep. A guard's key is a
+    a name or `this`, up to six deep, and a link written `?.` is a link
+    of the same path: `o.q?.r` and `o.q.r` are narrowed together. A guard's key is a
     scope symbol for a name and, above `PATH_BASE`, the index of a path,
     so everything a guard does for a name it does for a path. A path's
     narrowing ends at the first write to it, to a property it goes
@@ -1084,7 +1085,20 @@ x: string)` adds `x` to the class's member run where the constructor
     the checker. A function inside the guarded code does not keep a
     path's narrowing, since the property may be written before it runs.
     The type tested is the one the read was just typed as, kept for the
-    last sixteen property reads.
+    last sixteen property reads: the property's own type, without the
+    `undefined` a chain that may stop short adds to the read.
+
+    **An optional chain** that stops short is `undefined`, so a test
+    that went a way `undefined` does not go proves the chain ran to its
+    end, and there everything a `?.` follows is neither `null` nor
+    `undefined`: `o.q` inside `if (o.q?.r !== undefined)`, inside
+    `if (o.q?.r)`, and in the `else` of `if (o.q?.r == null)`; `u` inside
+    `if (u?.a === "z")`. On the other side nothing is said of them. That
+    is read for a property read at the end of a chain, for a call there
+    — `if (o.m?.())` — and for `instanceof`. A member that tells an
+    object's constituents apart is read through `?.` on the side the
+    chain ran, among the constituents that are not `null` or
+    `undefined`, and says nothing on the other.
 
     A narrowing only takes constituents out of a union, and only ones the
     checker takes out too: a constituent goes when every value of it is of a
