@@ -1677,3 +1677,83 @@ switch (n?.k) { case "x": n; break; case "y": n; break; default: n; }`;
 		]);
 	});
 });
+
+describe("narrowing this", () => {
+	it("narrows it by the tests that narrow a name", () => {
+		const code = `class A { v: string | null = null; }
+class B extends A { b: number = 1; }
+function f(this: string | null) { if (this !== null) { this; } else { this; } this; }
+function g(this: A | B | number) { if (typeof this === "number") { this; } else { this; } if (this instanceof B) { this; this.b; } }
+function h(this: { k: "x"; v: number } | { k: "y"; w: string }) { if (this.k === "x") { this; this.v; } }
+function i(this: string | undefined) { if (this) { this; } if (!this) return; this; }
+function j(this: A | null) { if (this?.v) { this; } switch (typeof this) { case "object": this; } }
+function k(this: number | string) { if (typeof this === "string") return; this; }
+function l(this: "a" | "b" | null) { if (this === "a") { this; } else { this; } }`;
+
+		expect(statements(code)).toEqual([
+			"this => string",
+			"this => null",
+			"this => string | null",
+			"this => number",
+			"this => A | B",
+			"this => B",
+			"this.b => number",
+			'this => { k: "x"; v: number }',
+			"this.v => number",
+			"this => string",
+			"this => string",
+			"this => A",
+			"this => A | null",
+			"this => number",
+			'this => "a"',
+			'this => "b" | null',
+		]);
+	});
+
+	it("narrows a class's own this by instanceof and a this predicate", () => {
+		const code = `class A { v: string | null = null;
+  isB(): this is B { return true; }
+  m() { if (this instanceof B) { this; this.b; } else { this; } this; }
+  n() { if (this.isB()) { this; this.b; } this; }
+  o() { if (this.v !== null) { this.v; this; } if (this) { this; } }
+  static s() { if (this === A) { this; } }
+}
+class B extends A { b: number = 1; }`;
+
+		expect(statements(code)).toEqual([
+			"this => B",
+			"this.b => number",
+			"this => this",
+			"this => this",
+			"this => B",
+			"this.b => number",
+			"this => this",
+			"this.v => string",
+			"this => this",
+			"this => this",
+			"this => typeof A",
+		]);
+	});
+
+	it("keeps it in an arrow function and nowhere else another this begins", () => {
+		const code = `function f(this: string | null) {
+  if (this !== null) {
+    this;
+    class In { x = this; m() { this; } }
+    const o = { m() { this; }, a: () => this };
+    function inner() { this; }
+    const fe = function (this: string | null) { this; };
+    o.a;
+  }
+}`;
+
+		expect(statements(code)).toEqual([
+			"this => string",
+			"this => this",
+			"this => { m: () => void; a: () => string }",
+			"this => unknown",
+			"this => string | null",
+			"o.a => () => string",
+		]);
+	});
+});
