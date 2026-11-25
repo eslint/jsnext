@@ -5101,6 +5101,13 @@ export class TypesWalker {
 		const builder = this.#builder;
 		const shape = builder.typeField(type, TY_SHAPE);
 
+		// A primitive has the members of the interface it is boxed as.
+		const boxed = this.#boxedName(type);
+
+		if (boxed !== null) {
+			return this.#libraryMember(boxed, name, depth);
+		}
+
 		// A reference is asked through the symbol it names.
 		if ((shape & TYS_REFERENCE) !== 0) {
 			if ((shape & TYS_ARRAY) !== 0) {
@@ -5149,6 +5156,27 @@ export class TypesWalker {
 			if (at !== -1) {
 				return this.#tupleIndexType(type, at);
 			}
+
+			// Every other member is the one an array of its elements has.
+			const element = this.#tupleElementType(type);
+
+			return element === TYPE_NONE
+				? TYPE_NONE
+				: this.#namedMember(
+						builder.internType(
+							TYF_OBJECT,
+							TYS_REFERENCE | TYS_ARRAY | (shape & TYS_READONLY),
+							this.#libSymbol(
+								(shape & TYS_READONLY) !== 0
+									? "ReadonlyArray"
+									: "Array",
+							) + 1,
+							builder.poolList([element]),
+							0,
+						),
+						name,
+						depth - 1,
+					);
 		}
 
 		const nameId = builder.stringId(name);
@@ -10668,6 +10696,72 @@ export class TypesWalker {
 			entry !== -1 &&
 			source.types.reader.exportField(entry, EX_TYPE) !== TYPE_NONE
 		);
+	}
+
+	/**
+	 * The standard-library interface a primitive is read through: a member
+	 * of a string is `String`'s, as the checker reads it. A literal is
+	 * boxed as its primitive is.
+	 * @param type The type ID.
+	 * @returns The interface's name, `null` for a type that is no
+	 *      primitive.
+	 */
+	#boxedName(type: number): string | null {
+		switch (type) {
+			case TYPE_STRING:
+				return "String";
+			case TYPE_NUMBER:
+				return "Number";
+			case TYPE_BIGINT:
+				return "BigInt";
+			case TYPE_BOOLEAN:
+			case TYPE_TRUE:
+			case TYPE_FALSE:
+				return "Boolean";
+			case TYPE_SYMBOL:
+				return "Symbol";
+			default:
+				break;
+		}
+
+		if (type < TYPE_INTRINSIC_COUNT) {
+			return null;
+		}
+
+		switch (this.#builder.typeField(type, TY_FLAGS)) {
+			case TYF_STRING_LITERAL:
+			case TYF_TEMPLATE_LITERAL:
+				return "String";
+			case TYF_NUMBER_LITERAL:
+				return "Number";
+			case TYF_BIGINT_LITERAL:
+				return "BigInt";
+			default:
+				return null;
+		}
+	}
+
+	/**
+	 * A member of an interface the standard library declares with no type
+	 * parameters, read by the interface's name.
+	 * @param name The interface's name.
+	 * @param member The member's name.
+	 * @param depth How many bases remain to follow.
+	 * @returns The member's type ID, `TYPE_NONE` when the library is not
+	 *      read or says nothing of such a member.
+	 */
+	#libraryMember(name: string, member: string, depth: number): number {
+		const source = this.#library;
+
+		if (source === null) {
+			return TYPE_NONE;
+		}
+
+		const declared = this.#foreignDeclared(source, name);
+
+		return declared === TYPE_NONE
+			? TYPE_NONE
+			: this.#foreignMember(source, declared, member, depth);
 	}
 
 	/**

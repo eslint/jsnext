@@ -991,11 +991,17 @@ for this walk and as `lib_types.b64` beside the Rust one, which has to read
 the same bytes to write the same buffers. It is decoded on first use and
 kept for the life of the process.
 
-Two things read it:
+Three things read it:
 
 - **a member of a library type** — `map.get(key)`, `array.includes(x)`,
   `date.getTime()` — read through a reference whose symbol's origin is
   `lib`;
+- **a member of a primitive** — `"abc".toUpperCase()`, `count.toFixed(2)`
+  — which is read through the interface the primitive is boxed as:
+  `String` for a string, a string literal, and a template literal type,
+  `Number`, `BigInt`, `Boolean`, and `Symbol` for the others. A tuple is
+  read the same way for every member but `length` and its indexes: as an
+  `Array`, or a `ReadonlyArray`, of the union of its elements;
 - **a global value** — `Math`, `JSON`, `parseInt`, `NaN` — which is a name
   that resolves to nothing in the file and that the library exports a value
   for.
@@ -1077,8 +1083,9 @@ working as designed.
       signature — `String(x)`, `Symbol()` — which no record holds (item 4);
       `new` of a library class by name is still the reference it always
       was;
-    - a member of a primitive, a tuple, or a function, which the checker
-      reads through `String`, `Array`, and `Function`;
+    - a member of a function — `f.bind`, `f.name` — or of an object type
+      that it has from `Function` or `Object` and not from its own
+      declaration, and a character read from a string by index;
     - anything in a namespace — `Intl.DateTimeFormat` — and anything the
       DOM library declares, which is not part of the buffer;
     - a member the program itself adds to a library interface, which the

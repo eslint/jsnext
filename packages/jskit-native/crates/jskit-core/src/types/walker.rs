@@ -4024,6 +4024,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         let shape = self.builder.type_field(type_id, TY_SHAPE);
 
+        // A primitive has the members of the interface it is boxed as.
+        if let Some(boxed) = self.boxed_name(type_id) {
+            return self.library_member(boxed, name, depth);
+        }
+
         // A reference is asked through the symbol it names.
         if (shape & TYS_REFERENCE) != 0 {
             if (shape & TYS_ARRAY) != 0 {
@@ -4062,6 +4067,29 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             if at != -1 {
                 return self.tuple_index_type(type_id, at as u32);
             }
+
+            // Every other member is the one an array of its elements has.
+            let element = self.tuple_element_type(type_id);
+
+            if element == TYPE_NONE {
+                return TYPE_NONE;
+            }
+
+            let symbol = self.lib_symbol(if (shape & TYS_READONLY) != 0 {
+                "ReadonlyArray"
+            } else {
+                "Array"
+            });
+            let pool = self.builder.pool_list(&[element]);
+            let array = self.builder.intern_type(
+                TYF_OBJECT,
+                TYS_REFERENCE | TYS_ARRAY | (shape & TYS_READONLY),
+                symbol + 1,
+                pool,
+                0,
+            );
+
+            return self.named_member(array, name, depth - 1);
         }
 
         let name_id = self.builder.string_id(name);
@@ -8916,6 +8944,48 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     //-------------------------------------------------------------------------
     // Types from another buffer
     //-------------------------------------------------------------------------
+
+    /// The standard-library interface a primitive is read through: a member
+    /// of a string is `String`'s, as the checker reads it. A literal is
+    /// boxed as its primitive is. `None` for a type that is no primitive.
+    fn boxed_name(&self, type_id: u32) -> Option<&'static str> {
+        match type_id {
+            TYPE_STRING => return Some("String"),
+            TYPE_NUMBER => return Some("Number"),
+            TYPE_BIGINT => return Some("BigInt"),
+            TYPE_BOOLEAN | TYPE_TRUE | TYPE_FALSE => return Some("Boolean"),
+            TYPE_SYMBOL => return Some("Symbol"),
+            _ => {}
+        }
+
+        if type_id < TYPE_INTRINSIC_COUNT {
+            return None;
+        }
+
+        match self.builder.type_field(type_id, TY_FLAGS) {
+            TYF_STRING_LITERAL | TYF_TEMPLATE_LITERAL => Some("String"),
+            TYF_NUMBER_LITERAL => Some("Number"),
+            TYF_BIGINT_LITERAL => Some("BigInt"),
+            _ => None,
+        }
+    }
+
+    /// A member of an interface the standard library declares with no type
+    /// parameters, read by the interface's name. `TYPE_NONE` when the
+    /// library is not read or says nothing of such a member.
+    fn library_member(&mut self, name: &str, member: &[u16], depth: u32) -> u32 {
+        let Some(source) = self.library else {
+            return TYPE_NONE;
+        };
+        let units: Vec<u16> = name.encode_utf16().collect();
+        let declared = self.foreign_declared(source, &units);
+
+        if declared == TYPE_NONE {
+            TYPE_NONE
+        } else {
+            self.foreign_member(source, declared, member, depth)
+        }
+    }
 
     /// Whether a name that resolves to nothing in the file names a type the
     /// standard library declares: one of the well-known names, or any type

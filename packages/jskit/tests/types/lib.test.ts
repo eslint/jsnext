@@ -206,6 +206,65 @@ function shadow(Math: { max: string }, parseInt: number) { Math.max; parseInt; }
 	});
 });
 
+describe("a member of a primitive", () => {
+	it("is read from the library interface the primitive is boxed as", () => {
+		const code = `declare const s: string; declare const n: number; declare const b: boolean; declare const g: bigint; declare const y: symbol;
+declare const lit: "a" | "b"; declare const tpl: \`x\${string}\`; declare const t: [string, number]; declare const rt: readonly [string, boolean?];
+declare const u: string | number; declare const o: { k: string };
+s.length; s.toUpperCase(); s.trim(); s.startsWith("a"); s.charCodeAt(0); s.slice(1); s.replace("a", "b"); s.padStart(2); s.at(0); s.localeCompare("a"); s.split(","); s.match(/a/);
+"abc".length; "abc".toUpperCase(); \`a\${s}\`.includes("a"); lit.length; tpl.endsWith("x");
+n.toFixed(2); n.toString(); (1).toPrecision(2); g.toString(); b.valueOf(); true.valueOf(); y.description; y.toString();
+t.length; t.includes("a"); t.join(","); t.indexOf("a"); t.slice(); rt.includes("a"); rt.at(0); [].length;
+u.toString(); u.valueOf(); o.k.length; o.k.toUpperCase().length;
+s.nothing; n.nothing; t.nothing;
+const { length } = s; length;`;
+
+		expect(statements(code)).toEqual([
+			"s.length => number",
+			"s.toUpperCase() => string",
+			"s.trim() => string",
+			's.startsWith("a") => boolean',
+			"s.charCodeAt(0) => number",
+			"s.slice(1) => string",
+			's.replace("a", "b") => string',
+			"s.padStart(2) => string",
+			"s.at(0) => string | undefined",
+			's.localeCompare("a") => number',
+			's.split(",") => unknown',
+			"s.match(/a/) => unknown",
+			'"abc".length => number',
+			'"abc".toUpperCase() => string',
+			'`a${s}`.includes("a") => boolean',
+			"lit.length => number",
+			'tpl.endsWith("x") => boolean',
+			"n.toFixed(2) => string",
+			"n.toString() => string",
+			"(1).toPrecision(2) => string",
+			"g.toString() => string",
+			"b.valueOf() => boolean",
+			"true.valueOf() => boolean",
+			"y.description => string | undefined",
+			"y.toString() => string",
+			"t.length => 2",
+			't.includes("a") => boolean',
+			't.join(",") => string',
+			't.indexOf("a") => number',
+			"t.slice() => (string | number)[]",
+			'rt.includes("a") => boolean',
+			"rt.at(0) => string | boolean | undefined",
+			"[].length => number",
+			"u.toString() => string",
+			"u.valueOf() => string | number",
+			"o.k.length => number",
+			"o.k.toUpperCase().length => number",
+			"s.nothing => unknown",
+			"n.nothing => unknown",
+			"t.nothing => unknown",
+			"length => number",
+		]);
+	});
+});
+
 describe("reading without the standard library", () => {
 	it("leaves a library type a name and nothing more", () => {
 		const code = `declare const m: Map<string, number>; m.size; m.get("a"); Math.PI; parseInt("1"); undefined;`;
