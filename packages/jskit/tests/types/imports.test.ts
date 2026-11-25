@@ -145,7 +145,7 @@ describe("a name imported from a file whose buffer is given", () => {
 			'parse("x").area() => number',
 			"shape.self() => Shape",
 			"shape.from => Elsewhere",
-			"wrap(1) => unknown",
+			"wrap(1) => Box<number>",
 			'wrap<string>("a") => Box<string>',
 			'wrap<string>("a").value => string',
 			"box.value => string",
@@ -214,7 +214,7 @@ describe("a name imported from a file whose buffer is given", () => {
 		expect(other).toEqual(alone);
 		expect(
 			given.filter((line, index) => line !== alone[index]).length,
-		).toBe(44);
+		).toBe(45);
 	});
 
 	it("reads one buffer for every file that imports it", () => {
@@ -346,7 +346,7 @@ declare const deep: Deep; deep.deep; all; all.only; boxed(); boxed().value; boxe
 			"mine.self() => Mine",
 			"mine.twin.area() => number",
 			"max => 10",
-			"wrap(1) => unknown",
+			"wrap(1) => Box<number>",
 			'wrap<string>("a").value => string',
 			"def() => string",
 			"entry() => string",
@@ -506,7 +506,7 @@ Point.prototype; Point.name; Point.length; typeof Point; Point;`;
 			"Point.nothing => unknown",
 			"Point.shared => number",
 			"Point.create() => Base",
-			"Holder.of(1) => unknown",
+			"Holder.of(1) => Holder<number>",
 			'Holder.of<string>("a").take() => string',
 			"Holder.empty => Holder<never>",
 			"Shape.count => number",

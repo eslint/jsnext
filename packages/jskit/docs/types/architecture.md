@@ -68,7 +68,9 @@ make of a type checker, read off the sixty-one type-aware rules in
 | Read a property's type                          | member rules         | member runs plus heritage pools                                                                         |
 
 One `ts.TypeChecker` capability was deliberately **not** kept: computed
-relations (`isTypeAssignableTo`, contextual types), which need a checker.
+relations (`isTypeAssignableTo`), which need a checker. Contextual types
+are kept in one form only: the parameters of a function written as an
+argument.
 Narrowing is kept in its syntactic form only. The node-type index is
 per-node, so a read of a name inside the code a test guards has an entry of
 its own, and the format stores nothing that presumes more than that.
@@ -618,6 +620,44 @@ T`, `id<string>("a")` is `string`. A parameter the call writes no
     mentions is left unknown, the call records nothing: it never returns
     the callee's own type parameter. A return type left unevaluated,
     `T[K]`, is not read into and is returned as written.
+
+    A signature read from another buffer has no parameter list to read,
+    and is matched by its [parameter markers](#what-the-record-does-not-hold)
+    instead, which say which parameter is a rest and whether the first is
+    `this`. Two shapes a library callback returns are matched beyond the
+    rules above. A type parameter beside its own promise,
+    `T | PromiseLike<T>`, takes a promise's argument, one level of it,
+    and anything certain not to be a promise — a primitive, an array, a
+    tuple — as itself. A type parameter beside an array of itself,
+    `U | readonly U[]`, takes an array's element and a primitive as
+    itself. A default or a constraint that names a type parameter of
+    another declaration — `then<R = T>()` in a class of `T` — is not a
+    fallback: a member read through `P<string>` rewrites the method for
+    `string` and not the method's own type parameters, so the `T` there
+    names nothing at the call, and the call records nothing.
+
+- **A function written as an argument takes its parameters' types from
+  the signature it is passed to.** In `names.map(x => x.length)`, `map`
+  passes its callback a `string`, so `x` is one, the body is a `number`,
+  and the call is a `number[]`. The function is typed after every other
+  argument of the call. The signature's own type parameters stand as what
+  those arguments say they are, so with
+  `declare function pick<T>(v: T, f: (x: T) => void): T`, `x` in
+  `pick(1, x => {})` is a `number`; a type parameter a callback's
+  parameter is typed by is settled then, and a literal it settled on is
+  widened even when the return type is the type parameter itself, as the
+  checker widens it.
+
+    A parameter is given a type only where the answer is certain. It has
+    to be a plain name that states no type and no default. The parameter
+    it is passed to has to be one function type, once `null` and
+    `undefined` are set aside: not a union of functions, not an
+    overloaded one, not one with type parameters of its own. Its type
+    there must mention no type parameter that is still unknown. A name
+    past a rest parameter of the signature takes the rest's element; a
+    rest of the function's own, a destructured parameter, and `this` take
+    nothing. A call through overloads gives no parameter a type, since
+    which signature applies may turn on the function itself.
 
 - **A mutable binding keeps a literal type it takes from an annotated
   name.** A `let` or a `var` widens the literal type of its initializer,
@@ -1184,13 +1224,10 @@ working as designed.
 6. **The standard library is read as far as its buffer goes.** A member of
    a library type and a library global are typed from
    [the library's buffer](#the-standard-library), and these are not:
-    - a call that would have to infer a library function's own type
-      parameters — `array.map(f)`, `promise.then(f)`, `Promise.resolve(x)`
-      — unless it writes them out, since a function from another buffer has
-      no parameter list to match the arguments against;
     - a call to an overloaded library function whose signatures return
-      different types — `array.find(f)`, `Object.entries(o)` — for the
-      same reason;
+      different types — `array.find(f)`, `Object.entries(o)`,
+      `Promise.resolve(x)` — since a signature from another buffer has no
+      parameter list to weigh the arguments against;
     - a call or `new` of a library value through its call or construct
       signature — `String(x)`, `Symbol()` — which no record holds (item 4);
       `new` of a library class by name is still the reference it always

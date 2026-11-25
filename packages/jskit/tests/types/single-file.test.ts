@@ -2849,7 +2849,7 @@ dflt(); dflt(n); con(); ret(); rest();`);
 		const types = statementTypes(`${DECLARED}
 declare const anything: Elsewhere; declare const spread: string[];
 two(s, n); two(1, 2); wrap(lit); wrap(E.A); arr(lit); rest(...spread); tup([s, n]); nul(null);
-fnp((x: string) => {}, s); fnr(function (p?) { return p; }); b.map(v => v.length);`);
+fnp((x: string) => {}, s); fnr(function (p?) { return p; });`);
 
 		for (const [text, type] of Object.entries(types)) {
 			expect(type, text).toBe("unknown");

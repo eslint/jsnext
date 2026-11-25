@@ -1175,6 +1175,14 @@ export class TypesWalker {
 	#copying = false;
 
 	/**
+	 * Which of a signature's own type parameters typed the parameter of a
+	 * function written as an argument of the call being typed, `null`
+	 * when none did. The checker settles such a parameter before it reads
+	 * the function, and widens a literal it settled on.
+	 */
+	#fixed: boolean[] | null = null;
+
+	/**
 	 * The pool handle of the markers of the parameter list last read by
 	 * `#parameterPool()`, `0` when every parameter in it is required.
 	 */
@@ -4078,6 +4086,117 @@ export class TypesWalker {
 	}
 
 	/**
+	 * Whether a type is the standard library's `Awaited` applied to a
+	 * type: the name a library signature writes for what a value resolves
+	 * to, left unevaluated until its argument is known.
+	 * @param type The type ID, a reference.
+	 * @returns `true` for a reference to the library's `Awaited`.
+	 */
+	#isAwaitedReference(type: number): boolean {
+		const builder = this.#builder;
+		const symbol = builder.typeField(type, TY_SYMBOL);
+
+		return (
+			symbol !== 0 &&
+			builder.symbolField(symbol - 1, SY_ORIGIN) === TYO_LIB &&
+			builder.symbolField(symbol - 1, SY_NAME) ===
+				builder.stringId("Awaited")
+		);
+	}
+
+	/**
+	 * Whether a type is a promise of exactly one type: `Promise<T>` or
+	 * `PromiseLike<T>` for the `T` given.
+	 * @param type The type ID.
+	 * @param of The type the promise must be of.
+	 * @returns `true` when it is.
+	 */
+	#isPromiseOf(type: number, of: number): boolean {
+		const builder = this.#builder;
+		const pool = builder.typeField(type, TY_DATA0);
+
+		return (
+			this.#isPromiseReference(type) &&
+			pool !== 0 &&
+			builder.poolCount(pool) === 1 &&
+			builder.poolItem(pool, 0) === of
+		);
+	}
+
+	/**
+	 * What a value of a type resolves to when awaited, for the types it is
+	 * certain of: a primitive, a literal, an enum, an array, or a tuple is
+	 * itself; a promise is what its argument resolves to; a union is the
+	 * union of what its constituents resolve to. An object type may have a
+	 * `then` of its own, which is the checker's to read.
+	 * @param type The type ID.
+	 * @param depth How many types inside one another remain to follow.
+	 * @param deep Whether a promise of a promise is resolved all the way,
+	 *      as `Awaited` resolves it, or one level, as a callback's
+	 *      `T | PromiseLike<T>` is matched.
+	 * @returns The type ID, `TYPE_NONE` when it is not certain.
+	 */
+	#awaitedClosed(type: number, depth: number, deep: boolean): number {
+		if (type === TYPE_NONE || depth === 0) {
+			return TYPE_NONE;
+		}
+
+		if (type < TYPE_INTRINSIC_COUNT) {
+			return type;
+		}
+
+		const builder = this.#builder;
+		const named = this.#aliasedType(type);
+		const flags = builder.typeField(named, TY_FLAGS);
+		const pool = builder.typeField(named, TY_DATA0);
+
+		if ((flags & TYF_UNION) !== 0) {
+			const count = builder.poolCount(pool);
+			const parts: number[] = [];
+			let changed = false;
+
+			for (let i = 0; i < count; i++) {
+				const part = builder.poolItem(pool, i);
+				const awaited = this.#awaitedClosed(part, depth - 1, deep);
+
+				if (awaited === TYPE_NONE) {
+					return TYPE_NONE;
+				}
+
+				changed ||= awaited !== part;
+				parts.push(awaited);
+			}
+
+			return changed ? this.#union(parts, 0) : type;
+		}
+
+		if (this.#isPromiseReference(named)) {
+			if (pool === 0 || builder.poolCount(pool) !== 1) {
+				return TYPE_NONE;
+			}
+
+			return deep
+				? this.#awaitedClosed(
+						builder.poolItem(pool, 0),
+						depth - 1,
+						true,
+					)
+				: builder.poolItem(pool, 0);
+		}
+
+		return (flags &
+			(TYF_STRING_LIKE |
+				TYF_NUMBER_LIKE |
+				TYF_BIGINT_LIKE |
+				TYF_BOOLEAN_LIKE |
+				TYF_ENUM_LIKE)) !==
+			0 ||
+			(builder.typeField(named, TY_SHAPE) & (TYS_ARRAY | TYS_TUPLE)) !== 0
+			? type
+			: TYPE_NONE;
+	}
+
+	/**
 	 * A type with `null` and `undefined` removed, as `!` asserts.
 	 * @param type The type ID.
 	 * @returns The non-nullable type ID.
@@ -5063,6 +5182,24 @@ export class TypesWalker {
 						: this.#appliedTarget(target - 1, parts);
 			}
 
+			// `Awaited<T>`, once `T` is a type whose awaiting is certain.
+			if (
+				changed &&
+				(shape & TYS_REFERENCE) !== 0 &&
+				parts.length === 1 &&
+				this.#isAwaitedReference(type)
+			) {
+				const awaited = this.#awaitedClosed(
+					parts[0],
+					MEMBER_LOOKUP_DEPTH,
+					true,
+				);
+
+				if (awaited !== TYPE_NONE) {
+					return awaited;
+				}
+			}
+
 			if (callable) {
 				const returns = this.#instantiate(second, from, to, depth - 1);
 
@@ -5102,6 +5239,13 @@ export class TypesWalker {
 
 			if (named !== 0) {
 				builder.setTypeParameters(made, named);
+			}
+
+			// And says how it takes its arguments as it did.
+			const markers = builder.parameterMarkers(type);
+
+			if (markers !== 0) {
+				builder.setParameterMarkers(made, markers);
 			}
 
 			// The order overloads are tried in follows their signatures.
@@ -12386,6 +12530,19 @@ export class TypesWalker {
 			return this.#importName(source, id, depth, declared);
 		}
 
+		/*
+		 * The library's `Awaited<T>` is kept as its name, to be read
+		 * once a call says what `T` is; the conditional type behind it
+		 * is not brought in.
+		 */
+		if (
+			source.origin === TYO_LIB &&
+			reader.typeField(id, TY_DATA0) !== 0 &&
+			reader.string(reader.symbolField(symbol, SY_NAME)) === "Awaited"
+		) {
+			return this.#importName(source, id, depth, declared);
+		}
+
 		// An alias: what it names, or what its arguments make of it. An
 		// enum is read the same way, and is what its name names.
 		const aliased =
@@ -14749,12 +14906,37 @@ export class TypesWalker {
 			}
 		}
 
-		for (let i = 0; i < size; i++) {
-			const arg = this.#expressApart(reader.listItem(args, i));
+		/*
+		 * A function written as an argument takes the types of its
+		 * parameters from the parameter it is passed to, so it is typed
+		 * after the arguments that say what that parameter's type is.
+		 */
+		const waiting =
+			signature === TYPE_NONE ? null : this.#contextSensitive(args);
+		const given: number[] = [];
 
-			if (types !== null) {
-				types.push(arg);
+		for (let i = 0; i < size; i++) {
+			given.push(
+				waiting !== null && waiting[i]
+					? TYPE_NONE
+					: this.#expressApart(reader.listItem(args, i)),
+			);
+		}
+
+		let fixed: boolean[] | null = null;
+
+		if (waiting !== null) {
+			fixed = this.#giveContext(signature, node, given, waiting);
+
+			for (let i = 0; i < size; i++) {
+				if (waiting[i]) {
+					given[i] = this.#expressApart(reader.listItem(args, i));
+				}
 			}
+		}
+
+		if (types !== null) {
+			types = given;
 		}
 
 		// The arguments are kept for one signature too, to infer from.
@@ -14773,7 +14955,9 @@ export class TypesWalker {
 			if (argsNode !== 0) {
 				type = this.#writtenArguments(signature, argsNode, type);
 			} else if (types !== null) {
+				this.#fixed = fixed;
 				type = this.#inferredArguments(signature, node, types, type);
+				this.#fixed = null;
 			}
 		}
 
@@ -14798,6 +14982,262 @@ export class TypesWalker {
 		this.#record(node, type);
 
 		return type;
+	}
+
+	/**
+	 * Which arguments of a call are functions that wait for their
+	 * parameters' types: a function expression or an arrow function with a
+	 * parameter that is a plain name and states no type.
+	 * @param args The argument list handle.
+	 * @returns One flag for each argument, or `null` when none waits or a
+	 *      spread makes the positions uncertain.
+	 */
+	#contextSensitive(args: number): boolean[] | null {
+		const reader = this.#reader;
+		const size = reader.listSize(args);
+		const waiting: boolean[] = [];
+		let any = false;
+
+		for (let i = 0; i < size; i++) {
+			const arg = reader.listItem(args, i);
+			const kind = reader.kind(arg);
+			let waits = false;
+
+			if (kind === N_SpreadElement) {
+				return null;
+			}
+
+			if (
+				kind === N_ArrowFunctionExpression ||
+				kind === N_FunctionExpression
+			) {
+				const params = reader.field(arg, NODE_B);
+				const count = reader.listSize(params);
+
+				for (let j = 0; j < count && !waits; j++) {
+					const parameter = reader.listItem(params, j);
+
+					waits =
+						reader.kind(parameter) === N_Identifier &&
+						reader.field(parameter, NODE_B) === 0;
+				}
+			}
+
+			waiting.push(waits);
+			any ||= waits;
+		}
+
+		return any ? waiting : null;
+	}
+
+	/**
+	 * How a signature takes the argument at one of its parameters.
+	 * @param signature The signature's type ID.
+	 * @param index The parameter's position among the parameter types.
+	 * @returns The `PARAMETER_*` marker.
+	 */
+	#parameterMarker(signature: number, index: number): number {
+		const builder = this.#builder;
+		const markers = builder.parameterMarkers(signature);
+
+		return markers === 0 || index >= builder.poolCount(markers)
+			? PARAMETER_REQUIRED
+			: builder.poolItem(markers, index);
+	}
+
+	/**
+	 * Gives the functions written as arguments of a call the types their
+	 * parameters take from the signature they are passed to: `x` in
+	 * `names.map(x => x.length)` is a `string`, because `map` passes
+	 * its callback one.
+	 *
+	 * The signature's own type parameters stand as what the arguments
+	 * already typed say they are, and a parameter whose type still
+	 * mentions one nothing has said is given no type. So is a parameter
+	 * the function writes a type or a default for, a parameter with no
+	 * counterpart, and every parameter from a rest on either side.
+	 * @param signature The signature the call goes through.
+	 * @param call The `CallExpression` node's index.
+	 * @param given The arguments' type IDs, `TYPE_NONE` for the functions
+	 *      still to be typed.
+	 * @param waiting Which arguments are those functions.
+	 * @returns Which of the signature's own type parameters a parameter
+	 *      was typed by, `null` when none was.
+	 */
+	#giveContext(
+		signature: number,
+		call: number,
+		given: number[],
+		waiting: boolean[],
+	): boolean[] | null {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const pool = builder.typeField(signature, TY_DATA0);
+		const count = builder.poolCount(pool);
+		const start =
+			this.#parameterMarker(signature, 0) === PARAMETER_THIS ? 1 : 0;
+		const from = this.#ownParameters(signature);
+		let to: number[] | null = null;
+		let fixed: boolean[] | null = null;
+
+		if (from.length > 0 && reader.field(call, NODE_C) !== 0) {
+			// Written on the call, they are what they are written as.
+			const written = this.#typeArguments(reader.field(call, NODE_C));
+
+			to = [];
+
+			for (let i = 0; i < from.length; i++) {
+				to.push(i < written.length ? written[i] : TYPE_NONE);
+			}
+		} else if (from.length > 0) {
+			to = this.#inferValues(
+				from,
+				signature,
+				call,
+				given,
+				TYPE_NONE,
+				waiting,
+			);
+		}
+
+		const args = reader.field(call, NODE_B);
+
+		for (let i = 0; i < waiting.length; i++) {
+			if (
+				!waiting[i] ||
+				start + i >= count ||
+				this.#parameterMarker(signature, start + i) === PARAMETER_REST
+			) {
+				continue;
+			}
+
+			let expected = builder.poolItem(pool, start + i);
+
+			if (expected === TYPE_NONE) {
+				continue;
+			}
+
+			// A callback that may be left out is still a callback.
+			expected = this.#aliasedType(expected);
+
+			if ((builder.typeField(expected, TY_FLAGS) & TYF_UNION) !== 0) {
+				expected = this.#aliasedType(this.#nonNullable(expected));
+			}
+
+			if (
+				(builder.typeField(expected, TY_FLAGS) & TYF_UNION) !== 0 ||
+				(builder.typeField(expected, TY_SHAPE) &
+					(TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED)) !==
+					TYS_FUNCTION ||
+				this.#ownParameters(expected).length > 0
+			) {
+				continue;
+			}
+
+			const types = builder.typeField(expected, TY_DATA0);
+			const size = builder.poolCount(types);
+			const first =
+				this.#parameterMarker(expected, 0) === PARAMETER_THIS ? 1 : 0;
+			const params = reader.field(reader.listItem(args, i), NODE_B);
+			const written = reader.listSize(params);
+
+			// The element a rest parameter passes, once one is reached.
+			let element = TYPE_NONE;
+			let collecting = false;
+
+			for (let j = 0; j < written; j++) {
+				const parameter = reader.listItem(params, j);
+
+				if (!collecting && first + j >= size) {
+					break;
+				}
+
+				if (
+					!collecting &&
+					this.#parameterMarker(expected, first + j) ===
+						PARAMETER_REST
+				) {
+					const rest = builder.poolItem(types, first + j);
+					const collected =
+						rest === TYPE_NONE
+							? TYPE_NONE
+							: this.#aliasedType(rest);
+
+					// Only an array says what each argument is.
+					if (
+						collected === TYPE_NONE ||
+						(builder.typeField(collected, TY_SHAPE) &
+							(TYS_ARRAY | TYS_TUPLE)) !==
+							TYS_ARRAY
+					) {
+						break;
+					}
+
+					collecting = true;
+					element = builder.poolItem(
+						builder.typeField(collected, TY_DATA0),
+						0,
+					);
+				}
+
+				if (
+					reader.kind(parameter) !== N_Identifier ||
+					reader.field(parameter, NODE_B) !== 0
+				) {
+					// A rest of its own collects from here on.
+					if (reader.kind(parameter) === N_RestElement) {
+						break;
+					}
+
+					continue;
+				}
+
+				let type = collecting
+					? element
+					: builder.poolItem(types, first + j);
+
+				// A parameter typed by one of them settles it.
+				for (let k = 0; k < from.length; k++) {
+					if (
+						type !== TYPE_NONE &&
+						this.#instantiate(
+							type,
+							[from[k]],
+							[TYPE_NONE],
+							MEMBER_LOOKUP_DEPTH,
+						) === TYPE_NONE
+					) {
+						fixed ??= from.map(() => false);
+						fixed[k] = true;
+					}
+				}
+
+				if (type !== TYPE_NONE && from.length > 0) {
+					type =
+						to === null
+							? this.#withoutParameters(type, from)
+							: this.#instantiate(
+									type,
+									from,
+									to,
+									MEMBER_LOOKUP_DEPTH,
+								);
+				}
+
+				const symbol = this.#declaredSymbol(parameter);
+
+				if (
+					type !== TYPE_NONE &&
+					symbol !== -1 &&
+					builder.symbolType(symbol) === TYPE_NONE
+				) {
+					builder.setSymbolType(symbol, type);
+					this.#record(parameter, type);
+				}
+			}
+		}
+
+		return fixed;
 	}
 
 	/**
@@ -14876,11 +15316,13 @@ export class TypesWalker {
 				to.push(TYPE_NONE);
 			} else {
 				to.push(
-					this.#instantiate(
-						this.#builder.typeField(from[i], TY_DATA1),
-						from.slice(0, i),
-						to,
-						MEMBER_LOOKUP_DEPTH,
+					this.#settled(
+						this.#instantiate(
+							this.#builder.typeField(from[i], TY_DATA1),
+							from.slice(0, i),
+							to,
+							MEMBER_LOOKUP_DEPTH,
+						),
 					),
 				);
 			}
@@ -15052,7 +15494,15 @@ export class TypesWalker {
 			return returns;
 		}
 
-		const to = this.#inferValues(from, signature, call, args, returns);
+		const to = this.#inferValues(
+			from,
+			signature,
+			call,
+			args,
+			returns,
+			null,
+			this.#fixed,
+		);
 
 		return to === null
 			? TYPE_NONE
@@ -15068,6 +15518,12 @@ export class TypesWalker {
 	 * @param args The arguments' type IDs, in order.
 	 * @param returns The signature's return type ID, `TYPE_NONE` for a
 	 *      constructor.
+	 * @param waiting Which arguments are not typed yet and say nothing,
+	 *      or `null` when all are typed. With arguments waiting, a
+	 *      parameter no argument bears on is left unknown and takes no
+	 *      default.
+	 * @param fixed Which parameters a callback's own parameter was typed
+	 *      by, or `null` for none.
 	 * @returns One type ID for each parameter, `TYPE_NONE` for one left
 	 *      unknown; `null` when the arguments cannot be matched at all.
 	 */
@@ -15077,6 +15533,8 @@ export class TypesWalker {
 		call: number,
 		args: number[],
 		returns: number,
+		waiting: boolean[] | null = null,
+		fixed: boolean[] | null = null,
 	): number[] | null {
 		const state: Inference = {
 			from,
@@ -15098,17 +15556,28 @@ export class TypesWalker {
 		const params =
 			signature === TYPE_NONE ? 0 : this.#parameterList(signature);
 
-		if (params === -1) {
-			return null;
-		}
-
+		/*
+		 * A signature read from another buffer has no list to read, and
+		 * says how it takes its arguments in its markers.
+		 */
+		const marked = params === -1;
 		const list = reader.field(call, NODE_B);
-		const size = signature === TYPE_NONE ? 0 : reader.listSize(params);
 		const pool = builder.typeField(signature, TY_DATA0);
+		let size = 0;
 		let start = 0;
 
+		if (marked) {
+			size = builder.poolCount(pool);
+
+			if (this.#parameterMarker(signature, 0) === PARAMETER_THIS) {
+				start = 1;
+			}
+		} else if (signature !== TYPE_NONE) {
+			size = reader.listSize(params);
+		}
+
 		// A `this` parameter takes no argument.
-		if (size > 0) {
+		if (!marked && size > 0) {
 			const first = reader.listItem(params, 0);
 
 			if (
@@ -15143,15 +15612,25 @@ export class TypesWalker {
 					return null;
 				}
 
-				let written = reader.listItem(params, start + i);
+				let collects: boolean;
 
-				if (reader.kind(written) === N_TSParameterProperty) {
-					written = reader.field(written, NODE_A);
+				if (marked) {
+					collects =
+						this.#parameterMarker(signature, start + i) ===
+						PARAMETER_REST;
+				} else {
+					let written = reader.listItem(params, start + i);
+
+					if (reader.kind(written) === N_TSParameterProperty) {
+						written = reader.field(written, NODE_A);
+					}
+
+					collects = reader.kind(written) === N_RestElement;
 				}
 
 				parameter = builder.poolItem(pool, start + i);
 
-				if (reader.kind(written) === N_RestElement) {
+				if (collects) {
 					collecting = true;
 
 					const collected =
@@ -15172,6 +15651,11 @@ export class TypesWalker {
 						return null;
 					}
 				}
+			}
+
+			// An argument still to be typed says nothing yet.
+			if (waiting !== null && waiting[i]) {
+				continue;
 			}
 
 			if (
@@ -15196,7 +15680,9 @@ export class TypesWalker {
 					: builder.typeField(from[i], TY_DATA0);
 			let value = state.found[i];
 
-			if (value === TYPE_NONE) {
+			if (value === TYPE_NONE && waiting !== null) {
+				// Left for the arguments still to be typed.
+			} else if (value === TYPE_NONE) {
 				const fallback =
 					from[i] === TYPE_NONE
 						? TYPE_NONE
@@ -15204,11 +15690,13 @@ export class TypesWalker {
 
 				// No argument says: its default, its constraint, or unknown.
 				if (fallback !== TYPE_NONE || constraint !== TYPE_NONE) {
-					value = this.#instantiate(
-						fallback !== TYPE_NONE ? fallback : constraint,
-						from.slice(0, i),
-						to,
-						MEMBER_LOOKUP_DEPTH,
+					value = this.#settled(
+						this.#instantiate(
+							fallback !== TYPE_NONE ? fallback : constraint,
+							from.slice(0, i),
+							to,
+							MEMBER_LOOKUP_DEPTH,
+						),
 					);
 				} else {
 					value = from[i] === TYPE_NONE ? TYPE_NONE : TYPE_UNKNOWN;
@@ -15218,13 +15706,16 @@ export class TypesWalker {
 					(TYF_LITERAL | TYF_ENUM_LITERAL)) !==
 					0 &&
 				!state.nested[i] &&
-				!this.#returnsDirectly(returns, from[i])
+				((fixed !== null && fixed[i]) ||
+					!this.#returnsDirectly(returns, from[i]))
 			) {
 				/*
 				 * A literal inferred at the top of a parameter's type, for
 				 * a type parameter the return type only holds inside
-				 * another: the checker widens it when it came from a
-				 * literal expression, unless the constraint is a primitive.
+				 * another, or one a callback's parameter was typed by
+				 * before the call was: the checker widens it when it came
+				 * from a literal expression, unless the constraint is a
+				 * primitive.
 				 */
 				if (constraint === TYPE_NONE) {
 					value = state.fresh[i] ? this.#widen(value) : TYPE_NONE;
@@ -15250,6 +15741,105 @@ export class TypesWalker {
 		}
 
 		return to;
+	}
+
+	/**
+	 * A default or a constraint a type parameter falls back to, where it
+	 * mentions no type parameter. One that still does names a parameter of
+	 * another declaration — `then<R = T>()` in a class of `T` — and a
+	 * member read through `P<string>` rewrote the method for `string`
+	 * without rewriting the method's own parameters, so the `T` there
+	 * stands for nothing the call can name.
+	 * @param type The type ID, or `TYPE_NONE`.
+	 * @returns `type`, or `TYPE_NONE` when it holds a type parameter.
+	 */
+	#settled(type: number): number {
+		return type !== TYPE_NONE &&
+			this.#holdsParameter(type, MEMBER_LOOKUP_DEPTH)
+			? TYPE_NONE
+			: type;
+	}
+
+	/**
+	 * Whether a type holds a type parameter anywhere in it: in a union or
+	 * an intersection, in the arguments of a reference, in a tuple, in a
+	 * function's parameters and return type, or in an object type's
+	 * members.
+	 * @param type The type ID.
+	 * @param depth How many levels remain.
+	 * @returns `true` when it holds one, or is nested too deep to tell.
+	 */
+	#holdsParameter(type: number, depth: number): boolean {
+		if (type < TYPE_INTRINSIC_COUNT) {
+			return false;
+		}
+
+		if (depth === 0) {
+			return true;
+		}
+
+		const builder = this.#builder;
+		const flags = builder.typeField(type, TY_FLAGS);
+		const shape = builder.typeField(type, TY_SHAPE);
+		const pool = builder.typeField(type, TY_DATA0);
+
+		if ((flags & TYF_TYPE_PARAMETER) !== 0) {
+			return true;
+		}
+
+		if ((shape & TYS_PREDICATE) !== 0) {
+			return this.#holdsParameter(
+				builder.typeField(type, TY_DATA1),
+				depth - 1,
+			);
+		}
+
+		const callable =
+			(shape & (TYS_FUNCTION | TYS_CONSTRUCTOR)) === TYS_FUNCTION;
+
+		if (
+			callable ||
+			(flags & (TYF_UNION | TYF_INTERSECTION)) !== 0 ||
+			(shape & (TYS_REFERENCE | TYS_TUPLE)) !== 0
+		) {
+			const count = pool === 0 ? 0 : builder.poolCount(pool);
+
+			for (let i = 0; i < count; i++) {
+				if (
+					this.#holdsParameter(builder.poolItem(pool, i), depth - 1)
+				) {
+					return true;
+				}
+			}
+
+			return (
+				callable &&
+				this.#holdsParameter(
+					builder.typeField(type, TY_DATA1),
+					depth - 1,
+				)
+			);
+		}
+
+		if ((shape & TYS_ANONYMOUS) === 0 || (flags & TYF_OBJECT) === 0) {
+			return false;
+		}
+
+		const first = builder.typeField(type, TY_MEMBER_FIRST);
+		const count = builder.typeField(type, TY_MEMBER_COUNT);
+
+		for (let i = 0; i < count; i++) {
+			if (
+				this.#holdsParameter(
+					builder.memberField(first + i, TM_TYPE),
+					depth - 1,
+				)
+			) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -15424,6 +16014,8 @@ export class TypesWalker {
 		if ((flags & TYF_UNION) !== 0) {
 			const count = builder.poolCount(pool);
 			let naked = -1;
+			let other = TYPE_NONE;
+			let others = 0;
 
 			// One parameter on its own, beside `undefined` and `null`.
 			for (let i = 0; i < count; i++) {
@@ -15440,8 +16032,81 @@ export class TypesWalker {
 					(builder.typeField(part, TY_FLAGS) & ~TYF_NULLISH) !==
 					0
 				) {
+					other = part;
+					others++;
+				}
+			}
+
+			if (others > 1) {
+				return false;
+			}
+
+			/*
+			 * One other part. With no parameter on its own, it is matched
+			 * as if it stood alone: `((value: T) => U) | null`. Beside a
+			 * parameter it is that parameter's promise — the `T |
+			 * PromiseLike<T>` a callback may return — and the argument
+			 * says the parameter is what it is, or what it resolves to.
+			 */
+			if (others === 1) {
+				if (naked === -1) {
+					return this.#infer(other, arg, state, top, fresh);
+				}
+
+				if (this.#isPromiseOf(other, state.from[naked])) {
+					const awaited = this.#awaitedClosed(
+						arg,
+						MEMBER_LOOKUP_DEPTH,
+						false,
+					);
+
+					return (
+						awaited !== TYPE_NONE &&
+						this.#candidate(
+							naked,
+							awaited,
+							state,
+							top && awaited === arg,
+							fresh,
+						)
+					);
+				}
+
+				/*
+				 * Or an array of it — the `U | readonly U[]` a
+				 * `flatMap` callback returns — where an array says its
+				 * element and a primitive says itself.
+				 */
+				if (
+					(builder.typeField(other, TY_SHAPE) &
+						(TYS_ARRAY | TYS_TUPLE)) !==
+						TYS_ARRAY ||
+					builder.poolItem(builder.typeField(other, TY_DATA0), 0) !==
+						state.from[naked]
+				) {
 					return false;
 				}
+
+				if ((actualShape & (TYS_ARRAY | TYS_TUPLE)) === TYS_ARRAY) {
+					return this.#candidate(
+						naked,
+						builder.poolItem(actualPool, 0),
+						state,
+						false,
+						false,
+					);
+				}
+
+				return (
+					(actualFlags &
+						(TYF_STRING_LIKE |
+							TYF_NUMBER_LIKE |
+							TYF_BIGINT_LIKE |
+							TYF_BOOLEAN_LIKE)) !==
+						0 &&
+					(actualFlags & (TYF_UNION | TYF_ENUM_LIKE)) === 0 &&
+					this.#candidate(naked, arg, state, top, fresh)
+				);
 			}
 
 			if (naked === -1) {
