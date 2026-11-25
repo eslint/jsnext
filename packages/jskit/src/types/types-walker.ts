@@ -1240,6 +1240,13 @@ export class TypesWalker {
 	readonly #contextualThis = new Map<number, number>();
 
 	/**
+	 * Identifier nodes of the parameters with a default, of functions
+	 * written as arguments, that are passed one type where a read of the
+	 * name has another: `undefined` is in the first only.
+	 */
+	readonly #contextualPassed = new Set<number>();
+
+	/**
 	 * Destructuring pattern node to the type it destructures, for a
 	 * parameter of a function written as an argument.
 	 */
@@ -11927,6 +11934,14 @@ export class TypesWalker {
 				let type = TYPE_NONE;
 
 				this.#eachChild(node, child => {
+					/*
+					 * A parameter is what it is passed, whatever a read of
+					 * the name is, and that is recorded for it already.
+					 */
+					if (child === name && this.#contextualPassed.has(name)) {
+						return;
+					}
+
 					const expressed = this.#express(child);
 
 					if (child === value) {
@@ -17432,17 +17447,16 @@ export class TypesWalker {
 						reader.field(binding, NODE_B) === 0 &&
 						reader.kind(argument) === N_Identifier
 					) {
-						this.#bindContext(
-							argument,
-							this.#contextType(
-								collecting
-									? collected
-									: this.#contextRest(expected, at),
-								from,
-								to,
-								marks,
-							),
+						const spread = this.#contextType(
+							collecting
+								? collected
+								: this.#contextRest(expected, at),
+							from,
+							to,
+							marks,
 						);
+
+						this.#bindContext(argument, spread, spread);
 					}
 
 					break;
@@ -17457,20 +17471,28 @@ export class TypesWalker {
 					continue;
 				}
 
-				let type = this.#contextType(
+				const passed = this.#contextType(
 					collecting ? element : builder.poolItem(types, at),
 					from,
 					to,
 					marks,
 				);
 
-				// A default stands in for `undefined`.
-				if (defaulted) {
-					type = this.#withoutUndefined(type);
-				}
+				/*
+				 * A default stands in for `undefined` wherever the name is
+				 * read; the parameter itself is still what it is passed.
+				 */
+				const type = defaulted
+					? this.#withoutUndefined(passed)
+					: passed;
 
 				if (kind === N_Identifier) {
-					this.#bindContext(binding, type);
+					this.#bindContext(binding, type, passed);
+
+					// Typing the default must not read the name as a use.
+					if (passed !== type) {
+						this.#contextualPassed.add(binding);
+					}
 				} else if (type !== TYPE_NONE) {
 					// A pattern binds its names when the function is typed.
 					this.#contextualPatterns.set(binding, type);
@@ -17527,10 +17549,11 @@ export class TypesWalker {
 	 * Gives a parameter of a function written as an argument its type,
 	 * unless something has typed it already.
 	 * @param parameter The parameter's identifier node.
-	 * @param type The type ID, or `TYPE_NONE`.
+	 * @param type The type ID a read of the name has, or `TYPE_NONE`.
+	 * @param passed The type ID the parameter itself has.
 	 * @returns Nothing.
 	 */
-	#bindContext(parameter: number, type: number): void {
+	#bindContext(parameter: number, type: number, passed: number): void {
 		const builder = this.#builder;
 		const symbol = this.#declaredSymbol(parameter);
 
@@ -17540,7 +17563,7 @@ export class TypesWalker {
 			builder.symbolType(symbol) === TYPE_NONE
 		) {
 			builder.setSymbolType(symbol, type);
-			this.#record(parameter, type);
+			this.#record(parameter, passed);
 		}
 	}
 

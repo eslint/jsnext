@@ -831,6 +831,11 @@ pub struct TypesWalker<'a, 'b> {
     /// parameter of a function written as an argument.
     contextual_patterns: HashMap<u32, u32>,
 
+    /// Identifier nodes of the parameters with a default, of functions
+    /// written as arguments, that are passed one type where a read of the
+    /// name has another: `undefined` is in the first only.
+    contextual_passed: HashSet<u32>,
+
     /// Function type ID to its own type parameters, for a function that
     /// was rewritten together with them: its node still declares the ones
     /// it had before.
@@ -1044,6 +1049,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             namespaces: Vec::new(),
             contextual_this: HashMap::new(),
             contextual_patterns: HashMap::new(),
+            contextual_passed: HashSet::new(),
             rewritten_own: HashMap::new(),
             merged_namespaces: Vec::new(),
             ambient_namespaces: HashSet::new(),
@@ -10028,7 +10034,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let name = ast.field(node, NODE_A);
                 let value = ast.field(node, NODE_B);
 
-                if name != 0 {
+                // A parameter is what it is passed, whatever a read of the
+                // name is, and that is recorded for it already.
+                if name != 0 && !self.contextual_passed.contains(&name) {
                     self.express(name);
                 }
 
@@ -14746,7 +14754,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         };
                         let type_id = self.context_type(spread, &from, &to, &mut marks);
 
-                        self.bind_context(argument, type_id);
+                        self.bind_context(argument, type_id, type_id);
                     }
 
                     break;
@@ -14763,15 +14771,23 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 } else {
                     self.builder.pool_item(types, at)
                 };
-                let mut type_id = self.context_type(given_type, &from, &to, &mut marks);
+                let passed = self.context_type(given_type, &from, &to, &mut marks);
 
-                // A default stands in for `undefined`.
-                if defaulted {
-                    type_id = self.without_undefined(type_id);
-                }
+                // A default stands in for `undefined` wherever the name is
+                // read; the parameter itself is still what it is passed.
+                let type_id = if defaulted {
+                    self.without_undefined(passed)
+                } else {
+                    passed
+                };
 
                 if kind == N_IDENTIFIER {
-                    self.bind_context(binding, type_id);
+                    self.bind_context(binding, type_id, passed);
+
+                    // Typing the default must not read the name as a use.
+                    if passed != type_id {
+                        self.contextual_passed.insert(binding);
+                    }
                 } else if type_id != TYPE_NONE {
                     // A pattern binds its names when the function is typed.
                     self.contextual_patterns.insert(binding, type_id);
@@ -14816,8 +14832,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     }
 
     /// Gives a parameter of a function written as an argument its type,
-    /// unless something has typed it already.
-    fn bind_context(&mut self, parameter: u32, type_id: u32) {
+    /// unless something has typed it already: `type_id` is what a read of
+    /// the name has, and `passed` what the parameter itself has.
+    fn bind_context(&mut self, parameter: u32, type_id: u32, passed: u32) {
         let symbol = self.declared_symbol(parameter);
 
         if type_id != TYPE_NONE
@@ -14825,7 +14842,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             && self.builder.symbol_type(symbol as u32) == TYPE_NONE
         {
             self.builder.set_symbol_type(symbol as u32, type_id);
-            self.record(parameter, type_id);
+            self.record(parameter, passed);
         }
     }
 
