@@ -1689,6 +1689,13 @@ export class TypesWalker {
 	readonly #thisTypes: number[] = [];
 
 	/**
+	 * The `this` type of each class that has one, by the class's instance
+	 * type: the one its members wrote, or the one made for the expression
+	 * `this` in its body.
+	 */
+	readonly #selves = new Map<number, number>();
+
+	/**
 	 * What each type read through a value became once `this` in it was
 	 * that value's type, keyed by the value's type and then by the type.
 	 */
@@ -4892,6 +4899,16 @@ export class TypesWalker {
 
 		const builder = this.#builder;
 		const flags = builder.typeField(type, TY_FLAGS);
+
+		// A type parameter is iterated as its constraint is.
+		if (flags === TYF_TYPE_PARAMETER) {
+			return depth === 0
+				? TYPE_NONE
+				: this.#elementTypeAt(
+						builder.typeField(type, TY_DATA0),
+						depth - 1,
+					);
+		}
 
 		// A union first, for the reason `#widen()` gives.
 		if ((flags & TYF_UNION) !== 0) {
@@ -11141,6 +11158,51 @@ export class TypesWalker {
 	}
 
 	/**
+	 * What the expression `this` is where the expression pass stands. In
+	 * a class's own methods and field initializers it is the class's
+	 * `this` type, as it is to the checker: a type parameter constrained
+	 * to the instance type, so that a method returning `this` returns the
+	 * type of whatever it is called on. The record is the one the class's
+	 * members wrote as a type, and is made here for a class that wrote
+	 * none. Anywhere else `this` is what the code around it made it.
+	 * @returns The type ID, `TYPE_NONE` where `this` is unknown.
+	 */
+	#selfType(): number {
+		const instance = this.#thisType;
+
+		if (instance === TYPE_NONE || instance !== this.#classInstance) {
+			return instance;
+		}
+
+		let self = this.#selves.get(instance);
+
+		if (self === undefined) {
+			const builder = this.#builder;
+
+			self = builder.addType(
+				TYF_TYPE_PARAMETER,
+				0,
+				builder.internSymbol(
+					builder.intern("this"),
+					TYO_LOCAL,
+					0,
+					0,
+					0,
+				) + 1,
+				instance,
+				TYPE_NONE,
+				0,
+				0,
+				builder.typeField(instance, TY_NODE),
+			);
+			this.#thisTypes.push(self);
+			this.#selves.set(instance, self);
+		}
+
+		return self;
+	}
+
+	/**
 	 * Ends the conversion of a declaration's members: constrains the `this`
 	 * type they wrote, if any, to the declaration's own type.
 	 * @param type The class's instance type, or the interface's type.
@@ -11151,6 +11213,7 @@ export class TypesWalker {
 	#closeThis(type: number, outerThis: number, outerOpen: boolean): void {
 		if (this.#thisRecord !== TYPE_NONE) {
 			this.#builder.patchType(this.#thisRecord, TY_DATA0, type);
+			this.#selves.set(type, this.#thisRecord);
 		}
 
 		this.#thisRecord = outerThis;
@@ -11170,7 +11233,9 @@ export class TypesWalker {
 		if (
 			found < TYPE_INTRINSIC_COUNT ||
 			this.#thisTypes.length === 0 ||
-			object === this.#thisType
+			object === this.#thisType ||
+			(this.#thisType === this.#classInstance &&
+				object === this.#selves.get(this.#thisType))
 		) {
 			return found;
 		}
@@ -12467,10 +12532,13 @@ export class TypesWalker {
 					this.#contextualThis.get(node) ?? TYPE_NONE,
 				);
 
-			case N_ThisExpression:
-				this.#record(node, this.#thisType);
+			case N_ThisExpression: {
+				const type = this.#selfType();
 
-				return this.#thisType;
+				this.#record(node, type);
+
+				return type;
+			}
 
 			case N_ClassDeclaration:
 			case N_ClassExpression: {
@@ -23662,6 +23730,15 @@ export class TypesWalker {
 
 		const builder = this.#builder;
 		const flags = builder.typeField(type, TY_FLAGS);
+
+		// A type parameter is never what its constraint never is.
+		if (flags === TYF_TYPE_PARAMETER) {
+			return this.#neverUndefined(
+				builder.typeField(type, TY_DATA0),
+				depth - 1,
+				orNull,
+			);
+		}
 
 		if (
 			flags === 0 ||

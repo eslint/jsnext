@@ -753,7 +753,7 @@ new Q6();`;
 		expect(statements(code)).toEqual([
 			"takesThis(function () { const inner = function () { this; }; class C { m() { this; } } function d() { this; } inner; d; C; }) => void",
 			"this => unknown",
-			"this => C",
+			"this => this",
 			"this => unknown",
 			"inner => () => void",
 			"d => () => void",

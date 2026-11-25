@@ -127,13 +127,21 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       parameters in it. The type recorded for a member _read_ through such
       a reference, `box.value`, does have them applied.
     - `getConstrainedTypeId(node)` / `constrainedTypeIdById(typeId)` — a
-      value typed `T` records the type parameter, which every predicate
-      answers `false` for; this follows the parameter to its constraint,
-      so `T extends string` answers with `string`, and through a
-      constraint that is a parameter itself. A parameter with no constraint,
-      and any type that is no type parameter, comes back as it is — which
-      makes it `getConstrainedTypeAtLocation()` for a rule ported from
-      `typescript-eslint`.
+      value typed `T` records the type parameter; this follows the
+      parameter to its constraint, so `T extends string` answers with
+      `string`, and through a constraint that is a parameter itself. A
+      parameter with no constraint, and any type that is no type
+      parameter, comes back as it is — which makes it
+      `getConstrainedTypeAtLocation()` for a rule ported from
+      `typescript-eslint`. The predicates below ask the constraint of
+      their own accord: what holds for every value the constraint admits
+      holds for a `T`, so `isTypeOf()` answers `"string"` for a
+      `T extends string`, and a parameter with no constraint answers
+      `false` to all of them. The expression `this` in a class's own
+      methods and field initializers is such a parameter — the `this`
+      type, constrained to the class's instance type, and rendered
+      `this` — so it answers as the object it is, and a method that
+      returns it returns the type of whatever it is called on.
     - `isNullish(node)` / `mayBeNullish(node)` — definitely nullish versus
       cannot-rule-it-out (`any` and `unknown` count as "may").
     - `isTypeOf(node, name)` — whether `typeof` definitely produces `name`;

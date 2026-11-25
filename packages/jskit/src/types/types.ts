@@ -432,8 +432,8 @@ export class Types<TNode extends number = number> {
 	/**
 	 * A type parameter followed to its constraint, to a fixed depth.
 	 *
-	 * A value typed `T` records the type parameter, which answers no
-	 * question about what the value is. Where the parameter is declared
+	 * A value typed `T` records the type parameter, not what a value of
+	 * it is. Where the parameter is declared
 	 * `T extends string`, this is the `string` — the type every argument
 	 * for `T` has to fit — and a constraint that is a type parameter
 	 * itself is followed in turn: with `U extends T`, `U` is constrained
@@ -466,6 +466,38 @@ export class Types<TNode extends number = number> {
 		}
 
 		return type;
+	}
+
+	/**
+	 * The type a question about a value's kind is asked of. A value typed
+	 * by a type parameter is, whatever the parameter is given, something
+	 * its constraint admits, so what holds for every value of the
+	 * constraint holds for it: with `T extends string`, `typeof` of a
+	 * `T` is `"string"`. The `this` type of a class is such a parameter,
+	 * constrained to the class's instance type, which is what keeps
+	 * `this` answering as the object it is.
+	 * @param type The type ID.
+	 * @returns The constraint of a type parameter that has one, followed
+	 *      to its end; the type itself otherwise.
+	 */
+	#apparent(type: number): number {
+		return type !== TYPE_NONE &&
+			this.#buffer.typeField(type, TY_FLAGS) === TYF_TYPE_PARAMETER
+			? this.constrainedTypeIdById(type)
+			: type;
+	}
+
+	/**
+	 * A type resolved for a question about its values: `resolveTypeId()`,
+	 * and for a type parameter, its constraint resolved the same way.
+	 * @param type The type ID.
+	 * @returns The resolved type ID.
+	 */
+	#resolved(type: number): number {
+		const resolved = this.resolveTypeId(type);
+		const apparent = this.#apparent(resolved);
+
+		return apparent === resolved ? resolved : this.resolveTypeId(apparent);
 	}
 
 	//-------------------------------------------------------------------------
@@ -686,7 +718,7 @@ export class Types<TNode extends number = number> {
 		}
 
 		const value =
-			this.typeFlagsById(this.resolveTypeId(type)) &
+			this.typeFlagsById(this.#resolved(type)) &
 			~(TYF_UNION | TYF_INTERSECTION);
 
 		return value !== 0 && (value & ~TYF_NULLISH) === 0;
@@ -756,7 +788,7 @@ export class Types<TNode extends number = number> {
 			return false;
 		}
 
-		type = this.resolveTypeId(type);
+		type = this.#resolved(type);
 
 		const flags = this.#buffer.typeField(type, TY_FLAGS);
 
@@ -1023,6 +1055,8 @@ export class Types<TNode extends number = number> {
 			return false;
 		}
 
+		type = this.#apparent(type);
+
 		const flags = this.#buffer.typeField(type, TY_FLAGS);
 
 		if ((flags & TYF_UNION) !== 0) {
@@ -1087,6 +1121,8 @@ export class Types<TNode extends number = number> {
 	 * @returns `true` for an array type.
 	 */
 	isArrayById(type: number): boolean {
+		type = this.#apparent(type);
+
 		return (
 			type !== TYPE_NONE &&
 			(this.#buffer.typeField(type, TY_SHAPE) & TYS_ARRAY) !== 0
@@ -1108,6 +1144,8 @@ export class Types<TNode extends number = number> {
 	 * @returns `true` for a tuple type.
 	 */
 	isTupleById(type: number): boolean {
+		type = this.#apparent(type);
+
 		return (
 			type !== TYPE_NONE &&
 			(this.#buffer.typeField(type, TY_SHAPE) & TYS_TUPLE) !== 0
@@ -1319,6 +1357,8 @@ export class Types<TNode extends number = number> {
 
 		const buffer = this.#buffer;
 
+		type = this.#apparent(type);
+
 		/*
 		 * References are followed one at a time, to keep the arguments
 		 * written on the one that names the declaration itself.
@@ -1456,7 +1496,7 @@ export class Types<TNode extends number = number> {
 			return -1;
 		}
 
-		type = this.resolveTypeId(type);
+		type = this.#resolved(type);
 
 		const first = this.#buffer.typeField(type, TY_MEMBER_FIRST);
 		const count = this.#buffer.typeField(type, TY_MEMBER_COUNT);
@@ -1503,7 +1543,7 @@ export class Types<TNode extends number = number> {
 	 * @returns The element's type ID, `TYPE_NONE` when unknown.
 	 */
 	getElementTypeId(node: TNode | NodeRef): number {
-		const type = this.getTypeId(node);
+		const type = this.#apparent(this.getTypeId(node));
 
 		if (!this.isArrayById(type)) {
 			return TYPE_NONE;
@@ -1639,7 +1679,7 @@ export class Types<TNode extends number = number> {
 
 		const buffer = this.#buffer;
 
-		type = this.resolveTypeId(type);
+		type = this.#resolved(type);
 
 		const shape = buffer.typeField(type, TY_SHAPE);
 

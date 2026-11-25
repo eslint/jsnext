@@ -860,8 +860,15 @@ T`, `id<string>("a")` is `string`. A parameter the call writes no
   `this` of the code being typed, it stays `this`. A `this` type written
   outside a class or an interface, in a type literal nested in one, or in
   an annotation inside a method's body is deferred. The _expression_
-  `this` is still recorded as the class's instance type, where the
-  checker gives it the `this` type.
+  `this` is the same type: in a class's own methods and field
+  initializers it is recorded as the class's `this` type, the record its
+  members wrote or one made for a class that wrote none, constrained to
+  the instance type. So `m() { return this; }` returns `this`, and a
+  call through a `B` that extends the class is a `B`. A member is read
+  off it, it is iterated, and its nullability is judged through the
+  constraint, as for any type parameter. In a static member `this` is
+  still the constructor type, and in a function of its own it is whatever
+  that function was given.
 - **Whatever is read off an `any` is `any`.** A member of a value typed
   `any`, by a name or by any key, is `any`; so is a call of one, `new`
   of one, and a template it tags, whatever the arguments are, and they
@@ -1643,7 +1650,8 @@ working as designed.
    it is not recorded: a type parameter is answered with only inside the
    declaration that owns it. Its constraint is stored on the record, not put in its
    place: `Types`' `constrainedTypeIdById()` is the query that follows
-   it.
+   it, and the predicates ask it themselves, since what is true of
+   every value a constraint admits is true of the parameter.
 4. **Member lists can be inexact.** Spreads, computed keys, and call
    signatures mark a type `TYS_INEXACT` or are skipped; a missing member on an inexact type proves nothing, and lookups
    return `TYPE_NONE` rather than "not present". A call or construct

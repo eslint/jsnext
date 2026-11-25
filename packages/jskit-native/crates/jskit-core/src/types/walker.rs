@@ -823,6 +823,11 @@ pub struct TypesWalker<'a, 'b> {
     /// Every polymorphic `this` type written so far, one a declaration.
     this_types: Vec<u32>,
 
+    /// The `this` type of each class that has one, by the class's
+    /// instance type: the one its members wrote, or the one made for the
+    /// expression `this` in its body.
+    selves: HashMap<u32, u32>,
+
     /// What each type read through a value became once `this` in it was
     /// that value's type, keyed by the value's type and the type.
     received_memo: HashMap<(u32, u32), u32>,
@@ -1167,6 +1172,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             late_callees: HashMap::new(),
             late_returns: Vec::new(),
             this_types: Vec::new(),
+            selves: HashMap::new(),
             received_memo: HashMap::new(),
             this_record: TYPE_NONE,
             this_open: false,
@@ -3860,6 +3866,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         let flags = self.builder.type_field(type_id, TY_FLAGS);
+
+        // A type parameter is iterated as its constraint is.
+        if flags == TYF_TYPE_PARAMETER {
+            if depth == 0 {
+                return TYPE_NONE;
+            }
+
+            let constraint = self.builder.type_field(type_id, TY_DATA0);
+
+            return self.element_type_at(constraint, depth - 1);
+        }
 
         // A union first, for the reason `widen()` gives.
         if (flags & TYF_UNION) != 0 {
@@ -9343,11 +9360,50 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.this_record
     }
 
+    /// What the expression `this` is where the expression pass stands. In
+    /// a class's own methods and field initializers it is the class's
+    /// `this` type, as it is to the checker: a type parameter constrained
+    /// to the instance type, so that a method returning `this` returns the
+    /// type of whatever it is called on. The record is the one the class's
+    /// members wrote as a type, and is made here for a class that wrote
+    /// none. Anywhere else `this` is what the code around it made it.
+    fn self_type(&mut self) -> u32 {
+        let instance = self.this_type;
+
+        if instance == TYPE_NONE || instance != self.class_instance {
+            return instance;
+        }
+
+        if let Some(&known) = self.selves.get(&instance) {
+            return known;
+        }
+
+        let name = self.builder.intern_ascii("this");
+        let symbol = self.builder.intern_symbol(name, TYO_LOCAL, 0, 0, 0);
+        let handle = self.builder.type_field(instance, TY_NODE);
+        let made = self.builder.add_type(
+            TYF_TYPE_PARAMETER,
+            0,
+            symbol + 1,
+            instance,
+            TYPE_NONE,
+            0,
+            0,
+            handle,
+        );
+
+        self.this_types.push(made);
+        self.selves.insert(instance, made);
+
+        made
+    }
+
     /// Ends the conversion of a declaration's members: constrains the
     /// `this` type they wrote, if any, to the declaration's own type.
     fn close_this(&mut self, type_id: u32, outer_this: u32, outer_open: bool) {
         if self.this_record != TYPE_NONE {
             self.builder.patch_type(self.this_record, TY_DATA0, type_id);
+            self.selves.insert(type_id, self.this_record);
         }
 
         self.this_record = outer_this;
@@ -9358,7 +9414,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// the type of that value. Read through the `this` of the code being
     /// typed it stays `this`, as it is to the checker.
     fn received(&mut self, object: u32, found: u32) -> u32 {
-        if found < TYPE_INTRINSIC_COUNT || self.this_types.is_empty() || object == self.this_type
+        if found < TYPE_INTRINSIC_COUNT
+            || self.this_types.is_empty()
+            || object == self.this_type
+            || (self.this_type == self.class_instance
+                && self.selves.get(&self.this_type) == Some(&object))
         {
             return found;
         }
@@ -10465,9 +10525,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             N_THIS_EXPRESSION => {
-                self.record(node, self.this_type);
+                let type_id = self.self_type();
 
-                self.this_type
+                self.record(node, type_id);
+
+                type_id
             }
 
             N_CLASS_DECLARATION | N_CLASS_EXPRESSION => {
@@ -20200,6 +20262,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         let flags = self.builder.type_field(type_id, TY_FLAGS);
+
+        // A type parameter is never what its constraint never is.
+        if flags == TYF_TYPE_PARAMETER {
+            let constraint = self.builder.type_field(type_id, TY_DATA0);
+
+            return self.never_undefined(constraint, depth - 1, or_null);
+        }
         let ruled_out = TYF_ANY
             | TYF_UNKNOWN
             | TYF_UNDEFINED

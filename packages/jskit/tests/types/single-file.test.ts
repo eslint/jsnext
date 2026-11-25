@@ -67,7 +67,7 @@ describe("this inside a class", () => {
 }`);
 
 		expect(types).toEqual({
-			this: "C",
+			this: "this",
 			"this.x": "string",
 			"this.m()": "number",
 			"this.o": "number | undefined",
@@ -2465,7 +2465,9 @@ describe("the constraint of a type parameter", () => {
 				"string",
 			),
 		).toBe(true);
-		expect(queries.isTypeOf(statements[0].expression, "string")).toBe(
+		// A predicate asks the constraint: every `T` here is a string.
+		expect(queries.isTypeOf(statements[0].expression, "string")).toBe(true);
+		expect(queries.isTypeOf(statements[1].expression, "string")).toBe(
 			false,
 		);
 	});
@@ -2549,7 +2551,8 @@ declare const q: Q<string>; q.where(); q.where().first();`);
 		expect(
 			queries.typeToStringById(queries.getConstrainedTypeId(call)),
 		).toBe("A");
-		expect(queries.isTypeOf(call, "object")).toBe(false);
+		// A predicate asks the constraint, which is the class.
+		expect(queries.isTypeOf(call, "object")).toBe(true);
 		expect(
 			queries.isTypeOfById(queries.getConstrainedTypeId(call), "object"),
 		).toBe(true);

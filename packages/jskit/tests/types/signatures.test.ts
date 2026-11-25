@@ -901,3 +901,170 @@ describe("a call written before its function is typed", () => {
 		expect(queries.typeToString(last.expression)).toBe("unknown");
 	});
 });
+
+describe("the expression this", () => {
+	/**
+	 * The types of every expression statement in a program, however deep,
+	 * by the expression's text, and the program's queries.
+	 * @param code The source text.
+	 * @returns Each expression's rendered type, and the queries with the
+	 *      expressions themselves.
+	 */
+	function deep(code: string): {
+		types: Record<string, string>;
+		queries: Types;
+		nodes: Record<string, never>;
+	} {
+		const parsed = parse(code, { source: true });
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" })),
+			parsed,
+		);
+		const types: Record<string, string> = {};
+		const nodes: Record<string, never> = {};
+
+		(function walk(value: unknown): void {
+			if (Array.isArray(value)) {
+				value.forEach(walk);
+			} else if (value !== null && typeof value === "object") {
+				const node = value as {
+					type?: string;
+					expression?: { start: number; end: number };
+				};
+
+				if (node.type === "ExpressionStatement" && node.expression) {
+					const text = code.slice(
+						node.expression.start,
+						node.expression.end,
+					);
+
+					types[text] = queries.typeToString(
+						node.expression as never,
+					);
+					nodes[text] = node.expression as never;
+				}
+
+				Object.values(value).forEach(walk);
+			}
+		})(toAST(parsed));
+
+		return { types, queries, nodes };
+	}
+
+	const code = `class A {
+		v = 1;
+		n: string | null = null;
+		self() { this; const me = this; me; me.v; this.v; return this; }
+		other() { return this.self(); }
+		arrow = () => this;
+		get g() { return this; }
+		list = [this];
+		static s() { this; return this; }
+		[Symbol.iterator](): Iterator<number> { return [1][Symbol.iterator](); }
+		loop() { for (const x of this) { x; } return [...this]; }
+		opt() { return this?.v; }
+		des() { const { v } = this; v; }
+		inner() { return function () { this; }; }
+	}
+	class B extends A { own() { return this.self(); } }
+	declare const a: A;
+	declare const b: B;
+	a.self(); b.self(); a.other(); a.arrow(); a.g; a.list; A.s(); b.own(); a.loop(); a.opt();`;
+
+	it("is the this type in a class's own methods and fields", () => {
+		const { types } = deep(code);
+
+		expect(types.this).toBe("unknown");
+		expect(types.me).toBe("this");
+		expect(types["me.v"]).toBe("number");
+		expect(types["this.v"]).toBe("number");
+		expect(types.x).toBe("number");
+		expect(types.v).toBe("number");
+	});
+
+	it("is the type of what a method returning it is called on", () => {
+		expect(deep(code).types).toMatchObject({
+			"a.self()": "A",
+			"b.self()": "B",
+			"a.other()": "A",
+			"a.arrow()": "A",
+			"a.g": "A",
+			"a.list": "A[]",
+			"b.own()": "B",
+		});
+	});
+
+	it("is still the constructor in a static member", () => {
+		expect(deep(code).types["A.s()"]).toBe("typeof A");
+		expect(deep(`class S { static s() { this; } }`).types.this).toBe(
+			"typeof S",
+		);
+	});
+
+	it("is iterated and read as the class is, and is never undefined", () => {
+		expect(deep(code).types).toMatchObject({
+			"a.loop()": "number[]",
+			"a.opt()": "number",
+		});
+	});
+
+	it("answers every predicate as the class's instance does", () => {
+		const { queries, nodes, types } = deep(
+			`class A {
+				then(f: () => void) {}
+				m() { this; }
+			}
+			class L extends Array<number> { m() { this.length; } }
+			function f<T extends string, U, V extends string[], W extends null>(t: T, u: U, v: V, w: W) { t; u; v; w; }`,
+		);
+
+		expect(types.this).toBe("this");
+		expect(queries.isTypeOf(nodes.this, "object")).toBe(true);
+		expect(queries.isTypeOf(nodes.this, "function")).toBe(false);
+		expect(queries.isAwaitable(nodes.this)).toBe(true);
+		expect(queries.isNullish(nodes.this)).toBe(false);
+		expect(queries.getTypeName(nodes.this)).toBe("this");
+		expect(
+			queries.typeToStringById(
+				queries.getPropertyTypeId(nodes.this, "then"),
+			),
+		).toBe("(() => void) => void");
+		expect(
+			queries.typeToStringById(queries.getConstrainedTypeId(nodes.this)),
+		).toBe("A");
+
+		// So does any type parameter with a constraint, and none without.
+		expect(queries.isTypeOf(nodes.t, "string")).toBe(true);
+		expect(queries.isTypeOf(nodes.u, "string")).toBe(false);
+		expect(queries.isArray(nodes.v)).toBe(true);
+		expect(queries.isTuple(nodes.v)).toBe(false);
+		expect(
+			queries.typeToStringById(queries.getElementTypeId(nodes.v)),
+		).toBe("string");
+		expect(queries.isNullish(nodes.w)).toBe(true);
+		expect(queries.isNullish(nodes.u)).toBe(false);
+		expect(queries.isArray(nodes.u)).toBe(false);
+		expect(queries.getCallSignatures(nodes.u)).toEqual([]);
+	});
+
+	it("is what the code around it made it outside a class's members", () => {
+		const { types } = deep(
+			`class A { inner() { return function () { this; }; } }
+			const o = { n: 1, m() { this.n; } };`,
+		);
+
+		expect(types.this).toBe("unknown");
+		expect(types["this.n"]).toBe("number");
+	});
+
+	it("uses the this type a class wrote for itself", () => {
+		const { types } = deep(
+			`class A { self(): this { this; return this; } }
+			declare const a: A;
+			a.self();`,
+		);
+
+		expect(types.this).toBe("this");
+		expect(types["a.self()"]).toBe("A");
+	});
+});
