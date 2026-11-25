@@ -16406,20 +16406,40 @@ export class TypesWalker {
 
 			const parts = this.#constituents(whole);
 			const kept: number[] = [];
+			let changed = false;
+			let narrowed = false;
+			let named = false;
 
 			for (let i = 0; i < parts.length; i++) {
 				const relation = this.#instanceRelation(parts[i], instance);
 
-				if (relation !== (holds ? FIT_NO : FIT_YES)) {
+				if (holds && relation === FIT_NARROWER) {
+					// The class may be a kind of this: then it is the class.
+					changed = true;
+					narrowed = true;
+				} else if (relation === (holds ? FIT_NO : FIT_YES)) {
+					changed = true;
+				} else {
 					kept.push(parts[i]);
+					named ||= this.#recordOf(parts[i]) === instance;
 				}
 			}
 
-			if (kept.length === parts.length) {
+			// Once, and not beside the class named as a constituent.
+			if (narrowed && !named) {
+				kept.push(instance);
+			}
+
+			if (!changed) {
 				return type;
 			}
 
-			return kept.length === 0 ? TYPE_NEVER : this.#union(kept, 0);
+			// Where none is left, the checker makes a type of both.
+			if (kept.length === 0) {
+				return holds ? type : TYPE_NEVER;
+			}
+
+			return this.#union(kept, 0);
 		});
 	}
 
@@ -16552,7 +16572,8 @@ export class TypesWalker {
 	 * @param type The type ID of the value.
 	 * @param instance What `new` of the class makes.
 	 * @returns `FIT_YES` when it certainly is, `FIT_NO` when it certainly
-	 *      is not, `FIT_MAYBE` otherwise.
+	 *      is not, `FIT_NARROWER` when it is one only where it is the
+	 *      class itself, `FIT_MAYBE` otherwise.
 	 */
 	#instanceRelation(type: number, instance: number): number {
 		const builder = this.#builder;
@@ -16590,7 +16611,16 @@ export class TypesWalker {
 			return FIT_YES;
 		}
 
-		return this.#lacksRequired(record, instance) ? FIT_NO : FIT_MAYBE;
+		if (!this.#lacksRequired(record, instance)) {
+			return FIT_MAYBE;
+		}
+
+		/*
+		 * It is no instance as it stands, and the class may still be a
+		 * kind of it — one that extends it, or has every member it asks
+		 * for — which the checker narrows to the class.
+		 */
+		return this.#lacksRequired(instance, record) ? FIT_NO : FIT_NARROWER;
 	}
 
 	/**
@@ -16698,7 +16728,6 @@ export class TypesWalker {
 			if (
 				library === null ||
 				symbol === 0 ||
-				(shape & TYS_ARRAY) !== 0 ||
 				builder.symbolField(symbol - 1, SY_ORIGIN) !== TYO_LIB
 			) {
 				return MEMBER_UNKNOWN;
@@ -16818,7 +16847,12 @@ export class TypesWalker {
 				return type;
 			}
 
-			return kept.length === 0 ? TYPE_NEVER : this.#union(kept, 0);
+			// Where none is left, the checker makes a type that has it.
+			if (kept.length === 0) {
+				return holds ? type : TYPE_NEVER;
+			}
+
+			return this.#union(kept, 0);
 		});
 	}
 
@@ -17038,10 +17072,12 @@ export class TypesWalker {
 	}
 
 	/**
-	 * Whether two types have the same constituents, in any order.
-	 * @param a One type's ID.
-	 * @param b The other's.
-	 * @returns `true` when they do.
+	 * Whether one type holds every constituent of another, in any order:
+	 * what a join made says nothing new when it leaves out nothing of
+	 * what stood before it.
+	 * @param a The type that may hold them.
+	 * @param b The type whose constituents are looked for.
+	 * @returns `true` when it holds them all.
 	 */
 	#sameParts(a: number, b: number): boolean {
 		if (a === b) {
@@ -17051,12 +17087,8 @@ export class TypesWalker {
 		const first = this.#constituents(this.#aliasedType(a));
 		const second = this.#constituents(this.#aliasedType(b));
 
-		if (first.length !== second.length) {
-			return false;
-		}
-
-		for (let i = 0; i < first.length; i++) {
-			if (!second.includes(first[i])) {
+		for (let i = 0; i < second.length; i++) {
+			if (!first.includes(second[i])) {
 				return false;
 			}
 		}
@@ -18346,7 +18378,12 @@ export class TypesWalker {
 			return type;
 		}
 
-		return kept.length === 0 ? TYPE_NEVER : this.#union(kept, 0);
+		// Where none is left, the checker makes a type of both.
+		if (kept.length === 0) {
+			return holds ? type : TYPE_NEVER;
+		}
+
+		return this.#union(kept, 0);
 	}
 
 	/**

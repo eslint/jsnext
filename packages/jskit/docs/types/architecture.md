@@ -954,10 +954,22 @@ x: string)` adds `x` to the class's member run where the constructor
     checker sorts constituents by whether they are assignable to the
     class's instances, which is a question of members and not of names,
     so only what is certain is taken out. Where the test held, a
-    primitive, `null`, and `undefined` go, and so does an object type
-    that certainly lacks a member the class requires. Where it did not,
+    primitive, `null`, and `undefined` go. An object type that certainly
+    lacks a member the class requires is no instance as it stands, and
+    the checker then asks the question the other way round: where the
+    class is a kind of that type — one that extends it, or has every
+    member it asks for — the constituent becomes the class. So it goes
+    only where the class certainly lacks a member _it_ requires, and
+    becomes the class otherwise: an `A | Date` tested against a `C`
+    that extends `A` is a `C`. Where the test did not hold,
     the class itself and a class that extends it go. A value of type
     `unknown` is an instance where the test held.
+
+    Where a test that held leaves no constituent at all, the checker
+    does not answer `never`: it makes a type of both, `A & B` or
+    `(A | B) & Record<"name", unknown>`. The walk writes no such type,
+    so there the name stays what it was. That goes for `instanceof`,
+    for `in`, and for a type predicate.
 
     **`"name" in value`** takes out, where it held, a constituent that
     certainly has no such member, and where it did not, one that has it
@@ -965,7 +977,8 @@ x: string)` adds `x` to the class's member run where the constructor
 
     Whether a type _certainly_ has or lacks a member is answered for an
     object type written out, a class or an interface of this file whose
-    every base is one too, and a library type that extends nothing. An
+    every base is one too, an array, and a library type that extends
+    nothing. An
     index signature, a spread, a base out of reach, and the members every
     object has leave it open.
 

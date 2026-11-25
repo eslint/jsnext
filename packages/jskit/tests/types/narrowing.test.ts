@@ -914,3 +914,158 @@ switch (s.kind) { case "a": s; s.x; break; case "b": s; s.y; break; }`;
 		]);
 	});
 });
+
+describe("narrowing that never says less than the checker", () => {
+	it("narrows to a class that may be a kind of the value, and leaves alone what a test leaves nothing of", () => {
+		const code = `class A { a = 1; }
+class C extends A { c = true; }
+interface HasA { a: number }
+declare const ad: A | Date;
+declare const sized: { size: number } | string[];
+declare const h: HasA | string;
+declare const a: A;
+declare function isC(v: unknown): v is C;
+if (ad instanceof C) { ad; } else { ad; }
+if (sized instanceof Map) { sized; } else { sized; }
+if (h instanceof C) { h; } else { h; }
+if (a instanceof C) { a; } else { a; }
+if (isC(ad)) { ad; } else { ad; }
+if (sized instanceof Array) { sized; } else { sized; }
+if ("length" in sized) { sized; } else { sized; }
+if ("size" in sized) { sized; } else { sized; }`;
+
+		expect(statements(code)).toEqual([
+			"ad => C",
+			"ad => A | Date",
+			"sized => Map",
+			"sized => { size: number } | string[]",
+			"h => C",
+			"h => HasA | string",
+			"a => C",
+			"a => A",
+			"ad => C",
+			"ad => A | Date",
+			"sized => string[]",
+			"sized => { size: number }",
+			"sized => string[]",
+			"sized => { size: number }",
+			"sized => { size: number }",
+			"sized => string[]",
+		]);
+	});
+
+	it("stays as wide as it was where instanceof, in, or a predicate leaves no constituent", () => {
+		const code = `class A { a = 1; }
+class B { b = "x"; }
+class C extends A { c = true; }
+declare const ab: A | B;
+declare const o: { p: A | B; q?: { r: string | null }; list: (string | null)[] };
+declare const s: string | number;
+declare const d: Date | string[] | Map<string, number>;
+declare const t: { kind: "a"; v: number } | { kind: "b"; w: string };
+declare const flag: boolean;
+declare const u: { x: string } | { y: number } | { [k: string]: boolean };
+declare function isA(v: unknown): v is A;
+declare function both(first: number, v: A | B): v is A;
+class Box { isFull(): this is Full { return true; } }
+class Full extends Box { content = 1; }
+declare const box: Box;
+if (ab instanceof A) { if (ab instanceof B) { ab; } }
+if (!(ab instanceof A) && !(ab instanceof B)) { ab; }
+if (o.p instanceof A) { o.p; }
+if (ab instanceof C) { ab; } else { ab; }
+if (d instanceof Date) { d; } else { d; }
+if (d instanceof Array) { d; } else { d; }
+if (d instanceof Map) { d; } else { d; }
+if (d instanceof Object) { d; }
+if (s instanceof Object) { s; }
+if ("a" in ab) { ab; } else { ab; }
+if ("zzz" in ab) { ab; } else { ab; }
+if ("toString" in ab) { ab; }
+if ("x" in u) { u; } else { u; }
+if ("kind" in t) { t; } else { t; }
+if (t.kind === "a") { if (t.kind === "b") { t; } }
+if (t.kind !== "a" && t.kind !== "b") { t; }
+if (flag === true) { flag; } else { flag; }
+if (flag !== false) { flag; } else { flag; }
+if (isA(ab)) { ab; } else { ab; }
+if (both(1, ab)) { ab; } else { ab; }
+if (isA(o.p)) { o.p; }
+if (box.isFull()) { box; } else { box; }
+if (o.q?.r !== null) { o.q?.r; }
+if (o["p"] instanceof A) { o["p"]; }
+if (o.q !== undefined) { o.q; if (o.q.r !== null) { o.q.r; delete o.q; o.q; } }
+if (o.q !== undefined && o.q.r !== null) { ({ q: o.q } = { q: undefined }); o.q; }
+if (o.q !== undefined) { [o.q] = [undefined]; o.q; }
+if (o.q !== undefined) { ({ ...o.q } = { r: "" }); o.q; }
+if (o.q !== undefined) { ({ q: o.q = undefined } = {}); o.q; }
+if (o.q !== undefined) { [...o.list] = []; o.q; }
+if (o.q !== undefined) { o.q = undefined; o.q; }
+if (o.q !== undefined) { for (o.q of [undefined]) { o.q; } o.q; }
+if (typeof s === "string") { s; } else if (typeof s === "number") { s; } else { s; }
+if (s === 1 || s === "a") { s; } else { s; }`;
+
+		expect(statements(code)).toEqual([
+			"ab => A",
+			"ab => never",
+			"o.p => A | B",
+			"ab => C",
+			"ab => A | B",
+			"d => Date",
+			"d => string[] | Map<string, number>",
+			"d => string[]",
+			"d => Date | Map<string, number>",
+			"d => Map<string, number>",
+			"d => Date | string[]",
+			"d => Date | string[] | Map<string, number>",
+			"s => string | number",
+			"ab => A",
+			"ab => B",
+			"ab => A | B",
+			"ab => A | B",
+			"ab => A | B",
+			"u => { x: string } | { [index]: boolean }",
+			"u => { y: number } | { [index]: boolean }",
+			't => { kind: "a"; v: number } | { kind: "b"; w: string }',
+			"t => never",
+			't => { kind: "a"; v: number }',
+			't => { kind: "b"; w: string }',
+			"flag => true",
+			"flag => false",
+			"flag => true",
+			"flag => false",
+			"ab => A",
+			"ab => B",
+			"ab => A",
+			"ab => B",
+			"o.p => A | B",
+			"box => Box",
+			"box => Box",
+			"o.q?.r => string | null | undefined",
+			'o["p"] => A | B',
+			"o.q => { r: string | null }",
+			"o.q.r => string",
+			"delete o.q => boolean",
+			"o.q => { r: string | null } | undefined",
+			"{ q: o.q } = { q: undefined } => { q: undefined }",
+			"o.q => { r: string | null } | undefined",
+			"[o.q] = [undefined] => undefined[]",
+			"o.q => { r: string | null } | undefined",
+			'{ ...o.q } = { r: "" } => { r: string }',
+			"o.q => { r: string | null } | undefined",
+			"{ q: o.q = undefined } = {} => {}",
+			"o.q => { r: string | null } | undefined",
+			"[...o.list] = [] => unknown[]",
+			"o.q => { r: string | null }",
+			"o.q = undefined => undefined",
+			"o.q => { r: string | null } | undefined",
+			"o.q => { r: string | null } | undefined",
+			"o.q => { r: string | null } | undefined",
+			"s => string",
+			"s => number",
+			"s => number",
+			's => 1 | "a"',
+			"s => string | number",
+		]);
+	});
+});

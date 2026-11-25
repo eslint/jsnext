@@ -13805,16 +13805,40 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         let parts = self.constituents(whole);
         let dropped = if holds { FIT_NO } else { FIT_YES };
-        let kept: Vec<u32> = parts
-            .iter()
-            .copied()
-            .filter(|&part| self.instance_relation(part, instance) != dropped)
-            .collect();
+        let mut kept: Vec<u32> = Vec::new();
+        let mut changed = false;
+        let mut narrowed = false;
+        let mut named = false;
 
-        if kept.len() == parts.len() {
+        for &part in &parts {
+            let relation = self.instance_relation(part, instance);
+
+            if holds && relation == FIT_NARROWER {
+                // The class may be a kind of this: then it is the class.
+                changed = true;
+                narrowed = true;
+            } else if relation == dropped {
+                changed = true;
+            } else {
+                kept.push(part);
+                named = named || self.record_of(part) == instance;
+            }
+        }
+
+        // Once, and not beside the class named as a constituent.
+        if narrowed && !named {
+            kept.push(instance);
+        }
+
+        if !changed {
             type_id
         } else if kept.is_empty() {
-            TYPE_NEVER
+            // Where none is left, the checker makes a type of both.
+            if holds {
+                type_id
+            } else {
+                TYPE_NEVER
+            }
         } else {
             self.union(&kept, 0)
         }
@@ -13964,10 +13988,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return FIT_YES;
         }
 
-        if self.lacks_required(record, instance) {
+        if !self.lacks_required(record, instance) {
+            return FIT_MAYBE;
+        }
+
+        // It is no instance as it stands, and the class may still be a
+        // kind of it — one that extends it, or has every member it asks
+        // for — which the checker narrows to the class.
+        if self.lacks_required(instance, record) {
             FIT_NO
         } else {
-            FIT_MAYBE
+            FIT_NARROWER
         }
     }
 
@@ -14053,10 +14084,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 return MEMBER_UNKNOWN;
             };
 
-            if symbol == 0
-                || (shape & TYS_ARRAY) != 0
-                || builder.symbol_field(symbol - 1, SY_ORIGIN) != TYO_LIB
-            {
+            if symbol == 0 || builder.symbol_field(symbol - 1, SY_ORIGIN) != TYO_LIB {
                 return MEMBER_UNKNOWN;
             }
 
@@ -14172,7 +14200,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         if kept.len() == parts.len() {
             type_id
         } else if kept.is_empty() {
-            TYPE_NEVER
+            // Where none is left, the checker makes a type that has it.
+            if holds {
+                type_id
+            } else {
+                TYPE_NEVER
+            }
         } else {
             self.union(&kept, 0)
         }
@@ -14376,7 +14409,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.after_if = after;
     }
 
-    /// Whether two types have the same constituents, in any order.
+    /// Whether one type holds every constituent of another, in any order:
+    /// what a join made says nothing new when it leaves out nothing of
+    /// what stood before it.
     fn same_parts(&self, a: u32, b: u32) -> bool {
         if a == b {
             return true;
@@ -14385,7 +14420,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let first = self.constituents(self.aliased_type(a));
         let second = self.constituents(self.aliased_type(b));
 
-        first.len() == second.len() && first.iter().all(|part| second.contains(part))
+        second.iter().all(|part| first.contains(part))
     }
 
     /// What held where a branch of a test ended: what its list of
@@ -15473,7 +15508,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         if kept.is_empty() {
-            TYPE_NEVER
+            // Where none is left, the checker makes a type of both.
+            if holds {
+                type_id
+            } else {
+                TYPE_NEVER
+            }
         } else {
             self.union(&kept, 0)
         }
