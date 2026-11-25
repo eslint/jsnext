@@ -11147,6 +11147,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 if is_free && ast.kind(name) == N_IDENTIFIER && ast.field(name, NODE_B) == 0 {
                     self.defaulted.insert(binding, is_property);
+                    self.express(parameter);
+                    self.state_default(type_id, i, name);
+                    continue;
                 }
             }
 
@@ -11287,6 +11290,35 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.record(node, type_id);
 
         type_id
+    }
+
+    /// Writes what a default says a parameter is into the signature of its
+    /// function, which was made before any default was typed and left the
+    /// parameter's place empty: `function f(x = 1) {}` takes an optional
+    /// `number`.
+    fn state_default(&mut self, type_id: u32, position: u32, name: u32) {
+        let symbol = self.declared_symbol(name);
+        let bound = if symbol == -1 {
+            TYPE_NONE
+        } else {
+            self.builder.symbol_type(symbol as u32)
+        };
+
+        if bound == TYPE_NONE
+            || (self.builder.type_field(type_id, TY_SHAPE)
+                & (TYS_FUNCTION | TYS_OVERLOADED | TYS_REFERENCE))
+                != TYS_FUNCTION
+        {
+            return;
+        }
+
+        let pool = self.builder.type_field(type_id, TY_DATA0);
+
+        if position < self.builder.pool_count(pool)
+            && self.builder.pool_item(pool, position) == TYPE_NONE
+        {
+            self.builder.patch_pool(pool, position, bound);
+        }
     }
 
     /// Where a function returns the one value that may make it a type

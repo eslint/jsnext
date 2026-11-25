@@ -563,11 +563,23 @@ export class TypesBuilder {
 	}
 
 	/**
+	 * Rewrites one item of a pooled list already written.
+	 * @param handle The pool handle.
+	 * @param index The item's position.
+	 * @param value The item's new value.
+	 * @returns Nothing.
+	 */
+	patchPool(handle: number, index: number, value: number): void {
+		this.#pool.data[handle + 1 + index] = value;
+	}
+
+	/**
 	 * Appends a member record. A type's members must be appended contiguously,
 	 * between computing its `memberFirst` and its `addType()` call.
 	 * @param name The member name's string ID, `0` for an index signature.
 	 * @param type The member's type ID.
 	 * @param flags The `TMF_*` flags.
+	 * @param node The handle of the node that declares it, `0` for none.
 	 * @returns The member's ID.
 	 */
 	addMember(name: number, type: number, flags: number, node: number): number {

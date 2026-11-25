@@ -13227,6 +13227,9 @@ export class TypesWalker {
 					reader.field(name, NODE_B) === 0
 				) {
 					this.#defaulted.set(binding, isProperty);
+					this.#express(parameter);
+					this.#stateDefault(type, i, name);
+					continue;
 				}
 			}
 
@@ -13384,6 +13387,40 @@ export class TypesWalker {
 		this.#record(node, type);
 
 		return type;
+	}
+
+	/**
+	 * Writes what a default says a parameter is into the signature of its
+	 * function, which was made before any default was typed and left the
+	 * parameter's place empty: `function f(x = 1) {}` takes an optional
+	 * `number`.
+	 * @param type The function's type ID.
+	 * @param position The parameter's position.
+	 * @param name The parameter's name node, typed by its default.
+	 * @returns Nothing.
+	 */
+	#stateDefault(type: number, position: number, name: number): void {
+		const builder = this.#builder;
+		const symbol = this.#declaredSymbol(name);
+		const bound = symbol === -1 ? TYPE_NONE : builder.symbolType(symbol);
+
+		if (
+			bound === TYPE_NONE ||
+			(builder.typeField(type, TY_SHAPE) &
+				(TYS_FUNCTION | TYS_OVERLOADED | TYS_REFERENCE)) !==
+				TYS_FUNCTION
+		) {
+			return;
+		}
+
+		const pool = builder.typeField(type, TY_DATA0);
+
+		if (
+			position < builder.poolCount(pool) &&
+			builder.poolItem(pool, position) === TYPE_NONE
+		) {
+			builder.patchPool(pool, position, bound);
+		}
 	}
 
 	/**

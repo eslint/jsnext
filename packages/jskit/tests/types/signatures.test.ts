@@ -578,3 +578,62 @@ describe("how a class member was written", () => {
 		expect(flags(`nothing;`, "a")).toBe(0);
 	});
 });
+
+describe("a parameter typed by its default", () => {
+	/**
+	 * The type of the last statement's expression, rendered.
+	 * @param code The source text.
+	 * @returns The rendering.
+	 */
+	function typeOf(code: string): string {
+		const { queries, node } = ask(code);
+
+		return queries.typeToString(node);
+	}
+
+	it("is stated in the function's signature", () => {
+		expect(typeOf(`function f(x = 1, y = "a") { return x; } f;`)).toBe(
+			"(number, string) => number",
+		);
+		expect(typeOf(`const f = (a = true) => a; f;`)).toBe(
+			"(boolean) => boolean",
+		);
+		expect(
+			typeOf(
+				`class K { m(p = 1, q?: string) { return p; } }
+				declare const k: K;
+				k.m;`,
+			),
+		).toBe("(number, string | undefined) => number");
+	});
+
+	it("keeps an asserted literal and reads another parameter", () => {
+		expect(typeOf(`function f(a = "x" as const, n = [1, 2]) {} f;`)).toBe(
+			`("x", number[]) => void`,
+		);
+		expect(typeOf(`function g<T>(a: T, b = a) { return b; } g;`)).toBe(
+			"(T, T) => T",
+		);
+	});
+
+	it("leaves the place empty where the default says nothing", () => {
+		expect(typeOf(`function f(a = unknownName) {} f;`)).toBe("(?) => void");
+		expect(typeOf(`function f({ b } = { b: 1 }) {} f;`)).toBe(
+			"(?) => void",
+		);
+		expect(typeOf(`function f(a: string = "x") {} f;`)).toBe(
+			"(string) => void",
+		);
+	});
+
+	it("is listed as a parameter's type and marked optional", () => {
+		const { queries, node } = ask(`function f(a: string, b = 1) {} f;`);
+		const [signature] = queries.getCallSignatures(node);
+
+		expect(
+			queries
+				.parameterTypeIdsById(signature)
+				.map(type => queries.typeToStringById(type)),
+		).toEqual(["string", "number"]);
+	});
+});

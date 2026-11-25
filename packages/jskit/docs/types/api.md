@@ -198,10 +198,13 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       under `strictNullChecks` adds `| undefined` to it; reading the
       member, `o.a`, does answer `number | undefined`. A getter and a
       setter of one name are one property, written once with the getter's
-      type, and a getter with no setter is `readonly`. A parameter or
-      return type the program does not annotate is rendered `?`, so
-      `function f(a: string) {}` is `(string) => ?`: the analysis infers no
-      return types, and `unknown` there would claim one.
+      type, and a getter with no setter is `readonly`. A parameter
+      that states no type is rendered `?`, and so is a return type that is
+      neither stated nor worked out from the body: `function f(a) {}` is
+      `(?) => void`, and `unknown` in either place would claim a type. A
+      parameter with a default and no annotation has the type of its
+      default, as its name has inside the function: `function f(x = 1) {}`
+      is `(number) => void`, with `x` marked optional.
     - Every predicate and reader also has a `…ById` form taking a type ID, plus
       `constituentTypeIds(typeId)` for union decomposition. It lists what a
       `ts.TypeChecker` would: `boolean` is expanded to `false` and `true`,

@@ -331,6 +331,11 @@ impl TypesBuilder {
         self.pool[handle as usize + 1 + index as usize]
     }
 
+    /// Rewrites one item of a pooled list already written.
+    pub fn patch_pool(&mut self, handle: u32, index: u32, value: u32) {
+        self.pool[handle as usize + 1 + index as usize] = value;
+    }
+
     /// Records the type of a node.
     /// Lists a name the file exports: the string ID of the name, the type
     /// of its value, the type it declares, and the pool handle of a

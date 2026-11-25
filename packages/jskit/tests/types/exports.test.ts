@@ -314,7 +314,7 @@ interface I { m(a?: string): void; n(a: string): void }
 class K { constructor(public p: string, private q?: number) {} }`),
 		).toEqual([
 			"(string | undefined, number[]) => void: optional rest",
-			"(string, ?) => void: required optional",
+			"(string, number) => void: required optional",
 			"(Window, string) => void: this required",
 			"(string, number | undefined) => void: required optional",
 			"new () => object: rest",
