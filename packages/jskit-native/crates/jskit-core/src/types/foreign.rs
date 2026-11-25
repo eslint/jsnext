@@ -229,6 +229,18 @@ impl ForeignTypes {
         self.indexed(type_id, TP_ORDER)
     }
 
+    /// What an object type is called through: the type ID of a function,
+    /// `0` for a type that declares no call signature.
+    pub fn call_signature(&self, type_id: u32) -> u32 {
+        self.indexed(type_id, TP_CALL)
+    }
+
+    /// What `new` of an object type goes through: the type ID of a
+    /// function, `0` for a type that declares no construct signature.
+    pub fn construct_signature(&self, type_id: u32) -> u32 {
+        self.indexed(type_id, TP_CONSTRUCT)
+    }
+
     /// One field of a type's entry in the type index, by binary search
     /// over the sorted entries; `0` for a type with no entry.
     fn indexed(&self, type_id: u32, field: usize) -> u32 {

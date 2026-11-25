@@ -247,12 +247,26 @@ export const EX_PARAMETERS = 3; // pool handle: a generic alias's type parameter
  * that order, and `0` when it is the order written.
  */
 
+/*
+ * Last, it holds what an object type is when it is called or constructed.
+ * An interface or a type literal may declare call signatures,
+ * `(value: string): number`, and construct signatures,
+ * `new (value: string): Widget`, beside its members. Neither is a member:
+ * it has no name to read it by. `TP_CALL` and `TP_CONSTRUCT` are the type
+ * ID of the function the type is called or constructed through — an
+ * overloaded one where it declares several signatures, with a construct
+ * signature's return type being what `new` makes — and `TYPE_NONE` for a
+ * type that declares none.
+ */
+
 /** Words per type index entry. */
-export const TYPE_PARAMETERS_WORDS = 4;
+export const TYPE_PARAMETERS_WORDS = 6;
 export const TP_TYPE = 0; // type ID of the function, class, or interface
 export const TP_PARAMETERS = 1; // pool handle: the count, then the parameters
 export const TP_MARKERS = 2; // pool handle: a marker for each parameter
 export const TP_ORDER = 3; // pool handle: overloads in the order tried
+export const TP_CALL = 4; // type ID: the function the type is called through
+export const TP_CONSTRUCT = 5; // type ID: the function `new` goes through
 
 /** A parameter that takes an argument at every call. */
 export const PARAMETER_REQUIRED = 0;

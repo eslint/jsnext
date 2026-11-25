@@ -272,6 +272,8 @@ import {
 	PARAMETER_REST,
 	PARAMETER_THIS,
 	SY_DECL,
+	TP_CALL,
+	TP_CONSTRUCT,
 	SY_NAME,
 	SY_ORIGIN,
 	SY_SPECIFIER,
@@ -519,9 +521,26 @@ interface MemberEntry {
 	/** The member's type ID. */
 	type: number;
 
-	/** The `TMF_*` flags. */
+	/**
+	 * The `TMF_*` flags, and for an entry that is no member but a call or
+	 * construct signature, `ENTRY_CALL` or `ENTRY_CONSTRUCT`.
+	 */
 	flags: number;
 }
+
+/**
+ * The name a call signature is collected under, and a construct signature:
+ * neither is any string's ID, so that signatures of one kind are folded
+ * into overloads as the methods of one name are, and no member is.
+ */
+const ENTRY_NAME_CALL = 0xffff_fff0;
+const ENTRY_NAME_CONSTRUCT = 0xffff_fff1;
+
+/** An entry that is a call signature, not a member. */
+const ENTRY_CALL = 1 << 16;
+
+/** An entry that is a construct signature, not a member. */
+const ENTRY_CONSTRUCT = 1 << 17;
 
 /** A signature cannot take the call. */
 const FIT_NO = 0;
@@ -1182,6 +1201,12 @@ export class TypesWalker {
 	 */
 	#fixed: boolean[] | null = null;
 
+	/** The call signature the member run last written set apart. */
+	#writtenCall = TYPE_NONE;
+
+	/** The construct signature the member run last written set apart. */
+	#writtenConstruct = TYPE_NONE;
+
 	/**
 	 * The pool handle of the markers of the parameter list last read by
 	 * `#parameterPool()`, `0` when every parameter in it is required.
@@ -1574,6 +1599,8 @@ export class TypesWalker {
 				this.#mergeOverloads(merge.entries, merge.bounds);
 
 				const [first, count] = this.#writeMembers(merge.entries);
+
+				this.#noteSignatures(merge.type);
 
 				const builder = this.#builder;
 
@@ -5291,6 +5318,21 @@ export class TypesWalker {
 			types.push(next);
 		}
 
+		// What it is called and constructed through is rewritten with it.
+		const call = builder.callSignature(type);
+		const construct = builder.constructSignature(type);
+		const nextCall = this.#instantiate(call, from, to, depth - 1);
+		const nextConstruct = this.#instantiate(construct, from, to, depth - 1);
+
+		if (
+			(nextCall === TYPE_NONE && call !== TYPE_NONE) ||
+			(nextConstruct === TYPE_NONE && construct !== TYPE_NONE)
+		) {
+			return TYPE_NONE;
+		}
+
+		changed ||= nextCall !== call || nextConstruct !== construct;
+
 		if (!changed) {
 			return type;
 		}
@@ -5310,7 +5352,7 @@ export class TypesWalker {
 			}
 		}
 
-		return builder.addType(
+		const made = builder.addType(
 			flags,
 			shape,
 			builder.typeField(type, TY_SYMBOL),
@@ -5320,6 +5362,16 @@ export class TypesWalker {
 			count,
 			builder.typeField(type, TY_NODE),
 		);
+
+		if (nextCall !== TYPE_NONE) {
+			builder.setCallSignature(made, nextCall);
+		}
+
+		if (nextConstruct !== TYPE_NONE) {
+			builder.setConstructSignature(made, nextConstruct);
+		}
+
+		return made;
 	}
 
 	/**
@@ -5968,8 +6020,7 @@ export class TypesWalker {
 				const [first, count, extra] = this.#signatureMembers(
 					reader.field(node, NODE_A),
 				);
-
-				return this.#builder.addType(
+				const made = this.#builder.addType(
 					TYF_OBJECT,
 					TYS_ANONYMOUS | extra,
 					0,
@@ -5979,6 +6030,10 @@ export class TypesWalker {
 					count,
 					this.#handle(node),
 				);
+
+				this.#noteSignatures(made);
+
+				return made;
 			}
 
 			case N_TSTypeReference:
@@ -7610,15 +7665,32 @@ export class TypesWalker {
 			}
 
 			/*
-			 * A call or construct signature is not recorded as a member,
-			 * which makes the type inexact — and callable, which is what
-			 * decides `typeof`: a value of the type answers `"function"`.
+			 * A call or construct signature is no member, which makes the
+			 * type inexact — and callable, which is what decides
+			 * `typeof`: a value of the type answers `"function"`. It is
+			 * collected with the members, under a name no member has, so
+			 * that several of one kind are folded into overloads, and is
+			 * set apart again when the members are written.
 			 */
 			if (
 				kind === N_TSCallSignatureDeclaration ||
 				kind === N_TSConstructSignatureDeclaration
 			) {
+				const isCall = kind === N_TSCallSignatureDeclaration;
+
 				shape |= TYS_CALLABLE | TYS_INEXACT;
+				entries.push({
+					name: isCall ? ENTRY_NAME_CALL : ENTRY_NAME_CONSTRUCT,
+					type: this.#signatureType(
+						reader.field(member, NODE_A),
+						reader.field(member, NODE_B),
+						reader.field(member, NODE_C),
+						false,
+						false,
+						member,
+					),
+					flags: TMF_METHOD | (isCall ? ENTRY_CALL : ENTRY_CONSTRUCT),
+				});
 			}
 		}
 
@@ -7726,16 +7798,44 @@ export class TypesWalker {
 	 */
 	#writeMembers(entries: MemberEntry[]): [number, number] {
 		const first = this.#builder.memberCount;
+		let count = 0;
+
+		this.#writtenCall = TYPE_NONE;
+		this.#writtenConstruct = TYPE_NONE;
 
 		for (let i = 0; i < entries.length; i++) {
-			this.#builder.addMember(
-				entries[i].name,
-				entries[i].type,
-				entries[i].flags,
-			);
+			// A signature is no member: it is kept for `#noteSignatures()`.
+			if ((entries[i].flags & ENTRY_CALL) !== 0) {
+				this.#writtenCall = entries[i].type;
+			} else if ((entries[i].flags & ENTRY_CONSTRUCT) !== 0) {
+				this.#writtenConstruct = entries[i].type;
+			} else {
+				this.#builder.addMember(
+					entries[i].name,
+					entries[i].type,
+					entries[i].flags,
+				);
+				count++;
+			}
 		}
 
-		return [first, entries.length];
+		return [first, count];
+	}
+
+	/**
+	 * Says what a type is called and constructed through, from the
+	 * signatures the member run last written set apart.
+	 * @param type The type the run belongs to.
+	 * @returns Nothing.
+	 */
+	#noteSignatures(type: number): void {
+		if (this.#writtenCall !== TYPE_NONE) {
+			this.#builder.setCallSignature(type, this.#writtenCall);
+		}
+
+		if (this.#writtenConstruct !== TYPE_NONE) {
+			this.#builder.setConstructSignature(type, this.#writtenConstruct);
+		}
 	}
 
 	//-------------------------------------------------------------------------
@@ -8112,13 +8212,18 @@ export class TypesWalker {
 	 */
 	#signatureParameters(signature: number): number {
 		const reader = this.#reader;
+		const node = typeNodeAtHandle(
+			reader,
+			this.#builder.typeField(signature, TY_NODE),
+		);
 
+		// A call or construct signature has no name before its parameters.
 		return reader.field(
-			typeNodeAtHandle(
-				reader,
-				this.#builder.typeField(signature, TY_NODE),
-			),
-			NODE_B,
+			node,
+			reader.kind(node) === N_TSCallSignatureDeclaration ||
+				reader.kind(node) === N_TSConstructSignatureDeclaration
+				? NODE_A
+				: NODE_B,
 		);
 	}
 
@@ -8554,6 +8659,7 @@ export class TypesWalker {
 			case N_TSEmptyBodyFunctionExpression:
 			case N_TSMethodSignature:
 			case N_TSCallSignatureDeclaration:
+			case N_TSConstructSignatureDeclaration:
 				return true;
 
 			case N_FunctionDeclaration:
@@ -9428,6 +9534,7 @@ export class TypesWalker {
 			this.#handle(node),
 		);
 
+		this.#noteSignatures(type);
 		this.#noteIterators(type, iterators);
 
 		if (scopeSymbol !== -1) {
@@ -11595,7 +11702,217 @@ export class TypesWalker {
 	 * @returns The type ID to call.
 	 */
 	#calleeType(type: number): number {
-		return type === TYPE_NONE ? TYPE_NONE : this.#aliasedType(type);
+		if (type === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		const named = this.#aliasedType(type);
+
+		// An object type with a call signature is called through it.
+		if (
+			(this.#builder.typeField(named, TY_FLAGS) & TYF_UNION) === 0 &&
+			(this.#builder.typeField(named, TY_SHAPE) & TYS_FUNCTION) === 0
+		) {
+			const signature = this.#signatureOf(
+				named,
+				TP_CALL,
+				MEMBER_LOOKUP_DEPTH,
+			);
+
+			if (signature !== TYPE_NONE) {
+				return signature;
+			}
+		}
+
+		return named;
+	}
+
+	/**
+	 * What an object type is called or constructed through: the signature
+	 * the type declares, read through a reference to it — with the
+	 * reference's type arguments in place of the declaration's type
+	 * parameters — and through the interfaces it extends.
+	 * @param type The object type's ID.
+	 * @param field `TP_CALL` or `TP_CONSTRUCT`.
+	 * @param depth How many names and bases remain to follow.
+	 * @returns The function's type ID, `TYPE_NONE` when the type declares
+	 *      no such signature or it is out of reach.
+	 */
+	#signatureOf(type: number, field: number, depth: number): number {
+		if (type < TYPE_INTRINSIC_COUNT || depth === 0) {
+			return TYPE_NONE;
+		}
+
+		const builder = this.#builder;
+		const shape = builder.typeField(type, TY_SHAPE);
+
+		if ((shape & TYS_REFERENCE) !== 0) {
+			const symbol = builder.typeField(type, TY_SYMBOL);
+			const target =
+				symbol === 0 ? 0 : builder.symbolField(symbol - 1, SY_TARGET);
+
+			if (symbol === 0 || (shape & TYS_FOREIGN) !== 0) {
+				return TYPE_NONE;
+			}
+
+			// A name this file does not declare is read where it is.
+			if (
+				target === 0 ||
+				(builder.symbolField(symbol - 1, SY_ORIGIN) !== TYO_LOCAL &&
+					!this.#importedAliases.has(target - 1))
+			) {
+				return this.#foreignSignature(type, symbol - 1, field);
+			}
+
+			return this.#applied(
+				type,
+				target - 1,
+				this.#signatureOf(
+					builder.declaredType(target - 1),
+					field,
+					depth - 1,
+				),
+			);
+		}
+
+		if ((builder.typeField(type, TY_FLAGS) & TYF_OBJECT) === 0) {
+			return TYPE_NONE;
+		}
+
+		const own =
+			field === TP_CALL
+				? builder.callSignature(type)
+				: builder.constructSignature(type);
+
+		if (own !== TYPE_NONE || (shape & TYS_INTERFACE) === 0) {
+			return own;
+		}
+
+		// An interface is called as the interfaces it extends are.
+		const bases = builder.typeField(type, TY_DATA0);
+		const count = bases === 0 ? 0 : builder.poolCount(bases);
+
+		for (let i = 0; i < count; i++) {
+			const found = this.#signatureOf(
+				builder.poolItem(bases, i),
+				field,
+				depth - 1,
+			);
+
+			if (found !== TYPE_NONE) {
+				return found;
+			}
+		}
+
+		return TYPE_NONE;
+	}
+
+	/**
+	 * What a type another buffer declares is called or constructed
+	 * through, read through a reference to it.
+	 * @param reference The reference's type ID.
+	 * @param symbol Our symbol ID for the name it references.
+	 * @param field `TP_CALL` or `TP_CONSTRUCT`.
+	 * @returns The function's type ID, `TYPE_NONE` when the buffer is out
+	 *      of reach or the type declares no such signature.
+	 */
+	#foreignSignature(
+		reference: number,
+		symbol: number,
+		field: number,
+	): number {
+		const source = this.#sourceOf(symbol);
+
+		if (source === null) {
+			return TYPE_NONE;
+		}
+
+		const builder = this.#builder;
+		const reader = source.types.reader;
+		const declared =
+			this.#hiddenDeclared.get(symbol) ??
+			this.#foreignDeclared(
+				source,
+				builder.stringAt(builder.symbolField(symbol, SY_NAME)),
+			);
+
+		if (declared === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		const found = this.#importType(
+			source,
+			field === TP_CALL
+				? reader.callSignature(declared)
+				: reader.constructSignature(declared),
+			FOREIGN_DEPTH,
+		);
+
+		if (found < TYPE_INTRINSIC_COUNT) {
+			return found;
+		}
+
+		let memo = this.#appliedMemo.get(reference);
+		const known = memo?.get(found);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		const type = this.#applyForeign(
+			source,
+			declared,
+			builder.typeField(reference, TY_DATA0),
+			found,
+		);
+
+		if (memo === undefined) {
+			memo = new Map();
+			this.#appliedMemo.set(reference, memo);
+		}
+
+		memo.set(found, type);
+
+		return type;
+	}
+
+	/**
+	 * What `new` makes through a construct signature, or through the
+	 * several an object type declares: the signature's return type, with
+	 * the signature's own type parameters as the call writes them or as
+	 * its arguments say.
+	 * @param callee The function, or the overloaded one, to go through.
+	 * @param node The `NewExpression` node's index.
+	 * @param args The arguments' type IDs, in order.
+	 * @returns The type ID, `TYPE_NONE` when the choice of signature is
+	 *      not certain or a type parameter is left unknown.
+	 */
+	#constructedThrough(callee: number, node: number, args: number[]): number {
+		const builder = this.#builder;
+		let type = builder.typeField(callee, TY_DATA1);
+		let signature = callee;
+
+		if ((builder.typeField(callee, TY_SHAPE) & TYS_OVERLOADED) !== 0) {
+			signature = TYPE_NONE;
+
+			if (type === TYPE_NONE) {
+				signature = this.#resolveOverload(callee, node, args);
+				type =
+					signature === TYPE_NONE
+						? TYPE_NONE
+						: builder.typeField(signature, TY_DATA1);
+			}
+		}
+
+		if (signature === TYPE_NONE || type === TYPE_NONE) {
+			return type;
+		}
+
+		const argsNode = this.#reader.field(node, NODE_C);
+
+		return argsNode !== 0
+			? this.#writtenArguments(signature, argsNode, type)
+			: this.#inferredArguments(signature, node, args, type);
 	}
 
 	/**
@@ -12124,6 +12441,7 @@ export class TypesWalker {
 
 		builder.patchType(made, TY_MEMBER_FIRST, run);
 		builder.patchType(made, TY_MEMBER_COUNT, count);
+		this.#importSignatures(source, id, made, FOREIGN_DEPTH);
 
 		return made;
 	}
@@ -13477,8 +13795,44 @@ export class TypesWalker {
 
 		builder.patchType(made, TY_MEMBER_FIRST, run);
 		builder.patchType(made, TY_MEMBER_COUNT, count);
+		this.#importSignatures(source, id, made, depth);
 
 		return made;
+	}
+
+	/**
+	 * Brings in what an object type is called and constructed through.
+	 * @param source The buffer.
+	 * @param id The object type's ID in that buffer.
+	 * @param made The type it was brought in as.
+	 * @param depth How many types inside one another remain to follow.
+	 * @returns Nothing.
+	 */
+	#importSignatures(
+		source: ForeignSource,
+		id: number,
+		made: number,
+		depth: number,
+	): void {
+		const reader = source.types.reader;
+		const call = this.#importType(
+			source,
+			reader.callSignature(id),
+			depth - 1,
+		);
+		const construct = this.#importType(
+			source,
+			reader.constructSignature(id),
+			depth - 1,
+		);
+
+		if (call !== TYPE_NONE) {
+			this.#builder.setCallSignature(made, call);
+		}
+
+		if (construct !== TYPE_NONE) {
+			this.#builder.setConstructSignature(made, construct);
+		}
 	}
 
 	//-------------------------------------------------------------------------
@@ -15833,6 +16187,8 @@ export class TypesWalker {
 
 		switch (reader.kind(node)) {
 			case N_TSFunctionType:
+			case N_TSCallSignatureDeclaration:
+			case N_TSConstructSignatureDeclaration:
 				return this.#parameterTypes(reader.field(node, NODE_C));
 
 			case N_FunctionDeclaration:
@@ -15841,7 +16197,6 @@ export class TypesWalker {
 			case N_TSDeclareFunction:
 			case N_TSEmptyBodyFunctionExpression:
 			case N_TSMethodSignature:
-			case N_TSCallSignatureDeclaration:
 				return this.#parameterTypes(reader.field(node, NODE_D));
 
 			default:
@@ -15998,6 +16353,8 @@ export class TypesWalker {
 
 		switch (reader.kind(node)) {
 			case N_TSFunctionType:
+			case N_TSCallSignatureDeclaration:
+			case N_TSConstructSignatureDeclaration:
 				return reader.field(node, NODE_A);
 
 			case N_FunctionDeclaration:
@@ -16006,7 +16363,6 @@ export class TypesWalker {
 			case N_TSDeclareFunction:
 			case N_TSEmptyBodyFunctionExpression:
 			case N_TSMethodSignature:
-			case N_TSCallSignatureDeclaration:
 				return reader.field(node, NODE_B);
 
 			default:
@@ -16929,7 +17285,9 @@ export class TypesWalker {
 	#expressNew(node: number): number {
 		const reader = this.#reader;
 		const calleeNode = reader.field(node, NODE_A);
-		const callee = this.#calleeType(this.#express(calleeNode));
+		const value = this.#express(calleeNode);
+		const callee =
+			value === TYPE_NONE ? TYPE_NONE : this.#aliasedType(value);
 		const args = reader.field(node, NODE_B);
 		const size = reader.listSize(args);
 		const types: number[] = [];
@@ -16950,6 +17308,23 @@ export class TypesWalker {
 					node,
 					types,
 				);
+			}
+		}
+
+		// An object type with a construct signature is constructed by it.
+		if (
+			type === TYPE_NONE &&
+			callee !== TYPE_NONE &&
+			(this.#builder.typeField(callee, TY_FLAGS) & TYF_UNION) === 0
+		) {
+			const signature = this.#signatureOf(
+				callee,
+				TP_CONSTRUCT,
+				MEMBER_LOOKUP_DEPTH,
+			);
+
+			if (signature !== TYPE_NONE) {
+				type = this.#constructedThrough(signature, node, types);
 			}
 		}
 

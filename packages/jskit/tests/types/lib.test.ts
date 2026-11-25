@@ -198,7 +198,7 @@ function shadow(Math: { max: string }, parseInt: number) { Math.max; parseInt; }
 			'new Map<string, number>().get("a") => number | undefined',
 			"new Set<number>().has(1) => boolean",
 			"new Map().size => number",
-			"new Map().get(1) => unknown",
+			"new Map().get(1) => any",
 			'new Error("x").message => string',
 			"Math.max => string",
 			"parseInt => number",

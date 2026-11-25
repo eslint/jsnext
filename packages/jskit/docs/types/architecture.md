@@ -861,10 +861,12 @@ declared types  1 word per scope symbol   declared types
 node-type index NODE_TYPE_WORDS (2) each  sorted (handle, type ID) pairs
 exports         EXPORT_WORDS (4) each     name, value type, declared type,
                                           a generic alias's type parameters
-type index      TYPE_PARAMETERS_WORDS (4) sorted by type ID: the type's
+type index      TYPE_PARAMETERS_WORDS (6) sorted by type ID: the type's
                 each                      type parameters, a function's
-                                          parameter markers, and the order
-                                          its overloads are tried in
+                                          parameter markers, the order its
+                                          overloads are tried in, and an
+                                          object type's call and construct
+                                          signatures
 strings         offsets, then UTF-8 bytes padded to a word
 ```
 
@@ -967,6 +969,30 @@ them in source order; the checker tries a later declaration's before an
 earlier one's and, before either, any signature with a parameter written
 as a literal type. The field is `0` when the two orders are the same.
 `TypesBufferReader.callOrder()` reads it.
+
+`TP_CALL` and `TP_CONSTRUCT` are what an object type is when it is called
+and when it is constructed: the type ID of a function, for an interface or
+a type literal that declares a call signature, `(value: string): number`,
+or a construct signature, `new (value: string): Widget`. A signature is
+not a member — there is no name to read it by — so it is here and not in
+the member run. Several signatures of one kind are one overloaded
+function, folded and ordered exactly as the methods of one name are,
+across every declaration of a merged interface. A construct signature is
+recorded as a plain function whose return type is what `new` makes, so
+that everything a call does with a signature — choosing among overloads,
+inferring type arguments — is done for `new` by the same code.
+`callSignature()` and `constructSignature()` read them.
+
+A call whose callee is an object type goes through its call signature,
+and `new` of a value whose type is no class goes through its construct
+signature. The signature is found through a reference, with the
+reference's type arguments applied, and through the interfaces an
+interface extends. This is what types `String(x)`, `Symbol()`, and
+`Date()`, and what makes `new Map()` a `Map<any, any>`: the library
+declares `Map` the value as a `MapConstructor`, and that interface's
+construct signatures say what `new` makes. Where they do not settle it —
+`new Map([["a", 1]])`, which two generic signatures might take — `new` of
+a library name is still the bare reference it always was.
 
 A tuple's rest and optional elements are in the record too: `TY_DATA1` is
 the pool handle of one `TUPLE_ELEMENT_*` marker per element whenever an
@@ -1223,8 +1249,9 @@ working as designed.
 4. **Member lists can be inexact.** Spreads, computed keys, and call
    signatures mark a type `TYS_INEXACT` or are skipped; a missing member on an inexact type proves nothing, and lookups
    return `TYPE_NONE` rather than "not present". A call or construct
-   signature additionally marks the type `TYS_CALLABLE` — its structure is
-   not recorded, but callability is, because it decides `typeof`.
+   signature additionally marks the type `TYS_CALLABLE`, because
+   callability decides `typeof`. The signature itself is no member and is
+   [in the type index](#what-the-record-does-not-hold).
 5. **Narrowing follows tests of names only.** Outside the code
    [a test guards](#expressions), the recorded type of a reference is the
    symbol's declared or initialized type. Nothing is narrowed
@@ -1244,10 +1271,9 @@ working as designed.
       [the arguments do not settle](#deliberate-silence) —
       `numbers.reduce((a, b) => a + b, 0)`, `Array.from(list)`,
       `list.filter(x => x !== null)`;
-    - a call or `new` of a library value through its call or construct
-      signature — `String(x)`, `Symbol()` — which no record holds (item 4);
-      `new` of a library class by name is still the reference it always
-      was;
+    - `new` of a library class whose construct signatures the arguments
+      do not settle — `new Map([["a", 1]])`, `new Set(list)` — which is
+      the bare reference, `Map`, with no type arguments;
     - a member of a function — `f.bind`, `f.name` — or of an object type
       that it has from `Function` or `Object` and not from its own
       declaration, and a character read from a string by index;

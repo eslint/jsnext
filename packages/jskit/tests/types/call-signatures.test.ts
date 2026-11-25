@@ -1,0 +1,199 @@
+/**
+ * @fileoverview Call and construct signatures: what a value of an object
+ * type is when it is called, and what `new` of it makes. Each program here
+ * is also graded against `ts.TypeChecker` through
+ * `fixtures/conformance.json`.
+ */
+
+import { describe, expect, it } from "vitest";
+import {
+	analyze,
+	inferTypes,
+	parse,
+	toAST,
+	toTypeTree,
+	Types,
+	TypesBufferReader,
+} from "../../src/index.js";
+
+/**
+ * The type of every expression statement in a program, in source order.
+ * @param code The source text.
+ * @returns One entry for each statement: its own text, without its
+ *      semicolon, then what `typeToString()` answers for the expression.
+ */
+function statements(code: string): string[] {
+	const parsed = parse(code, { source: true });
+	const types = inferTypes(parsed, analyze(parsed, { sourceType: "module" }));
+	const queries = new Types(types, parsed);
+	const found: string[] = [];
+
+	(function visit(value: unknown): void {
+		if (value === null || typeof value !== "object") {
+			return;
+		}
+
+		if (Array.isArray(value)) {
+			value.forEach(visit);
+			return;
+		}
+
+		const node = value as {
+			type?: string;
+			expression?: { start: number; end: number };
+		};
+
+		if (node.type === "ExpressionStatement" && node.expression) {
+			const text = code.slice(node.expression.start, node.expression.end);
+
+			found.push(
+				`${text} => ${queries.typeToString(node.expression as never)}`,
+			);
+		}
+
+		for (const key of Object.keys(node)) {
+			visit((node as Record<string, unknown>)[key]);
+		}
+	})(toAST(parsed));
+
+	return found;
+}
+
+describe("a value whose type declares call and construct signatures", () => {
+	it("is called and constructed through them", () => {
+		const code = `interface J { b: string }
+interface JC { new (n?: number): J; (n?: number): J; readonly prototype: J; of(): J }
+declare var JV: JC;
+new JV(); new JV().b; JV(1); JV(1).b; JV.of().b; JV.prototype;
+interface GC { new <T>(v: T): T[]; new (): number[]; <T>(v: T): T }
+declare var GV: GC; new GV(1); new GV(); new GV<string>("a"); GV(1); GV("a");
+declare var Anon: { new (): J; (): string }; new Anon(); Anon();
+interface Base { (x: number): string } interface Derived extends Base { extra: 1 } declare const d: Derived; d(1); d.extra;
+interface Fn<T> { (x: T): T; new (x: T): T[] } declare const f: Fn<string>; f("a"); new f("a");
+type Obj<T> = { (x: T): T; tag: string }; declare const o: Obj<number>; o(1); o.tag;
+interface Merged { (a: string): 1 } interface Merged { (a: number): 2 } declare const mg: Merged; mg("a"); mg(1);
+declare const either: JC | GC; declare const maybe: JC | null; declare const plain: J; either(1); plain; maybe;
+export {};`;
+
+		expect(statements(code)).toEqual([
+			"new JV() => J",
+			"new JV().b => string",
+			"JV(1) => J",
+			"JV(1).b => string",
+			"JV.of().b => string",
+			"JV.prototype => J",
+			"new GV(1) => number[]",
+			"new GV() => unknown",
+			'new GV<string>("a") => unknown',
+			"GV(1) => 1",
+			'GV("a") => "a"',
+			"new Anon() => J",
+			"Anon() => string",
+			"d(1) => string",
+			"d.extra => 1",
+			'f("a") => string',
+			'new f("a") => string[]',
+			"o(1) => number",
+			"o.tag => string",
+			'mg("a") => 1',
+			"mg(1) => 2",
+			"either(1) => unknown",
+			"plain => J",
+			"maybe => JC | null",
+		]);
+	});
+});
+
+describe("a standard-library value", () => {
+	it("is called and constructed through the signatures its interface declares", () => {
+		const code = `String(1); Number("1"); Boolean(0); Symbol("x"); BigInt(1); Date(); Array(3); Object(1); Error("x"); RegExp("a");
+new Date(); new Map(); new Map<string, number>(); new Map().get(1); new Set<number>(); new Error("x"); new Error("x").message; new RegExp("a"); new Object(); new Number(1); new String("a"); new Boolean(1); new Function("a");
+new Promise<number>(r => r(1)); new Uint8Array(4).length; new Array<string>(3).length; [1, 2].map(x => String(x)); ["1"].map(x => Number(x));
+new Map([["a", 1]]); new Set([1]); new WeakMap(); new Array(1, 2); new Proxy({}, {}); [1, 2].map(String);
+export {};`;
+
+		expect(statements(code)).toEqual([
+			"String(1) => string",
+			'Number("1") => number',
+			"Boolean(0) => boolean",
+			'Symbol("x") => symbol',
+			"BigInt(1) => bigint",
+			"Date() => string",
+			"Array(3) => any[]",
+			"Object(1) => any",
+			'Error("x") => Error',
+			'RegExp("a") => RegExp',
+			"new Date() => Date",
+			"new Map() => Map<any, any>",
+			"new Map<string, number>() => Map<string, number>",
+			"new Map().get(1) => any",
+			"new Set<number>() => Set<number>",
+			'new Error("x") => Error',
+			'new Error("x").message => string',
+			'new RegExp("a") => RegExp',
+			"new Object() => Object",
+			"new Number(1) => Number",
+			'new String("a") => String',
+			"new Boolean(1) => Boolean",
+			'new Function("a") => Function',
+			"new Promise<number>(r => r(1)) => Promise<number>",
+			"new Uint8Array(4).length => number",
+			"new Array<string>(3).length => number",
+			"[1, 2].map(x => String(x)) => string[]",
+			'["1"].map(x => Number(x)) => number[]',
+			'new Map([["a", 1]]) => Map',
+			"new Set([1]) => Set",
+			"new WeakMap() => WeakMap",
+			"new Array(1, 2) => unknown[]",
+			"new Proxy({}, {}) => Proxy",
+			"[1, 2].map(String) => unknown",
+		]);
+	});
+});
+
+describe("the signatures an object type declares", () => {
+	it("are in the type index, not among its members", () => {
+		const code = `interface Both { (a: string): number; new (a: string): Date; name: string }
+interface Many { (a: string): 1; (a: number): 2 }
+interface Neither { name: string }`;
+		const parsed = parse(code, { source: true });
+		const scope = analyze(parsed);
+		const types = inferTypes(parsed, scope);
+		const reader = new TypesBufferReader(types);
+		const tree = toTypeTree(types, parsed, scope);
+		const queries = new Types(types, parsed);
+
+		expect(
+			tree.types
+				.filter(type => type.shape.includes("interface"))
+				.map(type => ({
+					name: type.name,
+					members: type.members.map(member => member.name),
+					call:
+						type.call === undefined
+							? null
+							: queries.typeToStringById(type.call),
+					construct:
+						type.construct === undefined
+							? null
+							: queries.typeToStringById(type.construct),
+				})),
+		).toEqual([
+			{
+				name: "Both",
+				members: ["name"],
+				call: "(string) => number",
+				construct: "(string) => Date",
+			},
+			{
+				name: "Many",
+				members: [],
+				call: "{ (string): 1; (number): 2; }",
+				construct: null,
+			},
+			{ name: "Neither", members: ["name"], call: null, construct: null },
+		]);
+		expect(reader.callSignature(0)).toBe(0);
+		expect(reader.constructSignature(0)).toBe(0);
+	});
+});

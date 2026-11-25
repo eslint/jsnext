@@ -369,6 +369,29 @@ impl TypesBuilder {
         self.set_indexed(type_id, TP_ORDER, order);
     }
 
+    /// Says what an object type is called through: a function's type ID.
+    pub fn set_call_signature(&mut self, type_id: u32, signature: u32) {
+        self.set_indexed(type_id, TP_CALL, signature);
+    }
+
+    /// What an object type is called through, `TYPE_NONE` for a type that
+    /// declares no call signature.
+    pub fn call_signature(&self, type_id: u32) -> u32 {
+        self.indexed_field(type_id, TP_CALL)
+    }
+
+    /// Says what `new` of an object type goes through: a function's type
+    /// ID.
+    pub fn set_construct_signature(&mut self, type_id: u32, signature: u32) {
+        self.set_indexed(type_id, TP_CONSTRUCT, signature);
+    }
+
+    /// What `new` of an object type goes through, `TYPE_NONE` for a type
+    /// that declares no construct signature.
+    pub fn construct_signature(&self, type_id: u32) -> u32 {
+        self.indexed_field(type_id, TP_CONSTRUCT)
+    }
+
     /// Sets one field of a type's entry in the type index.
     fn set_indexed(&mut self, type_id: u32, field: usize, value: u32) {
         self.indexed.entry(type_id).or_default()[field - 1] = value;

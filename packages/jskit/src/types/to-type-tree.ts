@@ -213,6 +213,12 @@ export interface TypeTreeType {
 	/** The members, for object-like types. */
 	members: TypeTreeMember[];
 
+	/** The function the type is called through, when it declares one. */
+	call?: number;
+
+	/** The function `new` of the type goes through, when it declares one. */
+	construct?: number;
+
 	/**
 	 * How a function takes each argument — `"required"`, `"optional"`,
 	 * `"rest"`, or `"this"` — present only when some parameter is not
@@ -397,6 +403,8 @@ export function toTypeTree(
 		}
 
 		const markers = buffer.listItems(buffer.parameterMarkers(type));
+		const call = buffer.callSignature(type);
+		const construct = buffer.constructSignature(type);
 
 		typeList.push({
 			typeId: type,
@@ -411,6 +419,8 @@ export function toTypeTree(
 			related: pooled ? buffer.listItems(data0) : [],
 			data: buffer.typeField(type, TY_DATA1),
 			members,
+			...(call === 0 ? {} : { call }),
+			...(construct === 0 ? {} : { construct }),
 			...(markers.length === 0
 				? {}
 				: {

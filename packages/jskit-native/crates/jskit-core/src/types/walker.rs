@@ -163,8 +163,24 @@ const PRIMITIVE_KINDS: [(u32, u32); 4] = [
 struct MemberEntry {
     name: u32,
     type_id: u32,
+
+    /// The `TMF_*` flags, and for an entry that is no member but a call
+    /// or construct signature, `ENTRY_CALL` or `ENTRY_CONSTRUCT`.
     flags: u32,
 }
+
+/// The name a call signature is collected under, and a construct
+/// signature: neither is any string's ID, so that signatures of one kind
+/// are folded into overloads as the methods of one name are, and no member
+/// is.
+const ENTRY_NAME_CALL: u32 = 0xffff_fff0;
+const ENTRY_NAME_CONSTRUCT: u32 = 0xffff_fff1;
+
+/// An entry that is a call signature, not a member.
+const ENTRY_CALL: u32 = 1 << 16;
+
+/// An entry that is a construct signature, not a member.
+const ENTRY_CONSTRUCT: u32 = 1 << 17;
 
 /// An interface's declarations so far, for merging the ones that follow.
 struct InterfaceMerge {
@@ -795,6 +811,12 @@ pub struct TypesWalker<'a, 'b> {
     /// Whether a re-export is being written.
     copying: bool,
 
+    /// The call signature the member run last written set apart.
+    written_call: u32,
+
+    /// The construct signature the member run last written set apart.
+    written_construct: u32,
+
     /// The pool handle of the markers of the parameter list last read by
     /// `parameter_pool()`, `0` when every parameter in it is required.
     pool_markers: u32,
@@ -983,6 +1005,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             imported_aliases: HashMap::new(),
             imported_entries: HashMap::new(),
             copying: false,
+            written_call: TYPE_NONE,
+            written_construct: TYPE_NONE,
             pool_markers: 0,
             fixed: None,
             default_export: TYPE_NONE,
@@ -1033,6 +1057,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 let (first, count) = self.write_members(&merge.entries);
 
+                self.note_signatures(merge.type_id);
                 self.builder.patch_type(merge.type_id, TY_MEMBER_FIRST, first);
                 self.builder.patch_type(merge.type_id, TY_MEMBER_COUNT, count);
 
@@ -4196,6 +4221,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             types.push(next);
         }
 
+        // What it is called and constructed through is rewritten with it.
+        let call = self.builder.call_signature(type_id);
+        let construct = self.builder.construct_signature(type_id);
+        let next_call = self.instantiate(call, from, to, depth - 1);
+        let next_construct = self.instantiate(construct, from, to, depth - 1);
+
+        if (next_call == TYPE_NONE && call != TYPE_NONE)
+            || (next_construct == TYPE_NONE && construct != TYPE_NONE)
+        {
+            return TYPE_NONE;
+        }
+
+        changed |= next_call != call || next_construct != construct;
+
         if !changed {
             return type_id;
         }
@@ -4216,9 +4255,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let symbol = self.builder.type_field(type_id, TY_SYMBOL);
         let data1 = self.builder.type_field(type_id, TY_DATA1);
         let handle = self.builder.type_field(type_id, TY_NODE);
+        let made = self
+            .builder
+            .add_type(flags, shape, symbol, pool, data1, run, count, handle);
 
-        self.builder
-            .add_type(flags, shape, symbol, pool, data1, run, count, handle)
+        if next_call != TYPE_NONE {
+            self.builder.set_call_signature(made, next_call);
+        }
+
+        if next_construct != TYPE_NONE {
+            self.builder.set_construct_signature(made, next_construct);
+        }
+
+        made
     }
 
     /// The type of a member on a type, following references and heritage.
@@ -4788,8 +4837,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             N_TS_TYPE_LITERAL => {
                 let (first, count, extra) = self.signature_members(ast.field(node, NODE_A));
                 let handle = self.handle(node);
-
-                self.builder.add_type(
+                let made = self.builder.add_type(
                     TYF_OBJECT,
                     TYS_ANONYMOUS | extra,
                     0,
@@ -4798,7 +4846,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     first,
                     count,
                     handle,
-                )
+                );
+
+                self.note_signatures(made);
+
+                made
             }
 
             N_TS_TYPE_REFERENCE => self.type_reference(node),
@@ -6187,13 +6239,42 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 continue;
             }
 
-            // A call or construct signature is not recorded as a member,
-            // which makes the type inexact — and callable, which is what
-            // decides `typeof`: a value of the type answers `"function"`.
+            // A call or construct signature is no member, which makes the
+            // type inexact — and callable, which is what decides `typeof`:
+            // a value of the type answers `"function"`. It is collected
+            // with the members, under a name no member has, so that
+            // several of one kind are folded into overloads, and is set
+            // apart again when the members are written.
             if kind == N_TS_CALL_SIGNATURE_DECLARATION
                 || kind == N_TS_CONSTRUCT_SIGNATURE_DECLARATION
             {
+                let is_call = kind == N_TS_CALL_SIGNATURE_DECLARATION;
+
                 shape |= TYS_CALLABLE | TYS_INEXACT;
+
+                let signature = self.signature_type(
+                    ast.field(member, NODE_A),
+                    ast.field(member, NODE_B),
+                    ast.field(member, NODE_C),
+                    false,
+                    false,
+                    member,
+                );
+
+                entries.push(MemberEntry {
+                    name: if is_call {
+                        ENTRY_NAME_CALL
+                    } else {
+                        ENTRY_NAME_CONSTRUCT
+                    },
+                    type_id: signature,
+                    flags: TMF_METHOD
+                        | if is_call {
+                            ENTRY_CALL
+                        } else {
+                            ENTRY_CONSTRUCT
+                        },
+                });
             }
         }
 
@@ -6290,12 +6371,37 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// Writes a collected member run contiguously.
     fn write_members(&mut self, entries: &[MemberEntry]) -> (u32, u32) {
         let first = self.builder.member_count();
+        let mut count = 0;
+
+        self.written_call = TYPE_NONE;
+        self.written_construct = TYPE_NONE;
 
         for entry in entries {
-            self.builder.add_member(entry.name, entry.type_id, entry.flags);
+            // A signature is no member: it is kept for `note_signatures()`.
+            if (entry.flags & ENTRY_CALL) != 0 {
+                self.written_call = entry.type_id;
+            } else if (entry.flags & ENTRY_CONSTRUCT) != 0 {
+                self.written_construct = entry.type_id;
+            } else {
+                self.builder.add_member(entry.name, entry.type_id, entry.flags);
+                count += 1;
+            }
         }
 
-        (first, entries.len() as u32)
+        (first, count)
+    }
+
+    /// Says what a type is called and constructed through, from the
+    /// signatures the member run last written set apart.
+    fn note_signatures(&mut self, type_id: u32) {
+        if self.written_call != TYPE_NONE {
+            self.builder.set_call_signature(type_id, self.written_call);
+        }
+
+        if self.written_construct != TYPE_NONE {
+            self.builder
+                .set_construct_signature(type_id, self.written_construct);
+        }
     }
 
     //-------------------------------------------------------------------------
@@ -6679,8 +6785,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// The parameter list of a signature.
     fn signature_parameters(&self, signature: u32) -> u32 {
         let handle = self.builder.type_field(signature, TY_NODE);
+        let node = self.ast.node_at_handle(handle);
+        let kind = self.ast.kind(node);
 
-        self.ast.field(self.ast.node_at_handle(handle), NODE_B)
+        // A call or construct signature has no name before its parameters.
+        if kind == N_TS_CALL_SIGNATURE_DECLARATION || kind == N_TS_CONSTRUCT_SIGNATURE_DECLARATION {
+            self.ast.field(node, NODE_A)
+        } else {
+            self.ast.field(node, NODE_B)
+        }
     }
 
     /// Whether any parameter of a signature has a type written as a literal:
@@ -7066,7 +7179,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             | N_TS_DECLARE_FUNCTION
             | N_TS_EMPTY_BODY_FUNCTION_EXPRESSION
             | N_TS_METHOD_SIGNATURE
-            | N_TS_CALL_SIGNATURE_DECLARATION => return true,
+            | N_TS_CALL_SIGNATURE_DECLARATION
+            | N_TS_CONSTRUCT_SIGNATURE_DECLARATION => return true,
 
             N_FUNCTION_DECLARATION | N_FUNCTION_EXPRESSION | N_ARROW_FUNCTION_EXPRESSION => {}
 
@@ -7799,6 +7913,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             handle,
         );
 
+        self.note_signatures(type_id);
         self.note_iterators(type_id, &iterators);
 
         if scope_symbol != -1 {
@@ -9725,11 +9840,173 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// The signature behind a callee: a callee typed by a name for a
     /// function type — `type Fn = () => string` — is called through the
     /// type the name stands for.
-    fn callee_type(&self, type_id: u32) -> u32 {
+    fn callee_type(&mut self, type_id: u32) -> u32 {
         if type_id == TYPE_NONE {
-            TYPE_NONE
+            return TYPE_NONE;
+        }
+
+        let named = self.aliased_type(type_id);
+
+        // An object type with a call signature is called through it.
+        if (self.builder.type_field(named, TY_FLAGS) & TYF_UNION) == 0
+            && (self.builder.type_field(named, TY_SHAPE) & TYS_FUNCTION) == 0
+        {
+            let signature = self.signature_of(named, TP_CALL, MEMBER_LOOKUP_DEPTH);
+
+            if signature != TYPE_NONE {
+                return signature;
+            }
+        }
+
+        named
+    }
+
+    /// What an object type is called or constructed through: the signature
+    /// the type declares, read through a reference to it — with the
+    /// reference's type arguments in place of the declaration's type
+    /// parameters — and through the interfaces it extends. `field` is
+    /// `TP_CALL` or `TP_CONSTRUCT`. `TYPE_NONE` when the type declares no
+    /// such signature or it is out of reach.
+    fn signature_of(&mut self, type_id: u32, field: usize, depth: u32) -> u32 {
+        if type_id < TYPE_INTRINSIC_COUNT || depth == 0 {
+            return TYPE_NONE;
+        }
+
+        let shape = self.builder.type_field(type_id, TY_SHAPE);
+
+        if (shape & TYS_REFERENCE) != 0 {
+            let symbol = self.builder.type_field(type_id, TY_SYMBOL);
+
+            if symbol == 0 || (shape & TYS_FOREIGN) != 0 {
+                return TYPE_NONE;
+            }
+
+            let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
+
+            // A name this file does not declare is read where it is.
+            if target == 0
+                || (self.builder.symbol_field(symbol - 1, SY_ORIGIN) != TYO_LOCAL
+                    && !self.imported_aliases.contains_key(&(target - 1)))
+            {
+                return self.foreign_signature(type_id, symbol - 1, field);
+            }
+
+            let declared = self.builder.declared_type(target - 1);
+            let found = self.signature_of(declared, field, depth - 1);
+
+            return self.applied(type_id, target - 1, found);
+        }
+
+        if (self.builder.type_field(type_id, TY_FLAGS) & TYF_OBJECT) == 0 {
+            return TYPE_NONE;
+        }
+
+        let own = if field == TP_CALL {
+            self.builder.call_signature(type_id)
         } else {
-            self.aliased_type(type_id)
+            self.builder.construct_signature(type_id)
+        };
+
+        if own != TYPE_NONE || (shape & TYS_INTERFACE) == 0 {
+            return own;
+        }
+
+        // An interface is called as the interfaces it extends are.
+        let bases = self.builder.type_field(type_id, TY_DATA0);
+        let count = if bases == 0 {
+            0
+        } else {
+            self.builder.pool_count(bases)
+        };
+
+        for i in 0..count {
+            let base = self.builder.pool_item(bases, i);
+            let found = self.signature_of(base, field, depth - 1);
+
+            if found != TYPE_NONE {
+                return found;
+            }
+        }
+
+        TYPE_NONE
+    }
+
+    /// What a type another buffer declares is called or constructed
+    /// through, read through a reference to it. `TYPE_NONE` when the
+    /// buffer is out of reach or the type declares no such signature.
+    fn foreign_signature(&mut self, reference: u32, symbol: u32, field: usize) -> u32 {
+        let Some(source) = self.source_of(symbol) else {
+            return TYPE_NONE;
+        };
+        let declared_name = self
+            .builder
+            .string_at(self.builder.symbol_field(symbol, SY_NAME))
+            .to_vec();
+        let declared = match self.hidden_declared.get(&symbol) {
+            Some(&hidden) => hidden,
+            None => self.foreign_declared(source, &declared_name),
+        };
+
+        if declared == TYPE_NONE {
+            return TYPE_NONE;
+        }
+
+        let types = self.sources[source].types;
+        let written = if field == TP_CALL {
+            types.call_signature(declared)
+        } else {
+            types.construct_signature(declared)
+        };
+        let found = self.import_type(source, written, FOREIGN_DEPTH);
+
+        if found < TYPE_INTRINSIC_COUNT {
+            return found;
+        }
+
+        if let Some(&known) = self.applied_memo.get(&(reference, found)) {
+            return known;
+        }
+
+        let args = self.builder.type_field(reference, TY_DATA0);
+        let type_id = self.apply_foreign(source, declared, args, found);
+
+        self.applied_memo.insert((reference, found), type_id);
+
+        type_id
+    }
+
+    /// What `new` makes through a construct signature, or through the
+    /// several an object type declares: the signature's return type, with
+    /// the signature's own type parameters as the call writes them or as
+    /// its arguments say. `TYPE_NONE` when the choice of signature is not
+    /// certain or a type parameter is left unknown.
+    fn constructed_through(&mut self, callee: u32, node: u32, args: &[u32]) -> u32 {
+        let mut type_id = self.builder.type_field(callee, TY_DATA1);
+        let mut signature = callee;
+
+        if (self.builder.type_field(callee, TY_SHAPE) & TYS_OVERLOADED) != 0 {
+            signature = TYPE_NONE;
+
+            if type_id == TYPE_NONE {
+                signature = self.resolve_overload(callee, node, args);
+                type_id = if signature == TYPE_NONE {
+                    TYPE_NONE
+                } else {
+                    self.builder.type_field(signature, TY_DATA1)
+                };
+            }
+        }
+
+        if signature == TYPE_NONE || type_id == TYPE_NONE {
+            return type_id;
+        }
+
+        let args_node = self.ast.field(node, NODE_C);
+
+        if args_node != 0 {
+            self.written_arguments(signature, args_node, type_id)
+        } else {
+            self.inferred_arguments(signature, node, args, type_id)
         }
     }
 
@@ -10163,6 +10440,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         self.builder.patch_type(made, TY_MEMBER_FIRST, run);
         self.builder.patch_type(made, TY_MEMBER_COUNT, count);
+        self.import_signatures(source, id, made, FOREIGN_DEPTH);
 
         made
     }
@@ -11276,8 +11554,24 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         self.builder.patch_type(made, TY_MEMBER_FIRST, run);
         self.builder.patch_type(made, TY_MEMBER_COUNT, count);
+        self.import_signatures(source, id, made, depth);
 
         made
+    }
+
+    /// Brings in what an object type is called and constructed through.
+    fn import_signatures(&mut self, source: usize, id: u32, made: u32, depth: u32) {
+        let types = self.sources[source].types;
+        let call = self.import_type(source, types.call_signature(id), depth - 1);
+        let construct = self.import_type(source, types.construct_signature(id), depth - 1);
+
+        if call != TYPE_NONE {
+            self.builder.set_call_signature(made, call);
+        }
+
+        if construct != TYPE_NONE {
+            self.builder.set_construct_signature(made, construct);
+        }
     }
 
     //-------------------------------------------------------------------------
@@ -12895,8 +13189,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     fn express_new(&mut self, node: u32) -> u32 {
         let ast = self.ast;
         let callee_node = ast.field(node, NODE_A);
-        let callee = self.express(callee_node);
-        let callee = self.callee_type(callee);
+        let value = self.express(callee_node);
+        let callee = if value == TYPE_NONE {
+            TYPE_NONE
+        } else {
+            self.aliased_type(value)
+        };
         let args = ast.field(node, NODE_B);
         let size = ast.raw_list_size(args);
         let mut types: Vec<u32> = Vec::new();
@@ -12916,6 +13214,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let instance = self.builder.type_field(callee, TY_DATA1);
 
                 type_id = self.constructed(instance, ast.field(node, NODE_C), node, &types);
+            }
+        }
+
+        // An object type with a construct signature is constructed by it.
+        if type_id == TYPE_NONE
+            && callee != TYPE_NONE
+            && (self.builder.type_field(callee, TY_FLAGS) & TYF_UNION) == 0
+        {
+            let signature = self.signature_of(callee, TP_CONSTRUCT, MEMBER_LOOKUP_DEPTH);
+
+            if signature != TYPE_NONE {
+                type_id = self.constructed_through(signature, node, &types);
             }
         }
 
@@ -13309,14 +13619,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let node = ast.node_at_handle(handle);
 
         match ast.kind(node) {
-            N_TS_FUNCTION_TYPE => self.parameter_types(ast.field(node, NODE_C)),
+            N_TS_FUNCTION_TYPE
+            | N_TS_CALL_SIGNATURE_DECLARATION
+            | N_TS_CONSTRUCT_SIGNATURE_DECLARATION => {
+                self.parameter_types(ast.field(node, NODE_C))
+            }
             N_FUNCTION_DECLARATION
             | N_FUNCTION_EXPRESSION
             | N_ARROW_FUNCTION_EXPRESSION
             | N_TS_DECLARE_FUNCTION
             | N_TS_EMPTY_BODY_FUNCTION_EXPRESSION
-            | N_TS_METHOD_SIGNATURE
-            | N_TS_CALL_SIGNATURE_DECLARATION => self.parameter_types(ast.field(node, NODE_D)),
+            | N_TS_METHOD_SIGNATURE => self.parameter_types(ast.field(node, NODE_D)),
             _ => Vec::new(),
         }
     }
@@ -13430,14 +13743,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let node = ast.node_at_handle(handle);
 
         match ast.kind(node) {
-            N_TS_FUNCTION_TYPE => Some(ast.field(node, NODE_A)),
+            N_TS_FUNCTION_TYPE
+            | N_TS_CALL_SIGNATURE_DECLARATION
+            | N_TS_CONSTRUCT_SIGNATURE_DECLARATION => Some(ast.field(node, NODE_A)),
             N_FUNCTION_DECLARATION
             | N_FUNCTION_EXPRESSION
             | N_ARROW_FUNCTION_EXPRESSION
             | N_TS_DECLARE_FUNCTION
             | N_TS_EMPTY_BODY_FUNCTION_EXPRESSION
-            | N_TS_METHOD_SIGNATURE
-            | N_TS_CALL_SIGNATURE_DECLARATION => Some(ast.field(node, NODE_B)),
+            | N_TS_METHOD_SIGNATURE => Some(ast.field(node, NODE_B)),
             _ => None,
         }
     }

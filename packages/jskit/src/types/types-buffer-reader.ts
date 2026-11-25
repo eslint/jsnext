@@ -20,6 +20,8 @@ import {
 	EXPORT_WORDS,
 	TYPES_H_EXPORTS_BASE,
 	TYPES_H_EXPORT_COUNT,
+	TP_CALL,
+	TP_CONSTRUCT,
 	TP_MARKERS,
 	TP_ORDER,
 	TP_PARAMETERS,
@@ -313,6 +315,29 @@ export class TypesBufferReader {
 	 */
 	callOrder(type: number): number {
 		return this.#indexed(type, TP_ORDER);
+	}
+
+	/**
+	 * What an object type is called through: the call signature an
+	 * interface or a type literal declares, or the overloaded function
+	 * that holds several.
+	 * @param type The object type's ID.
+	 * @returns The function's type ID, or `0` for a type that declares no
+	 *      call signature.
+	 */
+	callSignature(type: number): number {
+		return this.#indexed(type, TP_CALL);
+	}
+
+	/**
+	 * What `new` of an object type goes through: the construct signature
+	 * it declares, as a function whose return type is what `new` makes.
+	 * @param type The object type's ID.
+	 * @returns The function's type ID, or `0` for a type that declares no
+	 *      construct signature.
+	 */
+	constructSignature(type: number): number {
+		return this.#indexed(type, TP_CONSTRUCT);
 	}
 
 	/**

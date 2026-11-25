@@ -69,6 +69,8 @@ import {
 	EX_VALUE,
 	TYPES_H_EXPORTS_BASE,
 	TYPES_H_EXPORT_COUNT,
+	TP_CALL,
+	TP_CONSTRUCT,
 	TP_MARKERS,
 	TP_ORDER,
 	TP_PARAMETERS,
@@ -741,6 +743,46 @@ export class TypesBuilder {
 	 */
 	setCallOrder(type: number, order: number): void {
 		this.#setIndexed(type, TP_ORDER, order);
+	}
+
+	/**
+	 * Says what an object type is called through.
+	 * @param type The object type's ID.
+	 * @param signature The function's type ID.
+	 * @returns Nothing.
+	 */
+	setCallSignature(type: number, signature: number): void {
+		this.#setIndexed(type, TP_CALL, signature);
+	}
+
+	/**
+	 * What an object type is called through.
+	 * @param type The object type's ID.
+	 * @returns The function's type ID, `TYPE_NONE` for a type that
+	 *      declares no call signature.
+	 */
+	callSignature(type: number): number {
+		return this.#indexed.get(type)?.[TP_CALL - 1] ?? 0;
+	}
+
+	/**
+	 * Says what `new` of an object type goes through.
+	 * @param type The object type's ID.
+	 * @param signature The function's type ID.
+	 * @returns Nothing.
+	 */
+	setConstructSignature(type: number, signature: number): void {
+		this.#setIndexed(type, TP_CONSTRUCT, signature);
+	}
+
+	/**
+	 * What `new` of an object type goes through.
+	 * @param type The object type's ID.
+	 * @returns The function's type ID, `TYPE_NONE` for a type that
+	 *      declares no construct signature.
+	 */
+	constructSignature(type: number): number {
+		return this.#indexed.get(type)?.[TP_CONSTRUCT - 1] ?? 0;
 	}
 
 	/**

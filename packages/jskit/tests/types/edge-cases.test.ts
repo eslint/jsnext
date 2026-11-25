@@ -550,7 +550,9 @@ describe("query boundaries", () => {
 	});
 
 	it("renders parenthesized union elements and unknown arrays", () => {
-		const code = `let a: (string | number)[]; const b = new Array(); a; b;`;
+		// `Array` with no type argument is an error to the checker; it is the
+		// one way left to write an array of nothing known.
+		const code = `let a: (string | number)[]; declare const b: Array; a; b;`;
 		const fixture = typesOf(code);
 
 		expect(
