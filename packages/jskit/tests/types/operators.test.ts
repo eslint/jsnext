@@ -139,3 +139,83 @@ str || 1;
 		]);
 	});
 });
+
+describe("an array literal under an array pattern", () => {
+	it("is a tuple where it is assigned to the pattern", () => {
+		const code = `let a = 1; let b = "x"; let c: number | undefined; let rest: number[] = [];
+declare const tup: [number, string]; declare const arr: number[];
+[a, b] = [1, "x"];
+[a, ...rest] = [1, 2, 3];
+[a, [b]] = [1, ["x"]];
+[a = 5, b] = [1, "x"];
+[c] = [];
+[, b] = [1, "x"];
+[a] = [1, "extra"];
+[a, b] = [1 as const, "x"];
+[a, b] = [...tup];
+[a, b] = [...arr, "s"];
+[a, , b] = [1, , "x"];`;
+
+		expect(statements(code)).toEqual([
+			'[a, b] = [1, "x"] => [number, string]',
+			"[a, ...rest] = [1, 2, 3] => [number, number, number]",
+			'[a, [b]] = [1, ["x"]] => [number, [string]]',
+			'[a = 5, b] = [1, "x"] => [number, string]',
+			"[c] = [] => []",
+			'[, b] = [1, "x"] => [number, string]',
+			'[a] = [1, "extra"] => [number, string]',
+			'[a, b] = [1 as const, "x"] => [1, string]',
+			"[a, b] = [...tup] => [number, string]",
+			'[a, b] = [...arr, "s"] => [...number[], string]',
+			'[a, , b] = [1, , "x"] => [number, undefined, string]',
+		]);
+	});
+
+	it("stays an array where the pattern has no position to read", () => {
+		const code = `let rest: number[] = []; let a = 1; declare const arr: number[]; declare const tup: [number, string];
+[...rest] = [1, 2];
+[a] = [...arr];
+[a] = arr;
+[a] = tup;
+[] = [1, "x"];`;
+
+		expect(statements(code)).toEqual([
+			"[...rest] = [1, 2] => number[]",
+			"[a] = [...arr] => number[]",
+			"[a] = arr => number[]",
+			"[a] = tup => [number, string]",
+			'[] = [1, "x"] => (number | string)[]',
+		]);
+	});
+
+	it("binds the names of a declaration from the tuple", () => {
+		const code = `declare const arr: string[]; declare const tup: [number, string];
+const [k, ...r] = [1, 2, 3];
+const [f, g] = [...tup];
+const [i, j] = [...arr, 1];
+const [h1, , h3] = [1, , "x"];
+const [t1, ...t2] = [...tup];
+const [...all] = [1, "x"];
+const [[...in1], in2] = [[1, "x"], true];
+let [m1, [m2]] = [1, ["x"]];
+k; r; f; g; i; j; h1; h3; t1; t2; all; in1; in2; m1; m2;`;
+
+		expect(statements(code)).toEqual([
+			"k => number",
+			"r => [number, number]",
+			"f => number",
+			"g => string",
+			"i => string | number",
+			"j => string | number",
+			"h1 => number",
+			"h3 => string",
+			"t1 => number",
+			"t2 => [string]",
+			"all => (number | string)[]",
+			"in1 => (number | string)[]",
+			"in2 => boolean",
+			"m1 => number",
+			"m2 => string",
+		]);
+	});
+});
