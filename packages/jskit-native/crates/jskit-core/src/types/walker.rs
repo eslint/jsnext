@@ -7683,7 +7683,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 Some(list) => list[i as usize],
                 None => self.builder.pool_item(pool, i),
             };
-            let fit = self.signature_fit(signature, args);
+            let fit = self.signature_fit(signature, args, None);
 
             if fit == FIT_NO {
                 continue;
@@ -7744,7 +7744,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 None => self.builder.pool_item(pool, i),
             };
 
-            if self.signature_fit(signature, args) != FIT_NO {
+            if self.signature_fit(signature, args, None) != FIT_NO {
                 standing.push(signature);
             }
         }
@@ -7757,7 +7757,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// `args` is the type ID of each argument, `TYPE_NONE` where unknown.
     /// A signature read from another buffer has no parameter list, and
     /// says how it takes its arguments in its markers.
-    fn signature_fit(&self, signature: u32, args: &[u32]) -> u32 {
+    fn signature_fit(&self, signature: u32, args: &[u32], waiting: Option<&[bool]>) -> u32 {
         let count = args.len() as u32;
         let ast = self.ast;
         let pool = self.builder.type_field(signature, TY_DATA0);
@@ -7837,6 +7837,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let own = self.own_parameters(signature);
 
         for i in 0..count {
+            // A function still to be typed is left out of the judgement.
+            if waiting.is_some_and(|waiting| waiting[i as usize]) {
+                continue;
+            }
+
             // What a rest parameter collects is not compared.
             let one = if i < plain {
                 self.argument_fit(
@@ -7897,6 +7902,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         if parameter == TYPE_NONE {
             return FIT_MAYBE;
+        }
+
+        // An object is never a primitive.
+        if self.is_object_value(arg) && self.only_primitive(parameter) {
+            return FIT_NO;
         }
 
         if let Some(position) = self.predicate_position(parameter) {
@@ -8375,10 +8385,128 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         if flags != 0 && (flags & !TYF_PRIMITIVE) == 0 && (flags & kind) == 0 {
+            return FIT_NO;
+        }
+
+        // An object type with a member no value of the kind has takes none.
+        if self.lacks_member(parameter, keyword) {
             FIT_NO
         } else {
             FIT_MAYBE
         }
+    }
+
+    /// Whether a type is one only an object has: an array, a tuple, a
+    /// function, an object type written out, a class, or an interface of
+    /// this file.
+    fn is_object_value(&self, type_id: u32) -> bool {
+        let actual = self.aliased_type(type_id);
+
+        self.builder.type_field(actual, TY_FLAGS) == TYF_OBJECT
+            && (self.builder.type_field(actual, TY_SHAPE)
+                & (TYS_ARRAY
+                    | TYS_TUPLE
+                    | TYS_FUNCTION
+                    | TYS_ANONYMOUS
+                    | TYS_CLASS
+                    | TYS_INTERFACE))
+                != 0
+    }
+
+    /// Whether a type is made of nothing but primitives: a keyword, a
+    /// literal, or a union of them.
+    fn only_primitive(&self, type_id: u32) -> bool {
+        let flags = self.builder.type_field(type_id, TY_FLAGS);
+
+        if (flags & TYF_UNION) != 0 {
+            let pool = self.builder.type_field(type_id, TY_DATA0);
+            let count = self.builder.pool_count(pool);
+
+            return count > 0
+                && (0..count).all(|i| self.only_primitive(self.builder.pool_item(pool, i)));
+        }
+
+        flags != 0 && (flags & !TYF_PRIMITIVE) == 0
+    }
+
+    /// Whether an object type has a member that no primitive of one kind
+    /// has: `{ id: number }` takes no number, since the library's `Number`
+    /// has no `id`. The type is one written out member by member, or a
+    /// class or an interface this file declares, and only the members it
+    /// lists itself are looked at. `false` when it may take one, or the
+    /// library is not read.
+    fn lacks_member(&self, parameter: u32, keyword: u32) -> bool {
+        let Some(library) = self.library else {
+            return false;
+        };
+        let builder = &self.builder;
+        let mut record = parameter;
+
+        if (builder.type_field(record, TY_SHAPE) & TYS_REFERENCE) != 0 {
+            let symbol = builder.type_field(record, TY_SYMBOL);
+            let target = if symbol == 0 || builder.symbol_field(symbol - 1, SY_ORIGIN) != TYO_LOCAL
+            {
+                0
+            } else {
+                builder.symbol_field(symbol - 1, SY_TARGET)
+            };
+
+            record = if target == 0 {
+                TYPE_NONE
+            } else {
+                builder.declared_type(target - 1)
+            };
+        }
+
+        if record == TYPE_NONE
+            || builder.type_field(record, TY_FLAGS) != TYF_OBJECT
+            || (builder.type_field(record, TY_SHAPE) & (TYS_ANONYMOUS | TYS_CLASS | TYS_INTERFACE))
+                == 0
+            || (builder.type_field(record, TY_SHAPE) & TYS_REFERENCE) != 0
+        {
+            return false;
+        }
+
+        let boxed = if keyword == TYF_STRING {
+            "String"
+        } else if keyword == TYF_NUMBER {
+            "Number"
+        } else if keyword == TYF_BIGINT {
+            "BigInt"
+        } else {
+            "Boolean"
+        };
+        let units: Vec<u16> = boxed.encode_utf16().collect();
+        let declared = self.foreign_declared(library, &units);
+
+        if declared == TYPE_NONE {
+            return false;
+        }
+
+        let types = self.sources[library].types;
+        let first = builder.type_field(record, TY_MEMBER_FIRST);
+        let count = builder.type_field(record, TY_MEMBER_COUNT);
+
+        for i in 0..count {
+            if (builder.member_field(first + i, TM_FLAGS)
+                & (TMF_OPTIONAL | TMF_INDEX_STRING | TMF_INDEX_NUMBER))
+                != 0
+            {
+                continue;
+            }
+
+            let name = builder.string_at(builder.member_field(first + i, TM_NAME));
+
+            if !OBJECT_MEMBER_NAMES
+                .iter()
+                .any(|known| is_ascii_name(name, known))
+                && types.member_of(declared, name).is_none()
+            {
+                return true;
+            }
+        }
+
+        false
     }
 
     /// Whether a parameter type certainly does not admit `void`, following
@@ -14389,6 +14517,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         let mut fixed: Option<Vec<bool>> = None;
 
+        // The first signature the typed arguments fit, when others may too.
+        let mut first = TYPE_NONE;
+
         if let Some(waiting) = &waiting {
             if overloaded {
                 // Through overloads, the arguments already typed rule some
@@ -14404,6 +14535,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     inferring = true;
                 } else if standing.len() > 1 && self.pass_the_same(&standing, waiting) {
                     self.give_context(standing[0], node, &types, waiting, true);
+                } else if standing.len() > 1
+                    && self.signature_fit(standing[0], &types, Some(waiting)) == FIT_YES
+                {
+                    // The checker gives the functions their parameters'
+                    // types from the first signature the other arguments
+                    // fit, and keeps them whichever signature it settles on.
+                    first = standing[0];
+                    fixed = self.give_context(first, node, &types, waiting, false);
                 }
             }
 
@@ -14414,6 +14553,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             for i in 0..size {
                 if waiting[i as usize] {
                     types[i as usize] = self.express_apart(ast.raw_list_item(args, i));
+                }
+            }
+
+            // That first signature is the call's when what the functions
+            // return fits it. When it is not certain to, which signature
+            // the call goes through is not either.
+            if first != TYPE_NONE {
+                if self.callbacks_fit(first, node, &types, waiting, fixed.as_deref()) {
+                    signature = first;
+                    type_id = self.builder.type_field(first, TY_DATA1);
+                    inferring = true;
+                } else {
+                    resolving = false;
                 }
             }
         }
@@ -15763,9 +15915,31 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// Notes what one argument says a type parameter is: `false` when
     /// another argument said a different type.
-    fn candidate(at: usize, type_id: u32, state: &mut Inference, top: bool, fresh: bool) -> bool {
-        if state.found[at] != TYPE_NONE && state.found[at] != type_id {
-            return false;
+    fn candidate(
+        &mut self,
+        at: usize,
+        type_id: u32,
+        state: &mut Inference,
+        top: bool,
+        fresh: bool,
+    ) -> bool {
+        let found = state.found[at];
+
+        if found != TYPE_NONE && found != type_id {
+            // A literal beside the primitive it is one of is that
+            // primitive: `0` from one argument and `number` from what a
+            // callback returns are `number`.
+            if (self.builder.type_field(found, TY_FLAGS) & TYF_LITERAL) != 0
+                && self.widen(found) == type_id
+            {
+                state.found[at] = type_id;
+                state.nested[at] |= !top;
+
+                return true;
+            }
+
+            return (self.builder.type_field(type_id, TY_FLAGS) & TYF_LITERAL) != 0
+                && self.widen(type_id) == found;
         }
 
         state.found[at] = type_id;
@@ -15773,6 +15947,106 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         state.fresh[at] &= top && fresh;
 
         true
+    }
+
+    /// Whether the functions written as arguments of a call certainly
+    /// return what a signature asks of them, once typed with what it
+    /// passes them. The checker tries signatures in order and gives such a
+    /// function its parameters' types from the first one the other
+    /// arguments fit; that signature is the call's when what the function
+    /// returns fits too, and when it does not, a later one is tried with
+    /// the parameters left as they are.
+    fn callbacks_fit(
+        &mut self,
+        signature: u32,
+        call: u32,
+        given: &[u32],
+        waiting: &[bool],
+        fixed: Option<&[bool]>,
+    ) -> bool {
+        let from = self.own_parameters(signature);
+        let mut to: Option<Vec<u32>> = None;
+
+        if !from.is_empty() {
+            let returns = self.builder.type_field(signature, TY_DATA1);
+
+            to = self.infer_values(from.clone(), signature, call, given, returns, None, fixed);
+
+            if to.is_none() {
+                return false;
+            }
+        }
+
+        let count = self
+            .builder
+            .pool_count(self.builder.type_field(signature, TY_DATA0));
+        let start = u32::from(self.parameter_marker(signature, 0) == PARAMETER_THIS);
+        let single = TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED;
+
+        for i in 0..waiting.len() as u32 {
+            if !waiting[i as usize] {
+                continue;
+            }
+
+            if start + i >= count || self.parameter_marker(signature, start + i) == PARAMETER_REST {
+                return false;
+            }
+
+            let expected = self.callback_at(signature, start + i);
+            let actual = if given[i as usize] == TYPE_NONE {
+                TYPE_NONE
+            } else {
+                self.aliased_type(given[i as usize])
+            };
+
+            if expected == TYPE_NONE
+                || actual == TYPE_NONE
+                || (self.builder.type_field(actual, TY_SHAPE) & single) != TYS_FUNCTION
+            {
+                return false;
+            }
+
+            let mut wanted = self.builder.type_field(expected, TY_DATA1);
+
+            if wanted != TYPE_NONE {
+                if let Some(to) = &to {
+                    wanted = self.instantiate(wanted, &from, to, MEMBER_LOOKUP_DEPTH);
+                }
+            }
+
+            let returned = self.builder.type_field(actual, TY_DATA1);
+
+            if !self.return_fits(returned, wanted) {
+                return false;
+            }
+        }
+
+        true
+    }
+
+    /// Whether what a function returns certainly fits what it is asked to
+    /// return: anything where nothing, `any`, or `unknown` is asked; the
+    /// same type; a primitive or a literal of the primitive asked for.
+    fn return_fits(&self, returned: u32, wanted: u32) -> bool {
+        if wanted == TYPE_NONE {
+            return false;
+        }
+
+        if wanted == TYPE_VOID || wanted == TYPE_ANY || wanted == TYPE_UNKNOWN {
+            return true;
+        }
+
+        if returned == TYPE_NONE
+            || (self.builder.type_field(wanted, TY_SHAPE) & TYS_PREDICATE) != 0
+        {
+            return false;
+        }
+
+        returned == wanted
+            || returned == TYPE_ANY
+            || returned == TYPE_NEVER
+            || self.argument_fit(returned, wanted, &[]) == FIT_YES
+            || self.same_type(returned, wanted, MEMBER_LOOKUP_DEPTH)
     }
 
     /// Reads what an argument's type says about the type parameters a
@@ -15796,7 +16070,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         if let Some(at) = state.from.iter().position(|&id| id == parameter) {
-            return arg != TYPE_NONE && Self::candidate(at, arg, state, top, fresh);
+            return arg != TYPE_NONE && self.candidate(at, arg, state, top, fresh);
         }
 
         if !self.mentions(parameter, state) {
@@ -15851,7 +16125,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 if let Some(at) = self.indexed_by(parameter, &state.from) {
                     let members = self.member_union(actual);
 
-                    return Self::candidate(at, members, state, false, false);
+                    return self.candidate(at, members, state, false, false);
                 }
             }
 
@@ -15874,7 +16148,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     let awaited = self.awaited_closed(arg, MEMBER_LOOKUP_DEPTH, false);
 
                     return awaited != TYPE_NONE
-                        && Self::candidate(naked, awaited, state, top && awaited == arg, fresh);
+                        && self.candidate(naked, awaited, state, top && awaited == arg, fresh);
                 }
 
                 // Or an array of it — the `U | readonly U[]` a `flatMap`
@@ -15892,14 +16166,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 if (actual_shape & (TYS_ARRAY | TYS_TUPLE)) == TYS_ARRAY {
                     let element = self.builder.pool_item(actual_pool, 0);
 
-                    return Self::candidate(naked, element, state, false, false);
+                    return self.candidate(naked, element, state, false, false);
                 }
 
                 return (actual_flags
                     & (TYF_STRING_LIKE | TYF_NUMBER_LIKE | TYF_BIGINT_LIKE | TYF_BOOLEAN_LIKE))
                     != 0
                     && (actual_flags & (TYF_UNION | TYF_ENUM_LIKE)) == 0
-                    && Self::candidate(naked, arg, state, top, fresh);
+                    && self.candidate(naked, arg, state, top, fresh);
             }
 
             let naked = match naked {
@@ -15920,10 +16194,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 }
 
                 if left.len() as u32 == actual_count {
-                    return Self::candidate(naked, arg, state, top, fresh);
+                    return self.candidate(naked, arg, state, top, fresh);
                 }
             } else if (actual_flags & !TYF_NULLISH) != 0 {
-                return Self::candidate(naked, arg, state, top, fresh);
+                return self.candidate(naked, arg, state, top, fresh);
             }
 
             // An argument that is nothing but `null` says nothing here.
@@ -15937,7 +16211,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 self.union(&left, 0)
             };
 
-            return Self::candidate(naked, remaining, state, top, fresh);
+            return self.candidate(naked, remaining, state, top, fresh);
         }
 
         if (flags & TYF_INTERSECTION) != 0 {
@@ -16063,7 +16337,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             if let Some(at) = self.indexed_by(parameter, &state.from) {
                 let members = self.member_union(actual);
 
-                return Self::candidate(at, members, state, false, false);
+                return self.candidate(at, members, state, false, false);
             }
         }
 

@@ -9274,9 +9274,15 @@ export class TypesWalker {
 	 * parameter list, and says how it takes its arguments in its markers.
 	 * @param signature The signature's function type ID.
 	 * @param args The type ID of each argument, `TYPE_NONE` where unknown.
+	 * @param waiting Which arguments are functions still to be typed, and
+	 *      are left out of the judgement; `null` to judge every one.
 	 * @returns `FIT_NO`, `FIT_MAYBE`, or `FIT_YES`.
 	 */
-	#signatureFit(signature: number, args: number[]): number {
+	#signatureFit(
+		signature: number,
+		args: number[],
+		waiting: boolean[] | null = null,
+	): number {
 		const count = args.length;
 		const reader = this.#reader;
 		const builder = this.#builder;
@@ -9360,6 +9366,10 @@ export class TypesWalker {
 		const own = this.#ownParameters(signature);
 
 		for (let i = 0; i < count; i++) {
+			if (waiting !== null && waiting[i]) {
+				continue;
+			}
+
 			// What a rest parameter collects is not compared.
 			const one =
 				i < plain
@@ -9430,6 +9440,11 @@ export class TypesWalker {
 
 		if (parameter === TYPE_NONE) {
 			return FIT_MAYBE;
+		}
+
+		// An object is never a primitive.
+		if (this.#isObjectValue(arg) && this.#onlyPrimitive(parameter)) {
+			return FIT_NO;
 		}
 
 		const position = this.#predicatePosition(parameter);
@@ -9992,11 +10007,153 @@ export class TypesWalker {
 			return FIT_YES;
 		}
 
-		return flags !== 0 &&
+		if (
+			flags !== 0 &&
 			(flags & ~TYF_PRIMITIVE) === 0 &&
 			(flags & kind) === 0
-			? FIT_NO
-			: FIT_MAYBE;
+		) {
+			return FIT_NO;
+		}
+
+		// An object type with a member no value of the kind has takes none.
+		return this.#lacksMember(parameter, keyword) ? FIT_NO : FIT_MAYBE;
+	}
+
+	/**
+	 * Whether a type is one only an object has: an array, a tuple, a
+	 * function, an object type written out, a class, or an interface of
+	 * this file.
+	 * @param type The type ID.
+	 * @returns `true` when no primitive is of the type.
+	 */
+	#isObjectValue(type: number): boolean {
+		const builder = this.#builder;
+		const actual = this.#aliasedType(type);
+
+		return (
+			builder.typeField(actual, TY_FLAGS) === TYF_OBJECT &&
+			(builder.typeField(actual, TY_SHAPE) &
+				(TYS_ARRAY |
+					TYS_TUPLE |
+					TYS_FUNCTION |
+					TYS_ANONYMOUS |
+					TYS_CLASS |
+					TYS_INTERFACE)) !==
+				0
+		);
+	}
+
+	/**
+	 * Whether a type is made of nothing but primitives: a keyword, a
+	 * literal, or a union of them.
+	 * @param type The type ID.
+	 * @returns `true` when no object is of the type.
+	 */
+	#onlyPrimitive(type: number): boolean {
+		const builder = this.#builder;
+		const flags = builder.typeField(type, TY_FLAGS);
+
+		if ((flags & TYF_UNION) !== 0) {
+			const pool = builder.typeField(type, TY_DATA0);
+			const count = builder.poolCount(pool);
+
+			for (let i = 0; i < count; i++) {
+				if (!this.#onlyPrimitive(builder.poolItem(pool, i))) {
+					return false;
+				}
+			}
+
+			return count > 0;
+		}
+
+		return flags !== 0 && (flags & ~TYF_PRIMITIVE) === 0;
+	}
+
+	/**
+	 * Whether an object type has a member that no primitive of one kind
+	 * has: `{ id: number }` takes no number, since the library's `Number`
+	 * has no `id`. The type is one written out member by member, or a
+	 * class or an interface this file declares, and only the members it
+	 * lists itself are looked at.
+	 * @param parameter The parameter's type ID.
+	 * @param keyword The flags of the primitive's keyword type.
+	 * @returns `true` when it certainly takes no such primitive; `false`
+	 *      when it may, or the library is not read.
+	 */
+	#lacksMember(parameter: number, keyword: number): boolean {
+		const library = this.#library;
+
+		if (library === null) {
+			return false;
+		}
+
+		const builder = this.#builder;
+		let record = parameter;
+
+		if ((builder.typeField(record, TY_SHAPE) & TYS_REFERENCE) !== 0) {
+			const symbol = builder.typeField(record, TY_SYMBOL);
+			const target =
+				symbol === 0 ||
+				builder.symbolField(symbol - 1, SY_ORIGIN) !== TYO_LOCAL
+					? 0
+					: builder.symbolField(symbol - 1, SY_TARGET);
+
+			record =
+				target === 0 ? TYPE_NONE : builder.declaredType(target - 1);
+		}
+
+		if (
+			record === TYPE_NONE ||
+			builder.typeField(record, TY_FLAGS) !== TYF_OBJECT ||
+			(builder.typeField(record, TY_SHAPE) &
+				(TYS_ANONYMOUS | TYS_CLASS | TYS_INTERFACE)) ===
+				0 ||
+			(builder.typeField(record, TY_SHAPE) & TYS_REFERENCE) !== 0
+		) {
+			return false;
+		}
+
+		let boxed = "Boolean";
+
+		if (keyword === TYF_STRING) {
+			boxed = "String";
+		} else if (keyword === TYF_NUMBER) {
+			boxed = "Number";
+		} else if (keyword === TYF_BIGINT) {
+			boxed = "BigInt";
+		}
+
+		const declared = this.#foreignDeclared(library, boxed);
+
+		if (declared === TYPE_NONE) {
+			return false;
+		}
+
+		const first = builder.typeField(record, TY_MEMBER_FIRST);
+		const count = builder.typeField(record, TY_MEMBER_COUNT);
+
+		for (let i = 0; i < count; i++) {
+			if (
+				(builder.memberField(first + i, TM_FLAGS) &
+					(TMF_OPTIONAL | TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !==
+				0
+			) {
+				continue;
+			}
+
+			const name = builder.stringAt(
+				builder.memberField(first + i, TM_NAME),
+			);
+
+			if (
+				!OBJECT_MEMBER_NAMES.includes(name) &&
+				library.types.memberOf(declared, name) === -1
+			) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -17180,6 +17337,9 @@ export class TypesWalker {
 
 		let fixed: boolean[] | null = null;
 
+		// The first signature the typed arguments fit, when others may too.
+		let first = TYPE_NONE;
+
 		if (waiting !== null && overloaded) {
 			/*
 			 * Through overloads, the arguments already typed rule some
@@ -17199,6 +17359,17 @@ export class TypesWalker {
 				this.#passTheSame(standing, waiting)
 			) {
 				this.#giveContext(standing[0], node, given, waiting, true);
+			} else if (
+				standing.length > 1 &&
+				this.#signatureFit(standing[0], given, waiting) === FIT_YES
+			) {
+				/*
+				 * The checker gives the functions their parameters' types
+				 * from the first signature the other arguments fit, and
+				 * keeps them whichever signature it settles on.
+				 */
+				first = standing[0];
+				fixed = this.#giveContext(first, node, given, waiting, false);
 			}
 		}
 
@@ -17216,6 +17387,21 @@ export class TypesWalker {
 
 		if (types !== null) {
 			types = given;
+		}
+
+		/*
+		 * That first signature is the call's when what the functions
+		 * return fits it. When it is not certain to, which signature the
+		 * call goes through is not either.
+		 */
+		if (first !== TYPE_NONE && waiting !== null) {
+			if (this.#callbacksFit(first, node, given, waiting, fixed)) {
+				signature = first;
+				type = this.#builder.typeField(first, TY_DATA1);
+				types = given;
+			} else {
+				types = null;
+			}
 		}
 
 		// The arguments are kept for one signature too, to infer from.
@@ -18706,8 +18892,30 @@ export class TypesWalker {
 		top: boolean,
 		fresh: boolean,
 	): boolean {
-		if (state.found[at] !== TYPE_NONE && state.found[at] !== type) {
-			return false;
+		const found = state.found[at];
+
+		if (found !== TYPE_NONE && found !== type) {
+			const builder = this.#builder;
+
+			/*
+			 * A literal beside the primitive it is one of is that
+			 * primitive: `0` from one argument and `number` from what a
+			 * callback returns are `number`.
+			 */
+			if (
+				(builder.typeField(found, TY_FLAGS) & TYF_LITERAL) !== 0 &&
+				this.#widen(found) === type
+			) {
+				state.found[at] = type;
+				state.nested[at] ||= !top;
+
+				return true;
+			}
+
+			return (
+				(builder.typeField(type, TY_FLAGS) & TYF_LITERAL) !== 0 &&
+				this.#widen(type) === found
+			);
 		}
 
 		state.found[at] = type;
@@ -18715,6 +18923,138 @@ export class TypesWalker {
 		state.fresh[at] &&= top && fresh;
 
 		return true;
+	}
+
+	/**
+	 * Whether the functions written as arguments of a call certainly
+	 * return what a signature asks of them, once typed with what it
+	 * passes them. The checker tries signatures in order and gives such a
+	 * function its parameters' types from the first one the other
+	 * arguments fit; that signature is the call's when what the function
+	 * returns fits too, and when it does not, a later one is tried with
+	 * the parameters left as they are.
+	 * @param signature The signature the functions were typed from.
+	 * @param call The `CallExpression` node's index.
+	 * @param given The arguments' type IDs, the functions' among them.
+	 * @param waiting Which arguments are those functions.
+	 * @param fixed Which of the signature's own type parameters a
+	 *      function's parameter was typed by, or `null`.
+	 * @returns `true` when every one certainly fits.
+	 */
+	#callbacksFit(
+		signature: number,
+		call: number,
+		given: number[],
+		waiting: boolean[],
+		fixed: boolean[] | null,
+	): boolean {
+		const builder = this.#builder;
+		const from = this.#ownParameters(signature);
+		let to: number[] | null = null;
+
+		if (from.length > 0) {
+			to = this.#inferValues(
+				from,
+				signature,
+				call,
+				given,
+				builder.typeField(signature, TY_DATA1),
+				null,
+				fixed,
+			);
+
+			if (to === null) {
+				return false;
+			}
+		}
+
+		const count = builder.poolCount(builder.typeField(signature, TY_DATA0));
+		const start =
+			this.#parameterMarker(signature, 0) === PARAMETER_THIS ? 1 : 0;
+		const single = TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED;
+
+		for (let i = 0; i < waiting.length; i++) {
+			if (!waiting[i]) {
+				continue;
+			}
+
+			if (
+				start + i >= count ||
+				this.#parameterMarker(signature, start + i) === PARAMETER_REST
+			) {
+				return false;
+			}
+
+			const expected = this.#callbackAt(signature, start + i);
+			const actual =
+				given[i] === TYPE_NONE
+					? TYPE_NONE
+					: this.#aliasedType(given[i]);
+
+			if (
+				expected === TYPE_NONE ||
+				actual === TYPE_NONE ||
+				(builder.typeField(actual, TY_SHAPE) & single) !== TYS_FUNCTION
+			) {
+				return false;
+			}
+
+			let wanted = builder.typeField(expected, TY_DATA1);
+
+			if (wanted !== TYPE_NONE && to !== null) {
+				wanted = this.#instantiate(
+					wanted,
+					from,
+					to,
+					MEMBER_LOOKUP_DEPTH,
+				);
+			}
+
+			if (
+				!this.#returnFits(builder.typeField(actual, TY_DATA1), wanted)
+			) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Whether what a function returns certainly fits what it is asked to
+	 * return: anything where nothing, `any`, or `unknown` is asked; the
+	 * same type; a primitive or a literal of the primitive asked for.
+	 * @param returned The type ID the function returns, or `TYPE_NONE`.
+	 * @param wanted The type ID it is asked to return, or `TYPE_NONE`.
+	 * @returns `true` only when it certainly fits.
+	 */
+	#returnFits(returned: number, wanted: number): boolean {
+		if (wanted === TYPE_NONE) {
+			return false;
+		}
+
+		if (
+			wanted === TYPE_VOID ||
+			wanted === TYPE_ANY ||
+			wanted === TYPE_UNKNOWN
+		) {
+			return true;
+		}
+
+		if (
+			returned === TYPE_NONE ||
+			(this.#builder.typeField(wanted, TY_SHAPE) & TYS_PREDICATE) !== 0
+		) {
+			return false;
+		}
+
+		return (
+			returned === wanted ||
+			returned === TYPE_ANY ||
+			returned === TYPE_NEVER ||
+			this.#argumentFit(returned, wanted, []) === FIT_YES ||
+			this.#sameType(returned, wanted, MEMBER_LOOKUP_DEPTH)
+		);
 	}
 
 	/**

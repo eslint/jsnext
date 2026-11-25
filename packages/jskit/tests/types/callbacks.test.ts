@@ -261,7 +261,7 @@ export {};`;
 });
 
 describe("a function passed to an overloaded function", () => {
-	it("takes its parameters' types where one signature is left, or all that are left pass the same", () => {
+	it("takes its parameters' types where one signature is left, all that are left pass the same, or the first one certainly fits", () => {
 		const code = `declare function ov(f: (x: number) => void): void; declare function ov(f: (x: number) => void, k: string): void; ov(x => { x; });
 declare function ov2(f: (x: number) => string): string; declare function ov2(f: (x: string) => number): number; ov2(x => { x; return "a"; });
 declare function ov3(v: string, f: (x: string) => void): 1; declare function ov3(v: number, f: (x: number) => void): 2; ov3("a", x => { x; }); ov3(1, x => { x; });
@@ -273,8 +273,8 @@ export {};`;
 		expect(statements(code)).toEqual([
 			"ov(x => { x; }) => void",
 			"x => number",
-			'ov2(x => { x; return "a"; }) => unknown',
-			"x => unknown",
+			'ov2(x => { x; return "a"; }) => string',
+			"x => number",
 			'ov3("a", x => { x; }) => 1',
 			"x => string",
 			"ov3(1, x => { x; }) => 2",
@@ -418,6 +418,60 @@ optional((x, y) => { x; y; });`;
 			"optional((x, y) => { x; y; }) => void",
 			"x => number | undefined",
 			"y => string | undefined",
+		]);
+	});
+});
+
+describe("a function passed where overloads pass it different things", () => {
+	it("is typed from the first signature the other arguments certainly fit", () => {
+		const code = `declare const n: number[];
+declare const s: string[];
+n.reduce((acc, x) => acc + x, 0);
+n.reduce((acc, x) => acc + x);
+s.reduce((acc, x) => acc + x.length, 0);
+s.reduce((acc, x) => acc + x, "");
+s.reduce((acc, x) => { acc.push(x.length); return acc; }, [] as number[]);
+s.reduce((acc, x) => ({ ...acc, [x]: 1 }), {});
+n.reduceRight((acc, x) => acc + x, 0);
+s.reduce((acc, x, i) => acc + i, 0);
+s.reduce((acc, x) => acc || x.length > 2, false);
+declare function ov2(f: (x: number) => string): string;
+declare function ov2(f: (x: string) => number): number;
+ov2(x => "a");
+ov2(x => x.toFixed());
+declare function ov3(a: string, f: (x: string) => void): 1;
+declare function ov3(a: number, f: (x: number) => void): 2;
+ov3("a", x => { x; });
+ov3(1, x => { x; });
+declare const us: { id: number; name: string }[];
+us.reduce((total, u) => total + u.id, 0);
+us.reduce((names, u) => names.concat(u.name), [] as string[]);
+us.reduce((best, u) => (u.id > best.id ? u : best));
+us.map(u => u.id).reduce((a, b) => a + b, 0);
+us.reduce((m, u) => m.set(u.id, u.name), new Map<number, string>());`;
+
+		expect(statements(code)).toEqual([
+			"n.reduce((acc, x) => acc + x, 0) => number",
+			"n.reduce((acc, x) => acc + x) => number",
+			"s.reduce((acc, x) => acc + x.length, 0) => number",
+			's.reduce((acc, x) => acc + x, "") => string',
+			"s.reduce((acc, x) => { acc.push(x.length); return acc; }, [] as number[]) => number[]",
+			"acc.push(x.length) => number",
+			"s.reduce((acc, x) => ({ ...acc, [x]: 1 }), {}) => unknown",
+			"n.reduceRight((acc, x) => acc + x, 0) => number",
+			"s.reduce((acc, x, i) => acc + i, 0) => number",
+			"s.reduce((acc, x) => acc || x.length > 2, false) => boolean",
+			'ov2(x => "a") => string',
+			"ov2(x => x.toFixed()) => string",
+			'ov3("a", x => { x; }) => 1',
+			"x => string",
+			"ov3(1, x => { x; }) => 2",
+			"x => number",
+			"us.reduce((total, u) => total + u.id, 0) => number",
+			"us.reduce((names, u) => names.concat(u.name), [] as string[]) => unknown",
+			"us.reduce((best, u) => (u.id > best.id ? u : best)) => { id: number; name: string }",
+			"us.map(u => u.id).reduce((a, b) => a + b, 0) => number",
+			"us.reduce((m, u) => m.set(u.id, u.name), new Map<number, string>()) => unknown",
 		]);
 	});
 });

@@ -143,7 +143,7 @@ a.missing; m.nothing;`;
 			"a.map<number>(x => 1) => number[]",
 			"a.find(x => true) => string | undefined",
 			"a.filter(Boolean) => unknown",
-			"a.reduce((x, y) => x) => unknown",
+			"a.reduce((x, y) => x) => string",
 			"p.then(v => v) => Promise<string>",
 			"p.then<number>(v => 1) => Promise<number>",
 			"p.catch(() => 1) => Promise<string | number>",

@@ -752,8 +752,32 @@ T`, `id<string>("a")` is `string`. A parameter the call writes no
     left, the function's parameters are given types only if every one of
     those signatures passes it the same: `find` and `filter` each have
     two signatures that differ in what the callback returns and not in
-    what it is passed. Otherwise the function is typed with nothing known
-    of its parameters, as `n.reduce((acc, x) => acc + x, 0)` is.
+    what it is passed.
+
+    When they pass it different things, the checker's own order decides.
+    It tries signatures in turn, and a function with untyped parameters
+    takes their types from the first signature the other arguments fit —
+    and keeps them, whichever signature the call ends up going through.
+    So when the first signature left standing certainly takes every
+    argument that is no such function, the function is typed from it.
+    The call then goes through that signature if what the function
+    returns certainly fits what the signature asks it to return: the same
+    type, a literal of the primitive asked for, or anything where `void`,
+    `any`, or `unknown` is asked. `n.reduce((acc, x) => acc + x, 0)` is
+    a `number` this way: `0` fits the signature that takes an initial
+    value of the element type, the function is passed two numbers, and
+    it returns one. When the return is not certain to fit, a later
+    signature might be the one, and the call records nothing; the
+    parameters keep the types they were given, as they do for the
+    checker.
+
+    Two more things rule a signature out for certain, and `reduce`
+    leans on both: an object — an array, a function, an object type
+    written out — is never taken by a parameter made only of primitives,
+    and a primitive is never taken by an object type that lists a member
+    its library interface has none of, as `{ id: number }` and a number.
+    A literal and the primitive it is one of, said of one type parameter
+    by two arguments, are the primitive.
 
 - **A mutable binding keeps a literal type it takes from an annotated
   name.** A `let` or a `var` widens the literal type of its initializer,
