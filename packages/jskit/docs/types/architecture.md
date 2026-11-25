@@ -560,6 +560,24 @@ The rules are fixed and conservative. The ones worth knowing:
   `void`; nothing narrows by the predicate, which is the narrowing pass's
   to use. A predicate about a name that is no parameter of its signature
   is left as the bare value.
+
+    A function that writes none may still be one, since the checker
+    **infers** a predicate from a body that tests a parameter. The rule is
+    the checker's: the function states no return type, is neither `async`
+    nor a generator, and returns one value — an arrow function's body, or
+    the only statement of a block — of type `boolean`; the value being
+    true leaves the parameter as some `T`; and its being false leaves the
+    parameter as nothing that is a `T`. That value is typed as a test, the
+    way an `if` reads one, and the two sets of guards it leaves are
+    compared with the parameter's type. The function is `x is T` when
+    they split the type's constituents between them, each on one side
+    only: `x => x !== null` over `string | null` keeps `string` and drops
+    `null`, and is `x is string`. `x => !!x` is none, because `""` is
+    false too and `string` is on both sides. The guards only ever move
+    whole constituents, and move none they are not sure of, so a clean
+    split is the checker's split. The record has no node, since nothing
+    is written, and a parameter the function assigns to is passed over.
+
 - **A template literal expression** is the string it spells when every
   substitution folds by the rules an enum member's initializer is folded
   by — literals, the operators over them, an enum's members, a `const`
@@ -1442,8 +1460,8 @@ working as designed.
    [the library's buffer](#the-standard-library), and these are not:
     - a call to an overloaded library function that
       [the arguments do not settle](#deliberate-silence) —
-      `numbers.reduce((a, b) => a + b, 0)`, `Array.from(list)`,
-      `list.filter(x => x !== null)`;
+      `Array.from(list)`, `list.filter(x => x instanceof Date)`,
+      `list.reduce(fn, new Map())`;
     - `new` of a library class whose construct signatures the arguments
       do not settle — `new Map(null)`, `new WeakMap([[key, 1]])` — which
       is the bare reference, `Map`, with no type arguments;
@@ -1498,10 +1516,16 @@ working as designed.
    written out member by member fits a parameter that is a string index
    signature of such a type parameter, `{ [key: string]: T }`, which is
    what `Object.entries(o)` turns on; the type parameter is then the union
-   of the members' types. And a function that certainly is no type
-   predicate does not fit a parameter that has to be one, which is what
-   `find` and `filter` turn on. The checker infers predicates, so "certainly"
-   is narrow: the function states a return type that is not one, or is
+   of the members' types. And a function is weighed against a parameter that has to be a
+   type predicate, which is what `find` and `filter` turn on. One that is
+   a predicate about the same parameter, written or
+   [inferred](#expressions), certainly fits, and what it asserts is
+   what the signature's type parameter is: `list.filter(x => x !== null)`
+   is a `string[]`. One that certainly is none does not fit. A library
+   value passed by name, `filter(Boolean)`, is none when it is called
+   through one signature that returns no predicate. For a function with
+   a body, "certainly" is narrow, since the walk infers fewer predicates
+   than the checker does: the function states a return type that is not one, or is
    `async` or a generator, or never reads the parameter the predicate would
    be about — or it is an arrow function with an expression for a body
    whose parameter is a string, a number, a bigint, or one object type,

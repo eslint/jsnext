@@ -899,6 +899,21 @@ pub struct TypesWalker<'a, 'b> {
     /// The value of the `return` last typed.
     return_value: u32,
 
+    /// The one `return` statement of the function being typed, when what
+    /// it returns may make the function a type predicate; `0` otherwise.
+    predicate_return: u32,
+
+    /// What the value a function returns says of names where it is true.
+    return_true: Vec<u32>,
+
+    /// The same, where it is false.
+    return_false: Vec<u32>,
+
+    /// Type ID of a standard-library value passed by name, `Boolean`, to
+    /// whether it is called through one signature that is no type
+    /// predicate.
+    plain_callable: HashMap<u32, bool>,
+
     /// The function about to be typed that is a class's method, which the
     /// checker gives `void` rather than `never` when it returns nothing.
     method_function: u32,
@@ -1075,6 +1090,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             returns: None,
             returns_bare: false,
             return_value: 0,
+            predicate_return: 0,
+            return_true: Vec::new(),
+            return_false: Vec::new(),
+            plain_callable: HashMap::new(),
             method_function: 0,
             dead: false,
             never_calls: HashSet::new(),
@@ -7910,6 +7929,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         if let Some(position) = self.predicate_position(parameter) {
+            // A predicate about that parameter is what is asked for.
+            if self.is_predicate_about(arg, position) {
+                return FIT_YES;
+            }
+
             if self.never_predicate(arg, position) {
                 return FIT_NO;
             }
@@ -8124,6 +8148,56 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
     }
 
+    /// Whether a function is a type predicate about one of its parameters:
+    /// one declared to be, or one whose returned test this walk found to be
+    /// one.
+    fn is_predicate_about(&self, arg: u32, position: u32) -> bool {
+        let actual = self.aliased_type(arg);
+
+        if position == 0
+            || (self.builder.type_field(actual, TY_SHAPE)
+                & (TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED))
+                != TYS_FUNCTION
+        {
+            return false;
+        }
+
+        let returns = self.builder.type_field(actual, TY_DATA1);
+
+        returns != TYPE_NONE
+            && (self.builder.type_field(returns, TY_SHAPE) & TYS_PREDICATE) != 0
+            && (self.builder.type_field(returns, TY_FLAGS) & TYF_VOID) == 0
+            && self.builder.type_field(returns, TY_DATA0) == position
+    }
+
+    /// Whether a value the standard library declares is called through one
+    /// signature whose return type is no type predicate: `Boolean`, which
+    /// `filter(Boolean)` passes where a predicate could go.
+    fn is_plain_callable(&mut self, type_id: u32) -> bool {
+        let symbol = self.builder.type_field(type_id, TY_SYMBOL);
+
+        if (self.builder.type_field(type_id, TY_SHAPE) & TYS_REFERENCE) == 0
+            || symbol == 0
+            || self.builder.symbol_field(symbol - 1, SY_ORIGIN) != TYO_LIB
+        {
+            return false;
+        }
+
+        let signature = self.signature_of(type_id, TP_CALL, MEMBER_LOOKUP_DEPTH);
+
+        if signature == TYPE_NONE
+            || (self.builder.type_field(signature, TY_SHAPE)
+                & (TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED))
+                != TYS_FUNCTION
+        {
+            return false;
+        }
+
+        let returns = self.builder.type_field(signature, TY_DATA1);
+
+        returns != TYPE_NONE && (self.builder.type_field(returns, TY_SHAPE) & TYS_PREDICATE) == 0
+    }
+
     /// Whether a function certainly is no type predicate about one of its
     /// parameters. A function is one when it is declared to be, and since
     /// the checker infers predicates, when its body is one expression
@@ -8140,8 +8214,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let actual = self.aliased_type(arg);
         let handle = self.builder.type_field(actual, TY_NODE);
 
-        if position == 0
-            || handle == 0
+        if position == 0 {
+            return false;
+        }
+
+        // A library value called through a signature that is none.
+        if self.plain_callable.get(&arg) == Some(&true) {
+            return true;
+        }
+
+        if handle == 0
             || (self.builder.type_field(actual, TY_SHAPE)
                 & (TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED))
                 != TYS_FUNCTION
@@ -8151,10 +8233,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         let returns = self.builder.type_field(actual, TY_DATA1);
 
+        // A predicate about another parameter is none about this one.
         if returns != TYPE_NONE
             && (self.builder.type_field(returns, TY_SHAPE) & TYS_PREDICATE) != 0
         {
-            return false;
+            return self.builder.type_field(returns, TY_DATA0) != position;
         }
 
         let node = ast.node_at_handle(handle);
@@ -10117,7 +10200,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     return TYPE_NONE;
                 }
 
-                let type_id = self.express(argument);
+                // Its truth may be what makes the function a predicate.
+                let type_id = if node == self.predicate_return {
+                    let made = self.condition(argument);
+
+                    self.return_true = self.when_true.clone();
+                    self.return_false = self.when_false.clone();
+                    made
+                } else {
+                    self.express(argument)
+                };
 
                 if let Some(returns) = self.returns.as_mut() {
                     returns.push(type_id);
@@ -10705,9 +10797,25 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.method_function = 0;
         self.returns_bare = false;
 
+        // A function that returns one test of a parameter may be a type
+        // predicate about it, so that test is typed as one.
+        let subject = self.predicate_subject(node, body, size);
+        let outer_subject = std::mem::replace(
+            &mut self.predicate_return,
+            if subject == body { 0 } else { subject },
+        );
+        let outer_true = std::mem::take(&mut self.return_true);
+        let outer_false = std::mem::take(&mut self.return_false);
+
         // What follows the body in the node is type syntax, never expressed.
         let returned = if body == 0 {
             TYPE_NONE
+        } else if subject == body {
+            let made = self.condition(body);
+
+            self.return_true = self.when_true.clone();
+            self.return_false = self.when_false.clone();
+            made
         } else {
             self.express(body)
         };
@@ -10755,9 +10863,192 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.builder.patch_type(type_id, TY_DATA1, returns);
         }
 
+        // A test that sorts a parameter's type cleanly asserts what it keeps.
+        let when_true = std::mem::replace(&mut self.return_true, outer_true);
+        let when_false = std::mem::replace(&mut self.return_false, outer_false);
+
+        if subject != 0 && self.builder.type_field(type_id, TY_DATA1) == TYPE_BOOLEAN {
+            let predicate = self.inferred_predicate(params, size, &when_true, &when_false);
+
+            if predicate != TYPE_NONE {
+                self.builder.patch_type(type_id, TY_DATA1, predicate);
+            }
+        }
+
+        self.predicate_return = outer_subject;
         self.record(node, type_id);
 
         type_id
+    }
+
+    /// Where a function returns the one value that may make it a type
+    /// predicate, as the checker infers one: a function that states no
+    /// return type, is neither `async` nor a generator, takes a parameter,
+    /// and returns a comparison, a `!`, or an `&&` or `||` — as an arrow
+    /// function's body, or from the one statement of a block. The body,
+    /// for an expression; the `return` statement, for a block; `0` for a
+    /// function that can be no predicate.
+    fn predicate_subject(&self, node: u32, body: u32, size: u32) -> u32 {
+        let ast = self.ast;
+
+        if body == 0
+            || size == 0
+            || ast.field(node, NODE_E) != 0
+            || (ast.flags(node) & (NF_ASYNC | NF_GENERATOR)) != 0
+        {
+            return 0;
+        }
+
+        let mut subject = body;
+        let mut tested = body;
+
+        if ast.kind(body) == N_BLOCK_STATEMENT {
+            let list = ast.field(body, NODE_A);
+
+            if ast.raw_list_size(list) != 1 {
+                return 0;
+            }
+
+            subject = ast.raw_list_item(list, 0);
+
+            if ast.kind(subject) != N_RETURN_STATEMENT {
+                return 0;
+            }
+
+            tested = ast.field(subject, NODE_A);
+        } else if ast.kind(node) != N_ARROW_FUNCTION_EXPRESSION {
+            return 0;
+        }
+
+        if tested == 0 {
+            return 0;
+        }
+
+        let kind = ast.kind(tested);
+
+        if kind == N_LOGICAL_EXPRESSION {
+            return subject;
+        }
+
+        if kind == N_UNARY_EXPRESSION {
+            return if ast.field(tested, NODE_B) == T_NOT {
+                subject
+            } else {
+                0
+            };
+        }
+
+        if kind == N_BINARY_EXPRESSION {
+            let operator = ast.field(tested, NODE_C);
+
+            return if (T_EQ_EQ..=T_NOT_EQ_EQ).contains(&operator) {
+                subject
+            } else {
+                0
+            };
+        }
+
+        0
+    }
+
+    /// The type predicate a function is, by what the value it returns says
+    /// of its parameters: `x is T` for the first parameter that the value
+    /// being true leaves as `T` and being false leaves as everything else
+    /// its type holds, each constituent on one side only. That is the
+    /// checker's rule — true must mean `T`, and false must mean not `T` —
+    /// for the tests this walk narrows by, which only ever move whole
+    /// constituents. A parameter the function writes to is passed over.
+    /// `TYPE_NONE` for none.
+    fn inferred_predicate(
+        &mut self,
+        params: u32,
+        size: u32,
+        when_true: &[u32],
+        when_false: &[u32],
+    ) -> u32 {
+        if when_true.is_empty() || when_false.is_empty() {
+            return TYPE_NONE;
+        }
+
+        let ast = self.ast;
+
+        for i in 0..size {
+            let parameter = ast.raw_list_item(params, i);
+
+            if ast.kind(parameter) != N_IDENTIFIER || self.is_this_parameter(parameter) {
+                continue;
+            }
+
+            let symbol = self.declared_symbol(parameter);
+
+            if symbol == -1 {
+                continue;
+            }
+
+            let symbol = symbol as u32;
+            let mut kept = TYPE_NONE;
+            let mut dropped = TYPE_NONE;
+
+            for pair in when_true.chunks_exact(2) {
+                if pair[0] == symbol {
+                    kept = pair[1];
+                }
+            }
+
+            for pair in when_false.chunks_exact(2) {
+                if pair[0] == symbol {
+                    dropped = pair[1];
+                }
+            }
+
+            if kept == TYPE_NONE
+                || dropped == TYPE_NONE
+                || !self.is_constant(symbol)
+                || !self.partitions(self.builder.symbol_type(symbol), kept, dropped)
+            {
+                continue;
+            }
+
+            // No node: nothing is written there.
+            return self
+                .builder
+                .add_type(TYF_BOOLEAN, TYS_PREDICATE, 0, i + 1, kept, 0, 0, 0);
+        }
+
+        TYPE_NONE
+    }
+
+    /// The constituents of a union, or the type itself as the only one.
+    fn constituents(&self, type_id: u32) -> Vec<u32> {
+        if type_id < TYPE_INTRINSIC_COUNT
+            || (self.builder.type_field(type_id, TY_FLAGS) & TYF_UNION) == 0
+        {
+            return vec![type_id];
+        }
+
+        let pool = self.builder.type_field(type_id, TY_DATA0);
+
+        (0..self.builder.pool_count(pool))
+            .map(|i| self.builder.pool_item(pool, i))
+            .collect()
+    }
+
+    /// Whether two types split a third between them: every constituent of
+    /// the whole is in exactly one of the two, and neither has any other.
+    fn partitions(&self, whole: u32, one: u32, other: u32) -> bool {
+        if whole == TYPE_NONE || one == TYPE_NEVER || other == TYPE_NEVER {
+            return false;
+        }
+
+        let all = self.constituents(self.aliased_type(whole));
+        let first = self.constituents(one);
+        let second = self.constituents(other);
+
+        first.len() + second.len() == all.len()
+            && first
+                .iter()
+                .all(|part| all.contains(part) && !second.contains(part))
+            && second.iter().all(|part| all.contains(part))
     }
 
     /// The return type of a function with a block for a body and no return
@@ -14508,11 +14799,26 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut types: Vec<u32> = Vec::with_capacity(size as usize);
 
         for i in 0..size {
-            if waiting.as_ref().is_some_and(|waiting| waiting[i as usize]) {
-                types.push(TYPE_NONE);
+            let arg = ast.raw_list_item(args, i);
+            let one = if waiting.as_ref().is_some_and(|waiting| waiting[i as usize]) {
+                TYPE_NONE
             } else {
-                types.push(self.express_apart(ast.raw_list_item(args, i)));
+                self.express_apart(arg)
+            };
+
+            // A library value passed by name: `filter(Boolean)`.
+            if overloaded
+                && one != TYPE_NONE
+                && ast.kind(arg) == N_IDENTIFIER
+                && self.is_unresolved(arg)
+                && !self.plain_callable.contains_key(&one)
+            {
+                let plain = self.is_plain_callable(one);
+
+                self.plain_callable.insert(one, plain);
             }
+
+            types.push(one);
         }
 
         let mut fixed: Option<Vec<bool>> = None;
@@ -16318,6 +16624,28 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             let returns = self.builder.type_field(parameter, TY_DATA1);
+
+            // A predicate is matched by what the function passed asserts.
+            if returns != TYPE_NONE
+                && (self.builder.type_field(returns, TY_SHAPE) & TYS_PREDICATE) != 0
+            {
+                let asserted = self.builder.type_field(returns, TY_DATA1);
+                let given = self.builder.type_field(actual, TY_DATA1);
+
+                if !self.mentions(asserted, state) {
+                    return true;
+                }
+
+                if given == TYPE_NONE
+                    || (self.builder.type_field(given, TY_SHAPE) & TYS_PREDICATE) == 0
+                {
+                    return false;
+                }
+
+                let said = self.builder.type_field(given, TY_DATA1);
+
+                return self.infer(asserted, said, state, false, false);
+            }
 
             if !self.mentions(returns, state) {
                 return true;

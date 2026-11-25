@@ -1422,6 +1422,25 @@ export class TypesWalker {
 	#returnValue = 0;
 
 	/**
+	 * The one `return` statement of the function being typed, when what
+	 * it returns may make the function a type predicate; `0` otherwise.
+	 */
+	#predicateReturn = 0;
+
+	/** What the value a function returns says of names where it is true. */
+	#returnTrue: readonly number[] = NO_GUARDS;
+
+	/** The same, where it is false. */
+	#returnFalse: readonly number[] = NO_GUARDS;
+
+	/**
+	 * Type ID of a standard-library value passed by name, `Boolean`, to
+	 * whether it is called through one signature that is no type
+	 * predicate.
+	 */
+	readonly #plainCallable = new Map<number, boolean>();
+
+	/**
 	 * The function about to be typed that is a class's method, which the
 	 * checker gives `void` rather than `never` when it returns nothing.
 	 */
@@ -9449,6 +9468,11 @@ export class TypesWalker {
 
 		const position = this.#predicatePosition(parameter);
 
+		// A predicate about that parameter is what is asked for.
+		if (position !== -1 && this.#isPredicateAbout(arg, position)) {
+			return FIT_YES;
+		}
+
 		if (position !== -1 && this.#neverPredicate(arg, position)) {
 			return FIT_NO;
 		}
@@ -9694,6 +9718,75 @@ export class TypesWalker {
 	}
 
 	/**
+	 * Whether a function is a type predicate about one of its parameters:
+	 * one declared to be, or one whose returned test this walk found to be
+	 * one.
+	 * @param arg The argument's type ID.
+	 * @param position The one-based position of the parameter.
+	 * @returns `true` when it is.
+	 */
+	#isPredicateAbout(arg: number, position: number): boolean {
+		const builder = this.#builder;
+		const actual = this.#aliasedType(arg);
+
+		if (
+			position === 0 ||
+			(builder.typeField(actual, TY_SHAPE) &
+				(TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED)) !==
+				TYS_FUNCTION
+		) {
+			return false;
+		}
+
+		const returns = builder.typeField(actual, TY_DATA1);
+
+		return (
+			returns !== TYPE_NONE &&
+			(builder.typeField(returns, TY_SHAPE) & TYS_PREDICATE) !== 0 &&
+			(builder.typeField(returns, TY_FLAGS) & TYF_VOID) === 0 &&
+			builder.typeField(returns, TY_DATA0) === position
+		);
+	}
+
+	/**
+	 * Whether a value the standard library declares is called through one
+	 * signature whose return type is no type predicate: `Boolean`, which
+	 * `filter(Boolean)` passes where a predicate could go.
+	 * @param type The value's type ID.
+	 * @returns `true` when it is.
+	 */
+	#isPlainCallable(type: number): boolean {
+		const builder = this.#builder;
+		const symbol = builder.typeField(type, TY_SYMBOL);
+
+		if (
+			(builder.typeField(type, TY_SHAPE) & TYS_REFERENCE) === 0 ||
+			symbol === 0 ||
+			builder.symbolField(symbol - 1, SY_ORIGIN) !== TYO_LIB
+		) {
+			return false;
+		}
+
+		const signature = this.#signatureOf(type, TP_CALL, MEMBER_LOOKUP_DEPTH);
+
+		if (
+			signature === TYPE_NONE ||
+			(builder.typeField(signature, TY_SHAPE) &
+				(TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED)) !==
+				TYS_FUNCTION
+		) {
+			return false;
+		}
+
+		const returns = builder.typeField(signature, TY_DATA1);
+
+		return (
+			returns !== TYPE_NONE &&
+			(builder.typeField(returns, TY_SHAPE) & TYS_PREDICATE) === 0
+		);
+	}
+
+	/**
 	 * Whether a function certainly is no type predicate about one of its
 	 * parameters. A function is one when it is declared to be, and since
 	 * the checker infers predicates, when its body is one expression that
@@ -9714,8 +9807,16 @@ export class TypesWalker {
 		const actual = this.#aliasedType(arg);
 		const handle = builder.typeField(actual, TY_NODE);
 
+		if (position === 0) {
+			return false;
+		}
+
+		// A library value called through a signature that is none.
+		if (this.#plainCallable.get(arg) === true) {
+			return true;
+		}
+
 		if (
-			position === 0 ||
 			handle === 0 ||
 			(builder.typeField(actual, TY_SHAPE) &
 				(TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED)) !==
@@ -9726,11 +9827,12 @@ export class TypesWalker {
 
 		const returns = builder.typeField(actual, TY_DATA1);
 
+		// A predicate about another parameter is none about this one.
 		if (
 			returns !== TYPE_NONE &&
 			(builder.typeField(returns, TY_SHAPE) & TYS_PREDICATE) !== 0
 		) {
-			return false;
+			return builder.typeField(returns, TY_DATA0) !== position;
 		}
 
 		const node = typeNodeAtHandle(reader, handle);
@@ -12052,7 +12154,16 @@ export class TypesWalker {
 					return TYPE_NONE;
 				}
 
-				const type = this.#express(argument);
+				let type: number;
+
+				// Its truth may be what makes the function a predicate.
+				if (node === this.#predicateReturn) {
+					type = this.#condition(argument);
+					this.#returnTrue = this.#whenTrue;
+					this.#returnFalse = this.#whenFalse;
+				} else {
+					type = this.#express(argument);
+				}
 
 				if (this.#returns !== null) {
 					this.#returns.push(type);
@@ -12712,8 +12823,29 @@ export class TypesWalker {
 				: null;
 		this.#returnsBare = false;
 
+		/*
+		 * A function that returns one test of a parameter may be a type
+		 * predicate about it, so that test is typed as one.
+		 */
+		const subject = this.#predicateSubject(node, body, size);
+		const outerSubject = this.#predicateReturn;
+		const outerTrue = this.#returnTrue;
+		const outerFalse = this.#returnFalse;
+
+		this.#predicateReturn = subject === body ? 0 : subject;
+		this.#returnTrue = NO_GUARDS;
+		this.#returnFalse = NO_GUARDS;
+
 		// What follows the body in the node is type syntax, never expressed.
-		const returned = body === 0 ? TYPE_NONE : this.#express(body);
+		let returned = TYPE_NONE;
+
+		if (body !== 0 && subject === body) {
+			returned = this.#condition(body);
+			this.#returnTrue = this.#whenTrue;
+			this.#returnFalse = this.#whenFalse;
+		} else if (body !== 0) {
+			returned = this.#express(body);
+		}
 
 		if (this.#returns !== null) {
 			const returns = this.#blockReturn(
@@ -12762,9 +12894,237 @@ export class TypesWalker {
 			this.#builder.patchType(type, TY_DATA1, returns);
 		}
 
+		// A test that sorts a parameter's type cleanly asserts what it keeps.
+		if (
+			subject !== 0 &&
+			this.#builder.typeField(type, TY_DATA1) === TYPE_BOOLEAN
+		) {
+			const predicate = this.#inferredPredicate(
+				params,
+				size,
+				this.#returnTrue,
+				this.#returnFalse,
+			);
+
+			if (predicate !== TYPE_NONE) {
+				this.#builder.patchType(type, TY_DATA1, predicate);
+			}
+		}
+
+		this.#predicateReturn = outerSubject;
+		this.#returnTrue = outerTrue;
+		this.#returnFalse = outerFalse;
 		this.#record(node, type);
 
 		return type;
+	}
+
+	/**
+	 * Where a function returns the one value that may make it a type
+	 * predicate, as the checker infers one: a function that states no
+	 * return type, is neither `async` nor a generator, takes a parameter,
+	 * and returns a comparison, a `!`, or an `&&` or `||` — as an arrow
+	 * function's body, or from the one statement of a block.
+	 * @param node The function node's index.
+	 * @param body The body's node index, or `0`.
+	 * @param size How many parameters it has.
+	 * @returns The body, for an expression; the `return` statement, for
+	 *      a block; `0` for a function that can be no predicate.
+	 */
+	#predicateSubject(node: number, body: number, size: number): number {
+		const reader = this.#reader;
+
+		if (
+			body === 0 ||
+			size === 0 ||
+			reader.field(node, NODE_E) !== 0 ||
+			(reader.flags(node) & (NF_ASYNC | NF_GENERATOR)) !== 0
+		) {
+			return 0;
+		}
+
+		let subject = body;
+		let tested = body;
+
+		if (reader.kind(body) === N_BlockStatement) {
+			const list = reader.field(body, NODE_A);
+
+			if (reader.listSize(list) !== 1) {
+				return 0;
+			}
+
+			subject = reader.listItem(list, 0);
+
+			if (reader.kind(subject) !== N_ReturnStatement) {
+				return 0;
+			}
+
+			tested = reader.field(subject, NODE_A);
+		} else if (reader.kind(node) !== N_ArrowFunctionExpression) {
+			return 0;
+		}
+
+		if (tested === 0) {
+			return 0;
+		}
+
+		const kind = reader.kind(tested);
+
+		if (kind === N_LogicalExpression) {
+			return subject;
+		}
+
+		if (kind === N_UnaryExpression) {
+			return reader.field(tested, NODE_B) === T_NOT ? subject : 0;
+		}
+
+		if (kind === N_BinaryExpression) {
+			const operator = reader.field(tested, NODE_C);
+
+			return operator >= T_EQ_EQ && operator <= T_NOT_EQ_EQ ? subject : 0;
+		}
+
+		return 0;
+	}
+
+	/**
+	 * The type predicate a function is, by what the value it returns says
+	 * of its parameters: `x is T` for the first parameter that the value
+	 * being true leaves as `T` and being false leaves as everything else
+	 * its type holds, each constituent on one side only. That is the
+	 * checker's rule — true must mean `T`, and false must mean not `T` —
+	 * for the tests this walk narrows by, which only ever move whole
+	 * constituents. A parameter the function writes to is passed over.
+	 * @param params The parameter list handle.
+	 * @param size How many parameters there are.
+	 * @param whenTrue The guards that hold where the value is true.
+	 * @param whenFalse The guards that hold where it is false.
+	 * @returns The predicate's type ID, `TYPE_NONE` for none.
+	 */
+	#inferredPredicate(
+		params: number,
+		size: number,
+		whenTrue: readonly number[],
+		whenFalse: readonly number[],
+	): number {
+		if (whenTrue.length === 0 || whenFalse.length === 0) {
+			return TYPE_NONE;
+		}
+
+		const reader = this.#reader;
+		const builder = this.#builder;
+
+		for (let i = 0; i < size; i++) {
+			const parameter = reader.listItem(params, i);
+
+			if (
+				reader.kind(parameter) !== N_Identifier ||
+				this.#isThisParameter(parameter)
+			) {
+				continue;
+			}
+
+			const symbol = this.#declaredSymbol(parameter);
+			let kept = TYPE_NONE;
+			let dropped = TYPE_NONE;
+
+			for (let j = 0; j < whenTrue.length; j += 2) {
+				if (whenTrue[j] === symbol) {
+					kept = whenTrue[j + 1];
+				}
+			}
+
+			for (let j = 0; j < whenFalse.length; j += 2) {
+				if (whenFalse[j] === symbol) {
+					dropped = whenFalse[j + 1];
+				}
+			}
+
+			if (
+				symbol === -1 ||
+				kept === TYPE_NONE ||
+				dropped === TYPE_NONE ||
+				!this.#isConstant(symbol) ||
+				!this.#partitions(builder.symbolType(symbol), kept, dropped)
+			) {
+				continue;
+			}
+
+			// No node: nothing is written there.
+			return builder.addType(
+				TYF_BOOLEAN,
+				TYS_PREDICATE,
+				0,
+				i + 1,
+				kept,
+				0,
+				0,
+				0,
+			);
+		}
+
+		return TYPE_NONE;
+	}
+
+	/**
+	 * The constituents of a union, or the type itself as the only one.
+	 * @param type The type ID.
+	 * @returns The constituents' type IDs.
+	 */
+	#constituents(type: number): number[] {
+		const builder = this.#builder;
+
+		if (
+			type < TYPE_INTRINSIC_COUNT ||
+			(builder.typeField(type, TY_FLAGS) & TYF_UNION) === 0
+		) {
+			return [type];
+		}
+
+		const pool = builder.typeField(type, TY_DATA0);
+		const parts: number[] = [];
+
+		for (let i = 0; i < builder.poolCount(pool); i++) {
+			parts.push(builder.poolItem(pool, i));
+		}
+
+		return parts;
+	}
+
+	/**
+	 * Whether two types split a third between them: every constituent of
+	 * the whole is in exactly one of the two, and neither has any other.
+	 * @param whole The type ID that is split, or `TYPE_NONE`.
+	 * @param one The first part's type ID.
+	 * @param other The second part's type ID.
+	 * @returns `true` when they do.
+	 */
+	#partitions(whole: number, one: number, other: number): boolean {
+		if (whole === TYPE_NONE || one === TYPE_NEVER || other === TYPE_NEVER) {
+			return false;
+		}
+
+		const all = this.#constituents(this.#aliasedType(whole));
+		const first = this.#constituents(one);
+		const second = this.#constituents(other);
+
+		if (first.length + second.length !== all.length) {
+			return false;
+		}
+
+		for (let i = 0; i < first.length; i++) {
+			if (!all.includes(first[i]) || second.includes(first[i])) {
+				return false;
+			}
+		}
+
+		for (let i = 0; i < second.length; i++) {
+			if (!all.includes(second[i])) {
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	/**
@@ -17328,11 +17688,24 @@ export class TypesWalker {
 		const given: number[] = [];
 
 		for (let i = 0; i < size; i++) {
-			given.push(
+			const arg = reader.listItem(args, i);
+			const one =
 				waiting !== null && waiting[i]
 					? TYPE_NONE
-					: this.#expressApart(reader.listItem(args, i)),
-			);
+					: this.#expressApart(arg);
+
+			// A library value passed by name: `filter(Boolean)`.
+			if (
+				overloaded &&
+				one !== TYPE_NONE &&
+				reader.kind(arg) === N_Identifier &&
+				this.#isUnresolved(arg) &&
+				!this.#plainCallable.has(one)
+			) {
+				this.#plainCallable.set(one, this.#isPlainCallable(one));
+			}
+
+			given.push(one);
 		}
 
 		let fixed: boolean[] | null = null;
@@ -19399,6 +19772,32 @@ export class TypesWalker {
 			}
 
 			const returns = builder.typeField(parameter, TY_DATA1);
+
+			// A predicate is matched by what the function passed asserts.
+			if (
+				returns !== TYPE_NONE &&
+				(builder.typeField(returns, TY_SHAPE) & TYS_PREDICATE) !== 0
+			) {
+				const asserted = builder.typeField(returns, TY_DATA1);
+				const given = builder.typeField(actual, TY_DATA1);
+
+				if (!this.#mentions(asserted, state)) {
+					return true;
+				}
+
+				return (
+					given !== TYPE_NONE &&
+					(builder.typeField(given, TY_SHAPE) & TYS_PREDICATE) !==
+						0 &&
+					this.#infer(
+						asserted,
+						builder.typeField(given, TY_DATA1),
+						state,
+						false,
+						false,
+					)
+				);
+			}
 
 			return (
 				!this.#mentions(returns, state) ||

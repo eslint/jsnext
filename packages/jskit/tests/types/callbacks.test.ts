@@ -198,7 +198,7 @@ export {};`;
 });
 
 describe("a call through overloads, one of which wants a type predicate", () => {
-	it("goes through the other when the function passed certainly is none", () => {
+	it("goes through it when the function passed is one, and through the other when it certainly is none", () => {
 		const code = `declare const a: string[]; declare const us: { id: number; name: string; on: boolean }[]; declare const mixed: (string | null)[];
 a.find(x => true); a.find(x => x.length > 2); a.filter(x => x.length > 2); a.filter(() => true); a.every(x => x.length > 1);
 us.find(u => u.id === 1); us.filter(u => u.on); us.find(u => u.name.startsWith("a")); us.filter(u => !u.on).map(u => u.name); us.findLast(u => u.on);
@@ -218,14 +218,14 @@ export {};`;
 			'us.find(u => u.name.startsWith("a")) => { id: number; name: string; on: boolean } | undefined',
 			"us.filter(u => !u.on).map(u => u.name) => string[]",
 			"us.findLast(u => u.on) => { id: number; name: string; on: boolean } | undefined",
-			"mixed.filter(x => x !== null) => unknown",
-			'mixed.find(x => typeof x === "string") => unknown',
-			"a.filter(Boolean) => unknown",
+			"mixed.filter(x => x !== null) => string[]",
+			'mixed.find(x => typeof x === "string") => string | undefined',
+			"a.filter(Boolean) => string[]",
 			'a.find(function (x) { return x === "a"; }) => unknown',
 			'us.filter(u => u.hasOwnProperty("id")) => unknown',
 			"us.find(u => check(u)) => unknown",
 			"a.filter(isShort) => string[]",
-			"a.filter(isA) => unknown",
+			'a.filter(isA) => "a"[]',
 			'a.find((x): boolean => x === "a") => string | undefined',
 		]);
 	});
@@ -472,6 +472,88 @@ us.reduce((m, u) => m.set(u.id, u.name), new Map<number, string>());`;
 			"us.reduce((best, u) => (u.id > best.id ? u : best)) => { id: number; name: string }",
 			"us.map(u => u.id).reduce((a, b) => a + b, 0) => number",
 			"us.reduce((m, u) => m.set(u.id, u.name), new Map<number, string>()) => unknown",
+		]);
+	});
+});
+
+describe("a function that returns a test of its parameter", () => {
+	it("is the type predicate the checker infers, where the test splits the parameter's type cleanly", () => {
+		const code = `declare const list: (string | null)[];
+declare const a: string[];
+declare const mixed: (string | number)[];
+declare const maybe: (number | undefined)[];
+list.filter(x => x !== null);
+list.filter(x => x != null);
+list.filter(x => x === null);
+list.filter(x => !!x);
+list.filter(x => x);
+list.filter(Boolean);
+a.filter(Boolean);
+a.filter(x => x.length > 0);
+mixed.filter(x => typeof x === "string");
+mixed.filter(x => typeof x === "number");
+mixed.filter(x => typeof x !== "string");
+maybe.filter(x => x !== undefined);
+maybe.filter(x => x != undefined);
+maybe.filter(x => x !== undefined && x > 1);
+list.find(x => x !== null);
+mixed.find(x => typeof x === "string");
+list.filter((x): x is string => x !== null);
+list.filter(x => { return x !== null; });
+list.filter(function (x) { return x !== null; });
+list.filter(x => x !== null).map(x => x.length);
+list.some(x => x !== null);
+list.every(x => x !== null);
+declare const objs: ({ kind: "a"; a: number } | { kind: "b"; b: string })[];
+objs.filter(o => o.kind === "a");
+declare const insts: (Date | RegExp)[];
+insts.filter(x => x instanceof Date);
+list.filter(x => x !== null && x.length > 1);
+list.filter(x => x === "a");
+const isStr = (x: string | number) => typeof x === "string";
+mixed.filter(isStr);
+isStr;
+function isNotNull(x: string | null) { return x !== null; }
+list.filter(isNotNull);
+mixed.findIndex(x => typeof x === "string");
+mixed.filter(x => typeof x === "string" || typeof x === "number");
+list.filter((x, i) => x !== null);
+list.filter(y => list !== null);`;
+
+		expect(statements(code)).toEqual([
+			"list.filter(x => x !== null) => string[]",
+			"list.filter(x => x != null) => string[]",
+			"list.filter(x => x === null) => null[]",
+			"list.filter(x => !!x) => unknown",
+			"list.filter(x => x) => unknown",
+			"list.filter(Boolean) => (string | null)[]",
+			"a.filter(Boolean) => string[]",
+			"a.filter(x => x.length > 0) => string[]",
+			'mixed.filter(x => typeof x === "string") => string[]',
+			'mixed.filter(x => typeof x === "number") => number[]',
+			'mixed.filter(x => typeof x !== "string") => number[]',
+			"maybe.filter(x => x !== undefined) => number[]",
+			"maybe.filter(x => x != undefined) => number[]",
+			"maybe.filter(x => x !== undefined && x > 1) => unknown",
+			"list.find(x => x !== null) => string | undefined",
+			'mixed.find(x => typeof x === "string") => string | undefined',
+			"list.filter((x): x is string => x !== null) => string[]",
+			"list.filter(x => { return x !== null; }) => string[]",
+			"list.filter(function (x) { return x !== null; }) => string[]",
+			"list.filter(x => x !== null).map(x => x.length) => number[]",
+			"list.some(x => x !== null) => boolean",
+			"list.every(x => x !== null) => boolean",
+			'objs.filter(o => o.kind === "a") => unknown',
+			"insts.filter(x => x instanceof Date) => unknown",
+			"list.filter(x => x !== null && x.length > 1) => unknown",
+			'list.filter(x => x === "a") => unknown',
+			"mixed.filter(isStr) => string[]",
+			"isStr => (string | number) => boolean",
+			"list.filter(isNotNull) => string[]",
+			'mixed.findIndex(x => typeof x === "string") => number',
+			'mixed.filter(x => typeof x === "string" || typeof x === "number") => unknown',
+			"list.filter((x, i) => x !== null) => string[]",
+			"list.filter(y => list !== null) => (string | null)[]",
 		]);
 	});
 });
