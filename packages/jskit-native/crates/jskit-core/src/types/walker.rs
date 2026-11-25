@@ -113,6 +113,9 @@ fn index_of_name(name: &[u16]) -> i64 {
 
 const MKIND_MASK: u32 = 7 << MKIND_SHIFT;
 
+/// How many words `late_calls` holds for each call.
+const LATE_CALL_WORDS: usize = 4;
+
 /// The member flags for the access a class member is written with:
 /// `TMF_PRIVATE`, `TMF_PROTECTED`, or `0` for a member that is public,
 /// written so or not.
@@ -802,6 +805,21 @@ pub struct TypesWalker<'a, 'b> {
     /// instance type: `TYPE_NONE` for a class that declares more than one.
     construct_signatures: HashMap<u32, u32>,
 
+    /// The calls typed before their callee's return type was worked out,
+    /// `LATE_CALL_WORDS` words each: the call's node; the callee's type
+    /// ID, or `TYPE_NONE` when the name called had no type yet; `1` when
+    /// the call's optional chain may stop short; and the scope symbol of
+    /// the name called, for a callee with no type yet.
+    late_calls: Vec<u32>,
+
+    /// Where each of those calls is in the list, by the call's node.
+    late_callees: HashMap<u32, usize>,
+
+    /// The functions whose return type waits on such a call, being the
+    /// one value they return, two words each: the function's type ID and
+    /// the call's node.
+    late_returns: Vec<u32>,
+
     /// Every polymorphic `this` type written so far, one a declaration.
     this_types: Vec<u32>,
 
@@ -1145,6 +1163,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             applied_aliases: HashMap::new(),
             applying: 0,
             construct_signatures: HashMap::new(),
+            late_calls: Vec::new(),
+            late_callees: HashMap::new(),
+            late_returns: Vec::new(),
             this_types: Vec::new(),
             received_memo: HashMap::new(),
             this_record: TYPE_NONE,
@@ -1277,6 +1298,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.interface_of.clear();
 
         self.express(self.ast.root);
+        self.settle_late_calls();
         self.name_declared_parameters();
         self.write_namespaces();
         self.write_exports();
@@ -11243,10 +11265,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         };
 
         if let Some(collected) = self.returns.take() {
+            let lone = collected.len() == 1;
             let returns = self.block_return(node, body, collected, is_method);
 
             if returns != TYPE_NONE {
                 self.builder.patch_type(type_id, TY_DATA1, returns);
+            } else if lone
+                && !self.returns_bare
+                && (ast.flags(node) & NF_ASYNC) == 0
+                && self.late_callees.contains_key(&self.return_value)
+                && self.never_ends(body)
+            {
+                // Its one value is a call that is typed later.
+                self.late_returns.push(type_id);
+                self.late_returns.push(self.return_value);
             }
         }
 
@@ -11283,6 +11315,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             self.builder.patch_type(type_id, TY_DATA1, returns);
+        } else if returned == TYPE_NONE
+            && node_kind == N_ARROW_FUNCTION_EXPRESSION
+            && body != 0
+            && ast.kind(body) != N_BLOCK_STATEMENT
+            && ast.field(node, NODE_E) == 0
+            && (ast.flags(node) & NF_ASYNC) == 0
+            && self.late_callees.contains_key(&body)
+        {
+            // Its body is a call that is typed later.
+            self.late_returns.push(type_id);
+            self.late_returns.push(body);
         }
 
         // A test that sorts a parameter's type cleanly asserts what it keeps.
@@ -17016,9 +17059,161 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             type_id = self.union(&[type_id, TYPE_UNDEFINED], node);
         }
 
+        // A function whose return type is worked out from its body has
+        // none until the walk has typed that body, which may be after
+        // this call. The call is kept, and typed once the walk is done.
+        if type_id == TYPE_NONE && ast.field(node, NODE_C) == 0 {
+            let name = ast.field(node, NODE_A);
+            let mut symbol: i64 = -1;
+
+            // So has a name declared with a function for its value, which
+            // is typed where it is declared.
+            if callee == TYPE_NONE && ast.kind(name) == N_IDENTIFIER {
+                symbol = self.resolved_symbol(name, RF_VALUE);
+
+                if symbol != -1 && self.builder.symbol_type(symbol as u32) != TYPE_NONE {
+                    symbol = -1;
+                }
+            }
+
+            if symbol != -1
+                || (signature != TYPE_NONE
+                    && signature == callee
+                    && self.builder.type_field(callee, TY_DATA1) == TYPE_NONE)
+            {
+                self.late_callees.insert(node, self.late_calls.len());
+                self.late_calls.extend_from_slice(&[
+                    node,
+                    callee,
+                    u32::from(self.chain_short),
+                    if symbol == -1 { 0 } else { symbol as u32 },
+                ]);
+            }
+        }
+
         self.record(node, type_id);
 
         type_id
+    }
+
+    /// Types the calls that were typed before their callee's return type
+    /// was worked out, now that every function's body has been typed.
+    ///
+    /// A function that returns one such call and nothing else was left
+    /// with no return type for the same reason, and takes its callee's
+    /// first, for as long as that settles another. A return type that
+    /// holds a type parameter is left alone: what it stands for depends on
+    /// where the call is written.
+    ///
+    /// Only the call itself is typed. Whatever the walk worked out from it
+    /// as it passed — a variable it initializes, a member read off it —
+    /// was worked out without it.
+    fn settle_late_calls(&mut self) {
+        let mut settled = true;
+
+        while settled {
+            settled = false;
+
+            let mut i = 0;
+
+            while i < self.late_returns.len() {
+                let function = self.late_returns[i];
+                let call = self.late_returns[i + 1];
+
+                i += 2;
+
+                let at = match self.late_callees.get(&call) {
+                    Some(&at) => at,
+                    None => continue,
+                };
+
+                if self.builder.type_field(function, TY_DATA1) != TYPE_NONE {
+                    continue;
+                }
+
+                let returned = self.late_value(at);
+
+                if returned != TYPE_NONE {
+                    // Widened as the value of any `return` is.
+                    let widened = if (self.builder.type_field(returned, TY_FLAGS) & TYF_UNION) != 0 {
+                        returned
+                    } else {
+                        self.widen(returned)
+                    };
+
+                    self.builder.patch_type(function, TY_DATA1, widened);
+                    settled = true;
+                }
+            }
+        }
+
+        let mut i = 0;
+
+        while i < self.late_calls.len() {
+            let type_id = self.late_value(i);
+
+            if type_id != TYPE_NONE {
+                let node = self.late_calls[i];
+                let recorded = if self.late_calls[i + 2] == 1 {
+                    self.union(&[type_id, TYPE_UNDEFINED], node)
+                } else {
+                    type_id
+                };
+
+                self.record(node, recorded);
+            }
+
+            i += LATE_CALL_WORDS;
+        }
+    }
+
+    /// What a call kept for later produces, once its callee's return type
+    /// is known: the return type, or the plain value a type predicate
+    /// stands for. `TYPE_NONE` while the callee is not one signature with
+    /// a return type, or has one that holds a type parameter.
+    fn late_value(&mut self, at: usize) -> u32 {
+        let mut signature = self.late_calls[at + 1];
+
+        // The name called has its type by now, if it ever does.
+        if signature == TYPE_NONE {
+            let named = self.builder.symbol_type(self.late_calls[at + 3]);
+
+            signature = self.callee_type(named);
+
+            if signature == TYPE_NONE
+                || (self.builder.type_field(signature, TY_FLAGS) & TYF_UNION) != 0
+                || (self.builder.type_field(signature, TY_SHAPE)
+                    & (TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED))
+                    != TYS_FUNCTION
+            {
+                return TYPE_NONE;
+            }
+        }
+
+        // Its own type parameters would be inferred from the arguments.
+        if !self.own_parameters(signature).is_empty() {
+            return TYPE_NONE;
+        }
+
+        let type_id = self.builder.type_field(signature, TY_DATA1);
+
+        if type_id == TYPE_NONE {
+            return TYPE_NONE;
+        }
+
+        if (self.builder.type_field(type_id, TY_SHAPE) & TYS_PREDICATE) != 0 {
+            return if (self.builder.type_field(type_id, TY_FLAGS) & TYF_VOID) != 0 {
+                TYPE_VOID
+            } else {
+                TYPE_BOOLEAN
+            };
+        }
+
+        if self.holds_parameter(type_id, MEMBER_LOOKUP_DEPTH) {
+            TYPE_NONE
+        } else {
+            type_id
+        }
     }
 
     /// Types `new` through the constructed instance type.

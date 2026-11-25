@@ -745,3 +745,159 @@ describe("what is read off an any", () => {
 		).toEqual({ u: "unknown", n: "never" });
 	});
 });
+
+describe("a call written before its function is typed", () => {
+	/**
+	 * The type of every call in a program, by the call's text.
+	 * @param code The source text.
+	 * @returns Each call's rendered type; the first call of a text wins.
+	 */
+	function calls(code: string): Record<string, string> {
+		const parsed = parse(code, { source: true });
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" })),
+			parsed,
+		);
+		const reader = new AstReader(parsed);
+		const out: Record<string, string> = {};
+
+		for (let node = 1; node < reader.nodeCount; node++) {
+			if (NODE_KIND_NAMES[reader.kind(node)] === "CallExpression") {
+				out[code.slice(reader.start(node), reader.end(node))] ??=
+					queries.typeToString(node);
+			}
+		}
+
+		return out;
+	}
+
+	it("is typed by a function declared with a name further down", () => {
+		expect(
+			calls(
+				`function early() { return late(); }
+				const late = () => 1;
+				early();`,
+			),
+		).toEqual({ "late()": "number", "early()": "number" });
+		expect(
+			calls(
+				`function early() { return late(); }
+				const late = function (): string { return ""; };`,
+			),
+		).toEqual({ "late()": "string" });
+	});
+
+	it("is typed by a declaration and a method further down", () => {
+		expect(
+			calls(
+				`function early() { return late(); }
+				const k = 5;
+				function late() { return k; }
+				early();`,
+			),
+		).toEqual({ "late()": "number", "early()": "number" });
+		expect(
+			calls(
+				`class C {
+					m() { return this.n(); }
+					n() { return 1; }
+					o = () => this.p();
+					p() { return "s"; }
+				}
+				declare const c: C;
+				c.m(); c.o();`,
+			),
+		).toEqual({
+			"this.n()": "number",
+			"this.p()": "string",
+			"c.m()": "number",
+			"c.o()": "string",
+		});
+	});
+
+	it("settles one function after another", () => {
+		expect(
+			calls(
+				`function a() { return b(); }
+				function b() { return c(); }
+				const c = () => d();
+				function d() { return [1]; }
+				a();`,
+			),
+		).toEqual({
+			"b()": "number[]",
+			"c()": "number[]",
+			"d()": "number[]",
+			"a()": "number[]",
+		});
+	});
+
+	it("is the plain value of a predicate, and may stop short", () => {
+		expect(
+			calls(
+				`function test(x: unknown) { return isString(x); }
+				const isString = (x: unknown): x is string => typeof x === "string";
+				function maybe(o?: { f: number }) { return o?.f.toFixed(); }
+				function chained(g?: { h: null }) { return g?.h ?? late(); }
+				const late = () => 1;
+				function short() { return opt?.(); }
+				declare const opt: undefined | (() => string);`,
+			),
+		).toMatchObject({ "isString(x)": "boolean", "late()": "number" });
+	});
+
+	it("leaves a generic callee and a type parameter alone", () => {
+		expect(
+			calls(
+				`function gen<T>(x: T) { return wrap(x); }
+				function wrap<U>(y: U) { return y; }
+				class G<T> { v!: T; a() { return this.b(); } b() { return this.v; } }
+				function typed() { return late<string>(); }
+				const late = <V>() => [] as V[];`,
+			),
+		).toEqual({
+			"wrap(x)": "unknown",
+			"this.b()": "unknown",
+			"late<string>()": "unknown",
+		});
+	});
+
+	it("leaves a function that calls itself, and what is no function", () => {
+		expect(
+			calls(
+				`function rec() { return rec2(); }
+				function rec2() { return rec(); }
+				function other() { return notYet(); }
+				const notYet = Math.random() > 0.5 ? () => 1 : () => "a";
+				function nope() { return value(); }
+				let value;
+				function ends(flag: boolean) { if (flag) { return late(); } }
+				const late = () => 1;
+				ends(true);`,
+			),
+		).toMatchObject({
+			"rec2()": "unknown",
+			"rec()": "unknown",
+			"notYet()": "unknown",
+			"value()": "unknown",
+			"late()": "number",
+			"ends(true)": "unknown",
+		});
+	});
+
+	it("does not type what was derived from the call in passing", () => {
+		const parsed = parse(
+			`function uses() { const v = late(); return v; }
+			const late = () => 1;
+			uses();`,
+			{ source: true },
+		);
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" })),
+			parsed,
+		);
+		const last = toAST(parsed).body[2] as unknown as { expression: never };
+
+		expect(queries.typeToString(last.expression)).toBe("unknown");
+	});
+});

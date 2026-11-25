@@ -550,6 +550,9 @@ interface MemberEntry {
 	node: number;
 }
 
+/** How many words `#lateCalls` holds for each call. */
+const LATE_CALL_WORDS = 4;
+
 /**
  * The name a call signature is collected under, and a construct signature:
  * neither is any string's ID, so that signatures of one kind are folded
@@ -1663,6 +1666,25 @@ export class TypesWalker {
 	/** How many generic aliases are being applied, one inside another. */
 	#applying = 0;
 
+	/**
+	 * The calls typed before their callee's return type was worked out,
+	 * `LATE_CALL_WORDS` words each: the call's node; the callee's type
+	 * ID, or `TYPE_NONE` when the name called had no type yet; `1` when
+	 * the call's optional chain may stop short; and the scope symbol of
+	 * the name called, for a callee with no type yet.
+	 */
+	readonly #lateCalls: number[] = [];
+
+	/** Where each of those calls is in the list, by the call's node. */
+	readonly #lateCallees = new Map<number, number>();
+
+	/**
+	 * The functions whose return type waits on such a call, being the one
+	 * value they return, two words each: the function's type ID and the
+	 * call's node.
+	 */
+	readonly #lateReturns: number[] = [];
+
 	/** Every polymorphic `this` type written so far, one a declaration. */
 	readonly #thisTypes: number[] = [];
 
@@ -1834,6 +1856,7 @@ export class TypesWalker {
 
 		this.#interfaces.clear();
 		this.#express(this.#reader.root);
+		this.#settleLateCalls();
 		this.#nameDeclaredParameters();
 		this.#writeNamespaces();
 		this.#writeExports();
@@ -13338,6 +13361,15 @@ export class TypesWalker {
 
 			if (returns !== TYPE_NONE) {
 				this.#builder.patchType(type, TY_DATA1, returns);
+			} else if (
+				this.#returns.length === 1 &&
+				!this.#returnsBare &&
+				(reader.flags(node) & NF_ASYNC) === 0 &&
+				this.#lateCallees.has(this.#returnValue) &&
+				this.#neverEnds(body)
+			) {
+				// Its one value is a call that is typed later.
+				this.#lateReturns.push(type, this.#returnValue);
 			}
 		}
 
@@ -13373,6 +13405,17 @@ export class TypesWalker {
 			}
 
 			this.#builder.patchType(type, TY_DATA1, returns);
+		} else if (
+			returned === TYPE_NONE &&
+			nodeKind === N_ArrowFunctionExpression &&
+			body !== 0 &&
+			reader.kind(body) !== N_BlockStatement &&
+			reader.field(node, NODE_E) === 0 &&
+			(reader.flags(node) & NF_ASYNC) === 0 &&
+			this.#lateCallees.has(body)
+		) {
+			// Its body is a call that is typed later.
+			this.#lateReturns.push(type, body);
 		}
 
 		// A test that sorts a parameter's type cleanly asserts what it keeps.
@@ -20151,9 +20194,164 @@ export class TypesWalker {
 			type = this.#union([type, TYPE_UNDEFINED], node);
 		}
 
+		/*
+		 * A function whose return type is worked out from its body has
+		 * none until the walk has typed that body, which may be after
+		 * this call. The call is kept, and typed once the walk is done.
+		 */
+		if (type === TYPE_NONE && reader.field(node, NODE_C) === 0) {
+			const name = reader.field(node, NODE_A);
+			let symbol = -1;
+
+			/*
+			 * So has a name declared with a function for its value, which
+			 * is typed where it is declared.
+			 */
+			if (callee === TYPE_NONE && reader.kind(name) === N_Identifier) {
+				symbol = this.#resolvedSymbol(name, RF_VALUE);
+
+				if (
+					symbol !== -1 &&
+					this.#builder.symbolType(symbol) !== TYPE_NONE
+				) {
+					symbol = -1;
+				}
+			}
+
+			if (
+				symbol !== -1 ||
+				(signature !== TYPE_NONE &&
+					signature === callee &&
+					this.#builder.typeField(callee, TY_DATA1) === TYPE_NONE)
+			) {
+				this.#lateCallees.set(node, this.#lateCalls.length);
+				this.#lateCalls.push(
+					node,
+					callee,
+					this.#chainShort ? 1 : 0,
+					symbol === -1 ? 0 : symbol,
+				);
+			}
+		}
+
 		this.#record(node, type);
 
 		return type;
+	}
+
+	/**
+	 * Types the calls that were typed before their callee's return type
+	 * was worked out, now that every function's body has been typed.
+	 *
+	 * A function that returns one such call and nothing else was left
+	 * with no return type for the same reason, and takes its callee's
+	 * first, for as long as that settles another. A return type that
+	 * holds a type parameter is left alone: what it stands for depends on
+	 * where the call is written.
+	 *
+	 * Only the call itself is typed. Whatever the walk worked out from it
+	 * as it passed — a variable it initializes, a member read off it —
+	 * was worked out without it.
+	 * @returns Nothing.
+	 */
+	#settleLateCalls(): void {
+		const builder = this.#builder;
+		const calls = this.#lateCalls;
+		const returns = this.#lateReturns;
+
+		for (let settled = true; settled;) {
+			settled = false;
+
+			for (let i = 0; i < returns.length; i += 2) {
+				const at = this.#lateCallees.get(returns[i + 1]);
+
+				if (
+					at === undefined ||
+					builder.typeField(returns[i], TY_DATA1) !== TYPE_NONE
+				) {
+					continue;
+				}
+
+				const returned = this.#lateValue(at);
+
+				if (returned !== TYPE_NONE) {
+					// Widened as the value of any `return` is.
+					builder.patchType(
+						returns[i],
+						TY_DATA1,
+						(builder.typeField(returned, TY_FLAGS) & TYF_UNION) !==
+							0
+							? returned
+							: this.#widen(returned),
+					);
+					settled = true;
+				}
+			}
+		}
+
+		for (let i = 0; i < calls.length; i += LATE_CALL_WORDS) {
+			const type = this.#lateValue(i);
+
+			if (type !== TYPE_NONE) {
+				this.#record(
+					calls[i],
+					calls[i + 2] === 1
+						? this.#union([type, TYPE_UNDEFINED], calls[i])
+						: type,
+				);
+			}
+		}
+	}
+
+	/**
+	 * What a call kept for later produces, once its callee's return type
+	 * is known: the return type, or the plain value a type predicate
+	 * stands for.
+	 * @param at Where the call is in `#lateCalls`.
+	 * @returns The type ID, `TYPE_NONE` while the callee is not one
+	 *      signature with a return type, or has one that holds a type
+	 *      parameter.
+	 */
+	#lateValue(at: number): number {
+		const builder = this.#builder;
+		const calls = this.#lateCalls;
+		let signature = calls[at + 1];
+
+		// The name called has its type by now, if it ever does.
+		if (signature === TYPE_NONE) {
+			signature = this.#calleeType(builder.symbolType(calls[at + 3]));
+
+			if (
+				signature === TYPE_NONE ||
+				(builder.typeField(signature, TY_FLAGS) & TYF_UNION) !== 0 ||
+				(builder.typeField(signature, TY_SHAPE) &
+					(TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED)) !==
+					TYS_FUNCTION
+			) {
+				return TYPE_NONE;
+			}
+		}
+
+		// Its own type parameters would be inferred from the arguments.
+		if (this.#ownParameters(signature).length > 0) {
+			return TYPE_NONE;
+		}
+
+		const type = builder.typeField(signature, TY_DATA1);
+
+		if (type === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		if ((builder.typeField(type, TY_SHAPE) & TYS_PREDICATE) !== 0) {
+			return (builder.typeField(type, TY_FLAGS) & TYF_VOID) !== 0
+				? TYPE_VOID
+				: TYPE_BOOLEAN;
+		}
+
+		return this.#holdsParameter(type, MEMBER_LOOKUP_DEPTH)
+			? TYPE_NONE
+			: type;
 	}
 
 	/**

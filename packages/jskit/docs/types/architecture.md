@@ -553,7 +553,23 @@ The rules are fixed and conservative. The ones worth knowing:
   wrapped in a `Promise` of what awaiting it gives when the function is
   `async`. The signature record is patched in place, so a call typed
   earlier in the pass — from a function declared above the arrow — has
-  already seen it without a return type and records nothing.
+  already seen it without a return type. Such a call is typed once the
+  pass is done, as the next entry says.
+- **A call written before its function is typed** is typed after the
+  pass. A function's return type is worked out from its body, which the
+  pass reaches in source order, so `function early() { return late(); }`
+  above `const late = () => 1` types `late()` while `late` has no type
+  at all, and a call to a declaration further down finds a signature
+  with no return type yet. Either call is kept — with its callee's
+  record, or the scope symbol of the name called — and recorded once
+  every body has been typed, as what the callee turned out to return. A
+  function whose one returned value is such a call was left with no
+  return type for the same reason, and takes its callee's first, one
+  after another until none settles. Three things are left alone: a
+  callee with type parameters of its own, whose return type its
+  arguments decide; a return type that holds a type parameter; and
+  everything the pass derived from the call as it went by — the variable
+  it initializes, a member read off it — which was derived without it.
 - **A type predicate** is kept on the signature. A signature written
   `x is T` returns a `TYS_PREDICATE` record: its flags are those of the
   value a call produces — `boolean`, or `void` for `asserts` — so every
@@ -1609,10 +1625,11 @@ working as designed.
    `readonly [A, B]` as the tuple with the same bit set.
 2. **No inference beyond a function's own body.** A function's return type
    comes from its annotation, or from [its body](#expressions): an arrow
-   function's expression, or a block's `return` statements. It reaches a
-   call only when the body was typed before the call was, which is source
-   order, so a call written above the function it calls, or inside it,
-   sees no return type. A getter that states no type is what its body
+   function's expression, or a block's `return` statements. A call typed
+   before the body was — written above the function it calls — is typed
+   after the pass, but only the call itself: what was worked out from
+   its value in passing stays untyped, and so does a call a function
+   makes to itself. A getter that states no type is what its body
    returns, in a class and in an object literal, and is read as that
    once the body has been typed. Generator types and assignments to
    unannotated uninitialized variables record nothing.
