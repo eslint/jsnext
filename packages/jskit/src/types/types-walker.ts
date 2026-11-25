@@ -12824,7 +12824,7 @@ export class TypesWalker {
 				const value = reader.field(node, NODE_B);
 				const operator = reader.field(node, NODE_C);
 
-				this.#express(target);
+				const left = this.#express(target);
 
 				// What a property assigned to is declared to hold.
 				const declared =
@@ -12842,13 +12842,34 @@ export class TypesWalker {
 				}
 
 				const right = this.#express(value);
-				const type =
-					operator === T_ASSIGN
-						? right
-						: this.#compoundResult(node, right);
+				let type = right;
+
+				if (operator !== T_ASSIGN) {
+					// What the target is declared to hold, a name's too.
+					let held = declared;
+
+					if (reader.kind(target) === N_Identifier) {
+						const symbol = this.#resolvedSymbol(target, RF_VALUE);
+
+						held =
+							symbol === -1
+								? TYPE_NONE
+								: this.#builder.symbolType(symbol);
+					}
+
+					// The target is read before it is written.
+					const before = this.#heldBefore(target);
+
+					type = this.#compoundResult(
+						node,
+						before === TYPE_NONE ? left : before,
+						right,
+						held,
+					);
+				}
 
 				this.#assignedNode = node;
-				this.#assignedType = operator === T_ASSIGN ? right : TYPE_NONE;
+				this.#assignedType = type;
 				this.#assignedDeclared = declared;
 				this.#record(node, type);
 
@@ -17869,6 +17890,14 @@ export class TypesWalker {
 			return NO_GUARDS;
 		}
 
+		// A `boolean` is `true | false`, and is the one assigned.
+		if (
+			this.#aliasedType(declared) === TYPE_BOOLEAN &&
+			(assigned === TYPE_TRUE || assigned === TYPE_FALSE)
+		) {
+			return [key, assigned];
+		}
+
 		const parts = this.#constituents(this.#aliasedType(declared));
 		const values = this.#constituents(this.#aliasedType(assigned)).map(
 			part => this.#aliasedType(part),
@@ -20358,30 +20387,72 @@ export class TypesWalker {
 	}
 
 	/**
-	 * The result type of a compound assignment.
+	 * The result type of a compound assignment, which is also what the
+	 * target holds after it.
+	 *
+	 * `&&=`, `||=`, and `??=` keep the target or assign the right
+	 * operand, so the result is the union `&&`, `||`, and `??` make:
+	 * what the target passes on, and the value assigned. The checker
+	 * reads that value against the type the target is declared with —
+	 * the `[]` of `list ??= []` is a `number[]` to it — so where the
+	 * target is declared with a union, the value is taken as the
+	 * constituents of it the right operand may be one of. The arithmetic
+	 * compounds reuse the binary rules with the assignment token mapped
+	 * back to its operator.
 	 * @param node The `AssignmentExpression` node's index.
+	 * @param left The target's type ID where it is assigned to.
 	 * @param right The right operand's type ID.
+	 * @param declared The type ID the target is declared with, or
+	 *      `TYPE_NONE`.
 	 * @returns The type ID.
 	 */
-	#compoundResult(node: number, right: number): number {
+	#compoundResult(
+		node: number,
+		left: number,
+		right: number,
+		declared: number,
+	): number {
 		const reader = this.#reader;
 		const operator = reader.field(node, NODE_C);
 
-		/*
-		 * `&&=`, `||=`, and `??=` assign the right operand or keep the
-		 * target; the expression's type would need the target's, so only a
-		 * typed target answers. The arithmetic compounds reuse the binary
-		 * rules with the assignment token mapped back to its operator.
-		 */
 		if (operator >= T_ASSIGN_AMPAMP && operator <= T_ASSIGN_QQ) {
-			return TYPE_NONE;
+			if (left === TYPE_NONE || right === TYPE_NONE) {
+				return TYPE_NONE;
+			}
+
+			let logical = T_PIPEPIPE;
+
+			if (operator === T_ASSIGN_AMPAMP) {
+				logical = T_AMPAMP;
+			} else if (operator === T_ASSIGN_QQ) {
+				logical = T_ASSIGN_QQ;
+			}
+
+			const fitted = this.#assignedGuard(0, declared, right);
+
+			return this.#union(
+				[
+					this.#passedOn(left, logical),
+					fitted.length === 0 ? right : fitted[1],
+				],
+				node,
+			);
 		}
 
 		if (operator === T_ASSIGN_PLUS) {
-			return this.#binaryResult(T_PLUS, TYPE_NONE, right);
+			return this.#binaryResult(T_PLUS, left, right);
 		}
 
-		return this.#numericResult(right, TYPE_NONE);
+		if (left === TYPE_NONE) {
+			return this.#numericResult(right, TYPE_NONE);
+		}
+
+		const builder = this.#builder;
+		const flags =
+			builder.typeField(left, TY_FLAGS) |
+			(right === TYPE_NONE ? 0 : builder.typeField(right, TY_FLAGS));
+
+		return (flags & TYF_BIGINT_LIKE) !== 0 ? TYPE_BIGINT : TYPE_NUMBER;
 	}
 
 	/**
@@ -23322,6 +23393,52 @@ export class TypesWalker {
 			if (narrowed[i] === PATH_BASE + index) {
 				return narrowed[i + 1] !== TYPE_NONE &&
 					this.#reader.start(node) < narrowed[i + 2]
+					? narrowed[i + 1]
+					: TYPE_NONE;
+			}
+		}
+
+		return TYPE_NONE;
+	}
+
+	/**
+	 * The narrowing in force for a name or a property where it is the
+	 * target of a compound assignment, which reads it and then writes it:
+	 * one that ends at this very write still holds for the read.
+	 * @param target The node assigned to.
+	 * @returns The type ID, `TYPE_NONE` when no narrowing reaches it.
+	 */
+	#heldBefore(target: number): number {
+		const reader = this.#reader;
+		const kind = reader.kind(target);
+		let key = -1;
+
+		if (kind === N_Identifier) {
+			key = this.#resolvedSymbol(target, RF_VALUE);
+		} else if (kind === N_MemberExpression) {
+			const path = this.#pathOf(target);
+			const index =
+				path === null
+					? undefined
+					: this.#pathIds.get(
+							path.prefixes[path.prefixes.length - 1],
+						);
+
+			if (index !== undefined) {
+				key = PATH_BASE + index;
+			}
+		}
+
+		if (key === -1) {
+			return TYPE_NONE;
+		}
+
+		const narrowed = this.#narrowed;
+		const at = reader.start(target);
+
+		for (let i = narrowed.length - 3; i >= 0; i -= 3) {
+			if (narrowed[i] === key) {
+				return narrowed[i + 1] !== TYPE_NONE && at <= narrowed[i + 2]
 					? narrowed[i + 1]
 					: TYPE_NONE;
 			}

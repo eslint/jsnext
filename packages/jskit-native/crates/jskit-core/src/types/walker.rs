@@ -10810,7 +10810,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let value = ast.field(node, NODE_B);
                 let operator = ast.field(node, NODE_C);
 
-                self.express(target);
+                let left = self.express(target);
 
                 // What a property assigned to is declared to hold.
                 let declared = if self.member_node == target {
@@ -10828,18 +10828,31 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 }
 
                 let right = self.express(value);
-                let type_id = if operator == T_ASSIGN {
-                    right
-                } else {
-                    self.compound_result(node, right)
-                };
+                let mut type_id = right;
+
+                if operator != T_ASSIGN {
+                    // What the target is declared to hold, a name's too.
+                    let mut held = declared;
+
+                    if ast.kind(target) == N_IDENTIFIER {
+                        let symbol = self.resolved_symbol(target, RF_VALUE);
+
+                        held = if symbol == -1 {
+                            TYPE_NONE
+                        } else {
+                            self.builder.symbol_type(symbol as u32)
+                        };
+                    }
+
+                    // The target is read before it is written.
+                    let before = self.held_before(target);
+                    let read = if before == TYPE_NONE { left } else { before };
+
+                    type_id = self.compound_result(node, read, right, held);
+                }
 
                 self.assigned_node = node;
-                self.assigned_type = if operator == T_ASSIGN {
-                    right
-                } else {
-                    TYPE_NONE
-                };
+                self.assigned_type = type_id;
                 self.assigned_declared = declared;
                 self.record(node, type_id);
 
@@ -14921,6 +14934,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return Vec::new();
         }
 
+        // A `boolean` is `true | false`, and is the one assigned.
+        if self.aliased_type(declared) == TYPE_BOOLEAN
+            && (assigned == TYPE_TRUE || assigned == TYPE_FALSE)
+        {
+            return vec![key, assigned];
+        }
+
         let parts = self.constituents(self.aliased_type(declared));
         let values: Vec<u32> = self
             .constituents(self.aliased_type(assigned))
@@ -17234,20 +17254,51 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     }
 
     /// The result type of a compound assignment.
-    fn compound_result(&mut self, node: u32, right: u32) -> u32 {
+    fn compound_result(&mut self, node: u32, left: u32, right: u32, declared: u32) -> u32 {
         let operator = self.ast.field(node, NODE_C);
 
-        // `&&=`, `||=`, and `??=` assign the right operand or keep the
-        // target, so only a typed target answers.
+        // `&&=`, `||=`, and `??=` keep the target or assign the right
+        // operand: what the target passes on, and the value assigned, read
+        // against the type the target is declared with.
         if (T_ASSIGN_AMPAMP..=T_ASSIGN_QQ).contains(&operator) {
-            return TYPE_NONE;
+            if left == TYPE_NONE || right == TYPE_NONE {
+                return TYPE_NONE;
+            }
+
+            let logical = if operator == T_ASSIGN_AMPAMP {
+                T_AMPAMP
+            } else if operator == T_ASSIGN_QQ {
+                T_ASSIGN_QQ
+            } else {
+                T_PIPEPIPE
+            };
+            let fitted = self.assigned_guard(0, declared, right);
+            let passed = self.passed_on(left, logical);
+            let value = if fitted.is_empty() { right } else { fitted[1] };
+
+            return self.union(&[passed, value], node);
         }
 
         if operator == T_ASSIGN_PLUS {
-            return self.binary_result(T_PLUS, TYPE_NONE, right);
+            return self.binary_result(T_PLUS, left, right);
         }
 
-        self.numeric_result(right, TYPE_NONE)
+        if left == TYPE_NONE {
+            return self.numeric_result(right, TYPE_NONE);
+        }
+
+        let flags = self.builder.type_field(left, TY_FLAGS)
+            | if right == TYPE_NONE {
+                0
+            } else {
+                self.builder.type_field(right, TY_FLAGS)
+            };
+
+        if (flags & TYF_BIGINT_LIKE) != 0 {
+            TYPE_BIGINT
+        } else {
+            TYPE_NUMBER
+        }
     }
 
     /// Types a call through its callee's declared return type.
@@ -19670,6 +19721,45 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         for entry in self.narrowed.chunks_exact(3).rev() {
             if entry[0] == PATH_BASE + index {
                 return if entry[1] != TYPE_NONE && self.ast.start(node) < entry[2] {
+                    entry[1]
+                } else {
+                    TYPE_NONE
+                };
+            }
+        }
+
+        TYPE_NONE
+    }
+
+    /// The narrowing in force for a name or a property where it is the
+    /// target of a compound assignment, which reads it and then writes it:
+    /// one that ends at this very write still holds for the read.
+    fn held_before(&mut self, target: u32) -> u32 {
+        let kind = self.ast.kind(target);
+        let mut key: Option<u32> = None;
+
+        if kind == N_IDENTIFIER {
+            let symbol = self.resolved_symbol(target, RF_VALUE);
+
+            if symbol != -1 {
+                key = Some(symbol as u32);
+            }
+        } else if kind == N_MEMBER_EXPRESSION {
+            if let Some((prefixes, _)) = self.path_of(target) {
+                if let Some(&index) = self.path_ids.get(&prefixes[prefixes.len() - 1]) {
+                    key = Some(PATH_BASE + index);
+                }
+            }
+        }
+
+        let Some(key) = key else {
+            return TYPE_NONE;
+        };
+        let at = self.ast.start(target);
+
+        for entry in self.narrowed.chunks_exact(3).rev() {
+            if entry[0] == key {
+                return if entry[1] != TYPE_NONE && at <= entry[2] {
                     entry[1]
                 } else {
                     TYPE_NONE

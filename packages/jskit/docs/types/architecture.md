@@ -1105,7 +1105,13 @@ x: string)` adds `x` to the class's member run where the constructor
       a property written as a path does the same for the path, against
       the type the property is declared to hold — what its object's type
       says of it, whatever a test had narrowed the read to — so after
-      `o.q = undefined` an optional `q` is `undefined`. Only a plain `=`
+      `o.q = undefined` an optional `q` is `undefined`. A compound
+      assignment leaves its target the type of the assignment: `??=`,
+      `||=`, and `&&=` the union their operators make of the target and
+      the value, the value read against the declared type the way the
+      checker reads it, and `+=` and the other arithmetic ones the type
+      their operators make of the target as it stands. A `boolean`
+      assigned `true` or `false` is the one assigned. Only an assignment
       that is a statement of its own is read.
     - **A loop's test** narrows its body each time round, and where no
       `break` is anywhere in the body, what follows the loop is where the
