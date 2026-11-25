@@ -9,9 +9,10 @@ analyzer's binary scope buffer and returns one `ArrayBuffer` in the binary
 type format. It is not a type checker: it reports nothing, rejects nothing,
 and records only what the file states outright — annotations, literals,
 initializers, signatures, declarations — combined by simple syntax-directed
-rules. Where a real answer would need checking, inference across files, or
-control-flow narrowing, it records nothing, and every query answers `false`
-or "unknown" rather than guessing.
+rules. Where a real answer would need checking or inference across files, it
+records nothing, and every query answers `false` or "unknown" rather than
+guessing. A read of a name is narrowed only inside the code a plain test of
+that name guards: `x !== null`.
 
 The result is built for the question type-aware lint rules ask most:
 classification — "what kind of value is this, in one word?" A type is first

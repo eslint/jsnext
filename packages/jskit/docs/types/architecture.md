@@ -39,7 +39,8 @@ contiguous run of **members** for the object kinds, and an optional
 **symbol** carrying the type's name and provenance.
 
 The analysis is a **reader, not a checker**. It computes no assignability, it
-loads no declaration files, and it never narrows. It records what one file
+loads no declaration files, and the only flow it follows is a
+[test of a name](#expressions) over the code that test guards. It records what one file
 states — annotations, literals, initializers, signatures, declarations —
 combined by rules simple enough to hold in your head, and it stays silent
 everywhere else. Silence is a first-class answer: type ID `0` (`TYPE_NONE`)
@@ -63,11 +64,11 @@ make of a type checker, read off the sixty-one type-aware rules in
 | Ask "is this a `Promise`?" two different ways   | six rules            | nominal-with-provenance (`lib` + name) and structural (`then`)                                          |
 | Read a property's type                          | member rules         | member runs plus heritage pools                                                                         |
 
-Two `ts.TypeChecker` capabilities were deliberately **not** kept: computed
-relations (`isTypeAssignableTo`, contextual types) and flow-sensitive
-narrowing. Both need a checker; the format leaves room for narrowing later
-(the node-type index is per-node, so a refinement pass can add entries
-without a format change) and stores nothing that presumes either.
+One `ts.TypeChecker` capability was deliberately **not** kept: computed
+relations (`isTypeAssignableTo`, contextual types), which need a checker.
+Narrowing is kept in its syntactic form only. The node-type index is
+per-node, so a read of a name inside the code a test guards has an entry of
+its own, and the format stores nothing that presumes more than that.
 
 ## Source layout
 
@@ -700,6 +701,38 @@ x: string)` adds `x` to the class's member run where the constructor
   nullish type becomes `never`.
 - **`new`** on an unresolved well-known global (`new Map()`) produces a
   library reference carrying any written type arguments.
+- **Narrowing**: a test of a name narrows the reads of that name in the
+  code that runs only when the test went one way: the branches of an `if`
+  and of `?:`, the right operand of `&&` and `||`, and — when one branch
+  of an `if` ends in `return`, `throw`, `break`, or `continue` — the
+  statements after the `if`, to the end of their list.
+  The test read is a name compared with `null` or `undefined` by any of the
+  four equality operators, on its own or under `!`, `&&`, and `||`. A
+  narrowing only takes constituents out of a union, and only ones the
+  checker takes out too: a constituent goes when every value of it is of a
+  kind the test rules out, and one whose kind the file does not settle — a
+  type parameter, an imported type, an enum, `{}` — stays whichever way the
+  test went. So a narrowed type is never narrower than the checker's, and
+  is wider wherever the checker knows more. Four things end a
+  narrowing, each the way the checker ends it or sooner:
+    - **A write.** The name is read as declared from the first write inside
+      the guarded code on, and throughout any loop in that code that writes
+      it, since the loop runs the write before the next read.
+    - **A closure that writes the name**, anywhere. Such a name is never
+      narrowed: the closure may run between the test and the read.
+    - **A function.** A function expression or an arrow function keeps the
+      narrowing of a `const` and of a parameter nothing assigns, as the
+      checker does, and no other. A function declaration, which is hoisted
+      above the test, keeps none, and neither does a class body or a
+      namespace.
+    - **Code that may never run.** The checker types unreachable code with
+      nothing narrowed, so nothing is narrowed after a statement that may
+      not run to its end — a jump, an `if` whose branches both leave, a
+      loop with no test to fail and no `break` out of it, a `try` or a
+      `switch` that ends in one of those, a call to a function declared to
+      return `never` — or in the branch a test written as `true` or
+      `false` rules out. Whether a statement can end is judged from its
+      shape alone and errs toward "may not".
 
 ### Determinism
 
@@ -850,9 +883,18 @@ working as designed.
    return `TYPE_NONE` rather than "not present". A call or construct
    signature additionally marks the type `TYS_CALLABLE` — its structure is
    not recorded, but callability is, because it decides `typeof`.
-5. **No narrowing.** The recorded type of a reference is the symbol's
-   declared or initialized type at every mention; `x` inside
-   `if (x !== null)` still reports the nullable union.
+5. **Narrowing follows tests of names only.** Outside the code
+   [a test guards](#expressions), the recorded type of a reference is the
+   symbol's declared or initialized type. Nothing is narrowed
+   by `typeof`, by a test of truth, by an assignment, by `instanceof`,
+   `in`, a comparison with a literal, a discriminant property, a `switch`,
+   or a type predicate. Nothing but a plain name is narrowed — not
+   `this.x`, not `a.b` — a loop's test narrows nothing, and what two
+   branches narrow is not joined after them. One difference from the
+   checker remains, in code that cannot run: after a call to a function
+   that another file declares to return `never`, the checker stops
+   narrowing, and this analysis, which cannot see that declaration, does
+   not.
 6. **Standard-library structure is unknown.** `lib` references carry names
    and provenance, not members: `map.get(...)` records nothing. The
    exceptions are `length` — `number` on an array, and on a tuple the
@@ -954,10 +996,11 @@ version break:
   are written `0` today. A future multi-file store can add a section linking
   `TYS_FOREIGN` symbols — which already record the specifier and the
   imported name — to the type buffers of the files they come from.
-- **Narrowing.** The node-type index is per-node, so a later pass reading
-  the flow buffer can record refined types at reference sites without
-  touching the format; `EK_TRUE`/`EK_FALSE`/`EK_NULLISH` edges already carry
-  the conditions it would need.
+- **Narrowing by the flow graph.** Narrowing reads the syntax around a
+  test, so it stops at the end of the code the test guards. A pass reading
+  the flow buffer could carry it through joins and loops without touching
+  the format; `EK_TRUE`/`EK_FALSE`/`EK_NULLISH` edges already carry the
+  conditions it would need.
 - **Deeper structure.** `TY_NODE` points every deferred record back at its
   source, so a version that models more syntax converts in place; the shape
   word and the flag tables grow by appending.

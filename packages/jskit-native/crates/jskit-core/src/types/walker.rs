@@ -9,20 +9,21 @@ use std::collections::{HashMap, HashSet};
 use crate::parse::node_kinds::*;
 use crate::parse::slots::{SLOT_COUNT, SLOT_LIST, SLOT_NODE, SLOT_TABLE};
 use crate::parse::token_kinds::{
-    T_AMP, T_ASSIGN, T_ASSIGN_AMPAMP, T_ASSIGN_PLUS, T_ASSIGN_QQ, T_CARET, T_DELETE, T_EQ_EQ,
-    T_GT_EQ, T_IN, T_INSTANCEOF, T_MINUS, T_NOT, T_PERCENT, T_PIPE, T_PLUS, T_READONLY, T_SAR,
-    T_KEYOF, T_SHL, T_SHR, T_SLASH, T_STAR, T_STARSTAR, T_TILDE, T_TYPEOF, T_UNIQUE, T_VOID,
+    T_AMP, T_AMPAMP, T_ASSIGN, T_ASSIGN_AMPAMP, T_ASSIGN_PLUS, T_ASSIGN_QQ, T_CARET, T_DELETE,
+    T_EQ_EQ, T_EQ_EQ_EQ, T_GT_EQ, T_IN, T_INSTANCEOF, T_MINUS, T_NOT, T_NOT_EQ, T_NOT_EQ_EQ,
+    T_PERCENT, T_PIPE, T_PIPEPIPE, T_PLUS, T_READONLY, T_SAR, T_KEYOF, T_SHL, T_SHR, T_SLASH,
+    T_STAR, T_STARSTAR, T_TILDE, T_TYPEOF, T_UNIQUE, T_VOID,
 };
 use crate::parse::values::decode_escapes;
 use crate::scope::binary_ast::BinaryAst;
 use crate::scope::buffer::{
     DEF_CODE_CLASS, DEF_CODE_ENUM, DEF_CODE_ENUM_MEMBER, DEF_CODE_FUNCTION, DEF_CODE_IMPORT,
-    DEF_CODE_MODULE, DEF_CODE_TYPE, DEF_CODE_VARIABLE,
-    DEFINITION_WORDS, D_NAME, D_NODE, D_PARENT, D_TYPE, REFERENCE_WORDS, RF_TYPE,
-    RF_VALUE, R_FLAGS, R_RESOLVED, SCOPE_H_DEFINITIONS_BASE, SCOPE_H_IDENT_REF_BASE,
+    DEF_CODE_MODULE, DEF_CODE_PARAMETER, DEF_CODE_TYPE, DEF_CODE_VARIABLE,
+    DEFINITION_WORDS, D_NAME, D_NODE, D_PARENT, D_TYPE, REFERENCE_WORDS, RF_CAPTURED, RF_INIT,
+    RF_TYPE, RF_VALUE, RF_WRITE, R_FLAGS, R_IDENTIFIER, R_RESOLVED, SCOPE_H_DEFINITIONS_BASE, SCOPE_H_IDENT_REF_BASE,
     SCOPE_H_IDENT_REF_COUNT, SCOPE_H_POOL_BASE, SCOPE_H_REFERENCES_BASE, SCOPE_H_STRINGS_BASE,
     SCOPE_H_STRING_COUNT, SCOPE_H_SYMBOLS_BASE, SCOPE_H_SYMBOL_COUNT, SYMBOL_WORDS,
-    V_DEFINITIONS, V_FLAGS, V_IDENTIFIERS, V_NAME, VF_LIB_GLOBAL,
+    V_DEFINITIONS, V_FLAGS, V_IDENTIFIERS, V_NAME, V_REFERENCES, V_WRITE_COUNT, VF_LIB_GLOBAL,
 };
 
 use super::buffer::*;
@@ -315,6 +316,44 @@ const ENUM_VALUE_UNKNOWN: u8 = 3;
 
 /// How many constants and enums an enum member's initializer is read through.
 const ENUM_VALUE_DEPTH: u32 = 8;
+
+/// Where a narrowing that nothing writes to ends: never.
+const NO_LIMIT: u32 = 0x7fff_ffff;
+
+/// A test that is not written as `true` or `false`.
+const TEST_OPEN: u32 = 0;
+
+/// A test written as `true`.
+const TEST_TRUE: u32 = 1;
+
+/// A test written as `false`.
+const TEST_FALSE: u32 = 2;
+
+// What `typeof` answers for every value of a type, one bit each so that a
+// guard is a mask. `null` has a bit of its own — `typeof` calls it an
+// object, and a test for truth does not — and so do the two boolean
+// literals. Zero is a type whose values are not all of one kind, or not
+// known to be.
+const TK_STRING: u32 = 1;
+const TK_NUMBER: u32 = 2;
+const TK_BIGINT: u32 = 4;
+const TK_BOOLEAN: u32 = 8;
+const TK_SYMBOL: u32 = 16;
+const TK_UNDEFINED: u32 = 32;
+const TK_OBJECT: u32 = 64;
+const TK_FUNCTION: u32 = 128;
+const TK_NULL: u32 = 256;
+const TK_TRUE: u32 = 512;
+const TK_FALSE: u32 = 1024;
+
+/// One guard as a list, or none when the test took nothing away.
+fn guard(symbol: u32, type_id: u32, narrowed: u32) -> Vec<u32> {
+    if narrowed == type_id {
+        Vec::new()
+    } else {
+        vec![symbol, narrowed]
+    }
+}
 
 /// The value an enum member's initializer folds to, when it is stated and
 /// folding it takes only arithmetic.
@@ -643,6 +682,39 @@ pub struct TypesWalker<'a, 'b> {
     /// a default says nothing certain about those.
     free_function: u32,
 
+    /// The narrowings in force where the walk stands, three words each:
+    /// the scope symbol, the type a read of it has, and the source position
+    /// the narrowing ends at — the first write to the symbol inside the
+    /// code the narrowing covers. A type of `TYPE_NONE` withholds every
+    /// narrowing of the symbol beneath it. The last entry for a symbol is
+    /// the one read.
+    narrowed: Vec<u32>,
+
+    /// What the condition last typed says of names when it holds.
+    when_true: Vec<u32>,
+
+    /// What the condition last typed says of names when it does not.
+    when_false: Vec<u32>,
+
+    /// What the `if` statement last typed says of names in the statements
+    /// that follow it: the guards of the branch that did not leave.
+    after_if: Vec<u32>,
+
+    /// Whether the code being typed may never run: it follows a statement
+    /// that does not run to its end, or is the branch a test written as
+    /// `true` or `false` rules out. The checker types such code without
+    /// narrowing anything, so nothing is narrowed in it here.
+    dead: bool,
+
+    /// The expression statements that call a function declared to return
+    /// `never`: nothing after one runs.
+    never_calls: HashSet<u32>,
+
+    /// Scope symbol ID to the positions of the references that write it,
+    /// in source order, and `None` for a symbol a closure writes: it is
+    /// never narrowed, since the closure may run between a test and a read.
+    writes: HashMap<u32, Option<Vec<u32>>>,
+
     /// The template a tag is applied to, about to be typed. Its text is
     /// handed to the tag in pieces, and the checker gives it no literal
     /// type.
@@ -752,6 +824,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             this_open: false,
             defaulted: HashMap::new(),
             free_function: 0,
+            narrowed: Vec::new(),
+            when_true: Vec::new(),
+            when_false: Vec::new(),
+            after_if: Vec::new(),
+            dead: false,
+            never_calls: HashSet::new(),
+            writes: HashMap::new(),
             tagged_quasi: 0,
             default_types: HashMap::new(),
             bind_widens: false,
@@ -7478,18 +7557,22 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             N_BINARY_EXPRESSION => self.express_binary(node),
 
-            N_LOGICAL_EXPRESSION | N_CONDITIONAL_EXPRESSION => {
-                let left: u32;
-                let right: u32;
+            N_LOGICAL_EXPRESSION => self.express_logical(node),
 
-                if ast.kind(node) == N_CONDITIONAL_EXPRESSION {
-                    self.express(ast.field(node, NODE_A));
-                    left = self.express(ast.field(node, NODE_B));
-                    right = self.express(ast.field(node, NODE_C));
-                } else {
-                    left = self.express(ast.field(node, NODE_A));
-                    right = self.express(ast.field(node, NODE_B));
-                }
+            // Each branch is typed under what the test says of it.
+            N_CONDITIONAL_EXPRESSION => {
+                let consequent = ast.field(node, NODE_B);
+                let alternate = ast.field(node, NODE_C);
+
+                let test = ast.field(node, NODE_A);
+                let written = self.written_test(test);
+
+                self.condition(test);
+
+                let when_true = std::mem::take(&mut self.when_true);
+                let when_false = std::mem::take(&mut self.when_false);
+                let left = self.branch(&when_true, consequent, written == TEST_FALSE);
+                let right = self.branch(&when_false, alternate, written == TEST_TRUE);
 
                 if left == TYPE_NONE || right == TYPE_NONE {
                     return TYPE_NONE;
@@ -7500,6 +7583,69 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 self.record(node, type_id);
 
                 type_id
+            }
+
+            N_IF_STATEMENT => {
+                self.express_if(node);
+
+                TYPE_NONE
+            }
+
+            N_PROGRAM | N_BLOCK_STATEMENT | N_TS_MODULE_BLOCK => {
+                self.express_statements(ast.field(node, NODE_A), node);
+
+                TYPE_NONE
+            }
+
+            N_SWITCH_CASE => {
+                let test = ast.field(node, NODE_A);
+
+                if test != 0 {
+                    self.express(test);
+                }
+
+                self.express_statements(ast.field(node, NODE_B), node);
+
+                TYPE_NONE
+            }
+
+            // A call that never returns ends the code it stands in.
+            N_EXPRESSION_STATEMENT => {
+                let expression = ast.field(node, NODE_A);
+
+                if self.express(expression) == TYPE_NEVER
+                    && ast.kind(expression) == N_CALL_EXPRESSION
+                {
+                    self.never_calls.insert(node);
+                }
+
+                TYPE_NONE
+            }
+
+            // A loop runs its body again, so a write anywhere in it comes
+            // before every read in it: a name the loop writes is read
+            // without its narrowing for as long as the loop lasts.
+            N_WHILE_STATEMENT | N_DO_WHILE_STATEMENT | N_FOR_STATEMENT => {
+                let kind = ast.kind(node);
+
+                // A loop whose test is `false` never runs its body.
+                if kind != N_DO_WHILE_STATEMENT
+                    && self.written_test(ast.field(
+                        node,
+                        if kind == N_FOR_STATEMENT { NODE_B } else { NODE_A },
+                    )) == TEST_FALSE
+                {
+                    self.express_dead(node, false);
+
+                    return TYPE_NONE;
+                }
+
+                let mark = self.withhold(node);
+
+                self.express_children(node);
+                self.narrowed.truncate(mark);
+
+                TYPE_NONE
             }
 
             N_ASSIGNMENT_EXPRESSION => {
@@ -7689,6 +7835,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let list = ast.field(node, NODE_A);
                 let size = ast.raw_list_size(list);
 
+                // A member runs whenever it is called, not where it is written.
+                let narrowed = std::mem::take(&mut self.narrowed);
+
                 for pass in 0..2 {
                     for i in 0..size {
                         let member = ast.raw_list_item(list, i);
@@ -7704,6 +7853,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     }
                 }
 
+                self.narrowed = narrowed;
+
                 TYPE_NONE
             }
 
@@ -7714,7 +7865,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             N_FOR_IN_STATEMENT | N_FOR_OF_STATEMENT => {
+                let mark = self.withhold(node);
+
                 self.express_loop(node);
+                self.narrowed.truncate(mark);
 
                 TYPE_NONE
             }
@@ -7762,10 +7916,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             // runtime. The body is ordinary code.
             N_TS_MODULE_DECLARATION => {
                 let body = ast.field(node, NODE_B);
+                let narrowed = std::mem::take(&mut self.narrowed);
 
                 if body != 0 {
                     self.express_with_this(body, true, TYPE_NONE);
                 }
+
+                self.narrowed = narrowed;
 
                 TYPE_NONE
             }
@@ -7904,6 +8061,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let outer = self.this_type;
         let node_kind = ast.kind(node);
 
+        // A function runs when it is called, which may be after the name a
+        // test narrowed has been written again. A function expression keeps
+        // the narrowings of the names nothing ever writes; a declaration,
+        // which is hoisted above the test, keeps none.
+        let narrowed = std::mem::take(&mut self.narrowed);
+
+        if !narrowed.is_empty()
+            && (node_kind == N_ARROW_FUNCTION_EXPRESSION || node_kind == N_FUNCTION_EXPRESSION)
+        {
+            self.narrowed = self.constant_narrowings(&narrowed);
+        }
+
         // A declaration is typed by nothing but itself.
         let is_free = self.free_function == node
             || node_kind == N_FUNCTION_DECLARATION
@@ -7971,6 +8140,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         };
 
         self.this_type = outer;
+        self.narrowed = narrowed;
 
         // An arrow function with an expression for a body returns that
         // expression, so one with no return annotation is given the body's
@@ -8130,11 +8300,770 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return TYPE_NONE;
         }
 
-        let type_id = self.builder.symbol_type(symbol as u32);
+        let type_id = self.narrowed_type(node, symbol as u32);
 
         self.record(node, type_id);
 
         type_id
+    }
+
+    //-------------------------------------------------------------------------
+    // Narrowing
+    //-------------------------------------------------------------------------
+
+    /// The type a read of a name has where the walk stands: the symbol's
+    /// own, unless a test narrowed it. A narrowing holds up to the first
+    /// write inside the code it covers, and the last one made for the name
+    /// is the one in force.
+    fn narrowed_type(&self, node: u32, symbol: u32) -> u32 {
+        let narrowed = &self.narrowed;
+        let mut i = narrowed.len();
+
+        while i >= 3 {
+            i -= 3;
+
+            if narrowed[i] == symbol {
+                if narrowed[i + 1] != TYPE_NONE && self.ast.start(node) < narrowed[i + 2] {
+                    return narrowed[i + 1];
+                }
+
+                break;
+            }
+        }
+
+        self.builder.symbol_type(symbol)
+    }
+
+    /// Types an expression that is tested, and works out what the test says
+    /// of the names in it: `when_true` and `when_false` are left holding
+    /// the guards — a scope symbol and the type a read of it has, in pairs
+    /// — for where the expression held and where it did not.
+    ///
+    /// A guard only ever takes constituents out of a union, and only ones
+    /// the checker takes out too, so a narrowed type is never narrower than
+    /// the checker's. The tests read are `!`, `&&` and `||`, and a name
+    /// compared with `null` or `undefined`.
+    fn condition(&mut self, node: u32) -> u32 {
+        let ast = self.ast;
+        let kind = ast.kind(node);
+
+        if kind == N_LOGICAL_EXPRESSION {
+            return self.express_logical(node);
+        }
+
+        if kind == N_UNARY_EXPRESSION && ast.field(node, NODE_B) == T_NOT {
+            self.condition(ast.field(node, NODE_A));
+            std::mem::swap(&mut self.when_true, &mut self.when_false);
+            self.record(node, TYPE_BOOLEAN);
+
+            return TYPE_BOOLEAN;
+        }
+
+        let type_id = self.express(node);
+
+        self.when_true.clear();
+        self.when_false.clear();
+
+        if kind == N_BINARY_EXPRESSION {
+            let operator = ast.field(node, NODE_C);
+
+            if (T_EQ_EQ..=T_NOT_EQ_EQ).contains(&operator) {
+                let left = ast.field(node, NODE_A);
+                let right = ast.field(node, NODE_B);
+
+                if !self.compared(left, right, operator) {
+                    self.compared(right, left, operator);
+                }
+            }
+        }
+
+        type_id
+    }
+
+    /// Types `&&`, `||`, or `??`. The right operand of the first two runs
+    /// only when the left one held, or did not, so it is typed under what
+    /// the left one says; the whole says of names what both operands do
+    /// where both are known to have gone one way.
+    fn express_logical(&mut self, node: u32) -> u32 {
+        let ast = self.ast;
+        let left_node = ast.field(node, NODE_A);
+        let right_node = ast.field(node, NODE_B);
+        let operator = ast.field(node, NODE_C);
+        let written = self.written_test(left_node);
+        let left = self.condition(left_node);
+        let mut when_true = std::mem::take(&mut self.when_true);
+        let mut when_false = std::mem::take(&mut self.when_false);
+        let right: u32;
+
+        // The right operand of `false && x` or `true || x` never runs.
+        if (operator == T_AMPAMP && written == TEST_FALSE)
+            || (operator == T_PIPEPIPE && written == TEST_TRUE)
+        {
+            right = self.express_dead(right_node, true);
+            when_true.clear();
+            when_false.clear();
+        } else if operator == T_AMPAMP {
+            let mark = self.narrow(&when_true, right_node, right_node);
+
+            right = self.condition(right_node);
+            self.narrowed.truncate(mark);
+            when_true.extend_from_slice(&self.when_true);
+            when_false.clear();
+        } else if operator == T_PIPEPIPE {
+            let mark = self.narrow(&when_false, right_node, right_node);
+
+            right = self.condition(right_node);
+            self.narrowed.truncate(mark);
+            when_false.extend_from_slice(&self.when_false);
+            when_true.clear();
+        } else {
+            right = self.express(right_node);
+            when_true.clear();
+            when_false.clear();
+        }
+
+        self.when_true = when_true;
+        self.when_false = when_false;
+
+        if left == TYPE_NONE || right == TYPE_NONE {
+            return TYPE_NONE;
+        }
+
+        let type_id = self.union(&[left, right], node);
+
+        self.record(node, type_id);
+
+        type_id
+    }
+
+    /// Types an `if` statement, each branch under what the test says of it,
+    /// and leaves in `after_if` what holds in the statements after it: when
+    /// one branch always leaves — it ends in `return`, `throw`, `break`, or
+    /// `continue` — what follows runs only by way of the other.
+    fn express_if(&mut self, node: u32) {
+        let ast = self.ast;
+        let test = ast.field(node, NODE_A);
+        let consequent = ast.field(node, NODE_B);
+        let alternate = ast.field(node, NODE_C);
+        let written = self.written_test(test);
+
+        self.condition(test);
+
+        let when_true = std::mem::take(&mut self.when_true);
+        let when_false = std::mem::take(&mut self.when_false);
+
+        self.branch(&when_true, consequent, written == TEST_FALSE);
+
+        if alternate != 0 {
+            self.branch(&when_false, alternate, written == TEST_TRUE);
+        }
+
+        let mut after = Vec::new();
+
+        if !when_true.is_empty() || !when_false.is_empty() {
+            let leaves = self.leaves(consequent);
+
+            if alternate == 0 {
+                if leaves {
+                    after = when_false;
+                }
+            } else if leaves != self.leaves(alternate) {
+                after = if leaves { when_false } else { when_true };
+            }
+        }
+
+        self.after_if = after;
+    }
+
+    /// Whether a statement never runs to its end: it is a jump, or a block
+    /// whose last statement is one.
+    fn leaves(&self, node: u32) -> bool {
+        let ast = self.ast;
+        let mut statement = node;
+
+        loop {
+            match ast.kind(statement) {
+                N_RETURN_STATEMENT | N_THROW_STATEMENT | N_BREAK_STATEMENT
+                | N_CONTINUE_STATEMENT => return true,
+
+                N_BLOCK_STATEMENT => {
+                    let list = ast.field(statement, NODE_A);
+                    let size = ast.raw_list_size(list);
+
+                    if size == 0 {
+                        return false;
+                    }
+
+                    statement = ast.raw_list_item(list, size - 1);
+                }
+
+                _ => return false,
+            }
+        }
+    }
+
+    /// Types one branch of a test under what the test says of it; `dead`
+    /// when the test is written so that the branch never runs.
+    fn branch(&mut self, guards: &[u32], node: u32, dead: bool) -> u32 {
+        if dead {
+            return self.express_dead(node, true);
+        }
+
+        let mark = self.narrow(guards, node, node);
+        let type_id = self.express(node);
+
+        self.narrowed.truncate(mark);
+
+        type_id
+    }
+
+    /// Types code that may never run, with nothing narrowed in it: the
+    /// node itself when `whole`, and its children only otherwise.
+    fn express_dead(&mut self, node: u32, whole: bool) -> u32 {
+        let narrowed = std::mem::take(&mut self.narrowed);
+        let dead = self.dead;
+        let mut type_id = TYPE_NONE;
+
+        self.dead = true;
+
+        if whole {
+            type_id = self.express(node);
+        } else {
+            self.express_children(node);
+        }
+
+        self.narrowed = narrowed;
+        self.dead = dead;
+
+        type_id
+    }
+
+    /// Whether a test is written as `true` or `false`. The checker reads
+    /// one that is as settled, and the branch it rules out as code that
+    /// never runs.
+    fn written_test(&self, node: u32) -> u32 {
+        let ast = self.ast;
+
+        if node == 0 || ast.kind(node) != N_LITERAL || ast.field(node, NODE_A) != LIT_BOOLEAN {
+            return TEST_OPEN;
+        }
+
+        // `true` is four characters long; `false` is five.
+        if ast.end(node) - ast.start(node) == 4 {
+            TEST_TRUE
+        } else {
+            TEST_FALSE
+        }
+    }
+
+    /// Types a list of statements in order. An `if` among them that leaves
+    /// narrows the statements after it, to the end of the list, and nothing
+    /// is narrowed in the statements after one that may not run to its end.
+    fn express_statements(&mut self, list: u32, last: u32) {
+        let ast = self.ast;
+        let size = ast.raw_list_size(list);
+        let mark = self.narrowed.len();
+        let dead = self.dead;
+        let mut outer: Option<Vec<u32>> = None;
+
+        for i in 0..size {
+            let statement = ast.raw_list_item(list, i);
+
+            if ast.kind(statement) != N_IF_STATEMENT {
+                self.express(statement);
+            } else {
+                self.express_if(statement);
+
+                if i + 1 < size {
+                    let after = std::mem::take(&mut self.after_if);
+
+                    self.narrow(&after, ast.raw_list_item(list, i + 1), last);
+                }
+            }
+
+            if i + 1 < size && !self.dead && self.may_leave(statement) {
+                outer = Some(std::mem::take(&mut self.narrowed));
+                self.dead = true;
+            }
+        }
+
+        if let Some(narrowed) = outer {
+            self.narrowed = narrowed;
+        }
+
+        self.narrowed.truncate(mark);
+        self.dead = dead;
+    }
+
+    /// Whether a statement may be one the checker reads as never running
+    /// to its end, which makes what follows it code that never runs. The
+    /// answer errs toward `true`: it is `false` only where the statement
+    /// certainly can end.
+    fn may_leave(&self, node: u32) -> bool {
+        let ast = self.ast;
+
+        match ast.kind(node) {
+            N_RETURN_STATEMENT | N_THROW_STATEMENT | N_BREAK_STATEMENT
+            | N_CONTINUE_STATEMENT => true,
+
+            N_EXPRESSION_STATEMENT => self.never_calls.contains(&node),
+
+            N_BLOCK_STATEMENT => {
+                let list = ast.field(node, NODE_A);
+                let size = ast.raw_list_size(list);
+
+                (0..size).any(|i| self.may_leave(ast.raw_list_item(list, i)))
+            }
+
+            // Both branches leave, or the one a written test leaves open.
+            N_IF_STATEMENT => {
+                let alternate = ast.field(node, NODE_C);
+                let first = self.may_leave(ast.field(node, NODE_B));
+                let second = alternate != 0 && self.may_leave(alternate);
+
+                (first && second)
+                    || ((first || second)
+                        && self.written_test(ast.field(node, NODE_A)) != TEST_OPEN)
+            }
+
+            // A loop with no test to fail ends only by a `break`.
+            N_WHILE_STATEMENT => {
+                self.written_test(ast.field(node, NODE_A)) == TEST_TRUE
+                    && !self.breaks(ast.field(node, NODE_B))
+            }
+
+            N_FOR_STATEMENT => {
+                let test = ast.field(node, NODE_B);
+
+                (test == 0 || self.written_test(test) == TEST_TRUE)
+                    && !self.breaks(ast.field(node, NODE_D))
+            }
+
+            N_DO_WHILE_STATEMENT => {
+                let body = ast.field(node, NODE_A);
+
+                self.may_leave(body)
+                    || (self.written_test(ast.field(node, NODE_B)) == TEST_TRUE
+                        && !self.breaks(body))
+            }
+
+            N_LABELED_STATEMENT | N_WITH_STATEMENT => self.may_leave(ast.field(node, NODE_B)),
+
+            N_TRY_STATEMENT => {
+                let handler = ast.field(node, NODE_B);
+                let finalizer = ast.field(node, NODE_C);
+
+                self.may_leave(ast.field(node, NODE_A))
+                    || (handler != 0 && self.may_leave(ast.field(handler, NODE_B)))
+                    || (finalizer != 0 && self.may_leave(finalizer))
+            }
+
+            // Every way through ends at the last statement of the last case.
+            N_SWITCH_STATEMENT => {
+                let cases = ast.field(node, NODE_B);
+                let count = ast.raw_list_size(cases);
+
+                if count == 0 {
+                    return false;
+                }
+
+                let list = ast.field(ast.raw_list_item(cases, count - 1), NODE_B);
+                let size = ast.raw_list_size(list);
+
+                size != 0 && self.may_leave(ast.raw_list_item(list, size - 1))
+            }
+
+            _ => false,
+        }
+    }
+
+    /// Whether a loop's body certainly holds a `break` that ends the loop
+    /// and can be reached: one with no label, outside any loop or `switch`
+    /// of its own, and not after a statement that may not run to its end.
+    fn breaks(&self, node: u32) -> bool {
+        let ast = self.ast;
+
+        match ast.kind(node) {
+            N_BREAK_STATEMENT => ast.field(node, NODE_A) == 0,
+
+            N_BLOCK_STATEMENT => {
+                let list = ast.field(node, NODE_A);
+                let size = ast.raw_list_size(list);
+
+                for i in 0..size {
+                    let statement = ast.raw_list_item(list, i);
+
+                    if self.breaks(statement) {
+                        return true;
+                    }
+
+                    if self.may_leave(statement) {
+                        return false;
+                    }
+                }
+
+                false
+            }
+
+            N_IF_STATEMENT => {
+                let alternate = ast.field(node, NODE_C);
+
+                self.written_test(ast.field(node, NODE_A)) == TEST_OPEN
+                    && (self.breaks(ast.field(node, NODE_B))
+                        || (alternate != 0 && self.breaks(alternate)))
+            }
+
+            _ => false,
+        }
+    }
+
+    /// Puts guards in force over a stretch of code, from the start of one
+    /// node to the end of another, and returns the length to cut
+    /// `narrowed` back to when the stretch ends.
+    fn narrow(&mut self, guards: &[u32], first: u32, last: u32) -> usize {
+        let mark = self.narrowed.len();
+
+        if !guards.is_empty() && !self.dead {
+            let start = self.ast.start(first);
+            let end = self.ast.end(last);
+
+            for pair in guards.chunks_exact(2) {
+                let limit = self.first_write(pair[0], start, end);
+
+                self.narrowed.extend_from_slice(&[pair[0], pair[1], limit]);
+            }
+        }
+
+        mark
+    }
+
+    /// Withholds, for the length of a loop, the narrowing of every name the
+    /// loop writes, and returns the length to cut `narrowed` back to when
+    /// the loop ends.
+    fn withhold(&mut self, node: u32) -> usize {
+        let mark = self.narrowed.len();
+
+        if mark != 0 {
+            let start = self.ast.start(node);
+            let end = self.ast.end(node);
+
+            for i in (0..mark).step_by(3) {
+                let symbol = self.narrowed[i];
+
+                if self.narrowed[i + 1] != TYPE_NONE
+                    && self.first_write(symbol, start, end) != NO_LIMIT
+                {
+                    self.narrowed.extend_from_slice(&[symbol, TYPE_NONE, 0]);
+                }
+            }
+        }
+
+        mark
+    }
+
+    /// The narrowings a function expression keeps from the code around it:
+    /// those of the names nothing ever writes.
+    fn constant_narrowings(&self, narrowed: &[u32]) -> Vec<u32> {
+        let mut kept = Vec::new();
+
+        for entry in narrowed.chunks_exact(3) {
+            if entry[1] != TYPE_NONE && self.is_constant(entry[0]) {
+                kept.extend_from_slice(&[entry[0], entry[1], NO_LIMIT]);
+            }
+        }
+
+        kept
+    }
+
+    /// Whether a name holds one value for as long as it lives: a `const`,
+    /// or a parameter nothing assigns. The checker keeps the narrowing of
+    /// such a name inside a function expression.
+    fn is_constant(&self, symbol: u32) -> bool {
+        if scope_symbol_field(self.scope_words, symbol, V_WRITE_COUNT) != 0 {
+            return false;
+        }
+
+        let defs_pool = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
+
+        if scope_list_count(self.scope_words, defs_pool) != 1 {
+            return false;
+        }
+
+        let def = scope_list_item(self.scope_words, defs_pool, 0);
+        let code = scope_definition_field(self.scope_words, def, D_TYPE);
+
+        if code == DEF_CODE_PARAMETER {
+            return true;
+        }
+
+        let parent = scope_definition_field(self.scope_words, def, D_PARENT);
+
+        code == DEF_CODE_VARIABLE
+            && parent != 0
+            && (self.ast.flags(self.node_at(parent)) & DECL_MASK) >> DECL_SHIFT == DECL_CONST
+    }
+
+    /// Works out where a name is written, once, and says whether it may be
+    /// narrowed at all: a name a closure writes may not.
+    fn note_writes(&mut self, symbol: u32) -> bool {
+        if let Some(writes) = self.writes.get(&symbol) {
+            return writes.is_some();
+        }
+
+        let pool = scope_symbol_field(self.scope_words, symbol, V_REFERENCES);
+        let count = scope_list_count(self.scope_words, pool);
+        let mut writes = Some(Vec::new());
+
+        for i in 0..count {
+            let reference = scope_list_item(self.scope_words, pool, i);
+            let flags = self.reference_field(reference, R_FLAGS);
+
+            if (flags & RF_WRITE) == 0 {
+                continue;
+            }
+
+            // An initializer is in the name's own function, wherever it is.
+            if (flags & (RF_CAPTURED | RF_INIT)) == RF_CAPTURED {
+                writes = None;
+                break;
+            }
+
+            let ident = self.node_at(self.reference_field(reference, R_IDENTIFIER));
+
+            if let Some(list) = writes.as_mut() {
+                list.push(self.ast.start(ident));
+            }
+        }
+
+        if let Some(list) = writes.as_mut() {
+            list.sort_unstable();
+        }
+
+        let found = writes.is_some();
+
+        self.writes.insert(symbol, writes);
+
+        found
+    }
+
+    /// Where the first write to a name inside a stretch of code is,
+    /// `NO_LIMIT` when nothing in it writes the name.
+    fn first_write(&mut self, symbol: u32, start: u32, end: u32) -> u32 {
+        // A name a closure writes is never narrowed, and never asked about.
+        self.note_writes(symbol);
+
+        if let Some(Some(writes)) = self.writes.get(&symbol) {
+            for &write in writes {
+                if write >= end {
+                    break;
+                }
+
+                if write >= start {
+                    return write;
+                }
+            }
+        }
+
+        NO_LIMIT
+    }
+
+    /// The symbol a tested name may be narrowed through, `-1` when the name
+    /// has no type or a closure writes it.
+    fn guarded(&mut self, node: u32, type_id: u32) -> i64 {
+        if type_id == TYPE_NONE {
+            return -1;
+        }
+
+        let symbol = self.resolved_symbol(node, RF_VALUE);
+
+        if symbol != -1 && self.note_writes(symbol as u32) {
+            symbol
+        } else {
+            -1
+        }
+    }
+
+    /// Reads one side of an equality as the name tested and the other as
+    /// what it is tested against, `null` or `undefined`. Sets `when_true`
+    /// and `when_false` when the comparison is one of those, and says
+    /// whether it was.
+    fn compared(&mut self, subject: u32, other: u32, operator: u32) -> bool {
+        let ast = self.ast;
+        let mut mask: u32;
+
+        if ast.kind(other) == N_LITERAL {
+            if ast.field(other, NODE_A) != LIT_NULL {
+                return false;
+            }
+
+            mask = TK_NULL;
+        } else if ast.kind(other) == N_IDENTIFIER
+            && self.is_unresolved(other)
+            && is_ascii_name(&ast.name(other), "undefined")
+        {
+            mask = TK_UNDEFINED;
+        } else {
+            return false;
+        }
+
+        // `==` and `!=` take `null` and `undefined` for each other.
+        if operator == T_EQ_EQ || operator == T_NOT_EQ {
+            mask = TK_NULL | TK_UNDEFINED;
+        }
+
+        if ast.kind(subject) != N_IDENTIFIER {
+            return false;
+        }
+
+        let symbol = self.resolved_symbol(subject, RF_VALUE);
+
+        if symbol == -1 {
+            return false;
+        }
+
+        let type_id = self.narrowed_type(subject, symbol as u32);
+
+        if self.guarded(subject, type_id) == -1 {
+            return false;
+        }
+
+        let equal_type = self.narrow_kinds(type_id, mask, true);
+        let unequal_type = self.narrow_kinds(type_id, mask, false);
+        let equal = guard(symbol as u32, type_id, equal_type);
+        let unequal = guard(symbol as u32, type_id, unequal_type);
+
+        if operator == T_EQ_EQ || operator == T_EQ_EQ_EQ {
+            self.when_true = equal;
+            self.when_false = unequal;
+        } else {
+            self.when_true = unequal;
+            self.when_false = equal;
+        }
+
+        true
+    }
+
+    /// A union with the constituents a test rules out taken away. A
+    /// constituent goes only when every value of it is of a kind the test
+    /// rules out; one whose kind is not known stays, whichever way the test
+    /// went. `keep` keeps the constituents of the masked kinds, and the
+    /// others otherwise. Returns the type passed in when nothing is taken
+    /// away.
+    fn narrow_kinds(&mut self, type_id: u32, mask: u32, keep: bool) -> u32 {
+        let union = self.aliased_type(type_id);
+
+        if union < TYPE_INTRINSIC_COUNT
+            || (self.builder.type_field(union, TY_FLAGS) & TYF_UNION) == 0
+        {
+            return type_id;
+        }
+
+        let pool = self.builder.type_field(union, TY_DATA0);
+        let count = self.builder.pool_count(pool);
+        let mut parts: Vec<u32> = Vec::new();
+        let mut changed = false;
+
+        for i in 0..count {
+            let part = self.builder.pool_item(pool, i);
+            let kind = self.typeof_kind(part, MEMBER_LOOKUP_DEPTH);
+
+            if kind != 0 && ((kind & mask) != 0) != keep {
+                changed = true;
+            } else {
+                parts.push(part);
+            }
+        }
+
+        if !changed {
+            return type_id;
+        }
+
+        if parts.is_empty() {
+            TYPE_NEVER
+        } else {
+            self.union(&parts, 0)
+        }
+    }
+
+    /// What kind of value a type holds, when every value of it is of one
+    /// kind and the program says which: one `TK_*` kind, `0` when the type
+    /// is not known for one.
+    fn typeof_kind(&self, id: u32, depth: u32) -> u32 {
+        match id {
+            TYPE_STRING => return TK_STRING,
+            TYPE_NUMBER => return TK_NUMBER,
+            TYPE_BIGINT => return TK_BIGINT,
+            TYPE_BOOLEAN => return TK_BOOLEAN,
+            TYPE_SYMBOL => return TK_SYMBOL,
+            TYPE_UNDEFINED => return TK_UNDEFINED,
+            TYPE_NULL => return TK_NULL,
+            TYPE_TRUE => return TK_TRUE,
+            TYPE_FALSE => return TK_FALSE,
+            _ => {}
+        }
+
+        if id < TYPE_INTRINSIC_COUNT || depth == 0 {
+            return 0;
+        }
+
+        let builder = &self.builder;
+        let shape = builder.type_field(id, TY_SHAPE);
+
+        if (shape & (TYS_DEFERRED | TYS_UNRESOLVED | TYS_FOREIGN)) != 0 {
+            return 0;
+        }
+
+        // A name is whatever it names; only an array's is known unread.
+        if (shape & TYS_REFERENCE) != 0 {
+            if (shape & TYS_ARRAY) != 0 {
+                return TK_OBJECT;
+            }
+
+            let target = builder.symbol_field(builder.type_field(id, TY_SYMBOL) - 1, SY_TARGET);
+
+            return if target == 0 {
+                0
+            } else {
+                self.typeof_kind(builder.declared_type(target - 1), depth - 1)
+            };
+        }
+
+        match builder.type_field(id, TY_FLAGS) {
+            TYF_STRING_LITERAL | TYF_TEMPLATE_LITERAL => return TK_STRING,
+            TYF_NUMBER_LITERAL => return TK_NUMBER,
+            TYF_BIGINT_LITERAL => return TK_BIGINT,
+            TYF_OBJECT => {}
+            _ => return 0,
+        }
+
+        if (shape & (TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED | TYS_CALLABLE)) != 0 {
+            return TK_FUNCTION;
+        }
+
+        if (shape & (TYS_ARRAY | TYS_TUPLE)) != 0 {
+            return TK_OBJECT;
+        }
+
+        // A base out of reach might make the values functions.
+        if (shape & (TYS_CLASS | TYS_INTERFACE)) != 0 {
+            let pool = builder.type_field(id, TY_DATA0);
+            let count = builder.pool_count(pool);
+
+            for i in 0..count {
+                if self.typeof_kind(builder.pool_item(pool, i), depth - 1) != TK_OBJECT {
+                    return 0;
+                }
+            }
+
+            return TK_OBJECT;
+        }
+
+        // `{}` takes every value but `null` and `undefined`.
+        if (shape & TYS_ANONYMOUS) != 0 && builder.type_field(id, TY_MEMBER_COUNT) != 0 {
+            TK_OBJECT
+        } else {
+            0
+        }
     }
 
     /// Whether the type an assertion names is `const`: `x as const`, or the

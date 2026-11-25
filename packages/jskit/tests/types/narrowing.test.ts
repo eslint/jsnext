@@ -1,0 +1,357 @@
+/**
+ * @fileoverview Narrowing: what a test says of a name in the code that runs
+ * only when the test went one way. Every type here is one the checker
+ * agrees with or is narrower than — a narrowing only ever takes
+ * constituents out of a union that the checker takes out too — and each
+ * program is also graded against `ts.TypeChecker` through
+ * `fixtures/conformance.json`.
+ */
+
+import { describe, expect, it } from "vitest";
+import { analyze, inferTypes, parse, toAST, Types } from "../../src/index.js";
+
+/**
+ * The type of every expression statement in a program, in source order.
+ * @param code The source text.
+ * @returns One entry for each statement: its own text, without its
+ *      semicolon, then what `typeToString()` answers for the expression.
+ */
+function statements(code: string): string[] {
+	const parsed = parse(code, { source: true });
+	const types = inferTypes(parsed, analyze(parsed, { sourceType: "module" }));
+	const queries = new Types(types, parsed);
+	const found: string[] = [];
+
+	(function visit(value: unknown): void {
+		if (value === null || typeof value !== "object") {
+			return;
+		}
+
+		if (Array.isArray(value)) {
+			value.forEach(visit);
+			return;
+		}
+
+		const node = value as {
+			type?: string;
+			expression?: { start: number; end: number };
+		};
+
+		if (node.type === "ExpressionStatement" && node.expression) {
+			const text = code.slice(node.expression.start, node.expression.end);
+
+			found.push(
+				`${text} => ${queries.typeToString(node.expression as never)}`,
+			);
+		}
+
+		for (const key of Object.keys(node)) {
+			visit((node as Record<string, unknown>)[key]);
+		}
+	})(toAST(parsed));
+
+	return found;
+}
+
+describe("narrowing on null and undefined", () => {
+	it("takes out what a comparison rules out", () => {
+		const code = `declare const a: string | null; declare const u: number | undefined; declare const n: string | null | undefined;
+if (a !== null) { a; } else { a; }
+if (null === a) { a; } else { a; }
+if (u !== undefined) { u; } else { u; }
+if (n != null) { n; } else { n; }
+if (n == undefined) { n; } else { n; }
+if (n !== null) { n; }`;
+
+		expect(statements(code)).toEqual([
+			"a => string",
+			"a => null",
+			"a => null",
+			"a => string",
+			"u => number",
+			"u => undefined",
+			"n => string",
+			"n => null | undefined",
+			"n => null | undefined",
+			"n => string",
+			"n => string | undefined",
+		]);
+	});
+
+	it("leaves what a comparison does not sort", () => {
+		const code = `type N = string | null; declare const al: N; declare const k: unknown; declare const one: null; declare const s: string;
+declare const a: string | null; declare const m: Map<string, number> | null; declare const no: null | undefined;
+function f<T>(p: T | null, undefined: number, v: string | undefined) {
+	if (p !== null) { p; } if (p === null) { p; } if (v !== undefined) { v; }
+}
+if (al !== null) { al; }
+if (k !== null) { k; }
+if (one === null) { one; }
+if (a === s) { a; }
+if (a === 1) { a; }
+if (m === null) { m; } else { m; }
+if (a!.length !== null) { a; }
+if (no != null) { no; }
+if (globalThis === null) { a; }
+try { a; } catch (e) { if (e === null) { e; } }`;
+
+		expect(statements(code)).toEqual([
+			"p => T",
+			"p => T | null",
+			"v => string | undefined",
+			"al => string",
+			"k => unknown",
+			"one => null",
+			"a => string | null",
+			"a => string | null",
+			"m => Map<string, number> | null",
+			"m => Map<string, number>",
+			"a => string | null",
+			"no => never",
+			"a => string | null",
+			"a => string | null",
+			"e => unknown",
+		]);
+	});
+
+	it("reads `!`, `&&`, `||`, and `?:`", () => {
+		const code = `import { imp } from "x";
+declare const a: string | null; declare const b: number | undefined;
+if (a !== null && b !== undefined) { a; b; } else { a; b; }
+if (a === null || b === undefined) { a; b; } else { a; b; }
+if (!(a === null)) { a; } else { a; }
+if ((a ?? b) !== null) { a; }
+a !== null && a;
+a === null || a;
+a !== null ? a : 0;
+a === null ? 0 : a;
+(a !== null && b !== undefined) ? [a, b] : 0;
+(a === null || b === undefined) ? 0 : [a, b];
+a !== null ? imp() : 0;
+a !== null && imp();`;
+
+		expect(statements(code)).toEqual([
+			"a => string",
+			"b => number",
+			"a => string | null",
+			"b => number | undefined",
+			"a => string | null",
+			"b => number | undefined",
+			"a => string",
+			"b => number",
+			"a => string",
+			"a => null",
+			"a => string | null",
+			"a !== null && a => boolean | string",
+			"a === null || a => boolean | string",
+			"a !== null ? a : 0 => string | 0",
+			"a === null ? 0 : a => 0 | string",
+			"(a !== null && b !== undefined) ? [a, b] : 0 => (string | number)[] | 0",
+			"(a === null || b === undefined) ? 0 : [a, b] => 0 | (string | number)[]",
+			"a !== null ? imp() : 0 => unknown",
+			"a !== null && imp() => unknown",
+		]);
+	});
+
+	it("narrows what follows an `if` that leaves", () => {
+		const code = `function f(x: string | null, y: number | undefined, z: string | null) {
+	if (x === null) return;
+	x;
+	if (y === undefined) { throw new Error(); }
+	y;
+	for (;;) { if (z === null) break; z; }
+	for (;;) { if (z === null) { continue; } z; }
+	if (z !== null) { z; } else { return; }
+	z;
+}
+function g(x: string | null) { if (x === null) { x; } x; if (x === null) { return; } else { return; } }
+function h(x: string | null) { if (x === null) {} x; if (x !== null) { x; return; } x; }
+function i(x: string | null) { if (x === null) return; }
+function j(x: string | null) { if (x === null) { return; } else { x; } x; }
+declare const t: string | null;
+if (t === null) { throw new Error(); }
+t;
+namespace NS { t; }`;
+
+		expect(statements(code)).toEqual([
+			"x => string",
+			"y => number",
+			"z => string",
+			"z => string",
+			"z => string | null",
+			"z => string | null",
+			"x => null",
+			"x => string | null",
+			"x => string | null",
+			"x => string",
+			"x => null",
+			"x => string",
+			"x => string",
+			"t => string",
+			"t => string | null",
+		]);
+	});
+});
+
+describe("a narrowed name", () => {
+	it("is read as declared from the first write on", () => {
+		const code = `function f(x: string | null, c: boolean) {
+	if (x !== null) { x; x = null; x; }
+	if (x !== null) { while (c) { x; x = null; } }
+	if (x !== null) { x; for (const i of [1]) { x; } do { x; } while (c); for (;;) { x; break; } }
+	if (x !== null) { for (x of []) { x; } x; }
+	if (x !== null) { for (const i in {}) { x; x = null; } do { x; x = null; } while (c); }
+	if (x === null) return;
+	x;
+	x = null;
+	x;
+}
+function w(x: string | null) { const set = () => { x = null; }; if (x !== null) { x; } }
+function v() { var x: string | null = null as string | null; if (x !== null) { x; var x: string | null = null; x; } }`;
+
+		expect(statements(code)).toEqual([
+			"x => string",
+			"x = null => null",
+			"x => string | null",
+			"x => string | null",
+			"x = null => null",
+			"x => string",
+			"x => string",
+			"x => string",
+			"x => string",
+			"x => string | null",
+			"x => string | null",
+			"x => string | null",
+			"x = null => null",
+			"x => string | null",
+			"x = null => null",
+			"x => string",
+			"x = null => null",
+			"x => string | null",
+			"x = null => null",
+			"x => string | null",
+			"x => string",
+			"x => string | null",
+		]);
+	});
+
+	it("stays narrowed in a function expression only when nothing writes it", () => {
+		const code = `function f(p: string | null, q: string | null) {
+	q = q;
+	if (p !== null && q !== null) {
+		const arrow = () => { p; q; };
+		const expression = function () { p; q; };
+		function declared() { p; q; }
+		class C { m() { p; } f = p; static { p; } }
+		const o = { m() { p; } };
+		const nested = () => () => { p; };
+	}
+}
+declare const t: string | null; let v: string | null = t; const c: string | null = t;
+if (t !== null && v !== null && c !== null) { const arrow = () => { t; v; c; }; }
+function twice() { var d: string | null = t; var d: string | null; if (d !== null) { const g = () => { d; }; d; } }`;
+
+		expect(statements(code)).toEqual([
+			"q = q => string | null",
+			"p => string",
+			"q => string | null",
+			"p => string",
+			"q => string | null",
+			"p => string | null",
+			"q => string | null",
+			"p => string | null",
+			"p => string | null",
+			"p => string",
+			"p => string",
+			"t => string",
+			"v => string | null",
+			"c => string",
+			"d => string | null",
+			"d => string",
+		]);
+	});
+
+	it("is not narrowed in code that may never run", () => {
+		const code = `declare const c: boolean; declare function fail(): never; declare function ok(): void; declare const k: 1 | 2;
+function d1(x: string | null) { return; if (x !== null) { x; } }
+function d2(x: string | null) { if (x === null) return; x; throw 1; x; }
+function d3(x: string | null) { if (x === null) return; if (c) { return; } else { throw 1; } x; }
+function d4(x: string | null) { if (x === null) return; for (;;) {} x; }
+function d5(x: string | null) { if (x === null) return; for (;;) { if (c) break; } x; }
+function d6(x: string | null) { if (x === null) return; while (true) { if (c) { break; } } x; }
+function d7(x: string | null) { if (x === null) return; while (true) { switch (k) { case 1: break; } } x; }
+function d8(x: string | null) { if (x === null) return; do { return; } while (c); x; }
+function d9(x: string | null) { if (x === null) return; fail(); x; }
+function d10(x: string | null) { if (x === null) return; ok(); x; }
+function d11(x: string | null) { if (x === null) return; try { return; } finally {} x; }
+function d12(x: string | null) { if (x === null) return; try { ok(); } catch { return; } x; }
+function d13(x: string | null) { if (x === null) return; switch (k) { case 1: return; case 2: return; } x; }
+function d14(x: string | null) { if (x === null) return; switch (k) { case 1: return; default: ok(); } x; }
+function d15(x: string | null) { if (x === null) return; lbl: { break lbl; } x; }
+function d16(x: string | null) { if (x !== null) { if (false) { x; } if (true) { x; } else { x; } while (false) { x; } for (; false; ) { x; } true ? x : x; false ? x : x; false && x; true || x; true && x; } }
+function d17(x: string | null) { if (x === null) return; if (true) { return; } x; }
+function d18(x: string | null) { if (x === null) return; { return; } x; }
+function d19(x: string | null) { switch (k) { case 1: if (x === null) break; x; return; x; } }
+function d20(x: string | null) { if (x === null) return; while (true) { return; break; } x; }
+function d21(x: string | null) { if (x === null) return; do { if (c) break; } while (true); x; }
+function d22(x: string | null) { if (x === null) return; for (;;) { if (c) { ok(); } else { break; } } x; }
+function d23(x: string | null) { if (x === null) return; with (c) { return; } x; }
+function d24(x: string | null) { if (x === null) return; switch (k) {} for (; c; ) { return; } while (c) { return; } x; }
+function d25(x: string | null) { if (x === null) return; if (c) fail(); else return; x; }
+function d26(x: string | null) { if (x === null) return; for (;;) { if (true) break; } x; }
+function d27(x: string | null) { if (x === null) return; try { ok(); } catch { ok(); } finally { return; } x; }
+function d28(x: string | null) { if (x === null) return; try { ok(); } finally { ok(); } x; }`;
+
+		expect(statements(code)).toEqual([
+			"x => string | null",
+			"x => string",
+			"x => string | null",
+			"x => string | null",
+			"x => string | null",
+			"x => string",
+			"x => string",
+			"x => string | null",
+			"x => string | null",
+			"fail() => never",
+			"x => string | null",
+			"ok() => void",
+			"x => string",
+			"x => string | null",
+			"ok() => void",
+			"x => string | null",
+			"x => string | null",
+			"ok() => void",
+			"x => string",
+			"x => string | null",
+			"x => string | null",
+			"x => string",
+			"x => string | null",
+			"x => string | null",
+			"x => string | null",
+			"true ? x : x => string | null",
+			"false ? x : x => string | null",
+			"false && x => false | string | null",
+			"true || x => true | string | null",
+			"true && x => true | string",
+			"x => string | null",
+			"x => string | null",
+			"x => string",
+			"x => string | null",
+			"x => string | null",
+			"x => string",
+			"ok() => void",
+			"x => string",
+			"x => string | null",
+			"x => string",
+			"fail() => never",
+			"x => string | null",
+			"x => string | null",
+			"ok() => void",
+			"ok() => void",
+			"x => string | null",
+			"ok() => void",
+			"ok() => void",
+			"x => string",
+		]);
+	});
+});
