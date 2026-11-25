@@ -189,7 +189,9 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       same way, for an interface, a type literal, and a constructor type
       written out; a class's own constructor is not listed.
       `parameterTypeIdsById(signature)` and `returnTypeIdById(signature)`
-      read one signature. None of them applies type arguments, a union
+      read one signature, and `thisParameterTypeIdById(signature)` the
+      type of its `this` parameter, which is not among the parameters.
+      None of them applies type arguments, a union
       has no signatures of its own, and a type declared in another file
       lists none;
       `typeToString(node)` — a readable rendering for messages. A type

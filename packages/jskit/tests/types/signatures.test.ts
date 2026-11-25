@@ -1068,3 +1068,42 @@ describe("the expression this", () => {
 		expect(types["a.self()"]).toBe("A");
 	});
 });
+
+describe("a this parameter", () => {
+	it("is left out of a signature's parameters and read on its own", () => {
+		const { queries, node } = ask(
+			"interface I { v: string } function f(this: I, a: number) { return this; } f;",
+		);
+		const [signature] = queries.getCallSignatures(node);
+
+		expect(
+			queries
+				.parameterTypeIdsById(signature)
+				.map(type => queries.typeToStringById(type)),
+		).toEqual(["number"]);
+		expect(
+			queries.typeToStringById(
+				queries.thisParameterTypeIdById(signature),
+			),
+		).toBe("I");
+		expect(
+			queries.typeToStringById(queries.returnTypeIdById(signature)),
+		).toBe("I");
+	});
+
+	it("is none for a signature that declares none, and for no signature", () => {
+		const { queries, node } = ask(
+			"function f(a: number) {} function g() {} [f, g, 1];",
+		);
+		const elements = (node as unknown as { elements: never[] }).elements;
+		const [f] = queries.getCallSignatures(elements[0]);
+		const [g] = queries.getCallSignatures(elements[1]);
+
+		expect(queries.thisParameterTypeIdById(f)).toBe(TYPE_NONE);
+		expect(queries.thisParameterTypeIdById(g)).toBe(TYPE_NONE);
+		expect(
+			queries.thisParameterTypeIdById(queries.getTypeId(elements[2])),
+		).toBe(TYPE_NONE);
+		expect(queries.parameterTypeIdsById(g)).toEqual([]);
+	});
+});

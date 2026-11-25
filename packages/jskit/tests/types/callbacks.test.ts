@@ -759,7 +759,7 @@ new Q6();`;
 			"d => () => void",
 			"C => typeof C",
 			"takesThis(function (this: Date) { this; }) => void",
-			"this => unknown",
+			"this => Date",
 			"takesThis(function () { return () => this; }) => void",
 			"rr((a, b) => { a; b; }) => void",
 			"a => unknown",
