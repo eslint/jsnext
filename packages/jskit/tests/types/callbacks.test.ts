@@ -106,7 +106,7 @@ export {};`;
 			"p.then(async v => v.length) => Promise<number>",
 			"p.then(v => q) => Promise<Promise<number>>",
 			"p.then(v => [v]) => Promise<string[]>",
-			"p.then() => unknown",
+			"p.then() => Promise<string>",
 		]);
 	});
 });
@@ -182,15 +182,15 @@ export {};`;
 });
 
 describe("a type parameter that falls back to its default", () => {
-	it("is left unknown when the default names a parameter of another declaration", () => {
+	it("is the default rewritten for the reference the method is read through", () => {
 		const code = `class P<T> { then<R = T>(f?: (v: T) => R): P<R> { return null!; } other<R extends T>(): R { return null!; } }
 declare const p: P<string>; p.then(); p.other(); p.then(v => v.length);
 declare function d<T, U = T[]>(v: T): U; d(1);
 export {};`;
 
 		expect(statements(code)).toEqual([
-			"p.then() => unknown",
-			"p.other() => unknown",
+			"p.then() => P<string>",
+			"p.other() => string",
 			"p.then(v => v.length) => P<number>",
 			"d(1) => number[]",
 		]);
@@ -286,6 +286,47 @@ export {};`;
 			'opt("a") => 1',
 			'opt("a", 1) => 1',
 			'opt("a", "b", "c") => 2',
+		]);
+	});
+});
+
+describe("a method's own type parameter whose default names the class's", () => {
+	it("is rewritten with the method for the reference it is read through", () => {
+		const code = `class P<T> { declare then: <R = T>() => P<R>; other<R extends T>(): R { return null!; } th<R = T>(): P<R> { return null!; } two<A = T, B = A[]>(): [A, B] { return null!; } inside() { return this.th(); } }
+declare const p: P<string>;
+p.then();
+p.other();
+p.th();
+p.two();
+p.th<number>();
+interface Q<T> { m<R = T>(f?: (x: T) => R): Q<R> }
+declare const q: Q<number>;
+q.m();
+q.m(x => "a");
+declare const pr: Promise<string>;
+pr.then();
+pr.then(v => v.length);
+pr.catch();
+pr.finally();
+class Sub extends P<boolean> {}
+new Sub().th();
+new Sub().other();
+export {};`;
+
+		expect(statements(code)).toEqual([
+			"p.then() => P<string>",
+			"p.other() => string",
+			"p.th() => P<string>",
+			"p.two() => [string, string[]]",
+			"p.th<number>() => P<number>",
+			"q.m() => Q<number>",
+			'q.m(x => "a") => Q<string>',
+			"pr.then() => Promise<string>",
+			"pr.then(v => v.length) => Promise<number>",
+			"pr.catch() => Promise<string>",
+			"pr.finally() => Promise<string>",
+			"new Sub().th() => P<boolean>",
+			"new Sub().other() => boolean",
 		]);
 	});
 });

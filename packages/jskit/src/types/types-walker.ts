@@ -1226,6 +1226,13 @@ export class TypesWalker {
 	 */
 	readonly #mergedNamespaces: number[] = [];
 
+	/**
+	 * Function type ID to its own type parameters, for a function that
+	 * was rewritten together with them: its node still declares the ones
+	 * it had before.
+	 */
+	readonly #rewrittenOwn = new Map<number, number[]>();
+
 	/** The namespace declarations that sit inside an ambient one. */
 	readonly #ambientNamespaces = new Set<number>();
 
@@ -5567,6 +5574,77 @@ export class TypesWalker {
 			const parts: number[] = [];
 			let changed = false;
 
+			/*
+			 * A function's own type parameters are rewritten with it, where
+			 * a constraint or a default names a parameter being replaced:
+			 * `then<R = T>()`, read through a `P<string>`, defaults to
+			 * `string`. The signature is then rewritten to name the new
+			 * ones. A parameter that cannot be rewritten is left as it was.
+			 */
+			const own =
+				callable && (shape & TYS_OVERLOADED) === 0
+					? this.#ownParameters(type)
+					: [];
+			let rewritten: number[] | null = null;
+
+			for (let i = 0; i < own.length; i++) {
+				const parameter = own[i];
+
+				if (
+					parameter < TYPE_INTRINSIC_COUNT ||
+					builder.typeField(parameter, TY_FLAGS) !==
+						TYF_TYPE_PARAMETER
+				) {
+					continue;
+				}
+
+				const constraint = builder.typeField(parameter, TY_DATA0);
+				const fallback = builder.typeField(parameter, TY_DATA1);
+				const nextConstraint = this.#instantiate(
+					constraint,
+					from,
+					to,
+					depth - 1,
+				);
+				const nextFallback = this.#instantiate(
+					fallback,
+					from,
+					to,
+					depth - 1,
+				);
+
+				if (
+					(nextConstraint === constraint &&
+						nextFallback === fallback) ||
+					(nextConstraint === TYPE_NONE &&
+						constraint !== TYPE_NONE) ||
+					(nextFallback === TYPE_NONE && fallback !== TYPE_NONE)
+				) {
+					continue;
+				}
+
+				if (rewritten === null) {
+					rewritten = own.slice();
+					from = from.slice();
+					to = to.slice();
+				}
+
+				// No node: the text written there names what was replaced.
+				rewritten[i] = builder.addType(
+					TYF_TYPE_PARAMETER,
+					builder.typeField(parameter, TY_SHAPE),
+					builder.typeField(parameter, TY_SYMBOL),
+					nextConstraint,
+					nextFallback,
+					0,
+					0,
+					0,
+				);
+				from.push(parameter);
+				to.push(rewritten[i]);
+				changed = true;
+			}
+
 			for (let i = 0; i < count; i++) {
 				const part = builder.poolItem(pool, i);
 				const next = this.#instantiate(part, from, to, depth - 1);
@@ -5646,10 +5724,19 @@ export class TypesWalker {
 				builder.typeField(type, TY_NODE),
 			);
 
-			// A function rewritten for its class keeps its own parameters.
+			/*
+			 * A function rewritten for its class keeps its own parameters,
+			 * or names the ones rewritten with it.
+			 */
 			const named = builder.typeParameters(type);
 
-			if (named !== 0) {
+			if (rewritten !== null) {
+				this.#rewrittenOwn.set(made, rewritten);
+				builder.setTypeParameters(
+					made,
+					builder.poolList([rewritten.length, ...rewritten]),
+				);
+			} else if (named !== 0) {
 				builder.setTypeParameters(made, named);
 			}
 
@@ -17279,6 +17366,13 @@ export class TypesWalker {
 	 *      none, or was read from no node that could.
 	 */
 	#ownParameters(signature: number): number[] {
+		// A function rewritten with its own parameters names the new ones.
+		const rewritten = this.#rewrittenOwn.get(signature);
+
+		if (rewritten !== undefined) {
+			return rewritten;
+		}
+
 		const reader = this.#reader;
 		const handle = this.#builder.typeField(signature, TY_NODE);
 

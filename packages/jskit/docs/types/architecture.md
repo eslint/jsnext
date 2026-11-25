@@ -612,7 +612,12 @@ list: T[] }`, `Box<string>`'s `value` is `string` and its `list` is
   reference returns what its arguments make of its return type:
   `Box<string>`'s `get(): T` returns `string`, and an overload is chosen
   among the rewritten signatures. A function's own type parameters are
-  not the declaration's and stay as written. A parameter with neither an argument
+  not the declaration's and stay as written, unless a constraint or a
+  default of one names a parameter being replaced: `then<R = T>()` read
+  through `P<string>` gets a new `R` whose default is `string`, and the
+  signature is rewritten to name it, so `p.then()` is a `P<string>`. The
+  new parameters are named in the type index, since the function's node
+  still declares the old ones. A parameter with neither an argument
   nor a default leaves a member that mentions it untyped. The same holds
   for a generic alias of an object type, for an index signature, for a
   base a class or an interface extends with arguments — `class D extends
@@ -694,11 +699,11 @@ T`, `id<string>("a")` is `string`. A parameter the call writes no
     and anything certain not to be a promise — a primitive, an array, a
     tuple — as itself. A type parameter beside an array of itself,
     `U | readonly U[]`, takes an array's element and a primitive as
-    itself. A default or a constraint that names a type parameter of
-    another declaration — `then<R = T>()` in a class of `T` — is not a
-    fallback: a member read through `P<string>` rewrites the method for
-    `string` and not the method's own type parameters, so the `T` there
-    names nothing at the call, and the call records nothing.
+    itself. A default or a constraint that still names a type parameter
+    of another declaration — `then<R = T>()` called inside the class of
+    `T`, or read through a reference whose argument is not known — is not
+    a fallback: the `T` there names nothing at the call, and the call
+    records nothing.
 
 - **A function written as an argument takes its parameters' types from
   the signature it is passed to.** In `names.map(x => x.length)`, `map`

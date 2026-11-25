@@ -822,6 +822,11 @@ pub struct TypesWalker<'a, 'b> {
     /// it is ambient, which makes every declaration in it an export.
     namespaces: Vec<(u32, u32, u32, bool)>,
 
+    /// Function type ID to its own type parameters, for a function that
+    /// was rewritten together with them: its node still declares the ones
+    /// it had before.
+    rewritten_own: HashMap<u32, Vec<u32>>,
+
     /// Scope symbols of the namespaces that merge with a function, a
     /// class, or an enum, whose type is what the name holds as a value.
     merged_namespaces: Vec<u32>,
@@ -1028,6 +1033,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             imported_entries: HashMap::new(),
             copying: false,
             namespaces: Vec::new(),
+            rewritten_own: HashMap::new(),
             merged_namespaces: Vec::new(),
             ambient_namespaces: HashSet::new(),
             namespace_types: HashMap::new(),
@@ -4428,6 +4434,85 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let mut parts: Vec<u32> = Vec::new();
             let mut changed = false;
 
+            // A function's own type parameters are rewritten with it, where
+            // a constraint or a default names a parameter being replaced:
+            // `then<R = T>()`, read through a `P<string>`, defaults to
+            // `string`. The signature is then rewritten to name the new
+            // ones. A parameter that cannot be rewritten is left as it was.
+            let own = if callable && (shape & TYS_OVERLOADED) == 0 {
+                self.own_parameters(type_id)
+            } else {
+                Vec::new()
+            };
+            let mut rewritten: Option<Vec<u32>> = None;
+            let mut from_own: Vec<u32> = Vec::new();
+            let mut to_own: Vec<u32> = Vec::new();
+            let (mut from, mut to) = (from, to);
+
+            for i in 0..own.len() {
+                let parameter = own[i];
+
+                if parameter < TYPE_INTRINSIC_COUNT
+                    || self.builder.type_field(parameter, TY_FLAGS) != TYF_TYPE_PARAMETER
+                {
+                    continue;
+                }
+
+                let constraint = self.builder.type_field(parameter, TY_DATA0);
+                let fallback = self.builder.type_field(parameter, TY_DATA1);
+                let (next_constraint, next_fallback) = if rewritten.is_some() {
+                    (
+                        self.instantiate(constraint, &from_own, &to_own, depth - 1),
+                        self.instantiate(fallback, &from_own, &to_own, depth - 1),
+                    )
+                } else {
+                    (
+                        self.instantiate(constraint, from, to, depth - 1),
+                        self.instantiate(fallback, from, to, depth - 1),
+                    )
+                };
+
+                if (next_constraint == constraint && next_fallback == fallback)
+                    || (next_constraint == TYPE_NONE && constraint != TYPE_NONE)
+                    || (next_fallback == TYPE_NONE && fallback != TYPE_NONE)
+                {
+                    continue;
+                }
+
+                if rewritten.is_none() {
+                    rewritten = Some(own.clone());
+                    from_own = from.to_vec();
+                    to_own = to.to_vec();
+                }
+
+                // No node: the text written there names what was replaced.
+                let parameter_shape = self.builder.type_field(parameter, TY_SHAPE);
+                let parameter_symbol = self.builder.type_field(parameter, TY_SYMBOL);
+                let made = self.builder.add_type(
+                    TYF_TYPE_PARAMETER,
+                    parameter_shape,
+                    parameter_symbol,
+                    next_constraint,
+                    next_fallback,
+                    0,
+                    0,
+                    0,
+                );
+
+                if let Some(list) = rewritten.as_mut() {
+                    list[i] = made;
+                }
+
+                from_own.push(parameter);
+                to_own.push(made);
+                changed = true;
+            }
+
+            if rewritten.is_some() {
+                from = &from_own;
+                to = &to_own;
+            }
+
             for i in 0..count {
                 let part = self.builder.pool_item(pool, i);
                 let next = self.instantiate(part, from, to, depth - 1);
@@ -4499,10 +4584,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 .builder
                 .add_type(flags, shape, symbol, list, second, 0, 0, handle);
 
-            // A function rewritten for its class keeps its own parameters.
+            // A function rewritten for its class keeps its own parameters,
+            // or names the ones rewritten with it.
             let named = self.builder.type_parameters(type_id);
 
-            if named != 0 {
+            if let Some(list) = rewritten {
+                let mut run: Vec<u32> = vec![list.len() as u32];
+
+                run.extend_from_slice(&list);
+
+                let pool = self.builder.pool_list(&run);
+
+                self.builder.set_type_parameters(made, pool);
+                self.rewritten_own.insert(made, list);
+            } else if named != 0 {
                 self.builder.set_type_parameters(made, named);
             }
 
@@ -14556,6 +14651,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// The type parameters a signature declares of its own: empty when it
     /// declares none, or was read from no node that could.
     fn own_parameters(&self, signature: u32) -> Vec<u32> {
+        // A function rewritten with its own parameters names the new ones.
+        if let Some(rewritten) = self.rewritten_own.get(&signature) {
+            return rewritten.clone();
+        }
+
         let ast = self.ast;
         let handle = self.builder.type_field(signature, TY_NODE);
 
