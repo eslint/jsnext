@@ -718,14 +718,33 @@ T`, `id<string>("a")` is `string`. A parameter the call writes no
   checker widens it.
 
     A parameter is given a type only where the answer is certain. It has
-    to be a plain name that states no type and no default. The parameter
-    it is passed to has to be one function type, once `null` and
-    `undefined` are set aside: not a union of functions, not an
-    overloaded one, not one with type parameters of its own. Its type
-    there must mention no type parameter that is still unknown. A name
-    past a rest parameter of the signature takes the rest's element; a
-    rest of the function's own, a destructured parameter, and `this` take
-    nothing.
+    to state no type. The parameter the function is passed to has to be
+    one function type, once `null` and `undefined` are set aside, or a
+    union of function types that take the same parameters the same way,
+    whatever they return: not an overloaded one, not one with type
+    parameters of its own. Its type there must mention no type parameter
+    that is still unknown.
+
+    Each way of writing a parameter takes what the signature passes at
+    its position:
+
+    - a **plain name** takes the type as it is, and a name past a rest
+      parameter of the signature takes the rest's element;
+    - a name with a **default**, `(x = 1) => …`, takes it with
+      `undefined` removed, which the default stands in for;
+    - a **destructuring pattern** binds its names from it as it would
+      from an annotation, when the function is typed;
+    - a **rest** of the function's own takes a tuple of everything from
+      its position on, when each of those is a parameter the signature
+      always passes, or the array a rest parameter of the signature
+      collects;
+    - **`this`**, inside a function expression that declares none, is
+      what the signature writes as its `this` parameter. An arrow
+      function has the `this` around it and takes nothing.
+
+    A function waits to be typed this way when one of its parameters
+    states no type, or when it is a function expression whose body reads
+    a `this` it does not declare.
 
     Through overloads, the arguments typed first rule signatures out. When
     one is left standing, the call goes through it or is an error, and the

@@ -162,11 +162,11 @@ export {};`;
 			"x => any",
 			"y => string",
 			"ann((x = 1) => { x; }) => void",
-			"x => unknown",
+			"x => number",
 			"ann(({ }, y) => { y; }) => void",
 			"y => string",
 			"ann((...r) => { r; }) => void",
-			"r => unknown",
+			"r => [number, string]",
 			"over(x => { x; }) => void",
 			"x => number",
 			"gen(x => x) => void",
@@ -327,6 +327,97 @@ export {};`;
 			"pr.finally() => Promise<string>",
 			"new Sub().th() => P<boolean>",
 			"new Sub().other() => boolean",
+		]);
+	});
+});
+
+describe("a parameter of a function passed as an argument that is no plain name", () => {
+	it("takes what the signature passes at its position", () => {
+		const code = `declare function ann(f: (x: number, y: string) => void): void;
+ann((x = 1) => { x; });
+ann((x, y = "a") => { y; });
+ann((...r) => { r; });
+ann((x, ...r) => { r; });
+ann(({ toFixed }) => { toFixed; });
+declare function obj(f: (o: { a: number; b: string }, t: [boolean, number]) => void): void;
+obj(({ a, b }) => { a; b; });
+obj(({ a: z, ...rest }, [p, q]) => { z; rest; p; q; });
+obj((o, [first]) => { first; });
+declare function withThis(f: (this: Date, n: number) => void): void;
+withThis(function (n) { this; n; this.getTime(); });
+withThis(function () { this; });
+declare function ov(f: (x: number) => void): void;
+declare function ov(f: (x: number) => void, extra: string): void;
+ov(x => { x; });
+declare function un(f: ((x: number) => void) | ((x: number) => string)): void;
+un(x => { x; });
+declare function opt(f?: (x: boolean) => void): void;
+opt(x => { x; });
+declare function rest(f: (...xs: string[]) => void): void;
+rest((a, b) => { a; b; });
+rest((...all) => { all; });
+declare const arr: string[];
+arr.map((s = "d") => { s; });
+arr.forEach((...args) => { args; });
+arr.map(({ length }) => { length; });
+ann(function (this: Date, a, b) { a; b; });
+declare function optional(f: (x?: number, y?: string) => void): void;
+optional((x = 1, ...more) => { x; more; });
+optional((x, y) => { x; y; });`;
+
+		expect(statements(code)).toEqual([
+			"ann((x = 1) => { x; }) => void",
+			"x => number",
+			'ann((x, y = "a") => { y; }) => void',
+			"y => string",
+			"ann((...r) => { r; }) => void",
+			"r => [number, string]",
+			"ann((x, ...r) => { r; }) => void",
+			"r => [string]",
+			"ann(({ toFixed }) => { toFixed; }) => void",
+			"toFixed => (number | undefined) => string",
+			"obj(({ a, b }) => { a; b; }) => void",
+			"a => number",
+			"b => string",
+			"obj(({ a: z, ...rest }, [p, q]) => { z; rest; p; q; }) => void",
+			"z => number",
+			"rest => { b: string }",
+			"p => boolean",
+			"q => number",
+			"obj((o, [first]) => { first; }) => void",
+			"first => boolean",
+			"withThis(function (n) { this; n; this.getTime(); }) => void",
+			"this => Date",
+			"n => number",
+			"this.getTime() => number",
+			"withThis(function () { this; }) => void",
+			"this => Date",
+			"ov(x => { x; }) => void",
+			"x => number",
+			"un(x => { x; }) => void",
+			"x => number",
+			"opt(x => { x; }) => void",
+			"x => boolean",
+			"rest((a, b) => { a; b; }) => void",
+			"a => string",
+			"b => string",
+			"rest((...all) => { all; }) => void",
+			"all => string[]",
+			'arr.map((s = "d") => { s; }) => void[]',
+			"s => string",
+			"arr.forEach((...args) => { args; }) => void",
+			"args => [string, number, string[]]",
+			"arr.map(({ length }) => { length; }) => void[]",
+			"length => number",
+			"ann(function (this: Date, a, b) { a; b; }) => void",
+			"a => number",
+			"b => string",
+			"optional((x = 1, ...more) => { x; more; }) => void",
+			"x => number",
+			"more => unknown",
+			"optional((x, y) => { x; y; }) => void",
+			"x => number | undefined",
+			"y => string | undefined",
 		]);
 	});
 });

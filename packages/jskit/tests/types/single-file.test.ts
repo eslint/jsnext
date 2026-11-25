@@ -1940,7 +1940,7 @@ opt.length; rest.length; mixed.length;`);
 });
 
 describe("a defaulted parameter of a function typed by its surroundings", () => {
-	it("binds nothing from the default", () => {
+	it("binds nothing from the default, and takes what a call passes it", () => {
 		const types =
 			statementTypes(`interface World { nest(block?: string | number, flag?: boolean): void }
 function make(): World {
@@ -1953,7 +1953,7 @@ const typed: World = { nest(b = 2) { b; } };`);
 		expect(types).toEqual({
 			block: "unknown",
 			flag: "unknown",
-			n: "unknown",
+			n: "bigint | number",
 			"each((n = 1) => { n; })": "void",
 			b: "unknown",
 		});

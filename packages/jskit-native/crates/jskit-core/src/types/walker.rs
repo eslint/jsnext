@@ -822,6 +822,15 @@ pub struct TypesWalker<'a, 'b> {
     /// it is ambient, which makes every declaration in it an export.
     namespaces: Vec<(u32, u32, u32, bool)>,
 
+    /// Function expression node to what `this` is inside it, for one
+    /// written as an argument where a signature says:
+    /// `(this: Date) => void`.
+    contextual_this: HashMap<u32, u32>,
+
+    /// Destructuring pattern node to the type it destructures, for a
+    /// parameter of a function written as an argument.
+    contextual_patterns: HashMap<u32, u32>,
+
     /// Function type ID to its own type parameters, for a function that
     /// was rewritten together with them: its node still declares the ones
     /// it had before.
@@ -1033,6 +1042,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             imported_entries: HashMap::new(),
             copying: false,
             namespaces: Vec::new(),
+            contextual_this: HashMap::new(),
+            contextual_patterns: HashMap::new(),
             rewritten_own: HashMap::new(),
             merged_namespaces: Vec::new(),
             ambient_namespaces: HashSet::new(),
@@ -9717,10 +9728,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             // An arrow function keeps the `this` around it; no other does.
             N_ARROW_FUNCTION_EXPRESSION => self.express_function(node, self.this_type),
 
+            // One passed where a signature says what `this` is has that.
             N_FUNCTION_EXPRESSION
             | N_TS_EMPTY_BODY_FUNCTION_EXPRESSION
             | N_FUNCTION_DECLARATION
-            | N_TS_DECLARE_FUNCTION => self.express_function(node, TYPE_NONE),
+            | N_TS_DECLARE_FUNCTION => {
+                let this_type = self
+                    .contextual_this
+                    .get(&node)
+                    .copied()
+                    .unwrap_or(TYPE_NONE);
+
+                self.express_function(node, this_type)
+            }
 
             N_THIS_EXPRESSION => {
                 self.record(node, self.this_type);
@@ -10357,7 +10377,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let kind = ast.kind(parameter);
 
             if kind == N_OBJECT_PATTERN || kind == N_ARRAY_PATTERN {
-                let annotation = self.annotated(ast.field(parameter, NODE_B));
+                // With no annotation, what the function is passed to gives.
+                let annotation = if ast.field(parameter, NODE_B) != 0 {
+                    self.annotated(ast.field(parameter, NODE_B))
+                } else {
+                    self.contextual_patterns
+                        .get(&parameter)
+                        .copied()
+                        .unwrap_or(TYPE_NONE)
+                };
 
                 self.bind_widens = true;
                 self.bind_pattern(parameter, annotation, 0);
@@ -14346,10 +14374,75 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         type_id
     }
 
-    /// Which arguments of a call are functions that wait for their
-    /// parameters' types: a function expression or an arrow function with
-    /// a parameter that is a plain name and states no type. `None` when
-    /// none waits or a spread makes the positions uncertain.
+    /// Whether a parameter of a function states no type: a name, a
+    /// destructuring pattern, or a rest with no annotation, with or
+    /// without a default.
+    fn waits_for_type(&self, parameter: u32) -> bool {
+        let ast = self.ast;
+        let binding = if ast.kind(parameter) == N_ASSIGNMENT_PATTERN {
+            ast.field(parameter, NODE_A)
+        } else {
+            parameter
+        };
+        let kind = ast.kind(binding);
+
+        (kind == N_IDENTIFIER
+            || kind == N_OBJECT_PATTERN
+            || kind == N_ARRAY_PATTERN
+            || kind == N_REST_ELEMENT)
+            && ast.field(binding, NODE_B) == 0
+    }
+
+    /// Whether a function reads `this`, outside any function or class
+    /// inside it that has a `this` of its own.
+    fn mentions_this(&self, node: u32) -> bool {
+        let ast = self.ast;
+        let kind = ast.kind(node);
+
+        match kind {
+            N_THIS_EXPRESSION => return true,
+
+            N_FUNCTION_EXPRESSION
+            | N_FUNCTION_DECLARATION
+            | N_CLASS_EXPRESSION
+            | N_CLASS_DECLARATION => return false,
+
+            _ => {}
+        }
+
+        let base = kind as usize * SLOT_COUNT;
+
+        for slot in 0..SLOT_COUNT {
+            let shape = u32::from(SLOT_TABLE[base + slot]);
+
+            if shape == SLOT_NODE {
+                let child = ast.field(node, NODE_A + slot);
+
+                if child != 0 && self.mentions_this(child) {
+                    return true;
+                }
+            } else if shape == SLOT_LIST {
+                let list = ast.field(node, NODE_A + slot);
+                let size = ast.raw_list_size(list);
+
+                for i in 0..size {
+                    let child = ast.raw_list_item(list, i);
+
+                    if child != 0 && self.mentions_this(child) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        false
+    }
+
+    /// Which arguments of a call are functions that wait for what the call
+    /// says of them: a function expression or an arrow function with a
+    /// parameter that states no type, and a function expression that reads
+    /// a `this` it does not declare. `None` when none waits or a spread
+    /// makes the positions uncertain.
     fn context_sensitive(&self, args: u32) -> Option<Vec<bool>> {
         let ast = self.ast;
         let size = ast.raw_list_size(args);
@@ -14371,10 +14464,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let mut j = 0;
 
                 while j < count && !waits {
-                    let parameter = ast.raw_list_item(params, j);
-
-                    waits = ast.kind(parameter) == N_IDENTIFIER && ast.field(parameter, NODE_B) == 0;
+                    waits = self.waits_for_type(ast.raw_list_item(params, j));
                     j += 1;
+                }
+
+                if !waits
+                    && kind == N_FUNCTION_EXPRESSION
+                    && (count == 0 || !self.is_this_parameter(ast.raw_list_item(params, 0)))
+                {
+                    waits = self.mentions_this(ast.field(arg, NODE_C));
                 }
             }
 
@@ -14513,7 +14611,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let start = u32::from(self.parameter_marker(signature, 0) == PARAMETER_THIS);
         let from = self.own_parameters(signature);
         let mut to: Option<Vec<u32>> = None;
-        let mut fixed: Option<Vec<bool>> = None;
+
+        // Which of them a parameter is typed by, where one signature is.
+        let mut marks: Option<Vec<bool>> = if several || from.is_empty() {
+            None
+        } else {
+            Some(vec![false; from.len()])
+        };
 
         if several {
             // Nothing says which signature's they would be.
@@ -14554,7 +14658,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 continue;
             }
 
-            let expected = self.callback_at(signature, start + i);
+            let mut expected = self.callback_at(signature, start + i);
+
+            // Several function types that take the same things are one.
+            if expected == TYPE_NONE {
+                expected = self.agreed_callback(signature, start + i);
+            }
 
             if expected == TYPE_NONE {
                 continue;
@@ -14563,89 +14672,285 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let types = self.builder.type_field(expected, TY_DATA0);
             let size = self.builder.pool_count(types);
             let first = u32::from(self.parameter_marker(expected, 0) == PARAMETER_THIS);
-            let params = ast.field(ast.raw_list_item(args, i), NODE_B);
+            let callback = ast.raw_list_item(args, i);
+            let params = ast.field(callback, NODE_B);
             let written = ast.raw_list_size(params);
 
-            // The element a rest parameter passes, once one is reached.
+            // A `this` the function declares for itself takes no argument.
+            let own = u32::from(written > 0 && self.is_this_parameter(ast.raw_list_item(params, 0)));
+
+            // What `this` is inside a function the signature says it for.
+            if first == 1 && own == 0 && ast.kind(callback) == N_FUNCTION_EXPRESSION {
+                let written_this = self.builder.pool_item(types, 0);
+                let type_id = self.context_type(written_this, &from, &to, &mut marks);
+
+                if type_id != TYPE_NONE {
+                    self.contextual_this.insert(callback, type_id);
+                }
+            }
+
+            // The array a rest parameter collects, and what each element is.
+            let mut collected = TYPE_NONE;
             let mut element = TYPE_NONE;
             let mut collecting = false;
 
-            for j in 0..written {
+            for j in own..written {
                 let parameter = ast.raw_list_item(params, j);
+                let at = first + j - own;
 
-                if !collecting && first + j >= size {
+                if !collecting && at >= size {
                     break;
                 }
 
-                if !collecting && self.parameter_marker(expected, first + j) == PARAMETER_REST {
-                    let rest = self.builder.pool_item(types, first + j);
-                    let collected = if rest == TYPE_NONE {
+                if !collecting && self.parameter_marker(expected, at) == PARAMETER_REST {
+                    let rest = self.builder.pool_item(types, at);
+                    let array = if rest == TYPE_NONE {
                         TYPE_NONE
                     } else {
                         self.aliased_type(rest)
                     };
 
                     // Only an array says what each argument is.
-                    if collected == TYPE_NONE
-                        || (self.builder.type_field(collected, TY_SHAPE) & (TYS_ARRAY | TYS_TUPLE))
+                    if array == TYPE_NONE
+                        || (self.builder.type_field(array, TY_SHAPE) & (TYS_ARRAY | TYS_TUPLE))
                             != TYS_ARRAY
                     {
                         break;
                     }
 
                     collecting = true;
+                    collected = rest;
                     element = self
                         .builder
-                        .pool_item(self.builder.type_field(collected, TY_DATA0), 0);
+                        .pool_item(self.builder.type_field(array, TY_DATA0), 0);
                 }
 
-                if ast.kind(parameter) != N_IDENTIFIER || ast.field(parameter, NODE_B) != 0 {
-                    // A rest of its own collects from here on.
-                    if ast.kind(parameter) == N_REST_ELEMENT {
-                        break;
+                // A parameter with a default is the name the default is for.
+                let defaulted = ast.kind(parameter) == N_ASSIGNMENT_PATTERN;
+                let binding = if defaulted {
+                    ast.field(parameter, NODE_A)
+                } else {
+                    parameter
+                };
+                let kind = ast.kind(binding);
+
+                // A rest of its own collects everything from here on.
+                if kind == N_REST_ELEMENT {
+                    let argument = ast.field(binding, NODE_A);
+
+                    if ast.field(binding, NODE_B) == 0 && ast.kind(argument) == N_IDENTIFIER {
+                        let spread = if collecting {
+                            collected
+                        } else {
+                            self.context_rest(expected, at)
+                        };
+                        let type_id = self.context_type(spread, &from, &to, &mut marks);
+
+                        self.bind_context(argument, type_id);
                     }
 
+                    break;
+                }
+
+                if (kind != N_IDENTIFIER && kind != N_OBJECT_PATTERN && kind != N_ARRAY_PATTERN)
+                    || ast.field(binding, NODE_B) != 0
+                {
                     continue;
                 }
 
-                let mut type_id = if collecting {
+                let given_type = if collecting {
                     element
                 } else {
-                    self.builder.pool_item(types, first + j)
+                    self.builder.pool_item(types, at)
                 };
+                let mut type_id = self.context_type(given_type, &from, &to, &mut marks);
 
-                // A parameter typed by one of them settles it.
-                for k in 0..from.len() {
-                    if type_id != TYPE_NONE
-                        && self.instantiate(type_id, &[from[k]], &[TYPE_NONE], MEMBER_LOOKUP_DEPTH)
-                            == TYPE_NONE
-                    {
-                        if !several {
-                            fixed.get_or_insert_with(|| vec![false; from.len()])[k] = true;
-                        }
-                    }
+                // A default stands in for `undefined`.
+                if defaulted {
+                    type_id = self.without_undefined(type_id);
                 }
 
-                if type_id != TYPE_NONE && !from.is_empty() {
-                    type_id = match &to {
-                        None => self.without_parameters(type_id, &from),
-                        Some(to) => self.instantiate(type_id, &from, to, MEMBER_LOOKUP_DEPTH),
-                    };
-                }
-
-                let symbol = self.declared_symbol(parameter);
-
-                if type_id != TYPE_NONE
-                    && symbol != -1
-                    && self.builder.symbol_type(symbol as u32) == TYPE_NONE
-                {
-                    self.builder.set_symbol_type(symbol as u32, type_id);
-                    self.record(parameter, type_id);
+                if kind == N_IDENTIFIER {
+                    self.bind_context(binding, type_id);
+                } else if type_id != TYPE_NONE {
+                    // A pattern binds its names when the function is typed.
+                    self.contextual_patterns.insert(binding, type_id);
                 }
             }
         }
 
-        fixed
+        marks.filter(|marks| marks.contains(&true))
+    }
+
+    /// What a function written as an argument is given at one place: the
+    /// type the signature writes there, with the signature's own type
+    /// parameters replaced by what the arguments already typed say they
+    /// are. `marks` notes which of them the type mentions. `TYPE_NONE`
+    /// when the type mentions a parameter nothing has said.
+    fn context_type(
+        &mut self,
+        type_id: u32,
+        from: &[u32],
+        to: &Option<Vec<u32>>,
+        marks: &mut Option<Vec<bool>>,
+    ) -> u32 {
+        if type_id == TYPE_NONE || from.is_empty() {
+            return type_id;
+        }
+
+        // A parameter typed by one of them settles it.
+        if let Some(marks) = marks.as_mut() {
+            for k in 0..from.len() {
+                if self.instantiate(type_id, &[from[k]], &[TYPE_NONE], MEMBER_LOOKUP_DEPTH)
+                    == TYPE_NONE
+                {
+                    marks[k] = true;
+                }
+            }
+        }
+
+        match to {
+            None => self.without_parameters(type_id, from),
+            Some(to) => self.instantiate(type_id, from, to, MEMBER_LOOKUP_DEPTH),
+        }
+    }
+
+    /// Gives a parameter of a function written as an argument its type,
+    /// unless something has typed it already.
+    fn bind_context(&mut self, parameter: u32, type_id: u32) {
+        let symbol = self.declared_symbol(parameter);
+
+        if type_id != TYPE_NONE
+            && symbol != -1
+            && self.builder.symbol_type(symbol as u32) == TYPE_NONE
+        {
+            self.builder.set_symbol_type(symbol as u32, type_id);
+            self.record(parameter, type_id);
+        }
+    }
+
+    /// What a rest parameter of a function written as an argument collects
+    /// from the parameters a signature passes, one position on: a tuple of
+    /// them, when each is one the signature always passes. `TYPE_NONE`
+    /// when a parameter from there on may be left out, is a rest, or has
+    /// no type.
+    fn context_rest(&mut self, expected: u32, at: u32) -> u32 {
+        let types = self.builder.type_field(expected, TY_DATA0);
+        let size = self.builder.pool_count(types);
+        let mut elements: Vec<u32> = Vec::new();
+
+        for i in at..size {
+            let type_id = self.builder.pool_item(types, i);
+
+            if type_id == TYPE_NONE || self.parameter_marker(expected, i) != PARAMETER_REQUIRED {
+                return TYPE_NONE;
+            }
+
+            elements.push(type_id);
+        }
+
+        if elements.is_empty() {
+            return TYPE_NONE;
+        }
+
+        let pool = self.builder.pool_list(&elements);
+
+        self.builder
+            .add_type(TYF_OBJECT, TYS_TUPLE, 0, pool, 0, 0, 0, 0)
+    }
+
+    /// The function type a signature takes at one of its parameters, when
+    /// the parameter is a union of function types that all take the same
+    /// things: `((x: number) => void) | ((x: number) => string)`. They may
+    /// return what they like. `TYPE_NONE` when the parameter is no such
+    /// union.
+    fn agreed_callback(&self, signature: u32, index: u32) -> u32 {
+        let written = self
+            .builder
+            .pool_item(self.builder.type_field(signature, TY_DATA0), index);
+
+        if written == TYPE_NONE {
+            return TYPE_NONE;
+        }
+
+        let named = self.aliased_type(written);
+
+        if (self.builder.type_field(named, TY_FLAGS) & TYF_UNION) == 0 {
+            return TYPE_NONE;
+        }
+
+        let pool = self.builder.type_field(named, TY_DATA0);
+        let count = self.builder.pool_count(pool);
+        let mut found = TYPE_NONE;
+
+        for i in 0..count {
+            let part = self.builder.pool_item(pool, i);
+
+            if (self.builder.type_field(part, TY_FLAGS) & !TYF_NULLISH) == 0 {
+                continue;
+            }
+
+            let candidate = self.aliased_type(part);
+
+            if (self.builder.type_field(candidate, TY_SHAPE)
+                & (TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED))
+                != TYS_FUNCTION
+                || !self.own_parameters(candidate).is_empty()
+            {
+                return TYPE_NONE;
+            }
+
+            if found == TYPE_NONE {
+                found = candidate;
+                continue;
+            }
+
+            let types = self.builder.type_field(found, TY_DATA0);
+            let other = self.builder.type_field(candidate, TY_DATA0);
+            let size = self.builder.pool_count(types);
+
+            if self.builder.pool_count(other) != size {
+                return TYPE_NONE;
+            }
+
+            for j in 0..size {
+                if self.builder.pool_item(types, j) != self.builder.pool_item(other, j)
+                    || self.parameter_marker(found, j) != self.parameter_marker(candidate, j)
+                {
+                    return TYPE_NONE;
+                }
+            }
+        }
+
+        found
+    }
+
+    /// A type with `undefined` taken out of it, as a default takes it out
+    /// of what a parameter is given.
+    fn without_undefined(&mut self, type_id: u32) -> u32 {
+        if type_id < TYPE_INTRINSIC_COUNT
+            || (self.builder.type_field(type_id, TY_FLAGS) & TYF_UNION) == 0
+        {
+            return type_id;
+        }
+
+        let pool = self.builder.type_field(type_id, TY_DATA0);
+        let count = self.builder.pool_count(pool);
+        let kept: Vec<u32> = (0..count)
+            .map(|i| self.builder.pool_item(pool, i))
+            .filter(|&part| part != TYPE_UNDEFINED)
+            .collect();
+
+        if kept.len() as u32 == count {
+            type_id
+        } else {
+            self.union(&kept, 0)
+        }
+    }
+
+    /// Whether a parameter is the `this` a function declares.
+    fn is_this_parameter(&self, parameter: u32) -> bool {
+        self.ast.kind(parameter) == N_IDENTIFIER && is_ascii_name(&self.ast.name(parameter), "this")
     }
 
     /// The type parameters a signature declares of its own: empty when it
