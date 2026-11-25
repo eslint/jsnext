@@ -8546,11 +8546,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.union(&parts, 0)
     }
 
-    /// Types an identifier read through its resolved symbol.
+    /// Types an identifier read through its resolved symbol. The one name
+    /// that resolves to nothing and is typed all the same is `undefined`,
+    /// which is a global and not a literal.
     fn express_identifier(&mut self, node: u32) -> u32 {
         let symbol = self.resolved_symbol(node, RF_VALUE);
 
         if symbol == -1 {
+            if self.is_unresolved(node) && is_ascii_name(&self.ast.name(node), "undefined") {
+                self.record(node, TYPE_UNDEFINED);
+
+                return TYPE_UNDEFINED;
+            }
+
             return TYPE_NONE;
         }
 

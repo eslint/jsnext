@@ -10226,7 +10226,9 @@ export class TypesWalker {
 	}
 
 	/**
-	 * Types an identifier read through its resolved symbol.
+	 * Types an identifier read through its resolved symbol. The one name
+	 * that resolves to nothing and is typed all the same is `undefined`,
+	 * which is a global and not a literal.
 	 * @param node The identifier node's index.
 	 * @returns The type ID.
 	 */
@@ -10234,6 +10236,15 @@ export class TypesWalker {
 		const symbol = this.#resolvedSymbol(node, RF_VALUE);
 
 		if (symbol === -1) {
+			if (
+				this.#isUnresolved(node) &&
+				this.#ast.name(node) === "undefined"
+			) {
+				this.#record(node, TYPE_UNDEFINED);
+
+				return TYPE_UNDEFINED;
+			}
+
 			return TYPE_NONE;
 		}
 

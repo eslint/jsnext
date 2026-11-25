@@ -523,7 +523,7 @@ a; b; c; d; e; f; g; h; i; j;`);
 			d: "bigint",
 			e: "number[]",
 			f: "null",
-			g: "unknown",
+			g: "undefined",
 			h: "unknown",
 			i: "unknown",
 			j: "unknown",
@@ -2849,7 +2849,7 @@ dflt(); dflt(n); con(); ret(); rest();`);
 		const types = statementTypes(`${DECLARED}
 declare const anything: Elsewhere; declare const spread: string[];
 two(s, n); two(1, 2); wrap(lit); wrap(E.A); arr(lit); rest(...spread); tup([s, n]); nul(null);
-fnp((x: string) => {}, s); fnr(function (p?) { return p; }); b.map(v => v.length); id(undefined);`);
+fnp((x: string) => {}, s); fnr(function (p?) { return p; }); b.map(v => v.length);`);
 
 		for (const [text, type] of Object.entries(types)) {
 			expect(type, text).toBe("unknown");
@@ -3108,7 +3108,7 @@ fnr(function () { return 1; }); fnr(() => { return s; });`);
 			"gen()": "unknown",
 			"annotated()": "number",
 			"nul()": "null",
-			"und()": "unknown",
+			"und()": "undefined",
 			"new C().m()": "number",
 			"new C().n()": "void",
 			"C.s()": "string",
@@ -3117,6 +3117,33 @@ fnr(function () { return 1; }); fnr(() => { return s; });`);
 			"o.a()": "string",
 			"fnr(function () { return 1; })": "number[]",
 			"fnr(() => { return s; })": "string[]",
+		});
+	});
+});
+
+describe("the name undefined", () => {
+	it("is typed as the value it names, unless the program declares it", () => {
+		const types =
+			statementTypes(`declare const c: boolean; declare const s: string | undefined;
+const u = undefined; let v = undefined; const w = c ? "a" : undefined;
+function f() { return undefined; }
+function g(c: boolean) { if (c) return 1; return undefined; }
+function h(undefined: number) { undefined; }
+const o = { undefined, k: undefined };
+u; v; w; f(); g(c); o.k; o.undefined; s ?? undefined; [undefined, 1]; void 0;`);
+
+		expect(types).toEqual({
+			undefined: "number",
+			u: "undefined",
+			v: "unknown",
+			w: '"a" | undefined',
+			"f()": "undefined",
+			"g(c)": "1 | undefined",
+			"o.k": "undefined",
+			"o.undefined": "undefined",
+			"s ?? undefined": "string | undefined",
+			"[undefined, 1]": "(undefined | number)[]",
+			"void 0": "undefined",
 		});
 	});
 });

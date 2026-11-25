@@ -701,6 +701,9 @@ x: string)` adds `x` to the class's member run where the constructor
   nullish type becomes `never`.
 - **`new`** on an unresolved well-known global (`new Map()`) produces a
   library reference carrying any written type arguments.
+- **`undefined`** is a global name and not a literal, so it resolves to
+  nothing; it is typed `undefined` all the same, unless the program
+  declares a name of its own that shadows it.
 - **A block body's return type**: a function with no return annotation
   returns the union of what its `return` statements return, each typed
   where it stands, so under whatever was narrowed there. `undefined` joins
