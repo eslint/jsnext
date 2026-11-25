@@ -11,7 +11,8 @@
  * The buffer is written twice, base64-encoded both times: as
  * `src/types/lib-buffer.ts` for the TypeScript walk and as
  * `crates/jskit-core/src/types/lib_types.b64` for the Rust one, which must
- * read the same bytes to write the same buffers.
+ * read the same bytes to write the same buffers. The node-type index is
+ * left out of both: nothing reads the library by its nodes.
  *
  * The buffer is a product of the walk, so it has to be regenerated whenever
  * the walk changes what it writes for a declaration file, and whenever the
@@ -23,15 +24,15 @@
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { analyze, inferTypes, parse } from "../../dist/jskit.js";
-import { libSource } from "./lib-source.mjs";
+import { libSource, withoutNodeTypes } from "./lib-source.mjs";
 
 const parsed = parse(libSource(), { source: true });
 
 // `lib: []` and `lib: false`: the library is read as itself, not through one.
-const types = inferTypes(
-	parsed,
-	analyze(parsed, { sourceType: "script", lib: [] }),
-	{ lib: false },
+const types = withoutNodeTypes(
+	inferTypes(parsed, analyze(parsed, { sourceType: "script", lib: [] }), {
+		lib: false,
+	}),
 );
 const encoded = Buffer.from(types).toString("base64");
 

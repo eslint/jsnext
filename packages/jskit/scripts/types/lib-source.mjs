@@ -74,3 +74,39 @@ export function libSource() {
 
 	return texts.join("\n");
 }
+
+/*
+ * The header words of a type buffer this file reads, as `types-buffer.ts`
+ * names them. Every word in `BASE_WORDS` holds where a section starts.
+ */
+const TYPES_H_NODE_TYPE_BASE = 13;
+const TYPES_H_NODE_TYPE_COUNT = 14;
+const NODE_TYPE_WORDS = 2;
+const BASE_WORDS = [6, 7, 8, 9, 10, 12, 13, 15, 18, 20, 22];
+
+/**
+ * A type buffer without its node-type index, which says what type each
+ * node of the program has. Nothing reads the library's: its types are
+ * reached by the names it exports, and its syntax tree is not kept. The
+ * index is a quarter of the buffer.
+ * @param {ArrayBuffer} types The type buffer `inferTypes()` wrote.
+ * @returns {ArrayBuffer} The same buffer with an empty node-type index.
+ */
+export function withoutNodeTypes(types) {
+	const words = new Uint32Array(types);
+	const start = words[TYPES_H_NODE_TYPE_BASE];
+	const removed = words[TYPES_H_NODE_TYPE_COUNT] * NODE_TYPE_WORDS;
+	const out = new Uint32Array(words.length - removed);
+
+	out.set(words.subarray(0, start));
+	out.set(words.subarray(start + removed), start);
+	out[TYPES_H_NODE_TYPE_COUNT] = 0;
+
+	for (const word of BASE_WORDS) {
+		if (words[word] > start) {
+			out[word] = words[word] - removed;
+		}
+	}
+
+	return out.buffer;
+}

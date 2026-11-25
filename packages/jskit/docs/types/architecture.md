@@ -1027,6 +1027,11 @@ for this walk and as `lib_types.b64` beside the Rust one, which has to read
 the same bytes to write the same buffers. It is decoded on first use and
 kept for the life of the process.
 
+The committed buffer is what `inferTypes()` wrote with one section emptied:
+the node-type index, which says what type each node has. The library is
+reached by the names it exports and its syntax tree is not kept, so nothing
+could look a node up, and the index was a quarter of the buffer.
+
 Three things read it:
 
 - **a member of a library type** — `map.get(key)`, `array.includes(x)`,

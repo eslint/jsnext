@@ -6,7 +6,10 @@
 import { describe, expect, it } from "vitest";
 import { analyze } from "../scope/index.js";
 import { parse } from "../parse/index.js";
-import { libSource } from "../../scripts/types/lib-source.mjs";
+import {
+	libSource,
+	withoutNodeTypes,
+} from "../../scripts/types/lib-source.mjs";
 import { inferTypes } from "./index.js";
 import { LIB_TYPES } from "./lib-buffer.js";
 import { libTypes } from "./lib-types.js";
@@ -47,10 +50,12 @@ describe("libTypes()", () => {
 describe("the committed library buffer", () => {
 	it("is what the walk writes for the library today", () => {
 		const parsed = parse(libSource(), { source: true });
-		const types = inferTypes(
-			parsed,
-			analyze(parsed, { sourceType: "script", lib: [] }),
-			{ lib: false },
+		const types = withoutNodeTypes(
+			inferTypes(
+				parsed,
+				analyze(parsed, { sourceType: "script", lib: [] }),
+				{ lib: false },
+			),
 		);
 
 		/*
@@ -59,5 +64,9 @@ describe("the committed library buffer", () => {
 		 * `npm run build:lib-types` regenerates the buffer.
 		 */
 		expect(Buffer.from(types).toString("base64") === LIB_TYPES).toBe(true);
+	});
+
+	it("holds no node-type index", () => {
+		expect(libTypes().reader.nodeTypeCount).toBe(0);
 	});
 });
