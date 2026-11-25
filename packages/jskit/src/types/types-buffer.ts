@@ -46,7 +46,7 @@
 export const TYPES_BUFFER_MAGIC = 0x5954534a;
 
 /** The format version this module writes and reads. */
-export const TYPES_BUFFER_VERSION = 4;
+export const TYPES_BUFFER_VERSION = 1;
 
 export const TYPES_H_MAGIC = 0;
 export const TYPES_H_VERSION = 1;

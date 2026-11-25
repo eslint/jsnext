@@ -8,7 +8,7 @@
 pub const TYPES_BUFFER_MAGIC: u32 = 0x5954534a;
 
 /// The format version this module writes.
-pub const TYPES_BUFFER_VERSION: u32 = 4;
+pub const TYPES_BUFFER_VERSION: u32 = 1;
 
 pub const TYPES_H_MAGIC: usize = 0;
 pub const TYPES_H_VERSION: usize = 1;
