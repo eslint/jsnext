@@ -706,8 +706,9 @@ x: string)` adds `x` to the class's member run where the constructor
   and of `?:`, the right operand of `&&` and `||`, and — when one branch
   of an `if` ends in `return`, `throw`, `break`, or `continue` — the
   statements after the `if`, to the end of their list.
-  The test read is a name compared with `null` or `undefined` by any of the
-  four equality operators, on its own or under `!`, `&&`, and `||`. A
+  The tests read are a name compared with `null` or `undefined` by any of
+  the four equality operators, and `typeof` of a name compared with a
+  string, each on its own or under `!`, `&&`, and `||`. A
   narrowing only takes constituents out of a union, and only ones the
   checker takes out too: a constituent goes when every value of it is of a
   kind the test rules out, and one whose kind the file does not settle — a
@@ -886,7 +887,7 @@ working as designed.
 5. **Narrowing follows tests of names only.** Outside the code
    [a test guards](#expressions), the recorded type of a reference is the
    symbol's declared or initialized type. Nothing is narrowed
-   by `typeof`, by a test of truth, by an assignment, by `instanceof`,
+   by a test of truth, by an assignment, by `instanceof`,
    `in`, a comparison with a literal, a discriminant property, a `switch`,
    or a type predicate. Nothing but a plain name is narrowed — not
    `this.x`, not `a.b` — a loop's test narrows nothing, and what two

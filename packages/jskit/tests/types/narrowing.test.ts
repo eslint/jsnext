@@ -355,3 +355,110 @@ function d28(x: string | null) { if (x === null) return; try { ok(); } finally {
 		]);
 	});
 });
+
+describe("narrowing on typeof", () => {
+	it("keeps the constituents `typeof` answers that way for", () => {
+		const code = `declare const b: string | number | undefined; declare const o: { k: number } | null | string;
+declare const f: (() => void) | string; declare const t: boolean | bigint | symbol;
+declare const arr: string[] | [number] | string; declare const one: string;
+if (typeof b === "string") { b; } else { b; }
+if ("number" !== typeof b) { b; } else { b; }
+if (typeof b == "undefined") { b; } else { b; }
+if (typeof o === "object") { o; } else { o; }
+if (typeof f === "function") { f; } else { f; }
+if (typeof t === "boolean") { t; } else { t; }
+if (typeof t === "bigint") { t; } else if (typeof t === "symbol") { t; } else { t; }
+if (typeof arr === "object") { arr; } else { arr; }
+if (typeof b === "nothing") { b; }
+if (typeof b === 1) { b; }
+if (typeof b === typeof o) { b; }
+if (typeof o.length === "number") { o; }
+if (typeof one === "number") { one; }
+if (typeof b === "string" && typeof o === "string") { b; o; } else { b; o; }
+if (typeof b === "string" || typeof b === "number") { b; } else { b; }
+if (typeof window === "undefined") { b; }`;
+
+		expect(statements(code)).toEqual([
+			"b => string",
+			"b => number | undefined",
+			"b => string | undefined",
+			"b => number",
+			"b => undefined",
+			"b => string | number",
+			"o => { k: number } | null",
+			"o => string",
+			"f => () => void",
+			"f => string",
+			"t => boolean",
+			"t => bigint | symbol",
+			"t => bigint",
+			"t => symbol",
+			"t => boolean",
+			"arr => string[] | [number]",
+			"arr => string",
+			"b => string | number | undefined",
+			"b => string | number | undefined",
+			"b => string | number | undefined",
+			"o => { k: number } | null | string",
+			"one => string",
+			"b => string",
+			"o => string",
+			"b => string | number | undefined",
+			"o => { k: number } | null | string",
+			"b => string | number | undefined",
+			"b => undefined",
+			"b => string | number | undefined",
+		]);
+	});
+
+	it("sorts a constituent only when all its values are of one kind", () => {
+		const code = `import { Base } from "x";
+interface I { a: 1 } interface J extends I { b: 2 } interface Call { (): void } interface Out extends Array<string> { x: 1 }
+interface Lost extends Base { y: 1 } interface Box<T> { v: T } type Arr<T> = T[]; type Same<T> = T; type Fn = () => void;
+class K { k = 1 } class L extends K { l = 1 } enum E { A } declare const u: unique symbol; type Str = "a" | \`b\${string}\`;
+declare const v1: I | J | string; declare const v2: Call | K | L | 1; declare const v3: Out | Lost | string;
+declare const v4: E | string | {}; declare const v5: Str | 1 | 1n | number; declare const v6: typeof u | string;
+declare const v7: object | string; declare const v8: typeof K | string; declare const v9: Box<string> | string;
+declare const v10: Arr<number> | Same<number> | string; declare const v11: Fn | Base | string; declare const v12: I[] | readonly string[] | Map<string, number> | string;
+if (typeof v1 === "string") { v1; } else { v1; }
+if (typeof v2 === "object") { v2; } else { v2; }
+if (typeof v3 === "string") { v3; } else { v3; }
+if (typeof v4 === "string") { v4; } else { v4; }
+if (typeof v5 === "string") { v5; } else if (typeof v5 === "number") { v5; } else { v5; }
+if (typeof v6 === "symbol") { v6; } else { v6; }
+if (typeof v7 === "string") { v7; } else { v7; }
+if (typeof v8 === "function") { v8; } else { v8; }
+if (typeof v9 === "object") { v9; } else { v9; }
+if (typeof v10 === "string") { v10; } else { v10; }
+if (typeof v11 === "function") { v11; } else { v11; }
+if (typeof v12 === "object") { v12; } else { v12; }`;
+
+		expect(statements(code)).toEqual([
+			"v1 => string",
+			"v1 => I | J",
+			"v2 => K | L",
+			"v2 => Call | 1",
+			"v3 => Out | Lost | string",
+			"v3 => Out | Lost",
+			"v4 => E | string | {}",
+			"v4 => E | {}",
+			"v5 => Str",
+			"v5 => Str | number",
+			"v5 => Str | 1n",
+			"v6 => typeof u",
+			"v6 => typeof u | string",
+			"v7 => object | string",
+			"v7 => object",
+			"v8 => typeof K",
+			"v8 => typeof K | string",
+			"v9 => Box<string>",
+			"v9 => string",
+			"v10 => Same<number> | string",
+			"v10 => Arr<number> | Same<number>",
+			"v11 => Fn | Base",
+			"v11 => Base | string",
+			"v12 => I[] | readonly string[] | Map<string, number>",
+			"v12 => Map<string, number> | string",
+		]);
+	});
+});

@@ -907,6 +907,34 @@ const TK_TRUE = 512;
 const TK_FALSE = 1024;
 
 /**
+ * The kinds a `typeof` result names.
+ * @param tag The string compared against.
+ * @returns The `TK_*` mask, `0` for a string `typeof` never answers.
+ */
+function typeofMask(tag: string): number {
+	switch (tag) {
+		case "string":
+			return TK_STRING;
+		case "number":
+			return TK_NUMBER;
+		case "bigint":
+			return TK_BIGINT;
+		case "boolean":
+			return TK_BOOLEAN | TK_TRUE | TK_FALSE;
+		case "symbol":
+			return TK_SYMBOL;
+		case "undefined":
+			return TK_UNDEFINED;
+		case "object":
+			return TK_OBJECT | TK_NULL;
+		case "function":
+			return TK_FUNCTION;
+		default:
+			return 0;
+	}
+}
+
+/**
  * Two lists of guards as one, without copying when either is empty.
  * @param first The guards tested first.
  * @param second The guards tested after them.
@@ -10004,8 +10032,9 @@ export class TypesWalker {
 	 *
 	 * A guard only ever takes constituents out of a union, and only ones
 	 * the checker takes out too, so a narrowed type is never narrower than
-	 * the checker's. The tests read are `!`, `&&` and `||`, and a name
-	 * compared with `null` or `undefined`.
+	 * the checker's. The tests read are `!`, `&&` and `||`, a name compared
+	 * with `null` or `undefined`, and `typeof` of a name compared with a
+	 * string.
 	 * @param node The expression's node index.
 	 * @returns The expression's type ID.
 	 */
@@ -10681,52 +10710,71 @@ export class TypesWalker {
 	}
 
 	/**
-	 * Reads one side of an equality as the name tested and the other as
-	 * what it is tested against, `null` or `undefined`. Sets `#whenTrue`
-	 * and `#whenFalse` when the comparison is one of those.
-	 * @param subject The operand that may be the name.
+	 * Reads one side of an equality as the thing tested and the other as
+	 * what it is tested against: a name against `null` or `undefined`, or
+	 * `typeof` of a name against a string. Sets `#whenTrue` and
+	 * `#whenFalse` when it is one of those.
+	 * @param subject The operand that may be the name, or its `typeof`.
 	 * @param other The operand it is compared with.
 	 * @param operator The operator's token kind.
 	 * @returns `true` when the comparison was read.
 	 */
 	#compared(subject: number, other: number, operator: number): boolean {
 		const reader = this.#reader;
+		let name = subject;
 		let mask: number;
 
-		if (reader.kind(other) === N_Literal) {
-			if (reader.field(other, NODE_A) !== LIT_NULL) {
+		if (
+			reader.kind(subject) === N_UnaryExpression &&
+			reader.field(subject, NODE_B) === T_typeof
+		) {
+			if (
+				reader.kind(other) !== N_Literal ||
+				reader.field(other, NODE_A) !== LIT_STRING
+			) {
 				return false;
 			}
 
-			mask = TK_NULL;
-		} else if (
-			reader.kind(other) === N_Identifier &&
-			this.#isUnresolved(other) &&
-			this.#ast.name(other) === "undefined"
-		) {
-			mask = TK_UNDEFINED;
+			name = reader.field(subject, NODE_A);
+			mask = typeofMask(this.#ast.literalString(other));
 		} else {
+			// `==` and `!=` take `null` and `undefined` for each other.
+			const loose = operator === T_EQ_EQ || operator === T_NOT_EQ;
+
+			if (reader.kind(other) === N_Literal) {
+				if (reader.field(other, NODE_A) !== LIT_NULL) {
+					return false;
+				}
+
+				mask = TK_NULL;
+			} else if (
+				reader.kind(other) === N_Identifier &&
+				this.#isUnresolved(other) &&
+				this.#ast.name(other) === "undefined"
+			) {
+				mask = TK_UNDEFINED;
+			} else {
+				return false;
+			}
+
+			if (loose) {
+				mask = TK_NULL | TK_UNDEFINED;
+			}
+		}
+
+		if (mask === 0 || reader.kind(name) !== N_Identifier) {
 			return false;
 		}
 
-		// `==` and `!=` take `null` and `undefined` for each other.
-		if (operator === T_EQ_EQ || operator === T_NOT_EQ) {
-			mask = TK_NULL | TK_UNDEFINED;
-		}
-
-		if (reader.kind(subject) !== N_Identifier) {
-			return false;
-		}
-
-		const symbol = this.#resolvedSymbol(subject, RF_VALUE);
+		const symbol = this.#resolvedSymbol(name, RF_VALUE);
 
 		if (symbol === -1) {
 			return false;
 		}
 
-		const type = this.#narrowedType(subject, symbol);
+		const type = this.#narrowedType(name, symbol);
 
-		if (this.#guarded(subject, type) === -1) {
+		if (this.#guarded(name, type) === -1) {
 			return false;
 		}
 

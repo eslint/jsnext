@@ -346,6 +346,29 @@ const TK_NULL: u32 = 256;
 const TK_TRUE: u32 = 512;
 const TK_FALSE: u32 = 1024;
 
+/// The kinds a `typeof` result names, `0` for a string `typeof` never
+/// answers.
+fn typeof_mask(tag: &[u16]) -> u32 {
+    const TAGS: [(&str, u32); 8] = [
+        ("string", TK_STRING),
+        ("number", TK_NUMBER),
+        ("bigint", TK_BIGINT),
+        ("boolean", TK_BOOLEAN | TK_TRUE | TK_FALSE),
+        ("symbol", TK_SYMBOL),
+        ("undefined", TK_UNDEFINED),
+        ("object", TK_OBJECT | TK_NULL),
+        ("function", TK_FUNCTION),
+    ];
+
+    for (name, mask) in TAGS {
+        if is_ascii_name(tag, name) {
+            return mask;
+        }
+    }
+
+    0
+}
+
 /// One guard as a list, or none when the test took nothing away.
 fn guard(symbol: u32, type_id: u32, narrowed: u32) -> Vec<u32> {
     if narrowed == type_id {
@@ -8341,8 +8364,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     ///
     /// A guard only ever takes constituents out of a union, and only ones
     /// the checker takes out too, so a narrowed type is never narrower than
-    /// the checker's. The tests read are `!`, `&&` and `||`, and a name
-    /// compared with `null` or `undefined`.
+    /// the checker's. The tests read are `!`, `&&` and `||`, a name compared
+    /// with `null` or `undefined`, and `typeof` of a name compared with a
+    /// string.
     fn condition(&mut self, node: u32) -> u32 {
         let ast = self.ast;
         let kind = ast.kind(node);
@@ -8883,47 +8907,59 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
     }
 
-    /// Reads one side of an equality as the name tested and the other as
-    /// what it is tested against, `null` or `undefined`. Sets `when_true`
-    /// and `when_false` when the comparison is one of those, and says
-    /// whether it was.
+    /// Reads one side of an equality as the thing tested and the other as
+    /// what it is tested against: a name against `null` or `undefined`, or
+    /// `typeof` of a name against a string. Sets `when_true` and
+    /// `when_false` when it is one of those, and says whether it was.
     fn compared(&mut self, subject: u32, other: u32, operator: u32) -> bool {
         let ast = self.ast;
+        let mut name = subject;
         let mut mask: u32;
 
-        if ast.kind(other) == N_LITERAL {
-            if ast.field(other, NODE_A) != LIT_NULL {
+        if ast.kind(subject) == N_UNARY_EXPRESSION && ast.field(subject, NODE_B) == T_TYPEOF {
+            if ast.kind(other) != N_LITERAL || ast.field(other, NODE_A) != LIT_STRING {
                 return false;
             }
 
-            mask = TK_NULL;
-        } else if ast.kind(other) == N_IDENTIFIER
-            && self.is_unresolved(other)
-            && is_ascii_name(&ast.name(other), "undefined")
-        {
-            mask = TK_UNDEFINED;
+            name = ast.field(subject, NODE_A);
+            mask = typeof_mask(&ast.literal_string(other));
         } else {
+            // `==` and `!=` take `null` and `undefined` for each other.
+            let loose = operator == T_EQ_EQ || operator == T_NOT_EQ;
+
+            if ast.kind(other) == N_LITERAL {
+                if ast.field(other, NODE_A) != LIT_NULL {
+                    return false;
+                }
+
+                mask = TK_NULL;
+            } else if ast.kind(other) == N_IDENTIFIER
+                && self.is_unresolved(other)
+                && is_ascii_name(&ast.name(other), "undefined")
+            {
+                mask = TK_UNDEFINED;
+            } else {
+                return false;
+            }
+
+            if loose {
+                mask = TK_NULL | TK_UNDEFINED;
+            }
+        }
+
+        if mask == 0 || ast.kind(name) != N_IDENTIFIER {
             return false;
         }
 
-        // `==` and `!=` take `null` and `undefined` for each other.
-        if operator == T_EQ_EQ || operator == T_NOT_EQ {
-            mask = TK_NULL | TK_UNDEFINED;
-        }
-
-        if ast.kind(subject) != N_IDENTIFIER {
-            return false;
-        }
-
-        let symbol = self.resolved_symbol(subject, RF_VALUE);
+        let symbol = self.resolved_symbol(name, RF_VALUE);
 
         if symbol == -1 {
             return false;
         }
 
-        let type_id = self.narrowed_type(subject, symbol as u32);
+        let type_id = self.narrowed_type(name, symbol as u32);
 
-        if self.guarded(subject, type_id) == -1 {
+        if self.guarded(name, type_id) == -1 {
             return false;
         }
 
