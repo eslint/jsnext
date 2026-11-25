@@ -18,6 +18,22 @@ import { fileURLToPath } from "node:url";
 const require = createRequire(import.meta.url);
 const binding = require("./index.js");
 
+test("the standard library's buffer is one buffer", () => {
+	const here = fileURLToPath(new URL(".", import.meta.url));
+	const native = readFileSync(
+		`${here}crates/jskit-core/src/types/lib_types.b64`,
+		"utf8",
+	);
+	const script = readFileSync(
+		`${here}../jskit/src/types/lib-buffer.ts`,
+		"utf8",
+	);
+
+	// Both walks must read the same bytes to write the same buffers.
+	assert.ok(native.length > 0);
+	assert.ok(script.includes(`"${native}"`));
+});
+
 if (binding === null) {
 	test(
 		"native binding",

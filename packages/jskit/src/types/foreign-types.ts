@@ -1,0 +1,105 @@
+/**
+ * @fileoverview A type buffer read as another file's: by the names it
+ * exports and the members its types have, with nothing but the buffer in
+ * hand.
+ *
+ * The walk reads its own file through the parse and scope buffers. A type
+ * that lives in another buffer — the standard library's, an imported
+ * file's — has neither, so everything the walk asks of it goes through
+ * here: "what does this name export?", "which member of this type has that
+ * name?". Both answers are indexed once and kept, since one buffer serves
+ * every file that reads it.
+ */
+
+import { TypesBufferReader } from "./types-buffer-reader.js";
+import {
+	EX_NAME,
+	TMF_INDEX_NUMBER,
+	TMF_INDEX_STRING,
+	TM_FLAGS,
+	TM_NAME,
+	TY_MEMBER_COUNT,
+	TY_MEMBER_FIRST,
+} from "./types-buffer.js";
+
+/**
+ * A type buffer, indexed for reading from another file's walk.
+ */
+export class ForeignTypes {
+	/** The reader over the buffer. */
+	readonly reader: TypesBufferReader;
+
+	/** Exported name to the position of its export record. */
+	readonly #exports = new Map<string, number>();
+
+	/** Type ID to the member ID each of its member names has. */
+	readonly #members = new Map<number, Map<string, number>>();
+
+	/**
+	 * Indexes a type buffer's exports.
+	 * @param buffer The type buffer.
+	 * @throws {TypeError} When the buffer is not a type buffer this version
+	 *      reads.
+	 */
+	constructor(buffer: ArrayBufferLike) {
+		const reader = new TypesBufferReader(buffer);
+
+		this.reader = reader;
+
+		for (let i = 0; i < reader.exportCount; i++) {
+			this.#exports.set(reader.string(reader.exportField(i, EX_NAME)), i);
+		}
+	}
+
+	/**
+	 * The export record of a name.
+	 * @param name The name the file exports it under.
+	 * @returns The record's position, `-1` when the file exports no such
+	 *      name.
+	 */
+	exportOf(name: string): number {
+		return this.#exports.get(name) ?? -1;
+	}
+
+	/**
+	 * The member of a type that has a name, among the type's own members.
+	 * @param type The type's ID.
+	 * @param name The member's name.
+	 * @returns The member's ID, `-1` when the type's own run has no member
+	 *      of that name. An index signature has no name and is never it.
+	 */
+	memberOf(type: number, name: string): number {
+		let names = this.#members.get(type);
+
+		if (names === undefined) {
+			const reader = this.reader;
+			const first = reader.typeField(type, TY_MEMBER_FIRST);
+			const count = reader.typeField(type, TY_MEMBER_COUNT);
+
+			names = new Map();
+
+			for (let i = 0; i < count; i++) {
+				if (
+					(reader.memberField(first + i, TM_FLAGS) &
+						(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !==
+					0
+				) {
+					continue;
+				}
+
+				const key = reader.string(
+					reader.memberField(first + i, TM_NAME),
+				);
+
+				// The first member of a name is the one a read finds.
+				if (!names.has(key)) {
+					names.set(key, first + i);
+				}
+			}
+
+			this.#members.set(type, names);
+		}
+
+		return names.get(name) ?? -1;
+	}
+}

@@ -114,6 +114,17 @@ committed. `npm run build:to-ast` runs it and formats what it wrote. The
 schema is the file to edit — the header comment in it explains the operation
 vocabulary — and `derive-shapes.mjs` is what holds it to `ast-types.ts`.
 
+`types/generate-lib.mjs` produces the standard library's type buffer: it runs
+TypeScript's `lib.*.d.ts` files — `lib.esnext.d.ts` and everything it
+references, read as one script by `types/lib-source.mjs` — through
+`parse()`, `analyze()`, and `inferTypes()`, and commits the result
+base64-encoded as `src/types/lib-buffer.ts` and, for the Rust walk, as
+`lib_types.b64` in the native crate. The buffer is a product of the type
+walk, so it has to be regenerated whenever the walk changes what it writes
+for a declaration file, as well as when the TypeScript dependency moves;
+`src/types/lib-types.spec.ts` fails when the committed copy is stale. `npm
+run build:lib-types` builds the package, runs it, and builds again.
+
 `parse/generate-unicode-properties.mjs` is the other generator.
 `src/parse/unicode-properties.ts` holds
 every name `\p{…}` may use, and those names are a fact about the Unicode

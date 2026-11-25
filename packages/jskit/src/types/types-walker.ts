@@ -258,9 +258,12 @@ import {
 	VF_LIB_GLOBAL,
 	codeOfDefinitionType,
 } from "../scope/index.js";
+import type { ForeignTypes } from "./foreign-types.js";
 import { typeNodeAtHandle, typeNodeHandle } from "./handles.js";
 import { TypesBuilder } from "./types-builder.js";
 import {
+	EX_TYPE,
+	EX_VALUE,
 	SY_NAME,
 	SY_ORIGIN,
 	SY_SPECIFIER,
@@ -377,6 +380,31 @@ interface Inference {
 	/** Whether every argument that settled it was a literal expression. */
 	fresh: boolean[];
 }
+
+/**
+ * A type buffer the walk reads types out of, and what it has read so far.
+ */
+interface ForeignSource {
+	/** The buffer, indexed by export and by member name. */
+	types: ForeignTypes;
+
+	/** The origin a name the buffer declares has in this file. */
+	origin: number;
+
+	/** The specifier that goes with the origin, as a string ID plus one. */
+	specifier: number;
+
+	/** Type ID in the buffer to the type it was brought in as. */
+	known: Map<number, number>;
+}
+
+/**
+ * How many types inside one another are brought in from another buffer.
+ * A name is not followed until a member of it is read, so only a type
+ * written out in full — a function returning a function, an object in an
+ * object — goes this deep.
+ */
+const FOREIGN_DEPTH = 12;
 
 /**
  * How many generic aliases are applied one inside another. An alias that
@@ -1074,6 +1102,9 @@ export class TypesWalker {
 	/** The builder collecting the output. */
 	readonly #builder: TypesBuilder;
 
+	/** The standard library's types, `null` when the walk reads without. */
+	readonly #library: ForeignSource | null;
+
 	/** Identifier node handle to the scope symbol it declares. */
 	readonly #symbolOfIdent = new Map<number, number>();
 
@@ -1372,16 +1403,27 @@ export class TypesWalker {
 	 * @param reader The reader over the parse buffer.
 	 * @param scope The reader over the scope buffer built from it.
 	 * @param builder The builder that collects the result.
+	 * @param library The standard library's types, `null` to read without.
 	 */
 	constructor(
 		reader: AstReader,
 		scope: ScopeBufferReader,
 		builder: TypesBuilder,
+		library: ForeignTypes | null,
 	) {
 		this.#reader = reader;
 		this.#ast = new BinaryAst(reader);
 		this.#scope = scope;
 		this.#builder = builder;
+		this.#library =
+			library === null
+				? null
+				: {
+						types: library,
+						origin: TYO_LIB,
+						specifier: 0,
+						known: new Map(),
+					};
 		this.#typeSymbolOf = new Int32Array(scope.symbolCount).fill(-1);
 		this.#canonical = new Int32Array(scope.symbolCount);
 
@@ -4550,9 +4592,12 @@ export class TypesWalker {
 	 * @returns The list handle.
 	 */
 	#tupleList(type: number): number {
-		const node = this.#nodeAt(this.#builder.typeField(type, TY_NODE));
+		const handle = this.#builder.typeField(type, TY_NODE);
 
-		return this.#reader.field(node, NODE_A);
+		// A tuple with no node carries every marker itself.
+		return handle === 0
+			? 0
+			: this.#reader.field(this.#nodeAt(handle), NODE_A);
 	}
 
 	/**
@@ -5073,8 +5118,14 @@ export class TypesWalker {
 			const symbol = builder.typeField(type, TY_SYMBOL);
 			const target = builder.symbolField(symbol - 1, SY_TARGET);
 
+			// A name this file does not declare is read where it is declared.
 			if (target === 0) {
-				return TYPE_NONE;
+				return this.#foreignReferenceMember(
+					type,
+					symbol - 1,
+					name,
+					depth,
+				);
 			}
 
 			return this.#applied(
@@ -6396,7 +6447,7 @@ export class TypesWalker {
 				) {
 					return declared;
 				}
-			} else if (isWellKnownLibType(name)) {
+			} else if (this.#namesLibType(name)) {
 				symbol = this.#libSymbol(name);
 
 				if (name === "Array") {
@@ -7614,6 +7665,17 @@ export class TypesWalker {
 			ordered === undefined ? builder.poolCount(pool) : ordered.length;
 		let pending = TYPE_NONE;
 
+		/*
+		 * Signatures read from another buffer have no parameter lists to
+		 * weigh the arguments against, and no order to try them in.
+		 */
+		if (
+			count > 0 &&
+			builder.typeField(builder.poolItem(pool, 0), TY_NODE) === 0
+		) {
+			return TYPE_NONE;
+		}
+
 		for (let i = 0; i < count; i++) {
 			const signature =
 				ordered === undefined ? builder.poolItem(pool, i) : ordered[i];
@@ -7951,7 +8013,7 @@ export class TypesWalker {
 							: this.#heritageReference(superClass, argsNode),
 					]);
 				}
-			} else if (isWellKnownLibType(this.#ast.name(superClass))) {
+			} else if (this.#namesLibType(this.#ast.name(superClass))) {
 				heritage = builder.poolList([
 					this.#heritageReference(
 						superClass,
@@ -8492,7 +8554,7 @@ export class TypesWalker {
 
 		if (resolved !== -1) {
 			symbol = this.#symbolFor(resolved);
-		} else if (isWellKnownLibType(name)) {
+		} else if (this.#namesLibType(name)) {
 			symbol = this.#libSymbol(name);
 		} else {
 			symbol = builder.internSymbol(
@@ -10561,7 +10623,14 @@ export class TypesWalker {
 				return TYPE_UNDEFINED;
 			}
 
-			return TYPE_NONE;
+			// A global the standard library declares: `Math`, `parseInt`.
+			const global = this.#isUnresolved(node)
+				? this.#globalValue(this.#ast.name(node))
+				: TYPE_NONE;
+
+			this.#record(node, global);
+
+			return global;
 		}
 
 		const type = this.#narrowedType(node, symbol);
@@ -10569,6 +10638,800 @@ export class TypesWalker {
 		this.#record(node, type);
 
 		return type;
+	}
+
+	//-------------------------------------------------------------------------
+	// Types from another buffer
+	//-------------------------------------------------------------------------
+
+	/**
+	 * Whether a name that resolves to nothing in the file names a type the
+	 * standard library declares: one of the well-known names, or any type
+	 * the library's buffer exports.
+	 * @param name The name.
+	 * @returns `true` for a library type.
+	 */
+	#namesLibType(name: string): boolean {
+		if (isWellKnownLibType(name)) {
+			return true;
+		}
+
+		const source = this.#library;
+
+		if (source === null) {
+			return false;
+		}
+
+		const entry = source.types.exportOf(name);
+
+		return (
+			entry !== -1 &&
+			source.types.reader.exportField(entry, EX_TYPE) !== TYPE_NONE
+		);
+	}
+
+	/**
+	 * The buffer a symbol's declaration lives in, when the walk was given
+	 * one: the standard library's, for a name the library declares.
+	 * @param symbol Our symbol ID.
+	 * @returns The source, or `null` when the declaration is out of reach.
+	 */
+	#sourceOf(symbol: number): ForeignSource | null {
+		return this.#builder.symbolField(symbol, SY_ORIGIN) === TYO_LIB
+			? this.#library
+			: null;
+	}
+
+	/**
+	 * The type of a global value the standard library declares: `Math`,
+	 * `JSON`, `parseInt`.
+	 * @param name The global's name.
+	 * @returns The type ID, `TYPE_NONE` when the library declares no such
+	 *      value.
+	 */
+	#globalValue(name: string): number {
+		const source = this.#library;
+
+		if (source === null) {
+			return TYPE_NONE;
+		}
+
+		const entry = source.types.exportOf(name);
+
+		return entry === -1
+			? TYPE_NONE
+			: this.#importType(
+					source,
+					source.types.reader.exportField(entry, EX_VALUE),
+					FOREIGN_DEPTH,
+				);
+	}
+
+	/**
+	 * A member read through a reference to a type another buffer declares:
+	 * `get` on a `Map<string, number>`. The member is found in that
+	 * buffer, among the type's own members or its bases', brought into
+	 * this one, and rewritten for the reference's type arguments.
+	 * @param reference The reference's type ID.
+	 * @param symbol Our symbol ID for the name it references.
+	 * @param name The member's name.
+	 * @param depth How many bases remain to follow.
+	 * @returns The member's type ID, `TYPE_NONE` when the buffer is out of
+	 *      reach or says nothing of such a member.
+	 */
+	#foreignReferenceMember(
+		reference: number,
+		symbol: number,
+		name: string,
+		depth: number,
+	): number {
+		const source = this.#sourceOf(symbol);
+
+		if (source === null) {
+			return TYPE_NONE;
+		}
+
+		const builder = this.#builder;
+		const declared = this.#foreignDeclared(
+			source,
+			builder.stringAt(builder.symbolField(symbol, SY_NAME)),
+		);
+
+		if (declared === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		const found = this.#foreignMember(source, declared, name, depth);
+
+		if (found < TYPE_INTRINSIC_COUNT) {
+			return found;
+		}
+
+		let memo = this.#appliedMemo.get(reference);
+		const known = memo?.get(found);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		const type = this.#applyForeign(
+			source,
+			declared,
+			builder.typeField(reference, TY_DATA0),
+			found,
+		);
+
+		if (memo === undefined) {
+			memo = new Map();
+			this.#appliedMemo.set(reference, memo);
+		}
+
+		memo.set(found, type);
+
+		return type;
+	}
+
+	/**
+	 * The class or interface a name declares in another buffer.
+	 * @param source The buffer.
+	 * @param name The name the buffer exports.
+	 * @returns The type ID in that buffer, `TYPE_NONE` when the name is not
+	 *      exported or declares something else: an alias, an enum.
+	 */
+	#foreignDeclared(source: ForeignSource, name: string): number {
+		const reader = source.types.reader;
+		const entry = source.types.exportOf(name);
+
+		if (entry === -1) {
+			return TYPE_NONE;
+		}
+
+		const declared = reader.exportField(entry, EX_TYPE);
+		const shape =
+			declared === TYPE_NONE ? 0 : reader.typeField(declared, TY_SHAPE);
+
+		return (shape & (TYS_CLASS | TYS_INTERFACE)) !== 0 &&
+			(shape & TYS_REFERENCE) === 0
+			? declared
+			: TYPE_NONE;
+	}
+
+	/**
+	 * The type of a member of a class or interface another buffer holds,
+	 * brought into this one. It still mentions the declaration's own type
+	 * parameters; a member found in a base has had the base's replaced by
+	 * the arguments the declaration extends it with.
+	 * @param source The buffer.
+	 * @param declared The class's or interface's type ID in that buffer.
+	 * @param name The member's name.
+	 * @param depth How many bases remain to follow.
+	 * @returns The type ID in this buffer, `TYPE_NONE` when no member of
+	 *      that name is in reach.
+	 */
+	#foreignMember(
+		source: ForeignSource,
+		declared: number,
+		name: string,
+		depth: number,
+	): number {
+		if (depth === 0) {
+			return TYPE_NONE;
+		}
+
+		const reader = source.types.reader;
+		const member = source.types.memberOf(declared, name);
+
+		if (member !== -1) {
+			const type = this.#importType(
+				source,
+				reader.memberField(member, TM_TYPE),
+				FOREIGN_DEPTH,
+			);
+
+			// An optional member may be absent, as one read locally may.
+			return type !== TYPE_NONE &&
+				(reader.memberField(member, TM_FLAGS) & TMF_OPTIONAL) !== 0
+				? this.#union([type, TYPE_UNDEFINED], 0)
+				: type;
+		}
+
+		const bases = reader.listItems(reader.typeField(declared, TY_DATA0));
+
+		for (let i = 0; i < bases.length; i++) {
+			let base = bases[i];
+			let args = 0;
+
+			// A base named with type arguments is a reference to follow.
+			if ((reader.typeField(base, TY_SHAPE) & TYS_REFERENCE) !== 0) {
+				const symbol = reader.typeField(base, TY_SYMBOL) - 1;
+				const target = reader.symbolField(symbol, SY_TARGET);
+
+				args = reader.typeField(base, TY_DATA0);
+				base =
+					target === 0 ||
+					reader.symbolField(symbol, SY_ORIGIN) !== TYO_LOCAL
+						? TYPE_NONE
+						: reader.declaredType(target - 1);
+			}
+
+			if (
+				base === TYPE_NONE ||
+				(reader.typeField(base, TY_SHAPE) &
+					(TYS_CLASS | TYS_INTERFACE)) ===
+					0 ||
+				(reader.typeField(base, TY_SHAPE) & TYS_REFERENCE) !== 0
+			) {
+				continue;
+			}
+
+			const found = this.#foreignMember(source, base, name, depth - 1);
+
+			if (found === TYPE_NONE) {
+				continue;
+			}
+
+			if (found < TYPE_INTRINSIC_COUNT) {
+				return found;
+			}
+
+			const written = reader.listItems(args);
+			const local: number[] = [];
+
+			for (let j = 0; j < written.length; j++) {
+				local.push(this.#importType(source, written[j], FOREIGN_DEPTH));
+			}
+
+			return this.#applyForeign(
+				source,
+				base,
+				local.length === 0 ? 0 : this.#builder.poolList(local),
+				found,
+			);
+		}
+
+		return TYPE_NONE;
+	}
+
+	/**
+	 * Rewrites a type read from a generic class or interface in another
+	 * buffer for the type arguments it is referenced with: each of the
+	 * declaration's type parameters gives way to the argument at its
+	 * position, or to its default.
+	 * @param source The buffer.
+	 * @param declared The class's or interface's type ID in that buffer.
+	 * @param args The pool handle, in this buffer, of the arguments.
+	 * @param found The type ID, in this buffer, to rewrite.
+	 * @returns The type ID, `TYPE_NONE` when the type mentions a parameter
+	 *      nothing gives a value.
+	 */
+	#applyForeign(
+		source: ForeignSource,
+		declared: number,
+		args: number,
+		found: number,
+	): number {
+		const builder = this.#builder;
+		const reader = source.types.reader;
+		const run = reader.listItems(reader.typeParameters(declared));
+
+		if (run.length === 0) {
+			return found;
+		}
+
+		const given = args === 0 ? 0 : builder.poolCount(args);
+		const from: number[] = [];
+		const to: number[] = [];
+
+		// One group for each declaration, each as many as the first.
+		for (let i = 1; i < run.length; i++) {
+			const at = (i - 1) % run[0];
+			const parameter = this.#importType(source, run[i], FOREIGN_DEPTH);
+			let value = TYPE_NONE;
+
+			if (at < given) {
+				value = builder.poolItem(args, at);
+			} else if (parameter !== TYPE_NONE) {
+				// A default may name a parameter before it: `U = T`.
+				value = this.#instantiate(
+					builder.typeField(parameter, TY_DATA1),
+					from,
+					to,
+					MEMBER_LOOKUP_DEPTH,
+				);
+			}
+
+			from.push(parameter);
+			to.push(value);
+		}
+
+		return this.#instantiate(found, from, to, MEMBER_LOOKUP_DEPTH);
+	}
+
+	/**
+	 * Brings a type from another buffer into this one. What a record holds
+	 * is copied; what it only names stays a name — a reference to a class
+	 * or an interface becomes a reference here, to be followed back into
+	 * the other buffer when a member of it is read — so a type costs what
+	 * is read of it and no more.
+	 *
+	 * A record is brought in once. Nothing brought in has a node: every
+	 * question the walk would put to the syntax tree is answered from the
+	 * record itself, or not at all.
+	 * @param source The buffer.
+	 * @param id The type ID in that buffer.
+	 * @param depth How many types inside one another remain to follow.
+	 * @returns The type ID in this buffer, `TYPE_NONE` for none or for a
+	 *      type nested deeper than is followed.
+	 */
+	#importType(source: ForeignSource, id: number, depth: number): number {
+		if (id < TYPE_INTRINSIC_COUNT) {
+			return id;
+		}
+
+		const known = source.known.get(id);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		if (depth === 0) {
+			return TYPE_NONE;
+		}
+
+		const type = this.#importUnknown(source, id, depth);
+
+		if (!source.known.has(id)) {
+			source.known.set(id, type);
+		}
+
+		return type;
+	}
+
+	/**
+	 * Brings in a type that has not been brought in before.
+	 * @param source The buffer.
+	 * @param id The type ID in that buffer.
+	 * @param depth How many types inside one another remain to follow.
+	 * @returns The type ID in this buffer.
+	 */
+	#importUnknown(source: ForeignSource, id: number, depth: number): number {
+		const reader = source.types.reader;
+		const builder = this.#builder;
+		const flags = reader.typeField(id, TY_FLAGS);
+		const shape = reader.typeField(id, TY_SHAPE);
+
+		if (flags === TYF_TYPE_PARAMETER) {
+			return this.#importParameter(source, id, depth);
+		}
+
+		if ((shape & TYS_PREDICATE) !== 0) {
+			const asserted = this.#importType(
+				source,
+				reader.typeField(id, TY_DATA1),
+				depth - 1,
+			);
+
+			return builder.addType(
+				flags,
+				shape,
+				0,
+				reader.typeField(id, TY_DATA0),
+				asserted,
+				0,
+				0,
+				0,
+			);
+		}
+
+		if ((flags & (TYF_UNION | TYF_INTERSECTION)) !== 0) {
+			const parts = this.#importList(
+				source,
+				reader.typeField(id, TY_DATA0),
+				depth,
+			);
+
+			if (parts.includes(TYPE_NONE)) {
+				return this.#opaque();
+			}
+
+			return (flags & TYF_UNION) !== 0
+				? this.#union(parts, 0)
+				: this.#intersection(parts, 0, false);
+		}
+
+		switch (flags) {
+			case TYF_STRING_LITERAL:
+			case TYF_NUMBER_LITERAL:
+			case TYF_BIGINT_LITERAL:
+				return builder.internType(
+					flags,
+					0,
+					0,
+					builder.intern(
+						reader.string(reader.typeField(id, TY_DATA0)),
+					),
+					0,
+				);
+
+			case TYF_TEMPLATE_LITERAL: {
+				const texts = reader.listItems(reader.typeField(id, TY_DATA0));
+				const spellings: number[] = [];
+
+				for (let i = 0; i < texts.length; i++) {
+					spellings.push(builder.intern(reader.string(texts[i])));
+				}
+
+				const holes = this.#importList(
+					source,
+					reader.typeField(id, TY_DATA1),
+					depth,
+				);
+
+				return builder.internType(
+					flags,
+					0,
+					0,
+					builder.poolList(spellings),
+					holes.length === 0 ? 0 : builder.poolList(holes),
+				);
+			}
+
+			case TYF_OBJECT:
+				break;
+
+			default:
+				return this.#opaque();
+		}
+
+		if ((shape & (TYS_DEFERRED | TYS_UNRESOLVED | TYS_FOREIGN)) !== 0) {
+			return (shape & TYS_REFERENCE) !== 0
+				? this.#importName(source, id, depth)
+				: this.#opaque();
+		}
+
+		if ((shape & TYS_REFERENCE) !== 0) {
+			return this.#importReference(source, id, depth);
+		}
+
+		// A class or an interface met bare is named, as a reference is.
+		if ((shape & (TYS_CLASS | TYS_INTERFACE)) !== 0) {
+			return reader.typeField(id, TY_SYMBOL) === 0
+				? this.#opaque()
+				: this.#importName(source, id, depth);
+		}
+
+		if ((shape & TYS_TUPLE) !== 0) {
+			const elements = this.#importList(
+				source,
+				reader.typeField(id, TY_DATA0),
+				depth,
+			);
+			const markers = reader.listItems(reader.typeField(id, TY_DATA1));
+
+			// Written out in full, so that no reader looks for a node.
+			while (markers.length < elements.length) {
+				markers.push(TUPLE_ELEMENT_FIXED);
+			}
+
+			return builder.addType(
+				TYF_OBJECT,
+				shape,
+				0,
+				builder.poolList(elements),
+				builder.poolList(markers),
+				0,
+				0,
+				0,
+			);
+		}
+
+		if ((shape & TYS_CONSTRUCTOR) !== 0) {
+			return this.#opaque();
+		}
+
+		if ((shape & TYS_FUNCTION) !== 0) {
+			return this.#importFunction(source, id, depth);
+		}
+
+		return (shape & TYS_ANONYMOUS) !== 0
+			? this.#importObject(source, id, depth)
+			: this.#opaque();
+	}
+
+	/**
+	 * A type that claims nothing, standing for one in another buffer that
+	 * is not brought in: a conditional type, an enum, a constructor.
+	 * @returns The type ID.
+	 */
+	#opaque(): number {
+		return this.#builder.internType(TYF_UNKNOWN, TYS_DEFERRED, 0, 0, 0);
+	}
+
+	/**
+	 * Brings in each type of a pooled list.
+	 * @param source The buffer.
+	 * @param pool The pool handle in that buffer.
+	 * @param depth How many types inside one another remain to follow.
+	 * @returns The type IDs in this buffer, in order.
+	 */
+	#importList(source: ForeignSource, pool: number, depth: number): number[] {
+		const items = source.types.reader.listItems(pool);
+
+		for (let i = 0; i < items.length; i++) {
+			items[i] = this.#importType(source, items[i], depth - 1);
+		}
+
+		return items;
+	}
+
+	/**
+	 * Brings in a type parameter. The record is made before its constraint
+	 * and default are, since either may mention it. A parameter named
+	 * `this` is the `this` type of its class or interface, and joins the
+	 * ones a member read replaces with the type it was read through.
+	 * @param source The buffer.
+	 * @param id The type ID in that buffer.
+	 * @param depth How many types inside one another remain to follow.
+	 * @returns The type ID in this buffer.
+	 */
+	#importParameter(source: ForeignSource, id: number, depth: number): number {
+		const reader = source.types.reader;
+		const builder = this.#builder;
+		const name = reader.string(
+			reader.symbolField(reader.typeField(id, TY_SYMBOL) - 1, SY_NAME),
+		);
+		const made = builder.addType(
+			TYF_TYPE_PARAMETER,
+			0,
+			builder.internSymbol(builder.intern(name), TYO_LOCAL, 0, 0, 0) + 1,
+			TYPE_NONE,
+			TYPE_NONE,
+			0,
+			0,
+			0,
+		);
+
+		source.known.set(id, made);
+
+		if (name === "this") {
+			this.#thisTypes.push(made);
+
+			return made;
+		}
+
+		builder.patchType(
+			made,
+			TY_DATA0,
+			this.#importType(source, reader.typeField(id, TY_DATA0), depth - 1),
+		);
+		builder.patchType(
+			made,
+			TY_DATA1,
+			this.#importType(source, reader.typeField(id, TY_DATA1), depth - 1),
+		);
+
+		return made;
+	}
+
+	/**
+	 * Brings in a reference. One to a class or an interface the buffer
+	 * declares stays a reference; one to an alias is read through to what
+	 * the alias names, with its type arguments already applied where the
+	 * buffer applied them.
+	 * @param source The buffer.
+	 * @param id The reference's type ID in that buffer.
+	 * @param depth How many types inside one another remain to follow.
+	 * @returns The type ID in this buffer.
+	 */
+	#importReference(source: ForeignSource, id: number, depth: number): number {
+		const reader = source.types.reader;
+		const symbol = reader.typeField(id, TY_SYMBOL) - 1;
+		const target = reader.symbolField(symbol, SY_TARGET);
+
+		if (
+			reader.symbolField(symbol, SY_ORIGIN) !== TYO_LOCAL ||
+			target === 0
+		) {
+			return this.#importName(source, id, depth);
+		}
+
+		const declared = reader.declaredType(target - 1);
+		const shape =
+			declared === TYPE_NONE ? 0 : reader.typeField(declared, TY_SHAPE);
+
+		if (
+			(shape & (TYS_CLASS | TYS_INTERFACE)) !== 0 &&
+			(shape & TYS_REFERENCE) === 0
+		) {
+			return this.#importName(source, id, depth);
+		}
+
+		// An alias: what it names, or what its arguments make of it.
+		const aliased =
+			reader.typeField(id, TY_DATA0) === 0
+				? declared
+				: reader.typeField(id, TY_DATA1);
+
+		return aliased === TYPE_NONE ||
+			reader.typeField(aliased, TY_FLAGS) === TYF_ENUM
+			? this.#importName(source, id, depth)
+			: this.#importType(source, aliased, depth - 1);
+	}
+
+	/**
+	 * Brings in a named type as a reference to its name: a class, an
+	 * interface, or a name the buffer itself could not follow. A name the
+	 * buffer declares is stamped with where the buffer is from; any other
+	 * keeps the origin the buffer recorded.
+	 * @param source The buffer.
+	 * @param id The type ID in that buffer: a reference, or the class or
+	 *      interface itself.
+	 * @param depth How many types inside one another remain to follow.
+	 * @returns The reference's type ID in this buffer.
+	 */
+	#importName(source: ForeignSource, id: number, depth: number): number {
+		const reader = source.types.reader;
+		const builder = this.#builder;
+		const symbol = reader.typeField(id, TY_SYMBOL) - 1;
+		const name = reader.string(reader.symbolField(symbol, SY_NAME));
+		const isReference =
+			(reader.typeField(id, TY_SHAPE) & TYS_REFERENCE) !== 0;
+		const args = isReference
+			? this.#importList(source, reader.typeField(id, TY_DATA0), depth)
+			: [];
+		let origin = reader.symbolField(symbol, SY_ORIGIN);
+		let specifier = 0;
+		let shape =
+			TYS_REFERENCE |
+			(isReference
+				? reader.typeField(id, TY_SHAPE) &
+					(TYS_ARRAY |
+						TYS_READONLY |
+						TYS_DEFERRED |
+						TYS_UNRESOLVED |
+						TYS_FOREIGN)
+				: 0);
+
+		if (origin === TYO_LOCAL) {
+			origin = source.origin;
+			specifier = source.specifier;
+
+			// The library's own arrays are arrays here.
+			if (origin === TYO_LIB && name === "Array") {
+				shape |= TYS_ARRAY;
+			} else if (origin === TYO_LIB && name === "ReadonlyArray") {
+				shape |= TYS_ARRAY | TYS_READONLY;
+			}
+		} else {
+			const written = reader.symbolField(symbol, SY_SPECIFIER);
+
+			if (written !== 0) {
+				specifier = builder.intern(reader.string(written - 1)) + 1;
+			}
+		}
+
+		return builder.internType(
+			TYF_OBJECT,
+			shape,
+			builder.internSymbol(
+				builder.intern(name),
+				origin,
+				specifier,
+				0,
+				0,
+			) + 1,
+			args.length === 0 ? 0 : builder.poolList(args),
+			0,
+		);
+	}
+
+	/**
+	 * Brings in a function, or the signatures of an overloaded one. Its own
+	 * type parameters are named in this buffer as they were in the other,
+	 * which is where a call looks for them.
+	 * @param source The buffer.
+	 * @param id The function's type ID in that buffer.
+	 * @param depth How many types inside one another remain to follow.
+	 * @returns The type ID in this buffer.
+	 */
+	#importFunction(source: ForeignSource, id: number, depth: number): number {
+		const reader = source.types.reader;
+		const builder = this.#builder;
+		const parts = this.#importList(
+			source,
+			reader.typeField(id, TY_DATA0),
+			depth,
+		);
+		const returns = this.#importType(
+			source,
+			reader.typeField(id, TY_DATA1),
+			depth - 1,
+		);
+		const own = reader.listItems(reader.typeParameters(id));
+
+		for (let i = 1; i < own.length; i++) {
+			own[i] = this.#importType(source, own[i], depth - 1);
+		}
+
+		const made = builder.addType(
+			TYF_OBJECT,
+			reader.typeField(id, TY_SHAPE),
+			0,
+			builder.poolList(parts),
+			returns,
+			0,
+			0,
+			0,
+		);
+
+		if (own.length !== 0) {
+			builder.setTypeParameters(made, builder.poolList(own));
+		}
+
+		return made;
+	}
+
+	/**
+	 * Brings in an object type with its members. The record is made before
+	 * its members are, since a member may name the type it belongs to.
+	 * @param source The buffer.
+	 * @param id The object type's ID in that buffer.
+	 * @param depth How many types inside one another remain to follow.
+	 * @returns The type ID in this buffer.
+	 */
+	#importObject(source: ForeignSource, id: number, depth: number): number {
+		const reader = source.types.reader;
+		const builder = this.#builder;
+		const first = reader.typeField(id, TY_MEMBER_FIRST);
+		const count = reader.typeField(id, TY_MEMBER_COUNT);
+		const made = builder.addType(
+			TYF_OBJECT,
+			reader.typeField(id, TY_SHAPE),
+			0,
+			0,
+			0,
+			0,
+			0,
+			0,
+		);
+
+		source.known.set(id, made);
+
+		// Every member's type first, so that the run is contiguous.
+		const types: number[] = [];
+
+		for (let i = 0; i < count; i++) {
+			types.push(
+				this.#importType(
+					source,
+					reader.memberField(first + i, TM_TYPE),
+					depth - 1,
+				),
+			);
+		}
+
+		let run = 0;
+
+		for (let i = 0; i < count; i++) {
+			const name = reader.memberField(first + i, TM_NAME);
+			const flags = reader.memberField(first + i, TM_FLAGS);
+			const member = builder.addMember(
+				(flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !== 0
+					? 0
+					: builder.intern(reader.string(name)),
+				types[i],
+				flags,
+			);
+
+			if (i === 0) {
+				run = member;
+			}
+		}
+
+		builder.patchType(made, TY_MEMBER_FIRST, run);
+		builder.patchType(made, TY_MEMBER_COUNT, count);
+
+		return made;
 	}
 
 	//-------------------------------------------------------------------------
@@ -12497,8 +13360,17 @@ export class TypesWalker {
 		const reader = this.#reader;
 		const handle = this.#builder.typeField(signature, TY_NODE);
 
+		// A function from another buffer has them named in the index.
 		if (handle === 0) {
-			return [];
+			const builder = this.#builder;
+			const run = builder.typeParameters(signature);
+			const own: number[] = [];
+
+			for (let i = 1; run !== 0 && i < builder.poolCount(run); i++) {
+				own.push(builder.poolItem(run, i));
+			}
+
+			return own;
 		}
 
 		const node = typeNodeAtHandle(reader, handle);
@@ -13358,7 +14230,7 @@ export class TypesWalker {
 		) {
 			const name = this.#ast.name(calleeNode);
 
-			if (isWellKnownLibType(name)) {
+			if (this.#namesLibType(name)) {
 				const argsNode = reader.field(node, NODE_C);
 				const argIds: number[] = [];
 

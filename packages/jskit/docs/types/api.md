@@ -9,7 +9,8 @@ analyzer's binary scope buffer and returns one `ArrayBuffer` in the binary
 type format. It is not a type checker: it reports nothing, rejects nothing,
 and records only what the file states outright — annotations, literals,
 initializers, signatures, declarations — combined by simple syntax-directed
-rules. Where a real answer would need checking or inference across files, it
+rules, read against the standard library's types, which come from a buffer
+built ahead of time. Where a real answer would need checking or inference across files, it
 records nothing, and every query answers `false` or "unknown" rather than
 guessing. A read of a name is narrowed only inside the code a plain test of
 that name guards: `x !== null`, `typeof x === "string"`, `if (x)`.
@@ -20,6 +21,16 @@ a flags word aligned with `ts.TypeFlags`, and a name carries its **origin** —
 declared locally, known from the TypeScript standard library, imported from a
 package, or imported from a file — the same three-way provenance
 `typescript-eslint`'s `TypeOrValueSpecifier` matches types by.
+
+## Options
+
+`inferTypes(parsed, scope, options)` takes two:
+
+- **`text`** — the program text, for a parse buffer that cannot otherwise
+  reach it.
+- **`lib`** — whether to read the standard library's types, which is what
+  types `map.get(key)` and `Math.max(a, b)`. `true` by default; `false`
+  reads the program alone.
 
 ## Usage
 

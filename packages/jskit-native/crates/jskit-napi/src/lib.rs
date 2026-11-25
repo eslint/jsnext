@@ -294,6 +294,7 @@ pub fn infer_types(
     parsed: JsArrayBuffer,
     scope: JsArrayBuffer,
     text: JsString,
+    lib: Option<bool>,
 ) -> Result<JsArrayBuffer> {
     let parse_buffer = parsed.into_value()?;
     let parse_words = jskit_core::scope::words_of(&parse_buffer);
@@ -302,7 +303,12 @@ pub fn infer_types(
     let utf16 = text.into_utf16()?;
     let slice = utf16.as_slice();
     let units = &slice[..slice.len().saturating_sub(1)];
-    let types_buffer = jskit_core::types::infer_types(&parse_words, units, &scope_words);
+    let types_buffer = jskit_core::types::infer_types(
+        &parse_words,
+        units,
+        &scope_words,
+        lib.unwrap_or(true),
+    );
 
     Ok(env.create_arraybuffer_with_data(types_buffer)?.into_raw())
 }

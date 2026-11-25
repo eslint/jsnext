@@ -18,6 +18,7 @@
 
 import { AstReader, native, supplySource } from "../parse/index.js";
 import { ScopeBufferReader } from "../scope/index.js";
+import { libTypes } from "./lib-types.js";
 import { TypesBuilder } from "./types-builder.js";
 import { TypesWalker } from "./types-walker.js";
 
@@ -49,6 +50,14 @@ export interface InferTypesOptions {
 	 * cannot be analyzed at all.
 	 */
 	text?: string;
+
+	/**
+	 * Whether to read the standard library's types, which is what types
+	 * `map.get(key)` and `"a".length`. `true` by default. `false` reads
+	 * the program alone, as a program that is itself the standard library
+	 * has to be read.
+	 */
+	lib?: boolean;
 }
 
 /**
@@ -100,12 +109,18 @@ export function inferTypes(
 			parsed as ArrayBuffer,
 			scope as ArrayBuffer,
 			reader.source,
+			options.lib !== false,
 		);
 	}
 
 	const builder = new TypesBuilder(scopeReader.symbolCount);
 
-	new TypesWalker(reader, scopeReader, builder).build();
+	new TypesWalker(
+		reader,
+		scopeReader,
+		builder,
+		options.lib === false ? null : libTypes(),
+	).build();
 
 	return builder.finish();
 }

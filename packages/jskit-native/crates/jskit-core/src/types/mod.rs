@@ -6,6 +6,7 @@
 
 pub mod buffer;
 pub mod builder;
+pub mod foreign;
 pub mod walker;
 pub mod well_known;
 
@@ -18,13 +19,21 @@ use walker::TypesWalker;
 ///
 /// `parse_words` is the parse buffer viewed as words, `source` the text it
 /// was parsed from, and `scope_words` the scope buffer `analyze()` produced
-/// over the same parse result. The result is the type buffer, byte-identical
-/// to the TypeScript `inferTypes()`.
-pub fn infer_types(parse_words: &[u32], source: &[u16], scope_words: &[u32]) -> Vec<u8> {
+/// over the same parse result. `lib` says whether to read the standard
+/// library's types, which a program that is itself the library is read
+/// without. The result is the type buffer, byte-identical to the TypeScript
+/// `inferTypes()`.
+pub fn infer_types(
+    parse_words: &[u32],
+    source: &[u16],
+    scope_words: &[u32],
+    lib: bool,
+) -> Vec<u8> {
     let ast = BinaryAst::new(parse_words, source);
     let mut builder = TypesBuilder::new(scope_words[SCOPE_H_SYMBOL_COUNT] as usize);
+    let library = if lib { foreign::lib_types() } else { None };
 
-    TypesWalker::new(&ast, scope_words, &mut builder).build();
+    TypesWalker::new(&ast, scope_words, &mut builder, library).build();
 
     builder.finish()
 }

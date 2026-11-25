@@ -140,8 +140,8 @@ describe("awaiting", () => {
 });
 
 describe("member lookups", () => {
-	it("claims nothing for members of library references", () => {
-		const code = `let m: Map<string, number>; (m.size);`;
+	it("claims nothing for a member a library type does not declare", () => {
+		const code = `let m: Map<string, number>; (m.nothing);`;
 		const fixture = typesOf(code);
 
 		expect(

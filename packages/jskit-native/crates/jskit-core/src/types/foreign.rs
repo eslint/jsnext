@@ -1,0 +1,237 @@
+//! A type buffer read as another file's: by the names it exports and the
+//! members its types have, with nothing but the buffer in hand.
+//!
+//! Port of `packages/jskit/src/types/foreign-types.ts` and `lib-types.ts`,
+//! with the word-level reads `types-buffer-reader.ts` supplies there. The
+//! walk reads its own file through the parse and scope buffers; a type that
+//! lives in another buffer — the standard library's — has neither, so
+//! everything the walk asks of it goes through here.
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use super::buffer::*;
+
+/// The standard library's type buffer, base64-encoded: the bytes
+/// `packages/jskit/src/types/lib-buffer.ts` holds, written by the same run
+/// of `scripts/types/generate-lib.mjs`.
+const LIB_TYPES: &str = include_str!("lib_types.b64");
+
+/// A type buffer, indexed for reading from another file's walk.
+pub struct ForeignTypes {
+    /// The words of the whole buffer.
+    words: Vec<u32>,
+
+    /// Every string in the buffer, decoded, by ID.
+    strings: Vec<Vec<u16>>,
+
+    /// Exported name to the position of its export record.
+    exports: HashMap<Vec<u16>, u32>,
+
+    /// Type ID to the member ID each of its member names has.
+    members: HashMap<u32, HashMap<Vec<u16>, u32>>,
+}
+
+impl ForeignTypes {
+    /// Indexes a type buffer, or `None` when the bytes are not a type
+    /// buffer this version reads.
+    pub fn new(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() < TYPES_HEADER_WORDS * 4 {
+            return None;
+        }
+
+        let words: Vec<u32> = bytes
+            .chunks_exact(4)
+            .map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+            .collect();
+
+        if words[TYPES_H_MAGIC] != TYPES_BUFFER_MAGIC || words[TYPES_H_VERSION] != TYPES_BUFFER_VERSION
+        {
+            return None;
+        }
+
+        let strings_base = words[TYPES_H_STRINGS_BASE] as usize;
+        let string_count = words[TYPES_H_STRING_COUNT] as usize;
+        let data_base = (strings_base + string_count + 1) * 4;
+        let mut strings: Vec<Vec<u16>> = Vec::with_capacity(string_count);
+
+        for id in 0..string_count {
+            let start = data_base + words[strings_base + id] as usize;
+            let end = data_base + words[strings_base + id + 1] as usize;
+
+            strings.push(
+                String::from_utf8_lossy(&bytes[start..end])
+                    .encode_utf16()
+                    .collect(),
+            );
+        }
+
+        let mut foreign = ForeignTypes {
+            words,
+            strings,
+            exports: HashMap::new(),
+            members: HashMap::new(),
+        };
+
+        for entry in 0..foreign.export_count() {
+            let name = foreign.string(foreign.export_field(entry, EX_NAME)).to_vec();
+
+            foreign.exports.insert(name, entry);
+        }
+
+        // Every type's member names, once: one buffer serves every file.
+        for type_id in 0..foreign.words[TYPES_H_TYPE_COUNT] {
+            let first = foreign.type_field(type_id, TY_MEMBER_FIRST);
+            let count = foreign.type_field(type_id, TY_MEMBER_COUNT);
+
+            if count == 0 {
+                continue;
+            }
+
+            let mut names: HashMap<Vec<u16>, u32> = HashMap::new();
+
+            for member in first..first + count {
+                if (foreign.member_field(member, TM_FLAGS) & (TMF_INDEX_STRING | TMF_INDEX_NUMBER))
+                    != 0
+                {
+                    continue;
+                }
+
+                // The first member of a name is the one a read finds.
+                names
+                    .entry(foreign.string(foreign.member_field(member, TM_NAME)).to_vec())
+                    .or_insert(member);
+            }
+
+            foreign.members.insert(type_id, names);
+        }
+
+        Some(foreign)
+    }
+
+    /// Reads one field of a type record.
+    pub fn type_field(&self, type_id: u32, field: usize) -> u32 {
+        self.words[self.words[TYPES_H_TYPES_BASE] as usize + type_id as usize * TYPE_WORDS + field]
+    }
+
+    /// Reads one field of a member record.
+    pub fn member_field(&self, member: u32, field: usize) -> u32 {
+        self.words
+            [self.words[TYPES_H_MEMBERS_BASE] as usize + member as usize * MEMBER_WORDS + field]
+    }
+
+    /// Reads one field of a symbol record.
+    pub fn symbol_field(&self, symbol: u32, field: usize) -> u32 {
+        self.words
+            [self.words[TYPES_H_SYMBOLS_BASE] as usize + symbol as usize * TYPE_SYMBOL_WORDS + field]
+    }
+
+    /// The type a scope symbol declares.
+    pub fn declared_type(&self, symbol: u32) -> u32 {
+        self.words[self.words[TYPES_H_DECLARED_TYPES_BASE] as usize + symbol as usize]
+    }
+
+    /// The items of a pooled list, empty for handle `0`.
+    pub fn list_items(&self, handle: u32) -> Vec<u32> {
+        if handle == 0 {
+            return Vec::new();
+        }
+
+        let base = self.words[TYPES_H_POOL_BASE] as usize + handle as usize;
+        let count = self.words[base] as usize;
+
+        self.words[base + 1..base + 1 + count].to_vec()
+    }
+
+    /// A string, by ID.
+    pub fn string(&self, id: u32) -> &[u16] {
+        &self.strings[id as usize]
+    }
+
+    /// How many names the file exports.
+    pub fn export_count(&self) -> u32 {
+        self.words[TYPES_H_EXPORT_COUNT]
+    }
+
+    /// Reads one field of an export record.
+    pub fn export_field(&self, entry: u32, field: usize) -> u32 {
+        self.words[self.words[TYPES_H_EXPORTS_BASE] as usize + entry as usize * EXPORT_WORDS + field]
+    }
+
+    /// The export record of a name, `None` when the file exports no such
+    /// name.
+    pub fn export_of(&self, name: &[u16]) -> Option<u32> {
+        self.exports.get(name).copied()
+    }
+
+    /// The member of a type that has a name, among the type's own members.
+    /// An index signature has no name and is never it.
+    pub fn member_of(&self, type_id: u32, name: &[u16]) -> Option<u32> {
+        self.members.get(&type_id)?.get(name).copied()
+    }
+
+    /// The pool handle of the type parameters named for a generic function,
+    /// class, or interface, by binary search over the sorted index; `0` for
+    /// a type with none.
+    pub fn type_parameters(&self, type_id: u32) -> u32 {
+        let base = self.words[TYPES_H_PARAMETERS_BASE] as usize;
+        let count = self.words[TYPES_H_PARAMETER_COUNT] as usize;
+        let mut low = 0;
+        let mut high = count;
+
+        while low < high {
+            let mid = (low + high) / 2;
+
+            if self.words[base + mid * TYPE_PARAMETERS_WORDS + TP_TYPE] < type_id {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+
+        if low < count && self.words[base + low * TYPE_PARAMETERS_WORDS + TP_TYPE] == type_id {
+            self.words[base + low * TYPE_PARAMETERS_WORDS + TP_PARAMETERS]
+        } else {
+            0
+        }
+    }
+}
+
+/// Decodes standard base64, ignoring anything that is not in its alphabet.
+fn decode_base64(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(text.len() / 4 * 3);
+    let mut bits = 0u32;
+    let mut held = 0u32;
+
+    for byte in text.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => continue,
+        };
+
+        bits = (bits << 6) | u32::from(value);
+        held += 6;
+
+        if held >= 8 {
+            held -= 8;
+            bytes.push((bits >> held) as u8);
+            bits &= (1 << held) - 1;
+        }
+    }
+
+    bytes
+}
+
+/// The standard library's types, decoded on first use and kept; `None`
+/// when no buffer has been generated.
+pub fn lib_types() -> Option<&'static ForeignTypes> {
+    static LIBRARY: OnceLock<Option<ForeignTypes>> = OnceLock::new();
+
+    LIBRARY
+        .get_or_init(|| ForeignTypes::new(&decode_base64(LIB_TYPES)))
+        .as_ref()
+}

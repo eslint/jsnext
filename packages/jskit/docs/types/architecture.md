@@ -24,6 +24,7 @@ sees, read [api.md](./api.md); for what the analysis was built to do, read
     - [Layout](#layout)
     - [The three lookups](#the-three-lookups)
     - [The consumers](#the-consumers)
+- [Types from another buffer](#types-from-another-buffer)
 - [Deliberate silence](#deliberate-silence)
 - [Conformance](#conformance)
 - [Future affordances](#future-affordances)
@@ -39,7 +40,9 @@ contiguous run of **members** for the object kinds, and an optional
 **symbol** carrying the type's name and provenance.
 
 The analysis is a **reader, not a checker**. It computes no assignability, it
-loads no declaration files, and the only flow it follows is a
+loads no declaration files as it runs — what it knows of the standard library
+it reads from [a buffer built ahead of time](#the-standard-library) — and the
+only flow it follows is a
 [test of a name](#expressions) over the code that test guards. It records what one file
 states — annotations, literals, initializers, signatures, declarations —
 combined by rules simple enough to hold in your head, and it stays silent
@@ -77,6 +80,9 @@ types-buffer.ts        the format: every constant, and nothing else
 types-builder.ts       the writer: records, interning, pools, emission
 types-walker.ts        the two passes over the parse and scope buffers
 well-known.ts          the standard-library global names, shared with Rust
+foreign-types.ts       another buffer, indexed by export and member name
+lib-types.ts           the standard library's buffer, decoded on first use
+lib-buffer.ts          that buffer, base64-encoded; generated
 types-buffer-reader.ts word-level reads: records, lists, the node index
 types.ts               the classification queries, keyed by node or NodeRef
 to-type-tree.ts        the JSON debugging view
@@ -86,7 +92,8 @@ index.ts               inferTypes() and the re-exports
 
 The Rust implementation
 (`packages/jskit-native/crates/jskit-core/src/types/`) mirrors the producer
-half file by file — `buffer.rs`, `builder.rs`, `walker.rs`, `well_known.rs` —
+half file by file — `buffer.rs`, `builder.rs`, `walker.rs`, `well_known.rs`,
+and `foreign.rs` with `lib_types.b64` for the library's buffer —
 and must write byte-identical buffers;
 `packages/jskit-native/tools/diff-types.mjs` is the check. The reading half
 (`Types`, `TypesBufferReader`, `toTypeTree()`) stays TypeScript only, the
@@ -181,8 +188,10 @@ Every symbol records where its name came from, the split
   `import { SafePromise as SP }` records `SafePromise`; a default import
   records `default` — because that is the name an allowlist names.
 - **`lib`** — a reference that resolved to nothing in the program but whose
-  name the TypeScript standard library is known to declare (`well-known.ts`
-  holds the list, mirrored in Rust). A program that declares its own
+  name the TypeScript standard library is known to declare: one of the
+  names `well-known.ts` lists, mirrored in Rust, or any type
+  [the library's buffer](#the-standard-library) exports. A program that
+  declares its own
   `Promise` resolves locally and never reaches this table — which is
   precisely what makes `isAwaitable()`'s nominal check provenance-safe.
 - **`global`** — unresolved and unknown; the reference is also marked
@@ -917,6 +926,90 @@ at hand; nothing that reads another file's buffer has one.
 - The flag constants are exported so a tool can read the buffer without
   either.
 
+## Types from another buffer
+
+The walk reads one file, through that file's parse and scope buffers. A
+type that is declared somewhere else has neither: all there is of it is the
+type buffer of the file that declares it. That buffer is
+[readable on its own](#what-the-record-does-not-hold), and the walk reads
+types out of it by three steps, the same whichever buffer it is.
+
+**Finding.** A name is looked up among the buffer's
+[exports](#exports), which answers with the type of its value and the type
+it declares. A member is looked up by name in the member run of the class
+or interface it is read through, and failing that in each base the
+declaration extends, which the buffer names by reference; a base found
+that way has its type parameters replaced by the arguments the declaration
+wrote for it. `ForeignTypes` indexes both lookups once for a buffer, since
+one buffer serves every file that reads it.
+
+**Bringing in.** The type found is copied into the buffer being written,
+record by record, so that everything the walk does with a type of its own
+it can do with this one. What a record holds is copied; what it only names
+stays a name:
+
+- a union, an intersection, a tuple, a function, an overloaded function's
+  signatures, a type predicate, and an object type are rebuilt from their
+  parts, each part brought in the same way;
+- a reference to a class or an interface the buffer declares becomes a
+  reference here, stamped with where the buffer is from, and is followed
+  back into the buffer only when a member of it is read — so a type costs
+  what is read of it and no more;
+- a reference to an alias is read through to what the alias names, with its
+  type arguments applied where the buffer applied them;
+- a type parameter becomes a type parameter here, and a function's own are
+  named in the [type-parameter index](#what-the-record-does-not-hold) of
+  this buffer as they were in that one. One named `this` is the `this` type
+  of its class or interface, and is replaced by the type a member was read
+  through, as a `this` type the file declares is;
+- anything else — a conditional or a mapped type, an enum, a constructor, a
+  namespace — becomes a record that claims nothing.
+
+A record is brought in once, and nothing brought in has a node: every
+question the walk would put to the syntax tree is answered from the record
+or not at all. So an overloaded function from another buffer answers a call
+only with the return type its signatures share, since there are no
+parameter lists to weigh the arguments against, and a generic function
+answers one only when its return type mentions none of its own type
+parameters or the call writes them out.
+
+**Applying.** A member read through `Map<string, number>` is rewritten for
+those arguments: the declaration's type parameters, read from the buffer's
+type-parameter index, give way to the arguments at their positions, or to
+their defaults. This is the rewriting a member of one of the file's own
+generic types gets.
+
+### The standard library
+
+The one buffer read this way so far is the standard library's.
+`scripts/types/generate-lib.mjs` builds it by running TypeScript's own
+`lib.*.d.ts` files — `lib.esnext.d.ts` and every file it references, 80 of
+them, with no DOM — through `parse()`, `analyze()`, and `inferTypes()` as
+one script, where every top-level declaration is a global and so an export.
+The result is committed twice, base64-encoded: as `src/types/lib-buffer.ts`
+for this walk and as `lib_types.b64` beside the Rust one, which has to read
+the same bytes to write the same buffers. It is decoded on first use and
+kept for the life of the process.
+
+Two things read it:
+
+- **a member of a library type** — `map.get(key)`, `array.includes(x)`,
+  `date.getTime()` — read through a reference whose symbol's origin is
+  `lib`;
+- **a global value** — `Math`, `JSON`, `parseInt`, `NaN` — which is a name
+  that resolves to nothing in the file and that the library exports a value
+  for.
+
+The buffer is a product of the walk, so it is stale as soon as the walk
+writes something different for a declaration file, or the TypeScript
+dependency moves. `src/types/lib-types.spec.ts` builds it again on every
+test run and fails when the committed copy differs; `npm run
+build:lib-types` regenerates it. `inferTypes()`'s `lib: false` reads a
+program without it, which is how the library itself has to be read.
+
+What the library's buffer does not give is listed under
+[Deliberate silence](#deliberate-silence).
+
 ## Deliberate silence
 
 Everything here is a _refusal to claim_, not an approximation. Anything the
@@ -970,12 +1063,33 @@ working as designed.
    that another file declares to return `never`, the checker stops
    narrowing, and this analysis, which cannot see that declaration, does
    not.
-6. **Standard-library structure is unknown.** `lib` references carry names
-   and provenance, not members: `map.get(...)` records nothing. The
-   exceptions are `length` — `number` on an array, and on a tuple the
-   lengths it can have: `2` for `[A, B]`, `1 | 2` when the last element
-   is optional, `number` with a rest element — and an index written as a
-   name, which reads an element.
+6. **The standard library is read as far as its buffer goes.** A member of
+   a library type and a library global are typed from
+   [the library's buffer](#the-standard-library), and these are not:
+    - a call that would have to infer a library function's own type
+      parameters — `array.map(f)`, `promise.then(f)`, `Promise.resolve(x)`
+      — unless it writes them out, since a function from another buffer has
+      no parameter list to match the arguments against;
+    - a call to an overloaded library function whose signatures return
+      different types — `array.find(f)`, `Object.keys(o)` — for the same
+      reason;
+    - a call or `new` of a library value through its call or construct
+      signature — `String(x)`, `Symbol()` — which no record holds (item 4);
+      `new` of a library class by name is still the reference it always
+      was;
+    - a member of a primitive, a tuple, or a function, which the checker
+      reads through `String`, `Array`, and `Function`;
+    - anything in a namespace — `Intl.DateTimeFormat` — and anything the
+      DOM library declares, which is not part of the buffer;
+    - a member the program itself adds to a library interface, which the
+      buffer cannot know about.
+
+    The library is the `esnext` one whatever the program targets, so a
+    member a project's own `lib` setting leaves out is typed all the same.
+    Tuples keep their own answers for `length` — `2` for `[A, B]`, `1 | 2`
+    when the last element is optional, `number` with a rest element — and
+    for an index written as a name, which reads an element.
+
 7. **Merging and redeclaration keep the first answer.** A second interface
    declaration of the same name does not extend the first record, and
    merging across files is invisible by construction — the analysis reads
@@ -1106,6 +1220,10 @@ Things that will break subtly if violated:
 7. **The two dense arrays are sized by the scope buffer's symbol count**,
    and every symbol-keyed read is bounds-checked against it in the reader —
    a truncated buffer must fail loudly, not read past a section.
-8. **Only `types-builder.ts` and `types-buffer-reader.ts` know the layout**
+8. **The library's buffer is written by the walk it is read by.** A change
+   to what the walk writes for a declaration file makes the committed
+   buffer stale; `npm run build:lib-types` regenerates both copies, and
+   they must be the same bytes.
+9. **Only `types-builder.ts` and `types-buffer-reader.ts` know the layout**
    (`builder.rs` in Rust). Everything else reads through the constants, so
    a section can move by editing two files and the format module.

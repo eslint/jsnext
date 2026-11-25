@@ -36,6 +36,7 @@
   "scripts": {
     "build": "node scripts/build.js && tsc -p tsconfig.build.json",
     "build:lib": "node scripts/scope/generate-lib.mjs && prettier --write src/scope/lib-tables.ts",
+    "build:lib-types": "npm run build && node scripts/types/generate-lib.mjs && npm run build",
     "build:performance-chart": "npm run build && node benchmarks/parse/benchmark.js --json=benchmarks/parse/results.json && node benchmarks/parse/chart.js benchmarks/parse/results.json benchmarks/parse/results.svg",
     "build:to-ast": "node scripts/parse/generate-to-ast.mjs && prettier --write src/parse/to-ast-decode.ts",
     "lint": "npm run lint:types",

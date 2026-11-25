@@ -75,6 +75,14 @@ query is conservative: no recorded type means every predicate answers
 [`packages/jskit/docs/types/architecture.md`](./packages/jskit/docs/types/architecture.md),
 along with everything the analysis deliberately declines to claim.
 
+What `inferTypes()` knows of the standard library it reads from **a type
+buffer built ahead of time** from TypeScript's own `lib.*.d.ts` files:
+`src/types/lib-buffer.ts`, with the same bytes in the native crate's
+`lib_types.b64`. That buffer is written by the type walk, so a change to
+what the walk writes for a declaration file makes it stale —
+`src/types/lib-types.spec.ts` fails when it is, and
+`npm run build:lib-types --workspace=@eslint/jskit` regenerates both copies.
+
 `scope` has **two entry points over one walk**: `analyze()` reads the binary
 buffers and `analyzeTree()` reads an ordinary ESTree tree. Neither is a
 separate implementation — the walk goes through the `AstAccess` interface and

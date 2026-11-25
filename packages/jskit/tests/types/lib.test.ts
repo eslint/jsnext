@@ -1,0 +1,261 @@
+/**
+ * @fileoverview The standard library: what the walk reads from the type
+ * buffer built ahead of time from TypeScript's own `lib.*.d.ts` files. Each
+ * program here is also graded against `ts.TypeChecker` through
+ * `fixtures/conformance.json`.
+ */
+
+import { build } from "esbuild";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import {
+	analyze,
+	inferTypes,
+	parse,
+	toAST,
+	Types,
+	type InferTypesOptions,
+} from "../../src/index.js";
+
+/**
+ * The type of every expression statement in a program, in source order.
+ * @param code The source text.
+ * @param options How the types are inferred.
+ * @returns One entry for each statement: its own text, without its
+ *      semicolon, then what `typeToString()` answers for the expression.
+ */
+function statements(code: string, options: InferTypesOptions = {}): string[] {
+	const parsed = parse(code, { source: true });
+	const types = inferTypes(
+		parsed,
+		analyze(parsed, { sourceType: "module" }),
+		options,
+	);
+	const queries = new Types(types, parsed);
+	const found: string[] = [];
+
+	(function visit(value: unknown): void {
+		if (value === null || typeof value !== "object") {
+			return;
+		}
+
+		if (Array.isArray(value)) {
+			value.forEach(visit);
+			return;
+		}
+
+		const node = value as {
+			type?: string;
+			expression?: { start: number; end: number };
+		};
+
+		if (node.type === "ExpressionStatement" && node.expression) {
+			const text = code.slice(node.expression.start, node.expression.end);
+
+			found.push(
+				`${text} => ${queries.typeToString(node.expression as never)}`,
+			);
+		}
+
+		for (const key of Object.keys(node)) {
+			visit((node as Record<string, unknown>)[key]);
+		}
+	})(toAST(parsed));
+
+	return found;
+}
+
+describe("a member of a standard-library type", () => {
+	it("is typed as the library declares it, for the type arguments written", () => {
+		const code = `declare const m: Map<string, number>; declare const s: Set<string>; declare const p: Promise<string>;
+declare const a: string[]; declare const ro: readonly number[]; declare const d: Date; declare const r: RegExp;
+declare const e: RangeError; declare const wm: WeakMap<object, string>; declare const u8: Uint8Array;
+m.get("a"); m.has("a"); m.size; m.set("a", 1); m.delete("a"); m.keys(); m.entries(); m.keys().next();
+s.has("x"); s.add("x"); s.size;
+a.length; a.push("x"); a.includes("x"); a.join(","); a.indexOf("x"); a.slice(1); a.at(0); a.pop(); a.reverse(); a.sort(); a.entries(); a.concat(a);
+ro.includes(1); ro.at(0); ro.slice();
+d.getTime(); d.toISOString(); r.test("x"); r.source; r.exec("x"); e.message; e.stack; e.name;
+wm.get(d); u8.length; u8.buffer; u8.subarray(1);
+p.finally();
+declare const el: HTMLElement; declare const pt: Partial<{ k: 1 }>; declare const f: PromiseFulfilledResult<number>;
+el.id; pt.k; m.keys().nothing; f.status; f.value; d.toLocaleDateString(); a.flatMap;`;
+
+		expect(statements(code)).toEqual([
+			'm.get("a") => number | undefined',
+			'm.has("a") => boolean',
+			"m.size => number",
+			'm.set("a", 1) => Map<string, number>',
+			'm.delete("a") => boolean',
+			"m.keys() => MapIterator<string>",
+			"m.entries() => MapIterator<[string, number]>",
+			"m.keys().next() => IteratorYieldResult<string> | IteratorReturnResult<?>",
+			's.has("x") => boolean',
+			's.add("x") => Set<string>',
+			"s.size => number",
+			"a.length => number",
+			'a.push("x") => number',
+			'a.includes("x") => boolean',
+			'a.join(",") => string',
+			'a.indexOf("x") => number',
+			"a.slice(1) => string[]",
+			"a.at(0) => string | undefined",
+			"a.pop() => string | undefined",
+			"a.reverse() => string[]",
+			"a.sort() => string[]",
+			"a.entries() => ArrayIterator<[number, string]>",
+			"a.concat(a) => unknown",
+			"ro.includes(1) => boolean",
+			"ro.at(0) => number | undefined",
+			"ro.slice() => number[]",
+			"d.getTime() => number",
+			"d.toISOString() => string",
+			'r.test("x") => boolean',
+			"r.source => string",
+			'r.exec("x") => RegExpExecArray | null',
+			"e.message => string",
+			"e.stack => string | undefined",
+			"e.name => string",
+			"wm.get(d) => string | undefined",
+			"u8.length => number",
+			"u8.buffer => ?",
+			"u8.subarray(1) => Uint8Array<?>",
+			"p.finally() => Promise<string>",
+			"el.id => unknown",
+			"pt.k => unknown",
+			"m.keys().nothing => unknown",
+			'f.status => "fulfilled"',
+			"f.value => number",
+			"d.toLocaleDateString() => string",
+			"a.flatMap => ((This, string, number, string[]) => U | readonly U[], This | undefined) => U[]",
+		]);
+	});
+
+	it("is not answered with a type parameter of its own", () => {
+		const code = `declare const a: string[]; declare const p: Promise<string>; declare const m: Map<string, number>;
+a.map(x => 1); a.map<number>(x => 1); a.find(x => true); a.filter(Boolean); a.reduce((x, y) => x);
+p.then(v => v); p.then<number>(v => 1); p.catch(() => 1);
+m.forEach((v, k) => {}); a.forEach(v => {}); a.some(v => true); a.every(v => true); a.findIndex(v => true); a.flat(); a.flatMap(v => [v]);
+Promise.resolve(1); Promise.all([p]); Object.assign({}, {}); Array.from(a); Object.freeze(a);
+a.missing; m.nothing;`;
+
+		expect(statements(code)).toEqual([
+			"a.map(x => 1) => unknown",
+			"a.map<number>(x => 1) => number[]",
+			"a.find(x => true) => unknown",
+			"a.filter(Boolean) => unknown",
+			"a.reduce((x, y) => x) => unknown",
+			"p.then(v => v) => unknown",
+			"p.then<number>(v => 1) => Promise<number>",
+			"p.catch(() => 1) => unknown",
+			"m.forEach((v, k) => {}) => void",
+			"a.forEach(v => {}) => void",
+			"a.some(v => true) => boolean",
+			"a.every(v => true) => unknown",
+			"a.findIndex(v => true) => number",
+			"a.flat() => ?[]",
+			"a.flatMap(v => [v]) => unknown",
+			"Promise.resolve(1) => unknown",
+			"Promise.all([p]) => unknown",
+			"Object.assign({}, {}) => unknown",
+			"Array.from(a) => unknown",
+			"Object.freeze(a) => unknown",
+			"a.missing => unknown",
+			"m.nothing => unknown",
+		]);
+	});
+});
+
+describe("a standard-library global", () => {
+	it("is typed as the library declares it, unless the program declares the name", () => {
+		const code = `Math.max(1, 2); Math.PI; JSON.stringify(1); JSON.parse("1"); Object.keys({}); Object.entries({ a: 1 }); parseInt("1"); isNaN(1);
+NaN; Infinity; Number.isInteger(1); Array.isArray(1); String.fromCharCode(1); Date.now(); Number.MAX_SAFE_INTEGER;
+Symbol.iterator; Reflect.ownKeys({}); encodeURIComponent("a"); Object.defineProperty; String.raw;
+new Date().getFullYear(); new Map<string, number>().get("a"); new Set<number>().has(1); new Map().size; new Map().get(1); new Error("x").message;
+function shadow(Math: { max: string }, parseInt: number) { Math.max; parseInt; }`;
+
+		expect(statements(code)).toEqual([
+			"Math.max(1, 2) => number",
+			"Math.PI => number",
+			"JSON.stringify(1) => string",
+			'JSON.parse("1") => any',
+			"Object.keys({}) => unknown",
+			"Object.entries({ a: 1 }) => unknown",
+			'parseInt("1") => number',
+			"isNaN(1) => boolean",
+			"NaN => number",
+			"Infinity => number",
+			"Number.isInteger(1) => boolean",
+			"Array.isArray(1) => boolean",
+			"String.fromCharCode(1) => string",
+			"Date.now() => number",
+			"Number.MAX_SAFE_INTEGER => number",
+			"Symbol.iterator => ?",
+			"Reflect.ownKeys({}) => unknown",
+			'encodeURIComponent("a") => string',
+			"Object.defineProperty => (T, string | number | symbol, PropertyDescriptor & ThisType<any>) => T",
+			"String.raw => ({ raw: readonly string[] | ArrayLike<string> }, any[]) => string",
+			"new Date().getFullYear() => number",
+			'new Map<string, number>().get("a") => number | undefined',
+			"new Set<number>().has(1) => boolean",
+			"new Map().size => number",
+			"new Map().get(1) => unknown",
+			'new Error("x").message => string',
+			"Math.max => string",
+			"parseInt => number",
+		]);
+	});
+});
+
+describe("reading without the standard library", () => {
+	it("leaves a library type a name and nothing more", () => {
+		const code = `declare const m: Map<string, number>; m.size; m.get("a"); Math.PI; parseInt("1"); undefined;`;
+
+		expect(statements(code, { lib: false })).toEqual([
+			"m.size => unknown",
+			'm.get("a") => unknown',
+			"Math.PI => unknown",
+			'parseInt("1") => unknown',
+			"undefined => undefined",
+		]);
+		expect(statements(code, { lib: true })).toEqual(statements(code));
+	});
+});
+
+describe("the standard library's buffer", () => {
+	it("is left out of a bundle that infers no types", async () => {
+		const dist = fileURLToPath(
+			new URL("../../dist/jskit.js", import.meta.url),
+		);
+
+		/**
+		 * Bundles a program that uses some of the package's exports.
+		 * @param names The exports to import and use.
+		 * @returns The bundled code.
+		 */
+		async function bundle(names: string[]): Promise<string> {
+			const result = await build({
+				stdin: {
+					contents: `import { ${names.join(", ")} } from ${JSON.stringify(dist)};\nexport default [${names.join(", ")}];\n`,
+					resolveDir: fileURLToPath(
+						new URL("../..", import.meta.url),
+					),
+					sourcefile: "entry.js",
+				},
+				bundle: true,
+				write: false,
+				format: "esm",
+				platform: "neutral",
+			});
+
+			return result.outputFiles[0].text;
+		}
+
+		// The buffer starts with its magic number, which base64 spells so.
+		const marker = '"SlNUWQ';
+
+		expect(await bundle(["inferTypes"])).toContain(marker);
+		expect(await bundle(["parse", "analyze", "createGraph"])).not.toContain(
+			marker,
+		);
+	});
+});

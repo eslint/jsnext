@@ -100,6 +100,7 @@ export interface NativeBinding {
 		parsed: ArrayBuffer,
 		scope: ArrayBuffer,
 		text: string,
+		lib: boolean,
 	): ArrayBuffer;
 }
 
