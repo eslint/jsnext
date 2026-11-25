@@ -1014,6 +1014,13 @@ x: string)` adds `x` to the class's member run where the constructor
     the class itself and a class that extends it go. A value of type
     `unknown` is an instance where the test held.
 
+    **An `any`** is no union and loses nothing to a test, with the two
+    exceptions the checker makes. Where `typeof` held and names a
+    primitive — `"string"`, `"number"`, `"bigint"`, `"boolean"`,
+    `"symbol"`, `"undefined"` — it is that primitive, and where
+    `instanceof` held it is the instance, unless the class is the
+    library's `Object` or `Function`. Everywhere else it stays `any`.
+
     Where a test that held leaves no constituent at all, the checker
     does not answer `never`: it makes a type of both, `A & B` or
     `(A | B) & Record<"name", unknown>`. The walk writes no such type,

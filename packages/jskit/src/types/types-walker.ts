@@ -1067,30 +1067,63 @@ const TK_TRUTHY = TK_OBJECT | TK_FUNCTION | TK_SYMBOL | TK_TRUE;
 const TK_FALSY = TK_NULL | TK_UNDEFINED | TK_FALSE;
 
 /**
+ * Set in a mask that a `typeof` comparison made. It is no kind: it says
+ * the test names its kinds outright, which is what narrows an `any`.
+ */
+const TK_TYPEOF = 2048;
+
+/**
  * The kinds a `typeof` result names.
  * @param tag The string compared against.
- * @returns The `TK_*` mask, `0` for a string `typeof` never answers.
+ * @returns The `TK_*` mask, marked `TK_TYPEOF`; `0` for a string
+ *      `typeof` never answers.
  */
 function typeofMask(tag: string): number {
 	switch (tag) {
 		case "string":
-			return TK_STRING;
+			return TK_TYPEOF | TK_STRING;
 		case "number":
-			return TK_NUMBER;
+			return TK_TYPEOF | TK_NUMBER;
 		case "bigint":
-			return TK_BIGINT;
+			return TK_TYPEOF | TK_BIGINT;
 		case "boolean":
-			return TK_BOOLEAN | TK_TRUE | TK_FALSE;
+			return TK_TYPEOF | TK_BOOLEAN | TK_TRUE | TK_FALSE;
 		case "symbol":
-			return TK_SYMBOL;
+			return TK_TYPEOF | TK_SYMBOL;
 		case "undefined":
-			return TK_UNDEFINED;
+			return TK_TYPEOF | TK_UNDEFINED;
 		case "object":
-			return TK_OBJECT | TK_NULL;
+			return TK_TYPEOF | TK_OBJECT | TK_NULL;
 		case "function":
-			return TK_FUNCTION;
+			return TK_TYPEOF | TK_FUNCTION;
 		default:
 			return 0;
+	}
+}
+
+/**
+ * The primitive a `typeof` comparison names, which is what an `any`
+ * becomes where the comparison held.
+ * @param mask The mask `typeofMask()` made.
+ * @returns The intrinsic type ID, `TYPE_NONE` for `"object"` and
+ *      `"function"`, which name no one type.
+ */
+function typeofPrimitive(mask: number): number {
+	switch (mask & ~TK_TYPEOF) {
+		case TK_STRING:
+			return TYPE_STRING;
+		case TK_NUMBER:
+			return TYPE_NUMBER;
+		case TK_BIGINT:
+			return TYPE_BIGINT;
+		case TK_BOOLEAN | TK_TRUE | TK_FALSE:
+			return TYPE_BOOLEAN;
+		case TK_SYMBOL:
+			return TYPE_SYMBOL;
+		case TK_UNDEFINED:
+			return TYPE_UNDEFINED;
+		default:
+			return TYPE_NONE;
 	}
 }
 
@@ -16665,6 +16698,16 @@ export class TypesWalker {
 				return holds ? instance : type;
 			}
 
+			// An `any` is the instance, but stays `any` for the two
+			// classes everything callable or not is an instance of.
+			if (whole === TYPE_ANY) {
+				const name = this.#libTypeName(instance);
+
+				return holds && name !== "Object" && name !== "Function"
+					? instance
+					: type;
+			}
+
 			const parts = this.#constituents(whole);
 			const kept: number[] = [];
 			let changed = false;
@@ -19052,7 +19095,8 @@ export class TypesWalker {
 	 * A union with the constituents a test rules out taken away. A
 	 * constituent goes only when every value of it is of a kind the test
 	 * rules out; one whose kind is not known stays, whichever way the test
-	 * went.
+	 * went. An `any` is no union, and the one thing that narrows it is a
+	 * `typeof` comparison that held and names a primitive.
 	 * @param type The type ID the name has where it is tested.
 	 * @param mask The `TK_*` kinds the test is about.
 	 * @param keep `true` to keep the constituents of those kinds, `false`
@@ -19062,6 +19106,13 @@ export class TypesWalker {
 	#narrowKinds(type: number, mask: number, keep: boolean): number {
 		const builder = this.#builder;
 		const union = this.#aliasedType(type);
+
+		// An `any` that `typeof` calls a primitive is that primitive.
+		if (union === TYPE_ANY && keep && (mask & TK_TYPEOF) !== 0) {
+			const primitive = typeofPrimitive(mask);
+
+			return primitive === TYPE_NONE ? type : primitive;
+		}
 
 		if (
 			union < TYPE_INTRINSIC_COUNT ||

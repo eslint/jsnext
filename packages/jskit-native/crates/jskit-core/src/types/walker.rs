@@ -473,6 +473,10 @@ const TK_TRUTHY: u32 = TK_OBJECT | TK_FUNCTION | TK_SYMBOL | TK_TRUE;
 /// The kinds a value that passes for true cannot be.
 const TK_FALSY: u32 = TK_NULL | TK_UNDEFINED | TK_FALSE;
 
+/// Set in a mask that a `typeof` comparison made. It is no kind: it says
+/// the test names its kinds outright, which is what narrows an `any`.
+const TK_TYPEOF: u32 = 2048;
+
 /// The kinds a `typeof` result names, `0` for a string `typeof` never
 /// answers.
 fn typeof_mask(tag: &[u16]) -> u32 {
@@ -489,11 +493,28 @@ fn typeof_mask(tag: &[u16]) -> u32 {
 
     for (name, mask) in TAGS {
         if is_ascii_name(tag, name) {
-            return mask;
+            return TK_TYPEOF | mask;
         }
     }
 
     0
+}
+
+/// The primitive a `typeof` comparison names, which is what an `any`
+/// becomes where the comparison held: `TYPE_NONE` for `"object"` and
+/// `"function"`, which name no one type.
+fn typeof_primitive(mask: u32) -> u32 {
+    const BOOLEAN: u32 = TK_BOOLEAN | TK_TRUE | TK_FALSE;
+
+    match mask & !TK_TYPEOF {
+        TK_STRING => TYPE_STRING,
+        TK_NUMBER => TYPE_NUMBER,
+        TK_BIGINT => TYPE_BIGINT,
+        BOOLEAN => TYPE_BOOLEAN,
+        TK_SYMBOL => TYPE_SYMBOL,
+        TK_UNDEFINED => TYPE_UNDEFINED,
+        _ => TYPE_NONE,
+    }
 }
 
 /// One guard as a list, or none when the test took nothing away.
@@ -3663,6 +3684,32 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let name = i64::from(builder.symbol_field(symbol - 1, SY_NAME));
 
         name == builder.string_id_ascii("Promise") || name == builder.string_id_ascii("PromiseLike")
+    }
+
+    /// Whether a type is a reference to one of the standard library's
+    /// types of the names given. Provenance-checked: a program's own
+    /// `Object` resolves locally and is not the library's.
+    fn is_lib_named(&self, type_id: u32, names: &[&str]) -> bool {
+        let builder = &self.builder;
+
+        if type_id < TYPE_INTRINSIC_COUNT
+            || (builder.type_field(type_id, TY_SHAPE) & TYS_REFERENCE) == 0
+        {
+            return false;
+        }
+
+        // Every reference this walk writes carries a symbol.
+        let symbol = builder.type_field(type_id, TY_SYMBOL);
+
+        if builder.symbol_field(symbol - 1, SY_ORIGIN) != TYO_LIB {
+            return false;
+        }
+
+        let name = i64::from(builder.symbol_field(symbol - 1, SY_NAME));
+
+        names
+            .iter()
+            .any(|wanted| name == builder.string_id_ascii(wanted))
     }
 
     /// Whether a type is the standard library's `Awaited` applied to a
@@ -14027,6 +14074,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return if holds { instance } else { type_id };
         }
 
+        // An `any` is the instance, but stays `any` for the two classes
+        // everything callable or not is an instance of.
+        if whole == TYPE_ANY {
+            return if holds && !self.is_lib_named(instance, &["Object", "Function"]) {
+                instance
+            } else {
+                type_id
+            };
+        }
+
         let parts = self.constituents(whole);
         let dropped = if holds { FIT_NO } else { FIT_YES };
         let mut kept: Vec<u32> = Vec::new();
@@ -16125,6 +16182,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// away.
     fn narrow_kinds(&mut self, type_id: u32, mask: u32, keep: bool) -> u32 {
         let union = self.aliased_type(type_id);
+
+        // An `any` that `typeof` calls a primitive is that primitive.
+        if union == TYPE_ANY && keep && (mask & TK_TYPEOF) != 0 {
+            let primitive = typeof_primitive(mask);
+
+            return if primitive == TYPE_NONE {
+                type_id
+            } else {
+                primitive
+            };
+        }
 
         if union < TYPE_INTRINSIC_COUNT
             || (self.builder.type_field(union, TY_FLAGS) & TYF_UNION) == 0
