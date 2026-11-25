@@ -17257,7 +17257,9 @@ export class TypesWalker {
 	 * What holds of names where one of two tests went a given way, the
 	 * second having run only where the first went the other: a name both
 	 * say something of is the union of what each leaves it, and a name
-	 * only one speaks of is left as it was.
+	 * only one speaks of is left as it was. Where a list speaks of a name
+	 * twice, the later is the one in force, as it is wherever guards are
+	 * read.
 	 * @param first The first test's guards for going that way.
 	 * @param second The second test's.
 	 * @returns The guards.
@@ -17272,8 +17274,14 @@ export class TypesWalker {
 
 		const either: number[] = [];
 
-		for (let i = 0; i < first.length; i += 2) {
-			for (let j = 0; j < second.length; j += 2) {
+		for (let i = first.length - 2; i >= 0; i -= 2) {
+			let seen = false;
+
+			for (let k = 0; k < either.length && !seen; k += 2) {
+				seen = either[k] === first[i];
+			}
+
+			for (let j = second.length - 2; j >= 0 && !seen; j -= 2) {
 				if (first[i] === second[j]) {
 					either.push(
 						first[i],
@@ -17821,16 +17829,23 @@ export class TypesWalker {
 
 		this.#express(subject);
 
+		// `switch (typeof x)`: each case is `typeof x === "…"`.
+		const kinds =
+			reader.kind(subject) === N_UnaryExpression &&
+			reader.field(subject, NODE_B) === T_typeof;
+
 		// Each case's value in turn, where none before it was the one.
 		for (let i = 0; i < count; i++) {
 			const test = reader.field(reader.listItem(cases, i), NODE_A);
-			const unit = test === 0 ? TYPE_NONE : this.#unitOf(test);
+			const unit = test === 0 || kinds ? TYPE_NONE : this.#unitOf(test);
 
 			this.#whenTrue = NO_GUARDS;
 			this.#whenFalse = NO_GUARDS;
 
 			if (unit !== TYPE_NONE) {
 				this.#unitGuards(subject, unit, true);
+			} else if (kinds && test !== 0) {
+				this.#compared(subject, test, T_EQ_EQ_EQ);
 			}
 
 			// None before it was the one, and this one is.
@@ -23363,6 +23378,14 @@ export class TypesWalker {
 
 		if (key === -1) {
 			return told;
+		}
+
+		// A test made since the read was typed may have narrowed it: a
+		// `switch` tests its subject once for each case.
+		const since = this.#narrowedPath(member);
+
+		if (since !== TYPE_NONE) {
+			type = since;
 		}
 
 		const holds = this.#applyTest(test, operand, type, true);

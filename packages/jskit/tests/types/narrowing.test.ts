@@ -903,7 +903,7 @@ switch (s.kind) { case "a": s; s.x; break; case "b": s; s.y; break; }`;
 			'x => "a"',
 			'x => "b"',
 			"x => number",
-			'x => "a" | "b" | number',
+			'x => "a" | "b"',
 			"x => 1",
 			'x => "a" | "b" | number',
 			'x => "a" | "b" | number',
@@ -1148,6 +1148,58 @@ if ("a" in v) { v; }`;
 			"v => any",
 			"v => any",
 			"v => any",
+		]);
+	});
+});
+
+describe("narrowing by a switch on typeof", () => {
+	it("reads each case as a typeof comparison", () => {
+		const code = `declare const x: string | number | null | (() => void) | { a: 1 };
+switch (typeof x) { case "string": x; break; case "number": x; break; case "object": x; break; default: x; }
+x;
+switch (typeof x) { default: x; break; case "string": x; }`;
+
+		expect(statements(code)).toEqual([
+			"x => string",
+			"x => number",
+			"x => null | { a: 1 }",
+			"x => () => void",
+			"x => string | number | null | (() => void) | { a: 1 }",
+			"x => number | null | (() => void) | { a: 1 }",
+			"x => string",
+		]);
+	});
+
+	it("narrows an any and a property read", () => {
+		const code = `declare const v: any; declare const o: { p: string | number | boolean };
+switch (typeof v) { case "string": v; break; case "number": v; break; default: v; }
+switch (typeof o.p) { case "string": o.p; break; case "number": o.p; break; default: o.p; }`;
+
+		expect(statements(code)).toEqual([
+			"v => string",
+			"v => number",
+			"v => any",
+			"o.p => string",
+			"o.p => number",
+			"o.p => boolean",
+		]);
+	});
+
+	it("says nothing more than its cases do", () => {
+		const code = `declare const x: string | number | null; declare const k: string;
+switch (typeof x) { case "string": case "number": x; break; default: x; }
+switch (typeof x) { case "string": x; case "number": x; break; }
+switch (typeof x) { case "nope": x; break; case k: x; break; case 1 as any: x; break; default: x; }`;
+
+		expect(statements(code)).toEqual([
+			"x => string | number",
+			"x => null",
+			"x => string",
+			"x => string | number | null",
+			"x => string | number | null",
+			"x => string | number | null",
+			"x => string | number | null",
+			"x => string | number | null",
 		]);
 	});
 });

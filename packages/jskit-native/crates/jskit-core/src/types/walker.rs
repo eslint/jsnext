@@ -14585,8 +14585,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     fn either_guards(&mut self, first: &[u32], second: &[u32]) -> Vec<u32> {
         let mut either: Vec<u32> = Vec::new();
 
-        for one in first.chunks_exact(2) {
-            for other in second.chunks_exact(2) {
+        // Where a list speaks of a name twice, the later is in force.
+        for one in first.chunks_exact(2).rev() {
+            if either.chunks_exact(2).any(|done| done[0] == one[0]) {
+                continue;
+            }
+
+            for other in second.chunks_exact(2).rev() {
                 if one[0] == other[0] {
                     let joined = self.union(&[one[1], other[1]], 0);
 
@@ -14899,10 +14904,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         self.express(subject);
 
+        // `switch (typeof x)`: each case is `typeof x === "…"`.
+        let kinds =
+            ast.kind(subject) == N_UNARY_EXPRESSION && ast.field(subject, NODE_B) == T_TYPEOF;
+
         // Each case's value in turn, where none before it was the one.
         for i in 0..count {
             let test = ast.field(ast.raw_list_item(cases, i), NODE_A);
-            let unit = if test == 0 {
+            let unit = if test == 0 || kinds {
                 TYPE_NONE
             } else {
                 self.unit_of(test)
@@ -14913,6 +14922,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             if unit != TYPE_NONE {
                 self.unit_guards(subject, unit, true);
+            } else if kinds && test != 0 {
+                self.compared(subject, test, T_EQ_EQ_EQ);
             }
 
             // None before it was the one, and this one is.
@@ -19767,6 +19778,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             return told;
         };
+
+        // A test made since the read was typed may have narrowed it: a
+        // `switch` tests its subject once for each case.
+        let since = self.narrowed_path(member);
+
+        if since != TYPE_NONE {
+            type_id = since;
+        }
+
         let holds = self.apply_test(test, operand, type_id, true);
         let fails = self.apply_test(test, operand, type_id, false);
 

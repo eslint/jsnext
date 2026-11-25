@@ -1107,7 +1107,9 @@ x: string)` adds `x` to the class's member run where the constructor
       and the `default` clause where it equals none. Clauses with nothing
       between them share the union of theirs, and a clause the one before
       may run on into has nothing said of it. What is switched on may be
-      a name, a property read, or a member that tells constituents apart.
+      a name, a property read, or a member that tells constituents apart,
+      and `typeof` of a name or a property read, where each case is the
+      string `typeof` is compared with.
     - **A join.** After an `if`, a name is what either branch left it as:
       the union of the two where both say something, and what one says
       where the other never gets there. What a branch leaves is the last
