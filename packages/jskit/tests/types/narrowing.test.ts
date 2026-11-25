@@ -1588,7 +1588,7 @@ function f(p?: { z: { y: string | null } }) { if (p?.z.y) { p; p.z.y; } if (p?.z
 			"u => { a: string; b?: { c: number } } | undefined",
 			'n => { k: "x"; v: number }',
 			"n.v => number",
-			'n => { k: "x"; v: number } | { k: "y"; w: string } | null',
+			'n => { k: "y"; w: string } | null',
 			"u => { a: string; b?: { c: number } }",
 			"p => { z: { y: string | null } }",
 			"p.z.y => string",
