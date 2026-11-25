@@ -857,8 +857,11 @@ T`, `id<string>("a")` is `string`. A parameter the call writes no
 - **A parameter with a default and no annotation** takes the default's
   type, widened as an initializer's is: in `function f(x = 1)`, `x` is
   `number`. The parameters are typed in order before the body, so a
-  default may read the parameters before it. The signature's own record
-  is not changed — its slot for the parameter stays empty. This holds
+  default may read the parameters before it. The type is written into
+  the signature's record as well, in the place the declaration pass left
+  empty for the parameter, so the function renders `(number) => void`
+  and a call weighs the parameter as an optional `number`; a call typed
+  before the function is still sees the place empty. This holds
   only for a function nothing around it gives a type to: a declaration,
   a class's method, the initializer of a declaration or a field with no
   annotation, a method of an object literal that is one. Any other
