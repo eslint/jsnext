@@ -1008,7 +1008,7 @@ if (s === 1 || s === "a") { s; } else { s; }`;
 		expect(statements(code)).toEqual([
 			"ab => A",
 			"ab => never",
-			"o.p => A | B",
+			"o.p => A",
 			"ab => C",
 			"ab => A | B",
 			"d => Date",
@@ -1038,11 +1038,11 @@ if (s === 1 || s === "a") { s; } else { s; }`;
 			"ab => B",
 			"ab => A",
 			"ab => B",
-			"o.p => A | B",
+			"o.p => A",
 			"box => Box",
 			"box => Box",
 			"o.q?.r => string | null | undefined",
-			'o["p"] => A | B',
+			'o["p"] => A',
 			"o.q => { r: string | null }",
 			"o.q.r => string",
 			"delete o.q => boolean",
@@ -1200,6 +1200,67 @@ switch (typeof x) { case "nope": x; break; case k: x; break; case 1 as any: x; b
 			"x => string | number | null",
 			"x => string | number | null",
 			"x => string | number | null",
+		]);
+	});
+});
+
+describe("narrowing a property read by instanceof, in, and a type predicate", () => {
+	it("narrows the read wherever it is written the same way", () => {
+		const code = `class A { a = 1; } class B { b = ""; }
+declare const o: { p: A | B; q: string | number | null; r: { k: 1 } | { j: 2 }; deep: { p: A | B } };
+declare function isA(x: unknown): x is A;
+declare function isStr(x: unknown): x is string;
+if (o.p instanceof A) { o.p; o.p.a; } else { o.p; }
+if (isA(o.p)) { o.p; } else { o.p; }
+if (isStr(o.q)) { o.q; } else { o.q; }
+if ("k" in o.r) { o.r; } else { o.r; }
+if (o.deep.p instanceof B) { o.deep.p; }
+if (!(o.p instanceof A)) { o.p; }
+if (o.p instanceof A && o.q) { o.p; o.q; }`;
+
+		expect(statements(code)).toEqual([
+			"o.p => A",
+			"o.p.a => number",
+			"o.p => B",
+			"o.p => A",
+			"o.p => B",
+			"o.q => string",
+			"o.q => number | null",
+			"o.r => { k: 1 }",
+			"o.r => { j: 2 }",
+			"o.deep.p => B",
+			"o.p => B",
+			"o.p => A",
+			"o.q => string | number",
+		]);
+	});
+
+	it("narrows it after a call that asserts", () => {
+		const code = `class A { a = 1; } class B { b = ""; }
+declare const o: { p: A | B; q: string | number | null };
+declare function assertA(x: unknown): asserts x is A;
+declare function assertOk(x: unknown): asserts x;
+function f() { assertA(o.p); o.p; }
+function g() { assertOk(o.q); o.q; }`;
+
+		expect(statements(code)).toEqual([
+			"assertA(o.p) => void",
+			"o.p => A",
+			"assertOk(o.q) => void",
+			"o.q => string | number",
+		]);
+	});
+
+	it("ends with a write to the property", () => {
+		const code = `class A { a = 1; } class B { b = ""; }
+declare function isA(x: unknown): x is A;
+function h(m: { p: A | B }) { if (m.p instanceof A) { m.p; m.p = new B(); } if (isA(m.p)) { m = { p: new B() }; m.p; } }`;
+
+		expect(statements(code)).toEqual([
+			"m.p => A",
+			"m.p = new B() => B",
+			"m = { p: new B() } => { p: B }",
+			"m.p => A | B",
 		]);
 	});
 });

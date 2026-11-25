@@ -1561,6 +1561,9 @@ export class TypesWalker {
 	/** Whether the signature that call went through declares `this`. */
 	#calledThis = false;
 
+	/** The type of what `#testedKey()` last found a key for. */
+	#testedType = TYPE_NONE;
+
 	/** The type of the expression the file exports as its default. */
 	#defaultExport = TYPE_NONE;
 
@@ -16642,9 +16645,55 @@ export class TypesWalker {
 	}
 
 	/**
-	 * Sets `#whenTrue` and `#whenFalse` for a name, from the type it has
-	 * and the two types a test leaves it.
-	 * @param name The identifier node tested.
+	 * The key a tested name or property read is narrowed by, with the type
+	 * it has where it is tested left in `#testedType`.
+	 * @param node The node tested.
+	 * @returns The guard key — a scope symbol, or a path — or `-1` for
+	 *      anything a test cannot narrow.
+	 */
+	#testedKey(node: number): number {
+		const kind = this.#reader.kind(node);
+
+		if (kind === N_MemberExpression) {
+			const recent = this.#recentMembers;
+			let type = TYPE_NONE;
+
+			for (let i = 0; i < recent.length; i += 2) {
+				if (recent[i] === node) {
+					type = recent[i + 1];
+				}
+			}
+
+			const key = type === TYPE_NONE ? -1 : this.#pathKey(node);
+
+			if (key !== -1) {
+				// A test made since the read was typed may have narrowed it.
+				const since = this.#narrowedPath(node);
+
+				this.#testedType = since === TYPE_NONE ? type : since;
+			}
+
+			return key;
+		}
+
+		const symbol =
+			kind === N_Identifier ? this.#resolvedSymbol(node, RF_VALUE) : -1;
+
+		if (symbol === -1) {
+			return -1;
+		}
+
+		const type = this.#narrowedType(node, symbol);
+
+		this.#testedType = type;
+
+		return this.#guarded(node, type);
+	}
+
+	/**
+	 * Sets `#whenTrue` and `#whenFalse` for a name or a property read,
+	 * from the type it has and the two types a test leaves it.
+	 * @param name The node tested.
 	 * @param narrow What the test leaves of a type where it held, and
 	 *      where it did not.
 	 * @returns Nothing.
@@ -16653,23 +16702,16 @@ export class TypesWalker {
 		name: number,
 		narrow: (type: number, holds: boolean) => number,
 	): void {
-		const symbol =
-			this.#reader.kind(name) === N_Identifier
-				? this.#resolvedSymbol(name, RF_VALUE)
-				: -1;
+		const key = this.#testedKey(name);
 
-		if (symbol === -1) {
+		if (key === -1) {
 			return;
 		}
 
-		const type = this.#narrowedType(name, symbol);
+		const type = this.#testedType;
 
-		if (this.#guarded(name, type) === -1) {
-			return;
-		}
-
-		this.#whenTrue = this.#guard(symbol, type, narrow(type, true));
-		this.#whenFalse = this.#guard(symbol, type, narrow(type, false));
+		this.#whenTrue = this.#guard(key, type, narrow(type, true));
+		this.#whenFalse = this.#guard(key, type, narrow(type, false));
 	}
 
 	/**

@@ -14019,9 +14019,31 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         type_id
     }
 
-    /// The scope symbol a tested name resolves to and the type it has
-    /// where it is tested, when the name can be narrowed.
+    /// The key a tested name or property read is narrowed by — a scope
+    /// symbol, or a path — and the type it has where it is tested, when a
+    /// test can narrow it.
     fn tested_name(&mut self, name: u32) -> Option<(u32, u32)> {
+        if self.ast.kind(name) == N_MEMBER_EXPRESSION {
+            let mut type_id = TYPE_NONE;
+
+            for entry in self.recent_members.chunks_exact(2) {
+                if entry[0] == name {
+                    type_id = entry[1];
+                }
+            }
+
+            if type_id == TYPE_NONE {
+                return None;
+            }
+
+            let key = self.path_key(name)?;
+
+            // A test made since the read was typed may have narrowed it.
+            let since = self.narrowed_path(name);
+
+            return Some((key, if since == TYPE_NONE { type_id } else { since }));
+        }
+
         if self.ast.kind(name) != N_IDENTIFIER {
             return None;
         }

@@ -1066,9 +1066,10 @@ x: string)` adds `x` to the class's member run where the constructor
     of their list: `asserts x is T` as the predicate holding, and
     `asserts x` as `x` being true.
 
-    **A property read** is narrowed as a name is, wherever it is written
-    the same way: `o.v` inside `if (o.v !== null)`, `this.v`, `o.n.d`,
-    `arr[0]`. A read is such a path when it is names and literal keys off
+    **A property read** is narrowed as a name is, by every test a name
+    is narrowed by, wherever it is written the same way: `o.v` inside
+    `if (o.v !== null)`, `o.p` inside `if (o.p instanceof A)` or
+    `if (isA(o.p))`, `this.v`, `o.n.d`, `arr[0]`. A read is such a path when it is names and literal keys off
     a name or `this`, with no `?.`, up to six deep. A guard's key is a
     scope symbol for a name and, above `PATH_BASE`, the index of a path,
     so everything a guard does for a name it does for a path. A path's
