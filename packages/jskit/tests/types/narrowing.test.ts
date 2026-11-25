@@ -876,8 +876,8 @@ r;`;
 			"i => string",
 			"i = undefined => undefined",
 			"i => undefined",
-			'j ??= "d" => unknown',
-			"j => string | null",
+			'j ??= "d" => string',
+			"j => string",
 			'k = "z" => "z"',
 			"k => string",
 			"m = 1 => 1",
@@ -1395,6 +1395,124 @@ function f14() { o.p = 1 as any; o.p; }`;
 			"o.s => string",
 			"o.p = 1 as any => any",
 			"o.p => string | number",
+		]);
+	});
+});
+
+describe("narrowing by a compound assignment", () => {
+	it("leaves the target what ??=, ||=, and &&= make of it", () => {
+		const code = `declare const o: { p: string | null; c?: number[] };
+function f1(n: string | null) { n ??= "d"; n; }
+function f2(n: string | null | undefined) { n ||= "d"; n; }
+function f3(n: string | null) { n &&= "d"; n; }
+function f4(n: number | undefined) { n ??= 0; n; }
+function f5() { o.p ??= "d"; o.p; }
+function f6() { o.c ??= []; o.c; }
+function f7(n: string | null, m: string | null) { n ??= m; n; }
+function f13(x: { a: 1 } | null) { x ||= { a: 1 }; x; x &&= null; x; }
+function g8(s: string | undefined, d: string) { s ||= d; s; }
+function g9(n: string | null) { n = null; n ??= "d"; n; }`;
+
+		expect(statements(code)).toEqual([
+			'n ??= "d" => string',
+			"n => string",
+			'n ||= "d" => string',
+			"n => string",
+			'n &&= "d" => string | null',
+			"n => string | null",
+			"n ??= 0 => number",
+			"n => number",
+			'o.p ??= "d" => string',
+			"o.p => string",
+			"o.c ??= [] => number[]",
+			"o.c => number[]",
+			"n ??= m => string | null",
+			"n => string | null",
+			"x ||= { a: 1 } => { a: 1 }",
+			"x => { a: 1 }",
+			"x &&= null => null",
+			"x => null",
+			"s ||= d => string",
+			"s => string",
+			"n = null => null",
+			'n ??= "d" => string',
+			"n => string",
+		]);
+	});
+
+	it("types the arithmetic ones by the target as it stands", () => {
+		const code = `function g6() { let t = 1; t -= 1; t; t **= 2; t; }
+function g7(k: string) { k += 1; k; }
+function g5(x: bigint | null) { x ??= 1n; x; x *= 2n; x; }
+function g10(m: { p: string | number }) { m.p = 1; m.p += 1; m.p; if (typeof m.p === "number") { m.p -= 1; m.p; } }
+function g11(n: number | null) { if (n !== null) { n += 1; n; } }
+function g12(n: number | string) { n += 1; n; }`;
+
+		expect(statements(code)).toEqual([
+			"t -= 1 => number",
+			"t => number",
+			"t **= 2 => number",
+			"t => number",
+			"k += 1 => string",
+			"k => string",
+			"x ??= 1n => bigint",
+			"x => bigint",
+			"x *= 2n => bigint",
+			"x => bigint",
+			"m.p = 1 => 1",
+			"m.p += 1 => number",
+			"m.p => number",
+			"m.p -= 1 => number",
+			"m.p => number",
+			"n += 1 => number",
+			"n => number",
+			"n += 1 => unknown",
+			"n => number | string",
+		]);
+	});
+
+	it("makes a boolean the one assigned", () => {
+		const code = `declare const o: { f: boolean };
+function g1() { let b: boolean = true; b; b = false; b; }
+function g2(b: boolean) { b = true; b; if (b) { b; } }
+function g3() { o.f = true; o.f; }
+function f8(b: boolean) { b ||= true; b; b &&= false; b; }`;
+
+		expect(statements(code)).toEqual([
+			"b => true",
+			"b = false => false",
+			"b => false",
+			"b = true => true",
+			"b => true",
+			"b => true",
+			"o.f = true => true",
+			"o.f => true",
+			"b ||= true => true",
+			"b => true",
+			"b &&= false => false",
+			"b => false",
+		]);
+	});
+
+	it("says nothing of a target it cannot type, or one assigned inside an expression", () => {
+		const code = `declare const o: { c?: number[] };
+function f9(n: string | null) { const r = (n ??= "d"); r; n; }
+function f6() { (o.c ??= []).push(1); o.c; }
+function f15(u: unknown) { u ??= 1; u; }
+function f16(a: any) { a ??= 1; a; }
+function f18() { missing ??= 1; other += 1; }`;
+
+		expect(statements(code)).toEqual([
+			"r => string",
+			"n => string | null",
+			"(o.c ??= []).push(1) => number",
+			"o.c => number[] | undefined",
+			"u ??= 1 => unknown",
+			"u => unknown",
+			"a ??= 1 => any",
+			"a => any",
+			"missing ??= 1 => unknown",
+			"other += 1 => unknown",
 		]);
 	});
 });
