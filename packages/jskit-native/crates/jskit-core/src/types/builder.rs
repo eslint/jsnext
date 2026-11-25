@@ -275,6 +275,21 @@ impl TypesBuilder {
         id
     }
 
+    /// Adds a symbol that is no other's, even one with the same name from
+    /// the same place: a name whose identity is not in what the record
+    /// says.
+    pub fn add_symbol(&mut self, name: u32, origin: u32, specifier: u32) -> u32 {
+        let id = (self.symbols.len() / TYPE_SYMBOL_WORDS) as u32;
+        let base = self.symbols.len();
+
+        self.symbols.resize(base + TYPE_SYMBOL_WORDS, 0);
+        self.symbols[base + SY_NAME] = name;
+        self.symbols[base + SY_ORIGIN] = origin;
+        self.symbols[base + SY_SPECIFIER] = specifier;
+
+        id
+    }
+
     /// Reads a field back from a symbol already recorded.
     #[inline]
     pub fn symbol_field(&self, symbol: u32, field: usize) -> u32 {

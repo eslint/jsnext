@@ -399,6 +399,18 @@ interface ForeignSource {
 
 	/** Type ID in the buffer to the type it was brought in as. */
 	known: Map<number, number>;
+
+	/**
+	 * Type ID of a class, an interface, or an enum the buffer declares and
+	 * does not export under its name, to the symbol it is named by here.
+	 */
+	hidden: Map<number, number>;
+
+	/**
+	 * Symbol ID of a name the buffer itself read from somewhere else, to
+	 * the symbol it is named by here.
+	 */
+	others: Map<number, number>;
 }
 
 /**
@@ -1121,6 +1133,13 @@ export class TypesWalker {
 	readonly #importSources = new Map<number, ForeignSource | null>();
 
 	/**
+	 * Symbol ID of a name another buffer declares without exporting it, to
+	 * the type ID it declares there. An exported name is found among the
+	 * buffer's exports; one of these can only be found here.
+	 */
+	readonly #hiddenDeclared = new Map<number, number>();
+
+	/**
 	 * Scope symbol ID of an imported generic alias to its type parameters,
 	 * which the file that declares it lists with its export.
 	 */
@@ -1448,6 +1467,8 @@ export class TypesWalker {
 						origin: TYO_LIB,
 						specifier: 0,
 						known: new Map(),
+						hidden: new Map(),
+						others: new Map(),
 					};
 		this.#typeSymbolOf = new Int32Array(scope.symbolCount).fill(-1);
 		this.#canonical = new Int32Array(scope.symbolCount);
@@ -11005,7 +11026,14 @@ export class TypesWalker {
 			source =
 				types === undefined
 					? null
-					: { types, origin, specifier, known: new Map() };
+					: {
+							types,
+							origin,
+							specifier,
+							known: new Map(),
+							hidden: new Map(),
+							others: new Map(),
+						};
 			this.#importSources.set(specifier, source);
 		}
 
@@ -11149,10 +11177,12 @@ export class TypesWalker {
 		}
 
 		const builder = this.#builder;
-		const declared = this.#foreignDeclared(
-			source,
-			builder.stringAt(builder.symbolField(symbol, SY_NAME)),
-		);
+		const declared =
+			this.#hiddenDeclared.get(symbol) ??
+			this.#foreignDeclared(
+				source,
+				builder.stringAt(builder.symbolField(symbol, SY_NAME)),
+			);
 
 		if (declared === TYPE_NONE) {
 			return TYPE_NONE;
@@ -11704,8 +11734,8 @@ export class TypesWalker {
 		const args = isReference
 			? this.#importList(source, reader.typeField(id, TY_DATA0), depth)
 			: [];
-		let origin = reader.symbolField(symbol, SY_ORIGIN);
-		let specifier = 0;
+		const origin = reader.symbolField(symbol, SY_ORIGIN);
+		let named: number;
 		let shape =
 			TYS_REFERENCE |
 			(isReference
@@ -11722,31 +11752,77 @@ export class TypesWalker {
 
 			/*
 			 * A name is followed back into the buffer by looking it up
-			 * among the exports, so a name that would find something else
-			 * there, or nothing, is kept as a name that leads nowhere.
+			 * among the exports. One that would find something else there,
+			 * or nothing, is given a symbol of its own that remembers what
+			 * it declares; one that declares nothing to follow is kept as
+			 * a name that leads nowhere.
 			 */
 			if (
 				entry !== -1 &&
 				reader.exportField(entry, EX_TYPE) === declared
 			) {
-				origin = source.origin;
-				specifier = source.specifier;
+				named = builder.internSymbol(
+					builder.intern(name),
+					source.origin,
+					source.specifier,
+					0,
+					0,
+				);
+
+				// The library's own arrays are arrays here.
+				if (source.origin === TYO_LIB && name === "Array") {
+					shape |= TYS_ARRAY;
+				} else if (
+					source.origin === TYO_LIB &&
+					name === "ReadonlyArray"
+				) {
+					shape |= TYS_ARRAY | TYS_READONLY;
+				}
+			} else if (
+				declared !== TYPE_NONE &&
+				(reader.typeField(declared, TY_SHAPE) &
+					(TYS_CLASS | TYS_INTERFACE | TYS_REFERENCE)) !==
+					0 &&
+				(reader.typeField(declared, TY_SHAPE) & TYS_REFERENCE) === 0
+			) {
+				const known = source.hidden.get(declared);
+
+				named =
+					known ??
+					builder.addSymbol(
+						builder.intern(name),
+						source.origin,
+						source.specifier,
+					);
+
+				if (known === undefined) {
+					source.hidden.set(declared, named);
+					this.#hiddenDeclared.set(named, declared);
+				}
 			} else {
-				origin = TYO_GLOBAL;
+				named = builder.internSymbol(
+					builder.intern(name),
+					TYO_GLOBAL,
+					0,
+					0,
+					0,
+				);
 				shape |= TYS_UNRESOLVED;
 			}
-
-			// The library's own arrays are arrays here.
-			if (origin === TYO_LIB && name === "Array") {
-				shape |= TYS_ARRAY;
-			} else if (origin === TYO_LIB && name === "ReadonlyArray") {
-				shape |= TYS_ARRAY | TYS_READONLY;
-			}
+		} else if (origin !== TYO_FILE && origin !== TYO_PACKAGE) {
+			named = builder.internSymbol(builder.intern(name), origin, 0, 0, 0);
 		} else {
-			const written = reader.symbolField(symbol, SY_SPECIFIER);
+			/*
+			 * A name an imported file read from a third: its specifier was
+			 * written for that file and says nothing from this one, so the
+			 * name keeps its origin and is never followed.
+			 */
+			const known = source.others.get(symbol);
 
-			if (written !== 0) {
-				specifier = builder.intern(reader.string(written - 1)) + 1;
+			named = known ?? builder.addSymbol(builder.intern(name), origin, 0);
+
+			if (known === undefined) {
+				source.others.set(symbol, named);
 			}
 		}
 
@@ -11754,13 +11830,7 @@ export class TypesWalker {
 		return builder.internType(
 			isReference ? reader.typeField(id, TY_FLAGS) : TYF_OBJECT,
 			shape,
-			builder.internSymbol(
-				builder.intern(name),
-				origin,
-				specifier,
-				0,
-				0,
-			) + 1,
+			named + 1,
 			args.length === 0 ? 0 : builder.poolList(args),
 			0,
 		);

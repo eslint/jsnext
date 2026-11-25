@@ -337,6 +337,14 @@ struct ForeignSource<'s> {
 
     /// Type ID in the buffer to the type it was brought in as.
     known: HashMap<u32, u32>,
+
+    /// Type ID of a class, an interface, or an enum the buffer declares and
+    /// does not export under its name, to the symbol it is named by here.
+    hidden: HashMap<u32, u32>,
+
+    /// Symbol ID of a name the buffer itself read from somewhere else, to
+    /// the symbol it is named by here.
+    others: HashMap<u32, u32>,
 }
 
 /// Where a narrowing that nothing writes to ends: never.
@@ -762,6 +770,11 @@ pub struct TypesWalker<'a, 'b> {
     /// a specifier no buffer was given for.
     import_sources: HashMap<u32, Option<usize>>,
 
+    /// Symbol ID of a name another buffer declares without exporting it,
+    /// to the type ID it declares there. An exported name is found among
+    /// the buffer's exports; one of these can only be found here.
+    hidden_declared: HashMap<u32, u32>,
+
     /// Scope symbol ID of an imported generic alias to its type
     /// parameters, which the file that declares it lists with its export.
     imported_aliases: HashMap<u32, Vec<u32>>,
@@ -927,6 +940,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     origin: TYO_LIB,
                     specifier: 0,
                     known: HashMap::new(),
+                    hidden: HashMap::new(),
+                    others: HashMap::new(),
                 })
                 .into_iter()
                 .collect(),
@@ -936,6 +951,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 .map(|(specifier, types)| (specifier.as_slice(), types))
                 .collect(),
             import_sources: HashMap::new(),
+            hidden_declared: HashMap::new(),
             imported_aliases: HashMap::new(),
             default_export: TYPE_NONE,
             exported: HashSet::new(),
@@ -9215,6 +9231,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 origin,
                 specifier,
                 known: HashMap::new(),
+                    hidden: HashMap::new(),
+                    others: HashMap::new(),
             });
 
             self.sources.len() - 1
@@ -9333,7 +9351,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             .builder
             .string_at(self.builder.symbol_field(symbol, SY_NAME))
             .to_vec();
-        let declared = self.foreign_declared(source, &declared_name);
+        let declared = match self.hidden_declared.get(&symbol) {
+            Some(&hidden) => hidden,
+            None => self.foreign_declared(source, &declared_name),
+        };
 
         if declared == TYPE_NONE {
             return TYPE_NONE;
@@ -9766,8 +9787,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         } else {
             Vec::new()
         };
-        let mut origin = types.symbol_field(symbol, SY_ORIGIN);
-        let mut specifier = 0;
+        let origin = types.symbol_field(symbol, SY_ORIGIN);
+        let name_id = self.builder.intern(name);
+        let local;
         let mut shape = TYS_REFERENCE
             | if is_reference {
                 types.type_field(id, TY_SHAPE)
@@ -9777,36 +9799,75 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             };
 
         if origin == TYO_LOCAL {
+            let declared_shape = if declared == TYPE_NONE {
+                TYS_REFERENCE
+            } else {
+                types.type_field(declared, TY_SHAPE)
+            };
+
             // A name is followed back into the buffer by looking it up
-            // among the exports, so a name that would find something else
-            // there, or nothing, is kept as a name that leads nowhere.
+            // among the exports. One that would find something else there,
+            // or nothing, is given a symbol of its own that remembers what
+            // it declares; one that declares nothing to follow is kept as
+            // a name that leads nowhere.
             if types
                 .export_of(name)
                 .is_some_and(|entry| types.export_field(entry, EX_TYPE) == declared)
             {
-                origin = self.sources[source].origin;
-                specifier = self.sources[source].specifier;
+                let source_origin = self.sources[source].origin;
+
+                local = self.builder.intern_symbol(
+                    name_id,
+                    source_origin,
+                    self.sources[source].specifier,
+                    0,
+                    0,
+                );
+
+                // The library's own arrays are arrays here.
+                if source_origin == TYO_LIB && is_ascii_name(name, "Array") {
+                    shape |= TYS_ARRAY;
+                } else if source_origin == TYO_LIB && is_ascii_name(name, "ReadonlyArray") {
+                    shape |= TYS_ARRAY | TYS_READONLY;
+                }
+            } else if (declared_shape & (TYS_CLASS | TYS_INTERFACE)) != 0
+                && (declared_shape & TYS_REFERENCE) == 0
+            {
+                local = match self.sources[source].hidden.get(&declared) {
+                    Some(&known) => known,
+                    None => {
+                        let made = self.builder.add_symbol(
+                            name_id,
+                            self.sources[source].origin,
+                            self.sources[source].specifier,
+                        );
+
+                        self.sources[source].hidden.insert(declared, made);
+                        self.hidden_declared.insert(made, declared);
+                        made
+                    }
+                };
             } else {
-                origin = TYO_GLOBAL;
+                local = self.builder.intern_symbol(name_id, TYO_GLOBAL, 0, 0, 0);
                 shape |= TYS_UNRESOLVED;
             }
-
-            // The library's own arrays are arrays here.
-            if origin == TYO_LIB && is_ascii_name(name, "Array") {
-                shape |= TYS_ARRAY;
-            } else if origin == TYO_LIB && is_ascii_name(name, "ReadonlyArray") {
-                shape |= TYS_ARRAY | TYS_READONLY;
-            }
+        } else if origin != TYO_FILE && origin != TYO_PACKAGE {
+            local = self.builder.intern_symbol(name_id, origin, 0, 0, 0);
         } else {
-            let written = types.symbol_field(symbol, SY_SPECIFIER);
+            // A name an imported file read from a third: its specifier was
+            // written for that file and says nothing from this one, so the
+            // name keeps its origin and is never followed.
+            local = match self.sources[source].others.get(&symbol) {
+                Some(&known) => known,
+                None => {
+                    let made = self.builder.add_symbol(name_id, origin, 0);
 
-            if written != 0 {
-                specifier = self.builder.intern(types.string(written - 1)) + 1;
-            }
+                    self.sources[source].others.insert(symbol, made);
+                    made
+                }
+            };
         }
 
-        let name_id = self.builder.intern(name);
-        let local = self.builder.intern_symbol(name_id, origin, specifier, 0, 0);
         let pool = if args.is_empty() {
             0
         } else {

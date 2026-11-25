@@ -1003,10 +1003,20 @@ the imported name:
 - a **namespace import** is read member by member: `ns.name` is the value
   the file exports as `name`.
 
-A type the imported file itself got from somewhere else keeps the origin
-that file recorded for it, and a type the file declares but does not
-export is kept as a name that leads nowhere: a name is followed back into
-a buffer through its exports, so one that is not there cannot be followed.
+A name is followed back into a buffer through its exports, so a class or
+an interface the file declares but **does not export** — the `Hidden` that
+an exported `hidden(): Hidden` returns — cannot be found that way. It is
+given a symbol of its own instead, one no other name shares, and the walk
+remembers which type that symbol declares in the buffer; a member read
+through it is found there as an exported type's is. The same is done for a
+name the exports list as something else, such as an interface declared
+inside a function beside an exported interface of the same name.
+
+A type the imported file itself got from **a third file** keeps the origin
+that file recorded for it and loses the specifier: `"./c"` was written for
+the imported file and says nothing from this one, where the same string may
+name another file. Such a name is never followed, even when this file
+imports a `"./c"` of its own.
 
 What is not read: an enum, which stays a name; a class's static members,
 since a class standing where a value does is not what its instances are; a

@@ -156,17 +156,21 @@ if (binding === null) {
 				"export class Point { x = 0; norm(): number { return 0; } }",
 				"export function parse(text: string): Shape { return null!; }",
 				"export const limit = 10, names: string[] = [];",
+				'import { Far } from "./c";',
+				"interface Hidden { secret: number; next(): Hidden; box: Box<Far> }",
+				"export function hidden(): Hidden { return null!; }",
 			].join("\n"),
 		);
 		const exported = jskit.inferTypes(exporting, jskit.analyze(exporting));
 		const parsed = jskit.parse(
 			[
-				'import { Shape, Box, Maybe, Point, parse, limit, names } from "./b";',
+				'import { Shape, Box, Maybe, Point, parse, limit, names, hidden } from "./b";',
 				'import * as ns from "./b";',
 				'import { other } from "./c";',
 				"declare const maybe: Maybe<Shape>; declare const box: Box<string>;",
 				'parse("x").area(); parse("x").self(); new Point().norm(); maybe;',
 				"box.get(); limit; names.length; ns.limit; ns.parse; other;",
+				"hidden().secret; hidden().next().box.value; hidden().next().next();",
 			].join("\n"),
 		);
 		const scope = jskit.analyze(parsed);

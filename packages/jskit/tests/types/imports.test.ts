@@ -155,7 +155,7 @@ describe("a name imported from a file whose buffer is given", () => {
 			"check(1) => boolean",
 			"main() => string | number",
 			"hidden() => Hidden",
-			"hidden().secret => unknown",
+			"hidden().secret => number",
 			"point => Point",
 			"point.x => number",
 			"mode => mode",
@@ -214,7 +214,7 @@ describe("a name imported from a file whose buffer is given", () => {
 		expect(other).toEqual(alone);
 		expect(
 			given.filter((line, index) => line !== alone[index]).length,
-		).toBe(40);
+		).toBe(41);
 	});
 
 	it("reads one buffer for every file that imports it", () => {
@@ -229,5 +229,69 @@ describe("a name imported from a file whose buffer is given", () => {
 		expect(() =>
 			typesOf(IMPORTING, { imports: { "./b": new ArrayBuffer(8) } }),
 		).toThrow(TypeError);
+	});
+});
+
+describe("a type an imported file declares and does not export", () => {
+	const exporting = `import { Shape } from "./c";
+interface Hidden { secret: number; next(): Hidden; box: Wrap<string> }
+interface Wrap<T> { value: T }
+class Inner { depth = 1; twin(): Inner { return this; } }
+export function hidden(): Hidden { return null!; }
+export function inner(): Inner { return new Inner(); }
+export function make() { interface Local { inner: number } const v: Local = { inner: 1 }; return v; }
+export interface Local { outer: string }
+export function shape(): Shape { return null!; }`;
+
+	it("is followed through the value that has it", () => {
+		const code = `import { hidden, inner } from "./b";
+hidden(); hidden().secret; hidden().next().secret; hidden().box; hidden().box.value; inner().depth; inner().twin().depth;`;
+
+		expect(
+			statements(code, { imports: { "./b": typesOf(exporting) } }),
+		).toEqual([
+			"hidden() => Hidden",
+			"hidden().secret => number",
+			"hidden().next().secret => number",
+			"hidden().box => Wrap<string>",
+			"hidden().box.value => string",
+			"inner().depth => number",
+			"inner().twin().depth => number",
+		]);
+	});
+
+	it("is not the export that has its name", () => {
+		const code = `import { make, Local } from "./b"; declare const local: Local;
+make(); make().inner; make().outer; local.outer; local.inner;`;
+
+		expect(
+			statements(code, { imports: { "./b": typesOf(exporting) } }),
+		).toEqual([
+			"make() => Local",
+			"make().inner => number",
+			"make().outer => unknown",
+			"local.outer => string",
+			"local.inner => unknown",
+		]);
+	});
+
+	it("is not followed when the imported file read it from a third", () => {
+		const third = typesOf("export interface Shape { name: string }");
+		const code = `import { shape } from "./b"; import { Shape } from "./c"; declare const mine: Shape;
+shape(); shape().name; mine.name;`;
+
+		// The checker answers `string`: `./c` is not known to be one file.
+		expect(
+			statements(code, {
+				imports: {
+					"./b": typesOf(exporting, { imports: { "./c": third } }),
+					"./c": third,
+				},
+			}),
+		).toEqual([
+			"shape() => Shape",
+			"shape().name => unknown",
+			"mine.name => string",
+		]);
 	});
 });

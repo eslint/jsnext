@@ -614,6 +614,28 @@ export class TypesBuilder {
 		return id;
 	}
 
+	/**
+	 * Adds a symbol that is no other's, even one with the same name from
+	 * the same place: a name whose identity is not in what the record says.
+	 * @param name The name's string ID.
+	 * @param origin The `TYO_*` origin code.
+	 * @param specifier The specifier's string ID plus one, or `0` for none.
+	 * @returns The symbol's ID.
+	 */
+	addSymbol(name: number, origin: number, specifier: number): number {
+		const id = this.#symbols.length / TYPE_SYMBOL_WORDS;
+		const base = this.#symbols.reserve(TYPE_SYMBOL_WORDS);
+		const words = this.#symbols.data;
+
+		words[base + SY_NAME] = name;
+		words[base + SY_ORIGIN] = origin;
+		words[base + SY_SPECIFIER] = specifier;
+		words[base + SY_DECL] = 0;
+		words[base + SY_TARGET] = 0;
+
+		return id;
+	}
+
 	//-------------------------------------------------------------------------
 	// Lists and lookups
 	//-------------------------------------------------------------------------
