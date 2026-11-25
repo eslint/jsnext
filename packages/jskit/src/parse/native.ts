@@ -101,6 +101,8 @@ export interface NativeBinding {
 		scope: ArrayBuffer,
 		text: string,
 		lib: boolean,
+		specifiers: string[],
+		imports: ArrayBuffer[],
 	): ArrayBuffer;
 }
 

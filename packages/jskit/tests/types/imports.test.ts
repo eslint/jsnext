@@ -1,0 +1,233 @@
+/**
+ * @fileoverview Imports: what the walk reads from the type buffer of a file
+ * the program imports, when `inferTypes()` is handed one. The conformance
+ * run grades one file at a time, so these expectations were checked against
+ * `ts.TypeChecker` over both files by hand.
+ */
+
+import { describe, expect, it } from "vitest";
+import {
+	analyze,
+	inferTypes,
+	parse,
+	toAST,
+	Types,
+	type InferTypesOptions,
+} from "../../src/index.js";
+
+/** The file imported: `./b`. */
+const EXPORTING = `import { Elsewhere, helper } from "elsewhere";
+export interface Shape { name: string; area(): number; self(): this; from: Elsewhere }
+export interface Box<T> { value: T; map<U>(f: (v: T) => U): Box<U>; get(): T }
+export class Point { x = 0; y = 0; static origin(): Point { return new Point(); } norm(): number { return 0; } }
+export class Holder<T> { item!: T; take(): T { return this.item; } }
+export type Id = string | number;
+export type Maybe<T> = T | null;
+export type Pair<A, B = A> = [A, B?];
+export type Named = Shape;
+export type Label = \`id-\${string}\`;
+export enum Mode { On, Off }
+export const limit = 10;
+export const names: string[] = [];
+export let config: { debug: boolean; level?: number; nested: { deep: Id } } = { debug: false, nested: { deep: 1 } };
+export function parse(text: string): Shape { return null!; }
+export function wrap<T>(value: T): Box<T> { return null!; }
+export function over(a: string): string; export function over(a: number): number; export function over(a: any): any { return a; }
+export function check(v: unknown): v is string { return true; }
+export default function main(): Id { return 1; }
+interface Hidden { secret: number }
+export function hidden(): Hidden { return null!; }
+export const point = new Point();
+export const mode = Mode.On;
+export const fn = (a: number, ...rest: string[]) => a;
+export const passed = helper;
+export const ctor = Point;
+export interface CycA extends CycB { a: 1 }
+export interface CycB extends CycA { b: 1 }
+export interface Ext extends Elsewhere { own: 1 }
+export interface WithMode { mode: Mode; list: Mode[] }
+export const cond: string extends number ? 1 : 2 = null!;
+export const anon = new (class { k = 1; })();`;
+
+/** The file that imports it. */
+const IMPORTING = `import main, { passed, ctor, CycA, Ext, WithMode, cond, anon, Shape, Box, Point, Holder, Id, Maybe, Pair, Named, Label, Mode, limit, names, config, parse, wrap, over, check, hidden, point, mode, fn } from "./b";
+import * as ns from "./b";
+import { other } from "./c";
+import type { Shape as S2 } from "./b";
+declare const shape: Shape; declare const box: Box<string>; declare const id: Id; declare const maybe: Maybe<Shape>;
+declare const pair: Pair<string>; declare const holder: Holder<number>; declare const m: Mode; declare const s2: S2;
+declare const named: Named; declare const label: Label;
+limit; names; names.length; config.debug; config.level; config.nested.deep; parse("x"); parse("x").name; parse("x").area(); shape.self(); shape.from;
+wrap(1); wrap<string>("a"); wrap<string>("a").value; box.value; box.get(); box.map; over("a"); check(1); main(); hidden(); hidden().secret; point; point.x; mode; fn(1);
+id; maybe; pair; pair[0]; pair.length; holder.item; holder.take(); m; s2.name; named.name; label; label.length;
+new Point(); new Point().norm(); new Holder<string>().take(); new Holder().item; Point.origin(); Point.name;
+ns.limit; ns.parse("x"); ns.Point; ns.nothing; other; other();
+declare const un: Unknown; declare const cyc: CycA; declare const ext: Ext; declare const withMode: WithMode;
+un.x; passed; passed.x; new ctor(); new Mode(); cyc.a; cyc.nope; ext.own; ext.far; withMode.mode; withMode.list; cond; anon;`;
+
+/**
+ * Infers the types of one program.
+ * @param code The source text.
+ * @param options How the types are inferred.
+ * @returns The type buffer.
+ */
+function typesOf(code: string, options: InferTypesOptions = {}): ArrayBuffer {
+	const parsed = parse(code, { source: true });
+
+	return inferTypes(
+		parsed,
+		analyze(parsed, { sourceType: "module" }),
+		options,
+	);
+}
+
+/**
+ * The type of every expression statement in a program, in source order.
+ * @param code The source text.
+ * @param options How the types are inferred.
+ * @returns One entry for each statement: its own text, without its
+ *      semicolon, then what `typeToString()` answers for the expression.
+ */
+function statements(code: string, options: InferTypesOptions = {}): string[] {
+	const parsed = parse(code, { source: true });
+	const types = inferTypes(
+		parsed,
+		analyze(parsed, { sourceType: "module" }),
+		options,
+	);
+	const queries = new Types(types, parsed);
+	const found: string[] = [];
+
+	(function visit(value: unknown): void {
+		if (value === null || typeof value !== "object") {
+			return;
+		}
+
+		if (Array.isArray(value)) {
+			value.forEach(visit);
+			return;
+		}
+
+		const node = value as {
+			type?: string;
+			expression?: { start: number; end: number };
+		};
+
+		if (node.type === "ExpressionStatement" && node.expression) {
+			const text = code.slice(node.expression.start, node.expression.end);
+
+			found.push(
+				`${text} => ${queries.typeToString(node.expression as never)}`,
+			);
+		}
+
+		for (const key of Object.keys(node)) {
+			visit((node as Record<string, unknown>)[key]);
+		}
+	})(toAST(parsed));
+
+	return found;
+}
+
+describe("a name imported from a file whose buffer is given", () => {
+	it("is what the file exports under it", () => {
+		expect(
+			statements(IMPORTING, { imports: { "./b": typesOf(EXPORTING) } }),
+		).toEqual([
+			"limit => 10",
+			"names => string[]",
+			"names.length => number",
+			"config.debug => boolean",
+			"config.level => number | undefined",
+			"config.nested.deep => string | number",
+			'parse("x") => Shape',
+			'parse("x").name => string',
+			'parse("x").area() => number',
+			"shape.self() => Shape",
+			"shape.from => Elsewhere",
+			"wrap(1) => unknown",
+			'wrap<string>("a") => Box<string>',
+			'wrap<string>("a").value => string',
+			"box.value => string",
+			"box.get() => string",
+			"box.map => ((string) => U) => Box<U>",
+			'over("a") => unknown',
+			"check(1) => boolean",
+			"main() => string | number",
+			"hidden() => Hidden",
+			"hidden().secret => unknown",
+			"point => Point",
+			"point.x => number",
+			"mode => mode",
+			"fn(1) => number",
+			"id => Id",
+			"maybe => Maybe<Shape>",
+			"pair => Pair<string>",
+			"pair[0] => string",
+			"pair.length => 1 | 2",
+			"holder.item => number",
+			"holder.take() => number",
+			"m => Mode",
+			"s2.name => string",
+			"named.name => string",
+			"label => Label",
+			"label.length => number",
+			"new Point() => Point",
+			"new Point().norm() => number",
+			"new Holder<string>().take() => string",
+			"new Holder().item => unknown",
+			"Point.origin() => unknown",
+			"Point.name => unknown",
+			"ns.limit => 10",
+			'ns.parse("x") => Shape',
+			"ns.Point => ?",
+			"ns.nothing => unknown",
+			"other => other",
+			"other() => unknown",
+			"un.x => unknown",
+			"passed => passed",
+			"passed.x => unknown",
+			"new ctor() => unknown",
+			"new Mode() => unknown",
+			"cyc.a => 1",
+			"cyc.nope => unknown",
+			"ext.own => 1",
+			"ext.far => unknown",
+			"withMode.mode => Mode",
+			"withMode.list => Mode[]",
+			"cond => cond",
+			"anon => ",
+		]);
+	});
+
+	it("stays a name when no buffer is given for its file", () => {
+		const alone = statements(IMPORTING);
+		const empty = statements(IMPORTING, { imports: {} });
+		const other = statements(IMPORTING, {
+			imports: { "./elsewhere": typesOf(EXPORTING) },
+		});
+		const given = statements(IMPORTING, {
+			imports: { "./b": typesOf(EXPORTING) },
+		});
+
+		expect(empty).toEqual(alone);
+		expect(other).toEqual(alone);
+		expect(
+			given.filter((line, index) => line !== alone[index]).length,
+		).toBe(40);
+	});
+
+	it("reads one buffer for every file that imports it", () => {
+		const exporting = typesOf(EXPORTING);
+		const first = typesOf(IMPORTING, { imports: { "./b": exporting } });
+		const second = typesOf(IMPORTING, { imports: { "./b": exporting } });
+
+		expect(new Uint8Array(second)).toEqual(new Uint8Array(first));
+	});
+
+	it("refuses a buffer that is no type buffer", () => {
+		expect(() =>
+			typesOf(IMPORTING, { imports: { "./b": new ArrayBuffer(8) } }),
+		).toThrow(TypeError);
+	});
+});

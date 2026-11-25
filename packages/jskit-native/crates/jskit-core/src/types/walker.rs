@@ -325,9 +325,9 @@ const ENUM_VALUE_DEPTH: u32 = 8;
 const FOREIGN_DEPTH: u32 = 12;
 
 /// A type buffer the walk reads types out of, and what it has read so far.
-struct ForeignSource {
+struct ForeignSource<'s> {
     /// The buffer, indexed by export and by member name.
-    types: &'static ForeignTypes,
+    types: &'s ForeignTypes,
 
     /// The origin a name the buffer declares has in this file.
     origin: u32,
@@ -752,7 +752,19 @@ pub struct TypesWalker<'a, 'b> {
     after_if: Vec<u32>,
 
     /// The buffers the walk reads types out of.
-    sources: Vec<ForeignSource>,
+    sources: Vec<ForeignSource<'b>>,
+
+    /// The type buffers of the files the program imports, by module
+    /// specifier as the program writes it.
+    imports: HashMap<&'b [u16], &'b ForeignTypes>,
+
+    /// A specifier's string ID plus one to the buffer it names, `None` for
+    /// a specifier no buffer was given for.
+    import_sources: HashMap<u32, Option<usize>>,
+
+    /// Scope symbol ID of an imported generic alias to its type
+    /// parameters, which the file that declares it lists with its export.
+    imported_aliases: HashMap<u32, Vec<u32>>,
 
     /// Which of them is the standard library's, `None` when the walk reads
     /// without one.
@@ -838,6 +850,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         scope_words: &'b [u32],
         builder: &'b mut TypesBuilder,
         library: Option<&'static ForeignTypes>,
+        imports: &'b [(Vec<u16>, ForeignTypes)],
     ) -> Self {
         let symbol_count = scope_words[SCOPE_H_SYMBOL_COUNT] as usize;
         let mut symbol_of_ident: HashMap<u32, u32> = HashMap::new();
@@ -918,6 +931,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 .into_iter()
                 .collect(),
             library: library.map(|_| 0),
+            imports: imports
+                .iter()
+                .map(|(specifier, types)| (specifier.as_slice(), types))
+                .collect(),
+            import_sources: HashMap::new(),
+            imported_aliases: HashMap::new(),
             default_export: TYPE_NONE,
             exported: HashSet::new(),
             returns: None,
@@ -2056,6 +2075,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// The type parameters a local type alias declares, in order; empty
     /// when the symbol is no generic alias.
     fn alias_parameters(&self, symbol: u32) -> Vec<u32> {
+        if let Some(imported) = self.imported_aliases.get(&symbol) {
+            return imported.clone();
+        }
+
         let ast = self.ast;
         let defs_pool = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
         let count = scope_list_count(self.scope_words, defs_pool);
@@ -3690,23 +3713,35 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.builder.pool_count(args)
         };
         let defs_pool = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
-        let count = scope_list_count(self.scope_words, defs_pool);
+        let imported = self.imported_aliases.get(&symbol).cloned();
+        let count = if imported.is_some() {
+            1
+        } else {
+            scope_list_count(self.scope_words, defs_pool)
+        };
         let mut from: Vec<u32> = Vec::new();
         let mut to: Vec<u32> = Vec::new();
 
+        // An imported alias has one list, and no declaration here to read.
         for i in 0..count {
-            let def = scope_list_item(self.scope_words, defs_pool, i);
-            let node = self.node_at(scope_definition_field(self.scope_words, def, D_NODE));
-            let kind = ast.kind(node);
+            let parameters = match &imported {
+                Some(list) => list.clone(),
+                None => {
+                    let def = scope_list_item(self.scope_words, defs_pool, i);
+                    let node =
+                        self.node_at(scope_definition_field(self.scope_words, def, D_NODE));
+                    let kind = ast.kind(node);
 
-            if kind != N_CLASS_DECLARATION
-                && kind != N_TS_INTERFACE_DECLARATION
-                && kind != N_TS_TYPE_ALIAS_DECLARATION
-            {
-                continue;
-            }
+                    if kind != N_CLASS_DECLARATION
+                        && kind != N_TS_INTERFACE_DECLARATION
+                        && kind != N_TS_TYPE_ALIAS_DECLARATION
+                    {
+                        continue;
+                    }
 
-            let parameters = self.parameter_types(self.type_parameters(node));
+                    self.parameter_types(self.type_parameters(node))
+                }
+            };
 
             for (j, &parameter) in parameters.iter().enumerate() {
                 let mut value = TYPE_NONE;
@@ -4046,8 +4081,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let symbol = self.builder.type_field(type_id, TY_SYMBOL);
             let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
 
-            // A name this file does not declare is read where it is declared.
-            if target == 0 {
+            // A name this file does not declare is read where it is
+            // declared. An import binding standing where a value does is the
+            // value: a namespace's member is the export of that name, and
+            // what a class has as a value — its static members — is not
+            // what its instances have.
+            if (shape & TYS_FOREIGN) != 0 {
+                return self.namespace_member(symbol - 1, name);
+            }
+
+            if target == 0
+                || (self.builder.symbol_field(symbol - 1, SY_ORIGIN) != TYO_LOCAL
+                    && !self.imported_aliases.contains_key(&(target - 1)))
+            {
                 return self.foreign_reference_member(type_id, symbol - 1, name, depth);
             }
 
@@ -7783,14 +7829,73 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 continue;
             }
 
-            let symbol_id = self.symbol_for(symbol as u32);
-            let type_id =
-                self.builder
-                    .intern_type(0, TYS_REFERENCE | TYS_FOREIGN, symbol_id + 1, 0, 0);
+            let named = self.symbol_for(symbol as u32);
+            let type_id = self
+                .builder
+                .intern_type(0, TYS_REFERENCE | TYS_FOREIGN, named + 1, 0, 0);
+            let mut value = type_id;
+            let mut declared = type_id;
 
-            self.builder.set_symbol_type(symbol as u32, type_id);
-            self.builder.set_declared_type(symbol as u32, type_id);
-            self.record(local, type_id);
+            // With the buffer of the file the name comes from in hand, the
+            // binding is what that file exports under the name: the type of
+            // its value, and for an alias the type it names. A class, an
+            // interface, or an enum stays the name it is, to be followed
+            // when a member of it is read.
+            let found = match self.source_of(named) {
+                Some(source) if ast.kind(specifier) != N_IMPORT_NAMESPACE_SPECIFIER => {
+                    let name = self
+                        .builder
+                        .string_at(self.builder.symbol_field(named, SY_NAME))
+                        .to_vec();
+
+                    self.sources[source]
+                        .types
+                        .export_of(&name)
+                        .map(|entry| (source, entry))
+                }
+                _ => None,
+            };
+
+            if let Some((source, entry)) = found {
+                let foreign = self.sources[source].types;
+                let exported = foreign.export_field(entry, EX_TYPE);
+                let shape = if exported == TYPE_NONE {
+                    0
+                } else {
+                    foreign.type_field(exported, TY_SHAPE)
+                };
+                let imported =
+                    self.import_type(source, foreign.export_field(entry, EX_VALUE), FOREIGN_DEPTH);
+
+                // A value brought in as nothing known stays the name.
+                if imported != TYPE_NONE
+                    && (self.builder.type_field(imported, TY_SHAPE) & TYS_DEFERRED) == 0
+                {
+                    value = imported;
+                }
+
+                if exported != TYPE_NONE
+                    && foreign.type_field(exported, TY_FLAGS) != TYF_ENUM
+                    && ((shape & (TYS_CLASS | TYS_INTERFACE)) == 0 || (shape & TYS_REFERENCE) != 0)
+                {
+                    let target = self.import_type(source, exported, FOREIGN_DEPTH);
+
+                    if target != TYPE_NONE {
+                        let parameters = self.import_list(
+                            source,
+                            foreign.export_field(entry, EX_PARAMETERS),
+                            FOREIGN_DEPTH,
+                        );
+
+                        declared = target;
+                        self.imported_aliases.insert(symbol as u32, parameters);
+                    }
+                }
+            }
+
+            self.builder.set_symbol_type(symbol as u32, value);
+            self.builder.set_declared_type(symbol as u32, declared);
+            self.record(local, value);
         }
     }
 
@@ -9007,11 +9112,116 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// The buffer a symbol's declaration lives in, when the walk was given
     /// one: the standard library's, for a name the library declares.
-    fn source_of(&self, symbol: u32) -> Option<usize> {
-        if self.builder.symbol_field(symbol, SY_ORIGIN) == TYO_LIB {
-            self.library
+    fn source_of(&mut self, symbol: u32) -> Option<usize> {
+        let origin = self.builder.symbol_field(symbol, SY_ORIGIN);
+
+        if origin == TYO_LIB {
+            return self.library;
+        }
+
+        let specifier = self.builder.symbol_field(symbol, SY_SPECIFIER);
+
+        if self.imports.is_empty()
+            || specifier == 0
+            || (origin != TYO_FILE && origin != TYO_PACKAGE)
+        {
+            return None;
+        }
+
+        if let Some(&known) = self.import_sources.get(&specifier) {
+            return known;
+        }
+
+        let found = self
+            .imports
+            .get(self.builder.string_at(specifier - 1))
+            .copied();
+        let source = found.map(|types| {
+            self.sources.push(ForeignSource {
+                types,
+                origin,
+                specifier,
+                known: HashMap::new(),
+            });
+
+            self.sources.len() - 1
+        });
+
+        self.import_sources.insert(specifier, source);
+
+        source
+    }
+
+    /// What `new` makes of an imported name: a reference to the class the
+    /// name's file exports under it. `TYPE_NONE` when the file's buffer
+    /// was not given or the name is not a class there.
+    fn imported_instance(&mut self, symbol: u32, args_node: u32, node: u32) -> u32 {
+        let ast = self.ast;
+        let Some(source) = self.source_of(symbol) else {
+            return TYPE_NONE;
+        };
+        let name = self
+            .builder
+            .string_at(self.builder.symbol_field(symbol, SY_NAME))
+            .to_vec();
+        let declared = self.foreign_declared(source, &name);
+
+        if declared == TYPE_NONE
+            || (self.sources[source].types.type_field(declared, TY_SHAPE) & TYS_CLASS) == 0
+        {
+            return TYPE_NONE;
+        }
+
+        let mut args: Vec<u32> = Vec::new();
+
+        if args_node != 0 {
+            let list = ast.field(args_node, NODE_A);
+            let size = ast.raw_list_size(list);
+
+            for i in 0..size {
+                args.push(self.convert(ast.raw_list_item(list, i)));
+            }
+        }
+
+        if args.is_empty() {
+            self.builder
+                .intern_type(TYF_OBJECT, TYS_REFERENCE, symbol + 1, 0, 0)
         } else {
-            None
+            let pool = self.builder.pool_list(&args);
+            let handle = self.handle(node);
+
+            self.builder
+                .add_type(TYF_OBJECT, TYS_REFERENCE, symbol + 1, pool, 0, 0, 0, handle)
+        }
+    }
+
+    /// A member read off a namespace import: `ns.name`, for
+    /// `import * as ns from "./file"`, is the value the file exports
+    /// under that name. `TYPE_NONE` when the binding is no namespace
+    /// import, its file's buffer was not given, or the file exports no
+    /// such value.
+    fn namespace_member(&mut self, symbol: u32, name: &[u16]) -> u32 {
+        let decl = self.builder.symbol_field(symbol, SY_DECL);
+
+        if decl == 0 {
+            return TYPE_NONE;
+        }
+
+        let Some(source) = self.source_of(symbol) else {
+            return TYPE_NONE;
+        };
+
+        if self.ast.kind(self.node_at(decl)) != N_IMPORT_NAMESPACE_SPECIFIER {
+            return TYPE_NONE;
+        }
+
+        let types = self.sources[source].types;
+
+        match types.export_of(name) {
+            Some(entry) => {
+                self.import_type(source, types.export_field(entry, EX_VALUE), FOREIGN_DEPTH)
+            }
+            None => TYPE_NONE,
         }
     }
 
@@ -9321,7 +9531,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         if (shape & (TYS_DEFERRED | TYS_UNRESOLVED | TYS_FOREIGN)) != 0 {
             return if (shape & TYS_REFERENCE) != 0 {
-                self.import_name(source, id, depth)
+                self.import_name(source, id, depth, TYPE_NONE)
             } else {
                 self.opaque()
             };
@@ -9336,7 +9546,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return if types.type_field(id, TY_SYMBOL) == 0 {
                 self.opaque()
             } else {
-                self.import_name(source, id, depth)
+                self.import_name(source, id, depth, id)
             };
         }
 
@@ -9438,7 +9648,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let target = types.symbol_field(symbol, SY_TARGET);
 
         if types.symbol_field(symbol, SY_ORIGIN) != TYO_LOCAL || target == 0 {
-            return self.import_name(source, id, depth);
+            return self.import_name(source, id, depth, TYPE_NONE);
         }
 
         let declared = types.declared_type(target - 1);
@@ -9449,7 +9659,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         };
 
         if (shape & (TYS_CLASS | TYS_INTERFACE)) != 0 && (shape & TYS_REFERENCE) == 0 {
-            return self.import_name(source, id, depth);
+            return self.import_name(source, id, depth, declared);
         }
 
         // An alias: what it names, or what its arguments make of it.
@@ -9459,8 +9669,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             types.type_field(id, TY_DATA1)
         };
 
+        // One that is not read through is still the name the buffer exports.
         if aliased == TYPE_NONE || types.type_field(aliased, TY_FLAGS) == TYF_ENUM {
-            self.import_name(source, id, depth)
+            self.import_name(source, id, depth, declared)
         } else {
             self.import_type(source, aliased, depth - 1)
         }
@@ -9469,8 +9680,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// Brings in a named type as a reference to its name: a class, an
     /// interface, or a name the buffer itself could not follow. A name the
     /// buffer declares is stamped with where the buffer is from; any other
-    /// keeps the origin the buffer recorded.
-    fn import_name(&mut self, source: usize, id: u32, depth: u32) -> u32 {
+    /// keeps the origin the buffer recorded. `declared` is the class or
+    /// interface the name declares in that buffer, `TYPE_NONE` for a name
+    /// that declares neither there.
+    fn import_name(&mut self, source: usize, id: u32, depth: u32, declared: u32) -> u32 {
         let types = self.sources[source].types;
         let symbol = types.type_field(id, TY_SYMBOL) - 1;
         let name = types.string(types.symbol_field(symbol, SY_NAME));
@@ -9491,8 +9704,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             };
 
         if origin == TYO_LOCAL {
-            origin = self.sources[source].origin;
-            specifier = self.sources[source].specifier;
+            // A name is followed back into the buffer by looking it up
+            // among the exports, so a name that would find something else
+            // there, or nothing, is kept as a name that leads nowhere.
+            if types
+                .export_of(name)
+                .is_some_and(|entry| types.export_field(entry, EX_TYPE) == declared)
+            {
+                origin = self.sources[source].origin;
+                specifier = self.sources[source].specifier;
+            } else {
+                origin = TYO_GLOBAL;
+                shape |= TYS_UNRESOLVED;
+            }
 
             // The library's own arrays are arrays here.
             if origin == TYO_LIB && is_ascii_name(name, "Array") {
@@ -9516,8 +9740,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.builder.pool_list(&args)
         };
 
-        self.builder
-            .intern_type(TYF_OBJECT, shape, local + 1, pool, 0)
+        // A name that is not known for an object keeps the flags it had.
+        let flags = if is_reference {
+            types.type_field(id, TY_FLAGS)
+        } else {
+            TYF_OBJECT
+        };
+
+        self.builder.intern_type(flags, shape, local + 1, pool, 0)
     }
 
     /// Brings in a function, or the signatures of an overloaded one. Its
@@ -11198,6 +11428,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 type_id = self.constructed(instance, ast.field(node, NODE_C), node, &types);
             }
+        }
+
+        // `new C()` for a class imported from a file whose buffer was
+        // given: an instance of that class, named as an annotation names
+        // it and carrying any written type arguments.
+        if type_id == TYPE_NONE
+            && callee != TYPE_NONE
+            && (self.builder.type_field(callee, TY_SHAPE) & TYS_FOREIGN) != 0
+        {
+            let symbol = self.builder.type_field(callee, TY_SYMBOL) - 1;
+
+            type_id = self.imported_instance(symbol, ast.field(node, NODE_C), node);
         }
 
         // `new Map()` with no local `Map`: the standard library's.

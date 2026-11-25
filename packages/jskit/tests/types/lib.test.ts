@@ -213,7 +213,7 @@ declare const lit: "a" | "b"; declare const tpl: \`x\${string}\`; declare const 
 declare const u: string | number; declare const o: { k: string };
 s.length; s.toUpperCase(); s.trim(); s.startsWith("a"); s.charCodeAt(0); s.slice(1); s.replace("a", "b"); s.padStart(2); s.at(0); s.localeCompare("a"); s.split(","); s.match(/a/);
 "abc".length; "abc".toUpperCase(); \`a\${s}\`.includes("a"); lit.length; tpl.endsWith("x");
-n.toFixed(2); n.toString(); (1).toPrecision(2); g.toString(); b.valueOf(); true.valueOf(); y.description; y.toString();
+n.toFixed(2); n.toString(); (1).toPrecision(2); g.toString(); 1n.toString(); b.valueOf(); true.valueOf(); y.description; y.toString();
 t.length; t.includes("a"); t.join(","); t.indexOf("a"); t.slice(); rt.includes("a"); rt.at(0); [].length;
 u.toString(); u.valueOf(); o.k.length; o.k.toUpperCase().length;
 s.nothing; n.nothing; t.nothing;
@@ -241,6 +241,7 @@ const { length } = s; length;`;
 			"n.toString() => string",
 			"(1).toPrecision(2) => string",
 			"g.toString() => string",
+			"1n.toString() => string",
 			"b.valueOf() => boolean",
 			"true.valueOf() => boolean",
 			"y.description => string | undefined",
@@ -267,7 +268,7 @@ const { length } = s; length;`;
 
 describe("reading without the standard library", () => {
 	it("leaves a library type a name and nothing more", () => {
-		const code = `declare const m: Map<string, number>; m.size; m.get("a"); Math.PI; parseInt("1"); undefined;`;
+		const code = `declare const m: Map<string, number>; m.size; m.get("a"); Math.PI; parseInt("1"); undefined; "abc".length;`;
 
 		expect(statements(code, { lib: false })).toEqual([
 			"m.size => unknown",
@@ -275,6 +276,7 @@ describe("reading without the standard library", () => {
 			"Math.PI => unknown",
 			'parseInt("1") => unknown',
 			"undefined => undefined",
+			'"abc".length => unknown',
 		]);
 		expect(statements(code, { lib: true })).toEqual(statements(code));
 	});

@@ -97,6 +97,7 @@ import {
 	N_ImportDeclaration,
 	N_ImportDefaultSpecifier,
 	N_ImportExpression,
+	N_ImportNamespaceSpecifier,
 	N_ImportSpecifier,
 	N_Literal,
 	N_LogicalExpression,
@@ -262,8 +263,10 @@ import type { ForeignTypes } from "./foreign-types.js";
 import { typeNodeAtHandle, typeNodeHandle } from "./handles.js";
 import { TypesBuilder } from "./types-builder.js";
 import {
+	EX_PARAMETERS,
 	EX_TYPE,
 	EX_VALUE,
+	SY_DECL,
 	SY_NAME,
 	SY_ORIGIN,
 	SY_SPECIFIER,
@@ -1105,6 +1108,24 @@ export class TypesWalker {
 	/** The standard library's types, `null` when the walk reads without. */
 	readonly #library: ForeignSource | null;
 
+	/**
+	 * The type buffers of the files the program imports, by module
+	 * specifier as the program writes it; `null` when none were given.
+	 */
+	readonly #imports: ReadonlyMap<string, ForeignTypes> | null;
+
+	/**
+	 * A specifier's string ID plus one to the buffer it names, `null` for
+	 * a specifier no buffer was given for.
+	 */
+	readonly #importSources = new Map<number, ForeignSource | null>();
+
+	/**
+	 * Scope symbol ID of an imported generic alias to its type parameters,
+	 * which the file that declares it lists with its export.
+	 */
+	readonly #importedAliases = new Map<number, number[]>();
+
 	/** Identifier node handle to the scope symbol it declares. */
 	readonly #symbolOfIdent = new Map<number, number>();
 
@@ -1404,13 +1425,17 @@ export class TypesWalker {
 	 * @param scope The reader over the scope buffer built from it.
 	 * @param builder The builder that collects the result.
 	 * @param library The standard library's types, `null` to read without.
+	 * @param imports The type buffers of the files the program imports, by
+	 *      module specifier, `null` for none.
 	 */
 	constructor(
 		reader: AstReader,
 		scope: ScopeBufferReader,
 		builder: TypesBuilder,
 		library: ForeignTypes | null,
+		imports: ReadonlyMap<string, ForeignTypes> | null,
 	) {
+		this.#imports = imports;
 		this.#reader = reader;
 		this.#ast = new BinaryAst(reader);
 		this.#scope = scope;
@@ -3007,6 +3032,12 @@ export class TypesWalker {
 	 *      alias.
 	 */
 	#aliasParameters(symbol: number): number[] {
+		const imported = this.#importedAliases.get(symbol);
+
+		if (imported !== undefined) {
+			return imported;
+		}
+
 		const scope = this.#scope;
 		const reader = this.#reader;
 		const defs = scope.listItems(scope.symbolField(symbol, V_DEFINITIONS));
@@ -4712,22 +4743,30 @@ export class TypesWalker {
 		const args = builder.typeField(reference, TY_DATA0);
 		const given = args === 0 ? 0 : builder.poolCount(args);
 		const defs = scope.listItems(scope.symbolField(symbol, V_DEFINITIONS));
+		const imported = this.#importedAliases.get(symbol);
 		const from: number[] = [];
 		const to: number[] = [];
 
-		for (let i = 0; i < defs.length; i++) {
-			const node = this.#nodeAt(scope.definitionField(defs[i], D_NODE));
-			const kind = reader.kind(node);
+		// An imported alias has one list, and no declaration here to read.
+		for (let i = 0; i < (imported === undefined ? defs.length : 1); i++) {
+			let parameters = imported;
 
-			if (
-				kind !== N_ClassDeclaration &&
-				kind !== N_TSInterfaceDeclaration &&
-				kind !== N_TSTypeAliasDeclaration
-			) {
-				continue;
+			if (parameters === undefined) {
+				const node = this.#nodeAt(
+					scope.definitionField(defs[i], D_NODE),
+				);
+				const kind = reader.kind(node);
+
+				if (
+					kind !== N_ClassDeclaration &&
+					kind !== N_TSInterfaceDeclaration &&
+					kind !== N_TSTypeAliasDeclaration
+				) {
+					continue;
+				}
+
+				parameters = this.#parameterTypes(this.#typeParameters(node));
 			}
-
-			const parameters = this.#parameterTypes(this.#typeParameters(node));
 
 			for (let j = 0; j < parameters.length; j++) {
 				let value = TYPE_NONE;
@@ -5125,8 +5164,22 @@ export class TypesWalker {
 			const symbol = builder.typeField(type, TY_SYMBOL);
 			const target = builder.symbolField(symbol - 1, SY_TARGET);
 
-			// A name this file does not declare is read where it is declared.
-			if (target === 0) {
+			/*
+			 * A name this file does not declare is read where it is
+			 * declared. An import binding standing where a value does is the
+			 * value: a namespace's member is the export of that name, and
+			 * what a class has as a value — its static members — is not
+			 * what its instances have.
+			 */
+			if ((shape & TYS_FOREIGN) !== 0) {
+				return this.#namespaceMember(symbol - 1, name);
+			}
+
+			if (
+				target === 0 ||
+				(builder.symbolField(symbol - 1, SY_ORIGIN) !== TYO_LOCAL &&
+					!this.#importedAliases.has(target - 1))
+			) {
 				return this.#foreignReferenceMember(
 					type,
 					symbol - 1,
@@ -9418,17 +9471,85 @@ export class TypesWalker {
 				continue;
 			}
 
+			const named = this.#symbolFor(symbol);
 			const type = builder.internType(
 				0,
 				TYS_REFERENCE | TYS_FOREIGN,
-				this.#symbolFor(symbol) + 1,
+				named + 1,
 				0,
 				0,
 			);
+			let value = type;
+			let declared = type;
 
-			builder.setSymbolType(symbol, type);
-			builder.setDeclaredType(symbol, type);
-			this.#record(local, type);
+			/*
+			 * With the buffer of the file the name comes from in hand, the
+			 * binding is what that file exports under the name: the type of
+			 * its value, and for an alias the type it names. A class, an
+			 * interface, or an enum stays the name it is, to be followed
+			 * when a member of it is read.
+			 */
+			const source = this.#sourceOf(named);
+			const entry =
+				source === null ||
+				reader.kind(specifier) === N_ImportNamespaceSpecifier
+					? -1
+					: source.types.exportOf(
+							builder.stringAt(
+								builder.symbolField(named, SY_NAME),
+							),
+						);
+
+			if (source !== null && entry !== -1) {
+				const foreign = source.types.reader;
+				const exported = foreign.exportField(entry, EX_TYPE);
+				const shape =
+					exported === TYPE_NONE
+						? 0
+						: foreign.typeField(exported, TY_SHAPE);
+				const imported = this.#importType(
+					source,
+					foreign.exportField(entry, EX_VALUE),
+					FOREIGN_DEPTH,
+				);
+
+				// A value brought in as nothing known stays the name.
+				if (
+					imported !== TYPE_NONE &&
+					(builder.typeField(imported, TY_SHAPE) & TYS_DEFERRED) === 0
+				) {
+					value = imported;
+				}
+
+				if (
+					exported !== TYPE_NONE &&
+					foreign.typeField(exported, TY_FLAGS) !== TYF_ENUM &&
+					((shape & (TYS_CLASS | TYS_INTERFACE)) === 0 ||
+						(shape & TYS_REFERENCE) !== 0)
+				) {
+					const target = this.#importType(
+						source,
+						exported,
+						FOREIGN_DEPTH,
+					);
+
+					if (target !== TYPE_NONE) {
+						declared = target;
+						this.#importedAliases.set(
+							symbol,
+							this.#importList(
+								source,
+								foreign.exportField(entry, EX_PARAMETERS),
+								FOREIGN_DEPTH,
+							),
+						);
+					}
+				}
+			}
+
+			builder.setSymbolType(symbol, value);
+			builder.setDeclaredType(symbol, declared);
+			this.#record(local, value);
 		}
 	}
 
@@ -10771,9 +10892,123 @@ export class TypesWalker {
 	 * @returns The source, or `null` when the declaration is out of reach.
 	 */
 	#sourceOf(symbol: number): ForeignSource | null {
-		return this.#builder.symbolField(symbol, SY_ORIGIN) === TYO_LIB
-			? this.#library
-			: null;
+		const builder = this.#builder;
+		const origin = builder.symbolField(symbol, SY_ORIGIN);
+
+		if (origin === TYO_LIB) {
+			return this.#library;
+		}
+
+		const specifier = builder.symbolField(symbol, SY_SPECIFIER);
+
+		if (
+			this.#imports === null ||
+			specifier === 0 ||
+			(origin !== TYO_FILE && origin !== TYO_PACKAGE)
+		) {
+			return null;
+		}
+
+		let source = this.#importSources.get(specifier);
+
+		if (source === undefined) {
+			const types = this.#imports.get(builder.stringAt(specifier - 1));
+
+			source =
+				types === undefined
+					? null
+					: { types, origin, specifier, known: new Map() };
+			this.#importSources.set(specifier, source);
+		}
+
+		return source;
+	}
+
+	/**
+	 * What `new` makes of an imported name: a reference to the class the
+	 * name's file exports under it.
+	 * @param symbol Our symbol ID for the import binding.
+	 * @param argsNode The `TSTypeParameterInstantiation` node, or `0`.
+	 * @param node The `NewExpression` node's index.
+	 * @returns The reference's type ID, `TYPE_NONE` when the file's buffer
+	 *      was not given or the name is not a class there.
+	 */
+	#importedInstance(symbol: number, argsNode: number, node: number): number {
+		const builder = this.#builder;
+		const source = this.#sourceOf(symbol);
+		const declared =
+			source === null
+				? TYPE_NONE
+				: this.#foreignDeclared(
+						source,
+						builder.stringAt(builder.symbolField(symbol, SY_NAME)),
+					);
+
+		if (
+			source === null ||
+			declared === TYPE_NONE ||
+			(source.types.reader.typeField(declared, TY_SHAPE) & TYS_CLASS) ===
+				0
+		) {
+			return TYPE_NONE;
+		}
+
+		const args: number[] = [];
+
+		if (argsNode !== 0) {
+			const reader = this.#reader;
+			const list = reader.field(argsNode, NODE_A);
+			const size = reader.listSize(list);
+
+			for (let i = 0; i < size; i++) {
+				args.push(this.#convert(reader.listItem(list, i)));
+			}
+		}
+
+		return args.length === 0
+			? builder.internType(TYF_OBJECT, TYS_REFERENCE, symbol + 1, 0, 0)
+			: builder.addType(
+					TYF_OBJECT,
+					TYS_REFERENCE,
+					symbol + 1,
+					builder.poolList(args),
+					0,
+					0,
+					0,
+					this.#handle(node),
+				);
+	}
+
+	/**
+	 * A member read off a namespace import: `ns.name`, for
+	 * `import * as ns from "./file"`, is the value the file exports
+	 * under that name.
+	 * @param symbol Our symbol ID for the import binding.
+	 * @param name The member's name.
+	 * @returns The type ID, `TYPE_NONE` when the binding is no namespace
+	 *      import, its file's buffer was not given, or the file exports no
+	 *      such value.
+	 */
+	#namespaceMember(symbol: number, name: string): number {
+		const decl = this.#builder.symbolField(symbol, SY_DECL);
+		const source = decl === 0 ? null : this.#sourceOf(symbol);
+
+		if (
+			source === null ||
+			this.#reader.kind(this.#nodeAt(decl)) !== N_ImportNamespaceSpecifier
+		) {
+			return TYPE_NONE;
+		}
+
+		const entry = source.types.exportOf(name);
+
+		return entry === -1
+			? TYPE_NONE
+			: this.#importType(
+					source,
+					source.types.reader.exportField(entry, EX_VALUE),
+					FOREIGN_DEPTH,
+				);
 	}
 
 	/**
@@ -11191,7 +11426,7 @@ export class TypesWalker {
 		if ((shape & (TYS_CLASS | TYS_INTERFACE)) !== 0) {
 			return reader.typeField(id, TY_SYMBOL) === 0
 				? this.#opaque()
-				: this.#importName(source, id, depth);
+				: this.#importName(source, id, depth, id);
 		}
 
 		if ((shape & TYS_TUPLE) !== 0) {
@@ -11337,7 +11572,7 @@ export class TypesWalker {
 			(shape & (TYS_CLASS | TYS_INTERFACE)) !== 0 &&
 			(shape & TYS_REFERENCE) === 0
 		) {
-			return this.#importName(source, id, depth);
+			return this.#importName(source, id, depth, declared);
 		}
 
 		// An alias: what it names, or what its arguments make of it.
@@ -11346,9 +11581,10 @@ export class TypesWalker {
 				? declared
 				: reader.typeField(id, TY_DATA1);
 
+		// One that is not read through is still the name the buffer exports.
 		return aliased === TYPE_NONE ||
 			reader.typeField(aliased, TY_FLAGS) === TYF_ENUM
-			? this.#importName(source, id, depth)
+			? this.#importName(source, id, depth, declared)
 			: this.#importType(source, aliased, depth - 1);
 	}
 
@@ -11361,9 +11597,16 @@ export class TypesWalker {
 	 * @param id The type ID in that buffer: a reference, or the class or
 	 *      interface itself.
 	 * @param depth How many types inside one another remain to follow.
+	 * @param declared The class or interface the name declares in that
+	 *      buffer, `TYPE_NONE` for a name that declares neither there.
 	 * @returns The reference's type ID in this buffer.
 	 */
-	#importName(source: ForeignSource, id: number, depth: number): number {
+	#importName(
+		source: ForeignSource,
+		id: number,
+		depth: number,
+		declared = TYPE_NONE,
+	): number {
 		const reader = source.types.reader;
 		const builder = this.#builder;
 		const symbol = reader.typeField(id, TY_SYMBOL) - 1;
@@ -11387,8 +11630,23 @@ export class TypesWalker {
 				: 0);
 
 		if (origin === TYO_LOCAL) {
-			origin = source.origin;
-			specifier = source.specifier;
+			const entry = source.types.exportOf(name);
+
+			/*
+			 * A name is followed back into the buffer by looking it up
+			 * among the exports, so a name that would find something else
+			 * there, or nothing, is kept as a name that leads nowhere.
+			 */
+			if (
+				entry !== -1 &&
+				reader.exportField(entry, EX_TYPE) === declared
+			) {
+				origin = source.origin;
+				specifier = source.specifier;
+			} else {
+				origin = TYO_GLOBAL;
+				shape |= TYS_UNRESOLVED;
+			}
 
 			// The library's own arrays are arrays here.
 			if (origin === TYO_LIB && name === "Array") {
@@ -11404,8 +11662,9 @@ export class TypesWalker {
 			}
 		}
 
+		// A name that is not known for an object keeps the flags it had.
 		return builder.internType(
-			TYF_OBJECT,
+			isReference ? reader.typeField(id, TY_FLAGS) : TYF_OBJECT,
 			shape,
 			builder.internSymbol(
 				builder.intern(name),
@@ -14310,6 +14569,23 @@ export class TypesWalker {
 					types,
 				);
 			}
+		}
+
+		/*
+		 * `new C()` for a class imported from a file whose buffer was
+		 * given: an instance of that class, named as an annotation names
+		 * it and carrying any written type arguments.
+		 */
+		if (
+			type === TYPE_NONE &&
+			callee !== TYPE_NONE &&
+			(this.#builder.typeField(callee, TY_SHAPE) & TYS_FOREIGN) !== 0
+		) {
+			type = this.#importedInstance(
+				this.#builder.typeField(callee, TY_SYMBOL) - 1,
+				reader.field(node, NODE_C),
+				node,
+			);
 		}
 
 		/*

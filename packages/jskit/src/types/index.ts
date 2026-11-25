@@ -18,6 +18,7 @@
 
 import { AstReader, native, supplySource } from "../parse/index.js";
 import { ScopeBufferReader } from "../scope/index.js";
+import { ForeignTypes } from "./foreign-types.js";
 import { libTypes } from "./lib-types.js";
 import { TypesBuilder } from "./types-builder.js";
 import { TypesWalker } from "./types-walker.js";
@@ -58,6 +59,47 @@ export interface InferTypesOptions {
 	 * has to be read.
 	 */
 	lib?: boolean;
+
+	/**
+	 * The type buffers of the files the program imports, keyed by module
+	 * specifier exactly as the program writes it: `"./util.js"`,
+	 * `"lodash"`. A name imported from one of them is typed by what that
+	 * file's buffer exports under it; a name imported from a file with no
+	 * buffer here stays a name. Which file a specifier means is the
+	 * caller's to resolve.
+	 */
+	imports?: Readonly<Record<string, ArrayBufferLike>>;
+}
+
+/** Type buffers already indexed for reading from another file's walk. */
+const indexed = /* @__PURE__ */ new WeakMap<ArrayBufferLike, ForeignTypes>();
+
+/**
+ * Indexes the type buffers a program imports.
+ * @param imports The buffers, by module specifier.
+ * @returns The same buffers, indexed, or `null` when there are none.
+ */
+function importedTypes(
+	imports: Readonly<Record<string, ArrayBufferLike>> | undefined,
+): Map<string, ForeignTypes> | null {
+	if (imports === undefined) {
+		return null;
+	}
+
+	const types = new Map<string, ForeignTypes>();
+
+	for (const specifier of Object.keys(imports)) {
+		let foreign = indexed.get(imports[specifier]);
+
+		if (foreign === undefined) {
+			foreign = new ForeignTypes(imports[specifier]);
+			indexed.set(imports[specifier], foreign);
+		}
+
+		types.set(specifier, foreign);
+	}
+
+	return types.size === 0 ? null : types;
 }
 
 /**
@@ -77,6 +119,7 @@ export interface InferTypesOptions {
  * @param options How the program should be read.
  * @returns The type buffer.
  * @throws {TypeError} When either buffer is not what its parameter claims,
+ *      or an imported file's buffer is not a type buffer,
  *      or the scope buffer was produced by `analyzeTree()`, or the source
  *      text is unreachable and `options.text` does not supply it.
  */
@@ -110,6 +153,10 @@ export function inferTypes(
 			scope as ArrayBuffer,
 			reader.source,
 			options.lib !== false,
+			options.imports === undefined ? [] : Object.keys(options.imports),
+			options.imports === undefined
+				? []
+				: (Object.values(options.imports) as ArrayBuffer[]),
 		);
 	}
 
@@ -120,6 +167,7 @@ export function inferTypes(
 		scopeReader,
 		builder,
 		options.lib === false ? null : libTypes(),
+		importedTypes(options.imports),
 	).build();
 
 	return builder.finish();

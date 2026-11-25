@@ -147,6 +147,42 @@ if (binding === null) {
 		});
 	}
 
+	test("inferTypes parity: a name imported from another file", () => {
+		const exporting = jskit.parse(
+			[
+				"export interface Shape { name: string; area(): number; self(): this }",
+				"export interface Box<T> { value: T; get(): T }",
+				"export type Maybe<T> = T | null;",
+				"export class Point { x = 0; norm(): number { return 0; } }",
+				"export function parse(text: string): Shape { return null!; }",
+				"export const limit = 10, names: string[] = [];",
+			].join("\n"),
+		);
+		const exported = jskit.inferTypes(exporting, jskit.analyze(exporting));
+		const parsed = jskit.parse(
+			[
+				'import { Shape, Box, Maybe, Point, parse, limit, names } from "./b";',
+				'import * as ns from "./b";',
+				'import { other } from "./c";',
+				"declare const maybe: Maybe<Shape>; declare const box: Box<string>;",
+				'parse("x").area(); parse("x").self(); new Point().norm(); maybe;',
+				"box.get(); limit; names.length; ns.limit; ns.parse; other;",
+			].join("\n"),
+		);
+		const scope = jskit.analyze(parsed);
+
+		assertParity(() =>
+			jskit.inferTypes(parsed, scope, { imports: { "./b": exported } }),
+		);
+		assert.throws(
+			() =>
+				jskit.inferTypes(parsed, scope, {
+					imports: { "./b": new ArrayBuffer(8) },
+				}),
+			/not a type buffer/u,
+		);
+	});
+
 	test("parse errors carry ParseError fields", () => {
 		assert.throws(
 			() => jskit.parse("const ="),

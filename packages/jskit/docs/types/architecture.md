@@ -979,9 +979,45 @@ type-parameter index, give way to the arguments at their positions, or to
 their defaults. This is the rewriting a member of one of the file's own
 generic types gets.
 
+### Imported files
+
+`inferTypes()` takes the type buffers of the files a program imports, keyed
+by module specifier exactly as the program writes it. Which file a
+specifier means is the caller's to resolve; the walk only matches strings.
+A specifier with no buffer leaves its names what they always were: a name
+and an origin.
+
+With a buffer in hand, an import binding is what the file exports under
+the imported name:
+
+- its **value** is the type of the exported value, brought in — so a call
+  to an imported function is typed by its signature, and a member of an
+  imported object by its members;
+- an **alias** it names is brought in as the type the alias stands for,
+  with the alias's type parameters, which the export lists, so
+  `Maybe<string>` is applied as an alias of the file's own is;
+- a **class** or an **interface** stays a name, and a member read through
+  it — `shape.area()`, `box.value` on a `Box<string>` — is found in the
+  buffer when it is read, as a library type's is. `new` of an imported
+  class is an instance of it;
+- a **namespace import** is read member by member: `ns.name` is the value
+  the file exports as `name`.
+
+A type the imported file itself got from somewhere else keeps the origin
+that file recorded for it, and a type the file declares but does not
+export is kept as a name that leads nowhere: a name is followed back into
+a buffer through its exports, so one that is not there cannot be followed.
+
+What is not read: an enum, which stays a name; a class's static members,
+since a class standing where a value does is not what its instances are; a
+re-export, which the imported file's own buffer does not list; and a
+default export of an expression the file's walk could not type. Two files
+that import each other cannot both have the other's buffer first, and the
+one inferred first sees names.
+
 ### The standard library
 
-The one buffer read this way so far is the standard library's.
+The other buffer read this way is the standard library's.
 `scripts/types/generate-lib.mjs` builds it by running TypeScript's own
 `lib.*.d.ts` files — `lib.esnext.d.ts` and every file it references, 80 of
 them, with no DOM — through `parse()`, `analyze()`, and `inferTypes()` as
@@ -1099,8 +1135,9 @@ working as designed.
 
 7. **Merging and redeclaration keep the first answer.** A second interface
    declaration of the same name does not extend the first record, and
-   merging across files is invisible by construction — the analysis reads
-   one file. The namespace merges the walk does understand are the two the
+   merging across files is invisible by construction — a file is read on
+   its own, and [an imported file's buffer](#imported-files) is read for
+   the names imported from it and nothing else. The namespace merges the walk does understand are the two the
    [symbol rules](#symbols-carry-the-meaning) carve out: a namespace never
    claims the type meaning of a merged name, or the value meaning of one a
    function, class, enum, or variable also declares.
@@ -1188,11 +1225,11 @@ type more can show that it does.
 The format reserves room for the growth the requirements name, without a
 version break:
 
-- **Imports across files.** `TYPES_H_IMPORTS_BASE`/`TYPES_H_IMPORT_COUNT`
-  are written `0` today. A future multi-file store can add a section linking
-  `TYS_FOREIGN` symbols — which already record the specifier and the
-  imported name — to the type buffers of the files they come from, whose
-  [exports sections](#exports) say what each name is.
+- **An imports section.** `TYPES_H_IMPORTS_BASE`/`TYPES_H_IMPORT_COUNT`
+  are written `0`. [Imported files](#imported-files) are read while the
+  walk runs, from buffers the caller hands over, and what is read is
+  copied in; a section recording which buffer each `TYS_FOREIGN` symbol
+  was resolved against would let a store tell when a buffer is stale.
 - **Narrowing by the flow graph.** Narrowing reads the syntax around a
   test, so it stops at the end of the code the test guards. A pass reading
   the flow buffer could carry it through joins and loops without touching

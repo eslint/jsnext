@@ -31,6 +31,19 @@ package, or imported from a file — the same three-way provenance
 - **`lib`** — whether to read the standard library's types, which is what
   types `map.get(key)` and `Math.max(a, b)`. `true` by default; `false`
   reads the program alone.
+- **`imports`** — the type buffers of the files the program imports, keyed
+  by module specifier exactly as the program writes it. A name imported
+  from one of them is typed by what that file exports under it:
+
+    ```js
+    const util = inferTypes(utilParsed, analyze(utilParsed));
+    const types = inferTypes(parsed, analyze(parsed), {
+    	imports: { "./util.js": util },
+    });
+    ```
+
+    Resolving a specifier to a file, and inferring that file first, are the
+    caller's job. A specifier with no buffer leaves its names as names.
 
 ## Usage
 

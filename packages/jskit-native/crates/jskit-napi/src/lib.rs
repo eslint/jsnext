@@ -295,6 +295,8 @@ pub fn infer_types(
     scope: JsArrayBuffer,
     text: JsString,
     lib: Option<bool>,
+    specifiers: Option<Vec<String>>,
+    imports: Option<Vec<JsArrayBuffer>>,
 ) -> Result<JsArrayBuffer> {
     let parse_buffer = parsed.into_value()?;
     let parse_words = jskit_core::scope::words_of(&parse_buffer);
@@ -303,11 +305,31 @@ pub fn infer_types(
     let utf16 = text.into_utf16()?;
     let slice = utf16.as_slice();
     let units = &slice[..slice.len().saturating_sub(1)];
+    let mut imported = Vec::new();
+
+    // Each imported file's type buffer, with the specifier that names it.
+    for (specifier, buffer) in specifiers
+        .unwrap_or_default()
+        .into_iter()
+        .zip(imports.unwrap_or_default())
+    {
+        let value = buffer.into_value()?;
+        let foreign = jskit_core::types::foreign::ForeignTypes::new(&value).ok_or_else(|| {
+            Error::new(
+                Status::InvalidArg,
+                "The buffer is not a type buffer.".to_string(),
+            )
+        })?;
+
+        imported.push((specifier.encode_utf16().collect::<Vec<u16>>(), foreign));
+    }
+
     let types_buffer = jskit_core::types::infer_types(
         &parse_words,
         units,
         &scope_words,
         lib.unwrap_or(true),
+        &imported,
     );
 
     Ok(env.create_arraybuffer_with_data(types_buffer)?.into_raw())
