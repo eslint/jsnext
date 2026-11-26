@@ -545,7 +545,7 @@ a; b; c; d; e; f;`);
 		});
 	});
 
-	it("binds nothing from a literal the checker reads as a tuple deeper in", () => {
+	it("binds from a literal the pattern reaches deeper in, and nothing through a spread", () => {
 		const types = statementTypes(`declare const cond: boolean;
 const [d] = cond ? [1, "x"] : [2];
 const { p: [e], q: { r: [f] }, s } = { p: [1, "x"], q: { r: [true, 1] }, s: [1, "x"] };
@@ -554,11 +554,11 @@ const { p: [h] } = { ...{ p: [1, "x"] } };
 d; e; f; s; g; h;`);
 
 		expect(types).toEqual({
-			d: "unknown",
-			e: "unknown",
-			f: "unknown",
+			d: "number",
+			e: "number",
+			f: "boolean",
 			s: "(number | string)[]",
-			g: "unknown",
+			g: "number",
 			h: "unknown",
 		});
 	});

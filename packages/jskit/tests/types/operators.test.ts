@@ -276,3 +276,114 @@ function f5(this: Missing) { this; }`;
 		]);
 	});
 });
+
+describe("an array literal a pattern's context reaches", () => {
+	it("is a tuple through ?:, ||, ??, &&, a comma, and !", () => {
+		const code = `declare const cond: boolean; declare const maybe: [number, string] | undefined;
+const [d, d2] = cond ? [1, "x"] : [2];
+const [i, j] = maybe || [1, "x"];
+const [k] = maybe ?? [true];
+const [l, m] = (0, [1, "x"]);
+const [o] = [1, "x"]!;
+const [v1, v2] = cond && [1, "x"] || [3, 4];
+let w1 = 0, w2 = "";
+[w1, w2] = cond ? [1, "x"] : [2, "y"];
+d; d2; i; j; k; l; m; o; v1; v2;`;
+
+		expect(statements(code)).toEqual([
+			'[w1, w2] = cond ? [1, "x"] : [2, "y"] => [number, string] | [number, string]',
+			"d => number",
+			"d2 => string | undefined",
+			"i => number",
+			"j => string",
+			"k => number | boolean",
+			"l => number",
+			"m => string",
+			"o => number",
+			"v1 => number",
+			"v2 => string | number",
+		]);
+	});
+
+	it("is a tuple where an object pattern reads a property with an array pattern", () => {
+		const code = `declare const cond: boolean;
+const { p: [e], q: { r: [g] }, s } = { p: [1, "x"], q: { r: [true, 1] }, s: [1, "x"] };
+const { p: [h] } = cond ? { p: [1, "x"] } : { p: [2, "y"] };
+const [[q1, q2], { z: [q3] }] = [cond ? [1, "x"] : [2, "y"], { z: [null] }];
+const { ["p"]: [c1] } = { p: [1, "x"] };
+const { u: [u1] = [5] } = { u: [1, "x"] };
+let w1 = 0;
+({ p: [w1] } = { p: [1, "x"] });
+e; g; s; h; q1; q2; q3; c1; u1;`;
+
+		expect(statements(code)).toEqual([
+			'{ p: [w1] } = { p: [1, "x"] } => { p: [number, string] }',
+			"e => number",
+			"g => boolean",
+			"s => (number | string)[]",
+			"h => number",
+			"q1 => number",
+			"q2 => string",
+			"q3 => null",
+			"c1 => number",
+			"u1 => number",
+		]);
+	});
+
+	it("stays an array where no pattern's context reaches it", () => {
+		const code = `declare function f(x: unknown): number[];
+const [n] = [1, "x"] satisfies unknown[];
+const [r] = f([1, "x"]);
+const { t = [1, 2] } = { t: [1, "x"] };
+const { ...rest } = { p: [1, "x"] };
+const { p: x1 } = { p: [1, "x"] };
+const { p: [y1] } = { ...{ p: [1, "x"] } };
+const [z1] = [[1, "x"]];
+n; r; t; rest; x1; y1; z1;`;
+
+		expect(statements(code)).toEqual([
+			"n => unknown",
+			"r => number",
+			"t => (number | string)[]",
+			"rest => { p: (number | string)[] }",
+			"x1 => (number | string)[]",
+			"y1 => unknown",
+			"z1 => (number | string)[]",
+		]);
+	});
+});
+
+describe("an array literal on the right of || or ?? under a pattern", () => {
+	it("is a tuple only where the left operand's type has a tuple in it", () => {
+		const code = `declare const cond: boolean; declare const maybe: [number, string] | undefined; declare const arr: number[] | undefined;
+declare const mixed: [number, string] | number[] | null; declare const un: any;
+const [a1, a2] = arr || [1, 2];
+const [b1, b2] = maybe || [1, "x"];
+const [c1] = arr ?? [1];
+const [d1, d2] = cond && [1, "x"] || [3, 4];
+const [e1] = un || [1, "x"];
+const [f1] = mixed ?? [1, "x"];
+const [h1] = [1, "x"] || [2, "y"];
+const [i1] = (cond ? maybe : arr) ?? [true, 1];
+let w = 0;
+[w] = arr || [1, 2];
+[w] = maybe ?? [1, "x"];
+a1; a2; b1; b2; c1; d1; d2; e1; f1; h1; i1;`;
+
+		expect(statements(code)).toEqual([
+			"[w] = arr || [1, 2] => number[] | number[]",
+			'[w] = maybe ?? [1, "x"] => [number, string] | [number, string]',
+			"a1 => unknown",
+			"a2 => unknown",
+			"b1 => number",
+			"b2 => string",
+			"c1 => unknown",
+			"d1 => number",
+			"d2 => string | number",
+			"e1 => unknown",
+			"f1 => unknown",
+			"h1 => number",
+			"i1 => unknown",
+		]);
+	});
+});
