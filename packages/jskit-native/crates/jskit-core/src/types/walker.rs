@@ -15178,8 +15178,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         self.narrowed.truncate(mark);
 
-        let mut shared: Option<Vec<u32>> = None;
-        let mut runs_on = false;
+        // What holds where the clause before runs on into the next: what
+        // it was entered with, less the names it writes. A clause may say
+        // more of a name by its end, never less, so what it was entered
+        // with still holds there. `None` where the clause before leaves.
+        let mut flowing: Option<Vec<u32>> = None;
 
         for i in 0..count {
             let clause = ast.raw_list_item(cases, i);
@@ -15191,21 +15194,36 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 entered[i as usize].clone()
             };
 
-            if runs_on {
-                guards = Vec::new();
-            } else if let Some(shared) = &shared {
-                guards = self.either_guards(shared, &guards);
+            // Reached from the clause before, or by its own case.
+            if let Some(flowing) = &flowing {
+                guards = self.either_guards(flowing, &guards);
             }
 
             if size == 0 {
-                shared = Some(guards);
+                flowing = Some(guards);
                 self.express(clause);
                 continue;
             }
 
-            shared = None;
             self.branch(&guards, clause, false);
-            runs_on = !self.leaves(ast.raw_list_item(list, size - 1));
+
+            if self.leaves(ast.raw_list_item(list, size - 1)) {
+                flowing = None;
+                continue;
+            }
+
+            let start = ast.start(clause);
+            let end = ast.end(clause);
+            let mut carried: Vec<u32> = Vec::new();
+
+            for pair in guards.chunks_exact(2) {
+                if self.first_write(pair[0], start, end) == NO_LIMIT {
+                    carried.push(pair[0]);
+                    carried.push(pair[1]);
+                }
+            }
+
+            flowing = Some(carried);
         }
     }
 

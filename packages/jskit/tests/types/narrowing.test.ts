@@ -905,7 +905,7 @@ switch (s.kind) { case "a": s; s.x; break; case "b": s; s.y; break; }`;
 			"x => number",
 			'x => "a" | "b"',
 			"x => 1",
-			'x => "a" | "b" | number',
+			"x => number",
 			'x => "a" | "b" | number',
 			's => { kind: "a"; x: number }',
 			"s.x => number",
@@ -1195,7 +1195,7 @@ switch (typeof x) { case "nope": x; break; case k: x; break; case 1 as any: x; b
 			"x => string | number",
 			"x => null",
 			"x => string",
-			"x => string | number | null",
+			"x => string | number",
 			"x => string | number | null",
 			"x => string | number | null",
 			"x => string | number | null",
@@ -1754,6 +1754,56 @@ class B extends A { b: number = 1; }`;
 			"this => unknown",
 			"this => string | null",
 			"o.a => () => string",
+		]);
+	});
+});
+
+describe("narrowing a switch clause the one before runs on into", () => {
+	it("joins what the clause before was entered with and what the case says", () => {
+		const code = `declare const u: "a" | "b" | "c" | 1; declare const o: { p: string | number | boolean };
+function f1(x: string | number | null) { switch (typeof x) { case "string": x; case "number": x; } }
+function f2() { switch (u) { case "a": u; case "b": u; break; case "c": u; case 1: u; default: u; } }
+function f5() { switch (typeof o.p) { case "string": o.p; case "number": o.p; break; default: o.p; } }
+function f6(y: "a" | "b" | "c") { switch (y) { case "a": y; default: y; case "b": y; } }
+function f7(y: string | number | null) { switch (typeof y) { case "string": case "number": y; case "object": y; } }
+function f9(y: string | number | null) { switch (typeof y) { case "string": { y; } case "number": { y; break; } case "object": y; } }`;
+
+		expect(statements(code)).toEqual([
+			"x => string",
+			"x => string | number",
+			'u => "a"',
+			'u => "a" | "b"',
+			'u => "c"',
+			'u => "c" | 1',
+			'u => "c" | 1',
+			"o.p => string",
+			"o.p => string | number",
+			"o.p => boolean",
+			'y => "a"',
+			'y => "a" | "c"',
+			'y => "a" | "c" | "b"',
+			"y => string | number",
+			"y => string | number | null",
+			"y => string",
+			"y => string | number",
+			"y => null",
+		]);
+	});
+
+	it("carries nothing of a name the clause before writes, or narrows further", () => {
+		const code = `declare const c: boolean;
+function f3(y: string | number | null) { switch (typeof y) { case "string": y = 1; case "number": y; } }
+function f4(y: string | number | null) { switch (typeof y) { case "string": if (c) break; y; case "object": y; } }
+function f8(y: string | number | null, z: string | null) { switch (typeof y) { case "string": if (z === null) return; z; case "number": y; z; } }`;
+
+		expect(statements(code)).toEqual([
+			"y = 1 => 1",
+			"y => string | number | null",
+			"y => string",
+			"y => string | null",
+			"z => string",
+			"y => string | number",
+			"z => string | null",
 		]);
 	});
 });

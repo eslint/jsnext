@@ -18163,8 +18163,13 @@ export class TypesWalker {
 
 		narrowed.length = mark;
 
-		let shared: readonly number[] | null = null;
-		let runsOn = false;
+		/*
+		 * What holds where the clause before runs on into the next: what
+		 * it was entered with, less the names it writes. A clause may say
+		 * more of a name by its end, never less, so what it was entered
+		 * with still holds there. `null` where the clause before leaves.
+		 */
+		let flowing: readonly number[] | null = null;
 
 		for (let i = 0; i < count; i++) {
 			const clause = reader.listItem(cases, i);
@@ -18173,21 +18178,35 @@ export class TypesWalker {
 			let guards =
 				reader.field(clause, NODE_A) === 0 ? otherwise : entered[i];
 
-			if (runsOn) {
-				guards = NO_GUARDS;
-			} else if (shared !== null) {
-				guards = this.#eitherGuards(shared, guards);
+			// Reached from the clause before, or by its own case.
+			if (flowing !== null) {
+				guards = this.#eitherGuards(flowing, guards);
 			}
 
 			if (size === 0) {
-				shared = guards;
+				flowing = guards;
 				this.#express(clause);
 				continue;
 			}
 
-			shared = null;
 			this.#branch(guards, clause, false);
-			runsOn = !this.#leaves(reader.listItem(list, size - 1));
+
+			if (this.#leaves(reader.listItem(list, size - 1))) {
+				flowing = null;
+				continue;
+			}
+
+			const start = reader.start(clause);
+			const end = reader.end(clause);
+			const carried: number[] = [];
+
+			for (let j = 0; j < guards.length; j += 2) {
+				if (this.#firstWrite(guards[j], start, end) === NO_LIMIT) {
+					carried.push(guards[j], guards[j + 1]);
+				}
+			}
+
+			flowing = carried.length === 0 ? NO_GUARDS : carried;
 		}
 	}
 

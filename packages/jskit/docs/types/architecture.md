@@ -1142,9 +1142,11 @@ x: string)` adds `x` to the class's member run where the constructor
       test failed. A `do…while` narrows only what follows it.
     - **A `switch`** types a clause entered only by its own `case` where
       what is switched on equals that case's value and none before it,
-      and the `default` clause where it equals none. Clauses with nothing
-      between them share the union of theirs, and a clause the one before
-      may run on into has nothing said of it. What is switched on may be
+      and the `default` clause where it equals none. A clause the one
+      before runs on into is reached two ways, so a name there is the
+      union of what its own case says and what the clause before was
+      entered with — clauses with nothing between them share the union of
+      theirs — and nothing is carried of a name the clause before writes. What is switched on may be
       a name, a property read, or a member that tells constituents apart,
       and `typeof` of a name or a property read, where each case is the
       string `typeof` is compared with.
