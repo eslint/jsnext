@@ -524,12 +524,19 @@ The rules are fixed and conservative. The ones worth knowing:
     position. A pattern with no position to read, `[]` or `[...rest]`,
     asks for an array and gets one, and so does a literal with an element
     of unknown type. The names are bound from the positions as the
-    literal is typed, and a rest element from the tuple. A literal deeper
-    in — a property's value under an object pattern — or behind an
-    expression that hands the pattern's context on to one (`?:`, `||`, a
-    comma, `satisfies`, `!`) is still recorded as an array, so the
-    expression a pattern destructures is followed beside its type and an
-    array pattern over one of those binds nothing.
+    literal is typed, and a rest element from the tuple.
+
+    The pattern's context is handed on as the checker hands it: to both
+    branches of `?:`, the right operand of `&&`, the last of a comma's,
+    what `!` asserts, and under an object pattern the value an object
+    literal writes for each property a pattern reads. The right operand
+    of `||` and `??` is read by the type of the left one instead, so a
+    literal there is a tuple only where that type has a tuple in it —
+    decided once the left operand is typed. `satisfies` hands nothing
+    on. An array pattern binds from a tuple the context made behind one
+    of those expressions, and from a union of tuples position by
+    position, `undefined` standing in for a tuple that ends before the
+    position; over an array behind one of them it still binds nothing.
 
 - **A member read through a union** is the union of what each
   constituent declares for the name — an optional member with

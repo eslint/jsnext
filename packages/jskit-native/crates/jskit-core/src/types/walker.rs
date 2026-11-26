@@ -1009,9 +1009,15 @@ pub struct TypesWalker<'a, 'b> {
     /// signature asks for them.
     row_literals: HashMap<u32, Vec<Vec<u32>>>,
 
-    /// The array pattern that destructures the array literal about to be
-    /// typed, `0` for none. `express_array()` takes it and clears it.
-    under_pattern: u32,
+    /// Array literal node to the array pattern whose context reaches it:
+    /// the pattern that destructures it, directly or through what hands a
+    /// pattern's context on. `express_array()` takes its entry.
+    context_patterns: HashMap<u32, u32>,
+
+    /// `||` or `??` node to the pattern whose context reaches it. Its
+    /// right operand is read by the type of its left one, which is known
+    /// only once that is typed, so the pattern waits here until then.
+    logical_patterns: HashMap<u32, u32>,
 
     /// Type ID to what iterating it yields, for the arguments of the `new`
     /// being typed that are neither arrays nor tuples.
@@ -1279,7 +1285,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             copying: false,
             namespaces: Vec::new(),
             row_literals: HashMap::new(),
-            under_pattern: 0,
+            context_patterns: HashMap::new(),
+            logical_patterns: HashMap::new(),
             yielded: HashMap::new(),
             contextual_this: HashMap::new(),
             contextual_patterns: HashMap::new(),
@@ -10845,12 +10852,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     TYPE_NONE
                 };
 
-                // An array literal assigned to an array pattern is a tuple.
+                // An array literal a pattern is assigned from is a tuple.
                 if operator == T_ASSIGN
-                    && ast.kind(target) == N_ARRAY_PATTERN
-                    && ast.kind(value) == N_ARRAY_EXPRESSION
+                    && (ast.kind(target) == N_ARRAY_PATTERN || ast.kind(target) == N_OBJECT_PATTERN)
                 {
-                    self.under_pattern = self.tuple_pattern(target);
+                    self.spread_context(value, target);
                 }
 
                 let right = self.express(value);
@@ -14698,6 +14704,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut when_false = std::mem::take(&mut self.when_false);
         let right: u32;
 
+        // A pattern's context, handed on where the left operand is a tuple.
+        if let Some(pattern) = self.logical_patterns.remove(&node) {
+            if self.holds_tuple(left) {
+                self.spread_context(right_node, pattern);
+            }
+        }
+
         // The right operand of `false && x` or `true || x` never runs.
         if (operator == T_AMPAMP && written == TEST_FALSE)
             || (operator == T_PIPEPIPE && written == TEST_TRUE)
@@ -17153,9 +17166,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let list = ast.field(node, NODE_A);
         let size = ast.raw_list_size(list);
         let mut parts: Vec<u32> = Vec::new();
-        let pattern = self.under_pattern;
-
-        self.under_pattern = 0;
+        let pattern = self.context_patterns.remove(&node).unwrap_or(0);
 
         // The literal as a tuple, while a pattern reads it and all is known.
         let mut tuple: Option<Vec<u32>> = if pattern == 0 { None } else { Some(Vec::new()) };
@@ -17216,11 +17227,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             let mut row: Option<Vec<u32>> = None;
+
+            // The pattern at this position reads what is written at it.
+            if pattern != 0 && !spreads {
+                let inner = self.pattern_at(pattern, i);
+
+                self.spread_context(element, inner);
+            }
+
             let type_id = if ast.kind(element) == N_ARRAY_EXPRESSION {
                 let mut inner: Vec<u32> = Vec::new();
-
-                self.under_pattern = if spreads { 0 } else { self.pattern_at(pattern, i) };
-
                 let made = self.express_array(element, Some(&mut inner));
 
                 row = Some(inner);
@@ -17316,31 +17332,126 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         type_id
     }
 
-    /// The array pattern at one position of an array pattern, which reads
-    /// the array literal at that position of the literal it destructures:
-    /// `0` when the position holds none.
+    /// The pattern at one position of an array pattern, which reads what
+    /// is written at that position of the literal it destructures: `0`
+    /// when the position holds none.
     fn pattern_at(&self, pattern: u32, index: u32) -> u32 {
+        let ast = self.ast;
+        let list = ast.field(pattern, NODE_A);
+
+        if index < ast.raw_list_size(list) {
+            self.pattern_of(ast.raw_list_item(list, index))
+        } else {
+            0
+        }
+    }
+
+    /// The pattern a destructuring target is, a default aside: `0` for a
+    /// hole and for any target that is no pattern.
+    fn pattern_of(&self, target: u32) -> u32 {
+        let ast = self.ast;
+        let mut at = target;
+
+        if at != 0 && ast.kind(at) == N_ASSIGNMENT_PATTERN {
+            at = ast.field(at, NODE_A);
+        }
+
+        if at != 0 && (ast.kind(at) == N_ARRAY_PATTERN || ast.kind(at) == N_OBJECT_PATTERN) {
+            at
+        } else {
+            0
+        }
+    }
+
+    /// Hands a destructuring pattern's context to the array literals it
+    /// reaches in the expression it destructures, as the checker does: the
+    /// expression itself, both branches of `?:`, the left operand of `||`
+    /// and `??` and the right one of `&&`, the last of a comma's, what `!`
+    /// asserts, and under an object pattern the value an object literal
+    /// writes for each property a pattern reads. Each array literal an
+    /// array pattern reaches is noted for `express_array()`, which hands
+    /// the context on to its own elements.
+    fn spread_context(&mut self, node: u32, pattern: u32) {
         let ast = self.ast;
 
         if pattern == 0 {
-            return 0;
+            return;
         }
 
-        let list = ast.field(pattern, NODE_A);
-        let mut target = if index < ast.raw_list_size(list) {
-            ast.raw_list_item(list, index)
-        } else {
-            0
-        };
+        match ast.kind(node) {
+            N_ARRAY_EXPRESSION => {
+                if ast.kind(pattern) == N_ARRAY_PATTERN && self.tuple_pattern(pattern) != 0 {
+                    self.context_patterns.insert(node, pattern);
+                }
+            }
 
-        if target != 0 && ast.kind(target) == N_ASSIGNMENT_PATTERN {
-            target = ast.field(target, NODE_A);
-        }
+            N_OBJECT_EXPRESSION => {
+                if ast.kind(pattern) != N_OBJECT_PATTERN {
+                    return;
+                }
 
-        if target != 0 && ast.kind(target) == N_ARRAY_PATTERN {
-            self.tuple_pattern(target)
-        } else {
-            0
+                let list = ast.field(pattern, NODE_A);
+                let size = ast.raw_list_size(list);
+
+                for i in 0..size {
+                    let property = ast.raw_list_item(list, i);
+
+                    if ast.kind(property) != N_PROPERTY {
+                        continue;
+                    }
+
+                    let inner = self.pattern_of(ast.field(property, NODE_B));
+                    let key = ast.field(property, NODE_A);
+                    let name = if inner == 0 {
+                        None
+                    } else if (ast.flags(property) & NF_COMPUTED) == 0 {
+                        Some(self.key_name(key))
+                    } else {
+                        self.constant_key(key)
+                    };
+
+                    if let Some(name) = name {
+                        let value = self.literal_property(node, &name);
+
+                        if value != node {
+                            self.spread_context(value, inner);
+                        }
+                    }
+                }
+            }
+
+            N_CONDITIONAL_EXPRESSION => {
+                self.spread_context(ast.field(node, NODE_B), pattern);
+                self.spread_context(ast.field(node, NODE_C), pattern);
+            }
+
+            // The right operand of `&&` is read by the pattern. That of
+            // `||` and `??` is read by the type of the left operand, so
+            // the pattern reaches it only where that type has a tuple in
+            // it: `express_logical()` decides once the left is typed.
+            N_LOGICAL_EXPRESSION => {
+                if ast.field(node, NODE_C) == T_AMPAMP {
+                    self.spread_context(ast.field(node, NODE_B), pattern);
+                } else {
+                    self.spread_context(ast.field(node, NODE_A), pattern);
+                    self.logical_patterns.insert(node, pattern);
+                }
+            }
+
+            N_SEQUENCE_EXPRESSION => {
+                let list = ast.field(node, NODE_A);
+                let size = ast.raw_list_size(list);
+
+                if size != 0 {
+                    self.spread_context(ast.raw_list_item(list, size - 1), pattern);
+                }
+            }
+
+            N_TS_NON_NULL_EXPRESSION => {
+                self.spread_context(ast.field(node, NODE_A), pattern);
+            }
+
+            _ => {}
         }
     }
 
@@ -20466,6 +20577,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let id = ast.field(declarator, NODE_A);
             let init = ast.field(declarator, NODE_B);
 
+            // An array literal the pattern's context reaches is a tuple.
+            if init != 0 && !loop_head && ast.kind(id) != N_IDENTIFIER && ast.field(id, NODE_B) == 0
+            {
+                self.spread_context(init, id);
+            }
+
             // An array literal under an array pattern is read position by
             // position, so its positions are collected as it is typed.
             let mut positions: Option<Vec<u32>> = if init != 0
@@ -20481,7 +20598,6 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let expressed = if init == 0 {
                 TYPE_NONE
             } else if positions.is_some() {
-                self.under_pattern = self.tuple_pattern(id);
                 self.express_array(init, positions.as_mut())
             } else if !loop_head
                 && ast.kind(init) == N_OBJECT_EXPRESSION
@@ -20610,11 +20726,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 && type_id != TYPE_NONE
                 && ((self.builder.type_field(type_id, TY_SHAPE) & TYS_TUPLE) != 0
                     || self.tuple_pattern(pattern) == 0);
-            let read = if forwards || (literal && !tuple) {
-                TYPE_NONE
+            // What the pattern's context made tuples of is read as them.
+            let whole = type_id != TYPE_NONE
+                && (self
+                    .builder
+                    .type_field(self.aliased_type(type_id), TY_SHAPE)
+                    & TYS_TUPLE)
+                    != 0;
+            let unread = if forwards {
+                !whole && self.tuple_parts(type_id).is_none()
             } else {
-                type_id
+                literal && !tuple
             };
+            let read = if unread { TYPE_NONE } else { type_id };
 
             self.bind_elements(list, size, read);
             return;
@@ -20870,6 +20994,81 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         found
     }
 
+    /// Whether a type is a tuple, or a union with a tuple in it.
+    fn holds_tuple(&self, type_id: u32) -> bool {
+        if type_id == TYPE_NONE {
+            return false;
+        }
+
+        self.constituents(self.aliased_type(type_id))
+            .into_iter()
+            .map(|part| self.aliased_type(part))
+            .any(|part| {
+                part >= TYPE_INTRINSIC_COUNT
+                    && (self.builder.type_field(part, TY_SHAPE) & TYS_TUPLE) != 0
+            })
+    }
+
+    /// The tuples a type is one of, when it is a union of nothing else.
+    fn tuple_parts(&self, type_id: u32) -> Option<Vec<u32>> {
+        if type_id == TYPE_NONE {
+            return None;
+        }
+
+        let mut parts = self.constituents(self.aliased_type(type_id));
+
+        if parts.len() < 2 {
+            return None;
+        }
+
+        for part in parts.iter_mut() {
+            *part = self.aliased_type(*part);
+
+            if *part < TYPE_INTRINSIC_COUNT
+                || (self.builder.type_field(*part, TY_SHAPE) & TYS_TUPLE) == 0
+            {
+                return None;
+            }
+        }
+
+        Some(parts)
+    }
+
+    /// What one position holds across several tuples a value may be: the
+    /// union of what each holds there, with `undefined` for a tuple that
+    /// ends before it; `TYPE_NONE` when one of them is unknown.
+    fn position_of(&mut self, tuples: &[u32], at: u32) -> u32 {
+        let mut types: Vec<u32> = Vec::new();
+
+        for &tuple in tuples {
+            let mut type_id = self.tuple_index_type(tuple, at);
+
+            if type_id == TYPE_NONE {
+                let list = self.tuple_list(tuple);
+                let size = self.tuple_size(tuple);
+                let mut open = at < size;
+
+                for j in 0..size {
+                    if open {
+                        break;
+                    }
+
+                    open = self.tuple_rest(tuple, list, j);
+                }
+
+                if open {
+                    return TYPE_NONE;
+                }
+
+                type_id = TYPE_UNDEFINED;
+            }
+
+            types.push(type_id);
+        }
+
+        self.union(&types, 0)
+    }
+
     /// Binds the elements of an array pattern. A tuple is read position by
     /// position; anything else that can be iterated gives every position the
     /// one type iterating it yields, as the checker does without
@@ -20887,7 +21086,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.builder.type_field(source, TY_SHAPE)
         };
         let is_tuple = (shape & TYS_TUPLE) != 0;
-        let element = if is_tuple {
+
+        // Each of several tuples it may be, read position by position.
+        let tuples = if is_tuple || type_id == TYPE_NONE {
+            None
+        } else {
+            self.tuple_parts(type_id)
+        };
+        let element = if is_tuple || tuples.is_some() {
             TYPE_NONE
         } else {
             self.element_type(type_id)
@@ -20898,6 +21104,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             // A hole binds nothing.
             if target == 0 {
+                continue;
+            }
+
+            if let Some(tuples) = &tuples {
+                if ast.kind(target) == N_REST_ELEMENT {
+                    self.bind_target(ast.field(target, NODE_A), TYPE_NONE, 0);
+                } else {
+                    let slot = self.position_of(tuples, i);
+
+                    self.bind_target(target, slot, 0);
+                }
+
                 continue;
             }
 
