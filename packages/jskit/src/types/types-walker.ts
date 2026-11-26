@@ -1548,11 +1548,13 @@ export class TypesWalker {
 	 */
 	#blockEnd: number[] | null = null;
 
-	/** The assignment last typed. */
-	#assignedNode = 0;
-
-	/** What that assignment assigned, `TYPE_NONE` for a compound one. */
-	#assignedType = TYPE_NONE;
+	/**
+	 * The assignments typed since the statement being typed began, three
+	 * words each: the `AssignmentExpression` node, the type the target
+	 * holds after it, and — for a property — the type the property is
+	 * declared to hold, else `TYPE_NONE`.
+	 */
+	readonly #assignments: number[] = [];
 
 	/**
 	 * The names the declaration last typed gave both a type and a value:
@@ -1584,12 +1586,6 @@ export class TypesWalker {
 	 * of the read narrowed it: what the property is declared to hold.
 	 */
 	#memberDeclared = TYPE_NONE;
-
-	/**
-	 * What the property the assignment last typed assigns to is declared
-	 * to hold, `TYPE_NONE` when it assigns to no property.
-	 */
-	#assignedDeclared = TYPE_NONE;
 
 	/** The type of the expression the file exports as its default. */
 	#defaultExport = TYPE_NONE;
@@ -12884,9 +12880,7 @@ export class TypesWalker {
 					);
 				}
 
-				this.#assignedNode = node;
-				this.#assignedType = type;
-				this.#assignedDeclared = declared;
+				this.#assignments.push(node, type, declared);
 				this.#record(node, type);
 
 				return type;
@@ -17859,6 +17853,8 @@ export class TypesWalker {
 		for (let i = 0; i < size; i++) {
 			const statement = reader.listItem(list, i);
 			const kind = reader.kind(statement);
+			const assignments = this.#assignments;
+			const base = assignments.length;
 
 			if (
 				kind === N_IfStatement ||
@@ -17894,27 +17890,45 @@ export class TypesWalker {
 				 */
 				const next = i + 1 < size ? reader.listItem(list, i + 1) : last;
 
+				/*
+				 * A name is what it was just assigned, by each assignment
+				 * the statement certainly makes, in the order it makes them.
+				 */
+				if (
+					base !== assignments.length &&
+					(kind === N_ExpressionStatement ||
+						kind === N_VariableDeclaration)
+				) {
+					const certain: number[] = [];
+
+					this.#certainAssignments(statement, certain);
+
+					for (let j = 0; j < certain.length; j++) {
+						for (let k = base; k < assignments.length; k += 3) {
+							if (assignments[k] === certain[j]) {
+								this.#narrowFrom(
+									this.#assigned(
+										certain[j],
+										assignments[k + 1],
+										assignments[k + 2],
+										statement,
+									),
+									statement,
+									next,
+									last,
+								);
+								break;
+							}
+						}
+					}
+				}
+
 				if (
 					written !== 0 &&
 					reader.kind(written) === N_CallExpression &&
 					this.#testedCall(written, true)
 				) {
 					this.#narrowFrom(this.#whenTrue, statement, next, last);
-				} else if (
-					written !== 0 &&
-					written === this.#assignedNode &&
-					reader.kind(written) === N_AssignmentExpression
-				) {
-					// A name is what it was just assigned.
-					this.#narrowFrom(
-						this.#assigned(
-							reader.field(written, NODE_A),
-							this.#assignedType,
-						),
-						statement,
-						next,
-						last,
-					);
 				} else if (kind === N_VariableDeclaration) {
 					const initialized = this.#initialized.slice();
 
@@ -17931,6 +17945,8 @@ export class TypesWalker {
 					}
 				}
 			}
+
+			assignments.length = base;
 
 			if (i + 1 < size && !this.#dead && this.#mayLeave(statement)) {
 				this.#narrowed = [];
@@ -18005,27 +18021,149 @@ export class TypesWalker {
 	 * What an assignment leaves a name or a property as: the type it is
 	 * declared with, less the constituents the value assigned certainly
 	 * is none of.
-	 * @param target The node assigned to.
-	 * @param assigned The type ID of the value, or `TYPE_NONE`.
+	 *
+	 * Nothing is said where the statement writes the target again after
+	 * the assignment: that write may be one it only sometimes makes.
+	 * @param node The `AssignmentExpression` node's index.
+	 * @param assigned The type ID the target holds after it, or
+	 *      `TYPE_NONE`.
+	 * @param declared The type ID a property assigned to is declared to
+	 *      hold, or `TYPE_NONE`.
+	 * @param statement The statement the assignment is made in.
 	 * @returns The guards: one for a plain name or a property read of a
 	 *      union type, else none.
 	 */
-	#assigned(target: number, assigned: number): readonly number[] {
-		if (this.#reader.kind(target) === N_MemberExpression) {
-			const declared = this.#assignedDeclared;
+	#assigned(
+		node: number,
+		assigned: number,
+		declared: number,
+		statement: number,
+	): readonly number[] {
+		const reader = this.#reader;
+		const target = reader.field(node, NODE_A);
+		let guards: readonly number[] = NO_GUARDS;
+
+		if (reader.kind(target) === N_MemberExpression) {
 			const key = declared === TYPE_NONE ? -1 : this.#pathKey(target);
 
-			return key === -1
-				? NO_GUARDS
-				: this.#assignedGuard(key, declared, assigned);
+			if (key !== -1) {
+				guards = this.#assignedGuard(key, declared, assigned);
+			}
+		} else if (reader.kind(target) === N_Identifier) {
+			const symbol = this.#resolvedSymbol(target, RF_VALUE);
+
+			if (symbol !== -1) {
+				guards = this.#assignedTo(symbol, assigned);
+			}
 		}
 
-		const symbol =
-			this.#reader.kind(target) === N_Identifier
-				? this.#resolvedSymbol(target, RF_VALUE)
-				: -1;
+		if (guards.length === 0) {
+			return NO_GUARDS;
+		}
 
-		return symbol === -1 ? NO_GUARDS : this.#assignedTo(symbol, assigned);
+		return this.#firstWrite(
+			guards[0],
+			reader.start(target) + 1,
+			reader.end(statement),
+		) === NO_LIMIT
+			? guards
+			: NO_GUARDS;
+	}
+
+	/**
+	 * Whether a link of a chain may be left unevaluated: it, or a link
+	 * before it, is written `?.`.
+	 * @param node The `MemberExpression` or `CallExpression` node.
+	 * @returns `true` when a `?.` at or before it may stop the chain.
+	 */
+	#mayStopShort(node: number): boolean {
+		const reader = this.#reader;
+		let at = node;
+
+		for (;;) {
+			const kind = reader.kind(at);
+
+			if (kind === N_MemberExpression || kind === N_CallExpression) {
+				if ((reader.flags(at) & NF_OPTIONAL) !== 0) {
+					return true;
+				}
+			} else if (kind !== N_TSNonNullExpression) {
+				return false;
+			}
+
+			at = reader.field(at, NODE_A);
+		}
+	}
+
+	/**
+	 * Finds the assignments a statement certainly makes whenever it runs
+	 * to its end, in the order it makes them: one that is the statement,
+	 * and one in a part of it that is always evaluated — an operand, an
+	 * argument, the object of a property read, a declaration's
+	 * initializer — but not in the right operand of `&&`, `||`, or `??`,
+	 * a branch of `?:`, what follows a `?.`, or a function.
+	 * @param node The node to look in.
+	 * @param found The `AssignmentExpression` nodes found, added to.
+	 * @returns Nothing.
+	 */
+	#certainAssignments(node: number, found: number[]): void {
+		const reader = this.#reader;
+
+		switch (reader.kind(node)) {
+			case N_AssignmentExpression: {
+				const operator = reader.field(node, NODE_C);
+
+				// `&&=`, `||=`, and `??=` may not evaluate their value.
+				if (operator < T_ASSIGN_AMPAMP || operator > T_ASSIGN_QQ) {
+					this.#certainAssignments(reader.field(node, NODE_B), found);
+				}
+
+				found.push(node);
+				return;
+			}
+
+			case N_LogicalExpression:
+			case N_ConditionalExpression:
+				this.#certainAssignments(reader.field(node, NODE_A), found);
+				return;
+
+			// Past a `?.`, the rest of a chain may not be evaluated.
+			case N_MemberExpression:
+			case N_CallExpression:
+				if (this.#mayStopShort(node)) {
+					this.#certainAssignments(reader.field(node, NODE_A), found);
+					return;
+				}
+
+				break;
+
+			case N_ExpressionStatement:
+			case N_VariableDeclaration:
+			case N_VariableDeclarator:
+			case N_SequenceExpression:
+			case N_BinaryExpression:
+			case N_UnaryExpression:
+			case N_UpdateExpression:
+			case N_AwaitExpression:
+			case N_SpreadElement:
+			case N_ChainExpression:
+			case N_NewExpression:
+			case N_ArrayExpression:
+			case N_ObjectExpression:
+			case N_Property:
+			case N_TemplateLiteral:
+			case N_TaggedTemplateExpression:
+			case N_TSAsExpression:
+			case N_TSNonNullExpression:
+			case N_TSSatisfiesExpression:
+			case N_TSTypeAssertion:
+				break;
+
+			default:
+				return;
+		}
+
+		this.#eachChild(node, child => this.#certainAssignments(child, found));
 	}
 
 	/**

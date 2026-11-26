@@ -1135,8 +1135,13 @@ x: string)` adds `x` to the class's member run where the constructor
       the value, the value read against the declared type the way the
       checker reads it, and `+=` and the other arithmetic ones the type
       their operators make of the target as it stands. A `boolean`
-      assigned `true` or `false` is the one assigned. Only an assignment
-      that is a statement of its own is read.
+      assigned `true` or `false` is the one assigned. An assignment is
+      read where its statement certainly makes it whenever it runs to its
+      end — as the statement, in an operand, an argument, the object of
+      a property read, or a declaration's initializer, and not in the
+      right operand of `&&`, `||`, or `??`, a branch of `?:`, what
+      follows a `?.`, or a function — and where the statement writes the
+      target nowhere after it. It narrows the statements after its own.
     - **A loop's test** narrows its body each time round, and where no
       `break` is anywhere in the body, what follows the loop is where the
       test failed. A `do…while` narrows only what follows it.

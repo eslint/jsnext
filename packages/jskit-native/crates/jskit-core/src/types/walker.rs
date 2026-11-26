@@ -943,11 +943,11 @@ pub struct TypesWalker<'a, 'b> {
     /// may never run to its end.
     block_end: Option<Vec<u32>>,
 
-    /// The assignment last typed.
-    assigned_node: u32,
-
-    /// What that assignment assigned, `TYPE_NONE` for a compound one.
-    assigned_type: u32,
+    /// The assignments typed since the statement being typed began,
+    /// three words each: the `AssignmentExpression` node, the type the
+    /// target holds after it, and — for a property — the type the property
+    /// is declared to hold, else `TYPE_NONE`.
+    assignments: Vec<u32>,
 
     /// The property read last typed.
     member_node: u32,
@@ -955,10 +955,6 @@ pub struct TypesWalker<'a, 'b> {
     /// The type that read has by its object's type alone, before any test
     /// of the read narrowed it: what the property is declared to hold.
     member_declared: u32,
-
-    /// What the property the assignment last typed assigns to is declared
-    /// to hold, `TYPE_NONE` when it assigns to no property.
-    assigned_declared: u32,
 
     /// The names the declaration last typed gave both a type and a value:
     /// each scope symbol, then the value's type.
@@ -1251,11 +1247,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             recent_members: Vec::new(),
             recent_at: 0,
             block_end: None,
-            assigned_node: 0,
-            assigned_type: TYPE_NONE,
+            assignments: Vec::new(),
             member_node: 0,
             member_declared: TYPE_NONE,
-            assigned_declared: TYPE_NONE,
             initialized: Vec::new(),
             called_node: 0,
             called_predicate: TYPE_NONE,
@@ -10883,9 +10877,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     type_id = self.compound_result(node, read, right, held);
                 }
 
-                self.assigned_node = node;
-                self.assigned_type = type_id;
-                self.assigned_declared = declared;
+                self.assignments.extend_from_slice(&[node, type_id, declared]);
                 self.record(node, type_id);
 
                 type_id
@@ -15026,31 +15018,125 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// What an assignment leaves a name as: the type it is declared with,
     /// less the constituents the value assigned certainly is none of. One
-    /// guard for a plain name of a union type, else none.
-    fn assigned(&mut self, target: u32, assigned: u32) -> Vec<u32> {
-        if self.ast.kind(target) == N_MEMBER_EXPRESSION {
-            let declared = self.assigned_declared;
+    /// guard for a plain name or a property read of a union type, else
+    /// none.
+    ///
+    /// Nothing is said where the statement writes the target again after
+    /// the assignment: that write may be one it only sometimes makes.
+    fn assigned(&mut self, node: u32, assigned: u32, declared: u32, statement: u32) -> Vec<u32> {
+        let target = self.ast.field(node, NODE_A);
+        let mut guards: Vec<u32> = Vec::new();
 
-            if declared == TYPE_NONE {
-                return Vec::new();
+        if self.ast.kind(target) == N_MEMBER_EXPRESSION {
+            if declared != TYPE_NONE {
+                if let Some(key) = self.path_key(target) {
+                    guards = self.assigned_guard(key, declared, assigned);
+                }
+            }
+        } else if self.ast.kind(target) == N_IDENTIFIER {
+            let symbol = self.resolved_symbol(target, RF_VALUE);
+
+            if symbol != -1 {
+                guards = self.assigned_to(symbol as u32, assigned);
+            }
+        }
+
+        if guards.is_empty() {
+            return guards;
+        }
+
+        let after = self.ast.start(target) + 1;
+        let end = self.ast.end(statement);
+
+        if self.first_write(guards[0], after, end) == NO_LIMIT {
+            guards
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Whether a link of a chain may be left unevaluated: it, or a link
+    /// before it, is written `?.`.
+    fn may_stop_short(&self, node: u32) -> bool {
+        let ast = self.ast;
+        let mut at = node;
+
+        loop {
+            let kind = ast.kind(at);
+
+            if kind == N_MEMBER_EXPRESSION || kind == N_CALL_EXPRESSION {
+                if (ast.flags(at) & NF_OPTIONAL) != 0 {
+                    return true;
+                }
+            } else if kind != N_TS_NON_NULL_EXPRESSION {
+                return false;
             }
 
-            return match self.path_key(target) {
-                Some(key) => self.assigned_guard(key, declared, assigned),
-                None => Vec::new(),
-            };
+            at = ast.field(at, NODE_A);
+        }
+    }
+
+    /// Finds the assignments a statement certainly makes whenever it runs
+    /// to its end, in the order it makes them: one that is the statement,
+    /// and one in a part of it that is always evaluated — an operand, an
+    /// argument, the object of a property read, a declaration's
+    /// initializer — but not in the right operand of `&&`, `||`, or `??`,
+    /// a branch of `?:`, what follows a `?.`, or a function.
+    fn certain_assignments(&self, node: u32, found: &mut Vec<u32>) {
+        let ast = self.ast;
+
+        match ast.kind(node) {
+            N_ASSIGNMENT_EXPRESSION => {
+                let operator = ast.field(node, NODE_C);
+
+                // `&&=`, `||=`, and `??=` may not evaluate their value.
+                if !(T_ASSIGN_AMPAMP..=T_ASSIGN_QQ).contains(&operator) {
+                    self.certain_assignments(ast.field(node, NODE_B), found);
+                }
+
+                found.push(node);
+                return;
+            }
+
+            N_LOGICAL_EXPRESSION | N_CONDITIONAL_EXPRESSION => {
+                self.certain_assignments(ast.field(node, NODE_A), found);
+                return;
+            }
+
+            // Past a `?.`, the rest of a chain may not be evaluated.
+            N_MEMBER_EXPRESSION | N_CALL_EXPRESSION => {
+                if self.may_stop_short(node) {
+                    self.certain_assignments(ast.field(node, NODE_A), found);
+                    return;
+                }
+            }
+
+            N_EXPRESSION_STATEMENT
+            | N_VARIABLE_DECLARATION
+            | N_VARIABLE_DECLARATOR
+            | N_SEQUENCE_EXPRESSION
+            | N_BINARY_EXPRESSION
+            | N_UNARY_EXPRESSION
+            | N_UPDATE_EXPRESSION
+            | N_AWAIT_EXPRESSION
+            | N_SPREAD_ELEMENT
+            | N_CHAIN_EXPRESSION
+            | N_NEW_EXPRESSION
+            | N_ARRAY_EXPRESSION
+            | N_OBJECT_EXPRESSION
+            | N_PROPERTY
+            | N_TEMPLATE_LITERAL
+            | N_TAGGED_TEMPLATE_EXPRESSION
+            | N_TS_AS_EXPRESSION
+            | N_TS_NON_NULL_EXPRESSION
+            | N_TS_SATISFIES_EXPRESSION
+            | N_TS_TYPE_ASSERTION => {}
+
+            _ => return,
         }
 
-        if self.ast.kind(target) != N_IDENTIFIER {
-            return Vec::new();
-        }
-
-        let symbol = self.resolved_symbol(target, RF_VALUE);
-
-        if symbol == -1 {
-            Vec::new()
-        } else {
-            self.assigned_to(symbol as u32, assigned)
+        for child in self.child_nodes(node) {
+            self.certain_assignments(child, found);
         }
     }
 
@@ -15336,6 +15422,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         for i in 0..size {
             let statement = ast.raw_list_item(list, i);
             let kind = ast.kind(statement);
+            let base = self.assignments.len();
 
             if kind == N_IF_STATEMENT
                 || kind == N_WHILE_STATEMENT
@@ -15371,19 +15458,34 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     last
                 };
 
+                // A name is what it was just assigned, by each assignment
+                // the statement certainly makes, in the order it makes them.
+                if base != self.assignments.len()
+                    && (kind == N_EXPRESSION_STATEMENT || kind == N_VARIABLE_DECLARATION)
+                {
+                    let mut certain: Vec<u32> = Vec::new();
+
+                    self.certain_assignments(statement, &mut certain);
+
+                    for &made in &certain {
+                        let found = self.assignments[base..]
+                            .chunks_exact(3)
+                            .find(|entry| entry[0] == made)
+                            .map(|entry| (entry[1], entry[2]));
+
+                        if let Some((assigned, declared)) = found {
+                            let after = self.assigned(made, assigned, declared, statement);
+
+                            self.narrow_from(&after, statement, next, last);
+                        }
+                    }
+                }
+
                 if written != 0
                     && ast.kind(written) == N_CALL_EXPRESSION
                     && self.tested_call(written, true)
                 {
                     let after = std::mem::take(&mut self.when_true);
-
-                    self.narrow_from(&after, statement, next, last);
-                } else if written != 0
-                    && written == self.assigned_node
-                    && ast.kind(written) == N_ASSIGNMENT_EXPRESSION
-                {
-                    // A name is what it was just assigned.
-                    let after = self.assigned(ast.field(written, NODE_A), self.assigned_type);
 
                     self.narrow_from(&after, statement, next, last);
                 } else if kind == N_VARIABLE_DECLARATION {
@@ -15396,6 +15498,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     }
                 }
             }
+
+            self.assignments.truncate(base);
 
             if i + 1 < size && !self.dead && self.may_leave(statement) {
                 outer = Some(std::mem::take(&mut self.narrowed));
