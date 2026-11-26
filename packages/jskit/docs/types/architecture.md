@@ -1149,7 +1149,9 @@ x: string)` adds `x` to the class's member run where the constructor
       theirs — and nothing is carried of a name the clause before writes. What is switched on may be
       a name, a property read, or a member that tells constituents apart,
       and `typeof` of a name or a property read, where each case is the
-      string `typeof` is compared with.
+      string `typeof` is compared with. Under `switch (true)` each case
+      is a condition instead, read as an `if`'s test is: true in its own
+      clause and false for every clause after it.
     - **A join.** After an `if`, a name is what either branch left it as:
       the union of the two where both say something, and what one says
       where the other never gets there. Where one branch left it the

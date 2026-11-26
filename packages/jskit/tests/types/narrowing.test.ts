@@ -1807,3 +1807,47 @@ function f8(y: string | number | null, z: string | null) { switch (typeof y) { c
 		]);
 	});
 });
+
+describe("narrowing by a switch on true", () => {
+	it("reads each case as a condition that held, and failed for the clauses after", () => {
+		const code = `declare const x: string | number | null; declare const o: { p: string | number };
+function f1() { switch (true) { case typeof x === "string": x; break; case x === null: x; break; default: x; } }
+function f2() { switch (true) { case typeof x === "string": case typeof x === "number": x; break; default: x; } }
+function f3() { switch (true) { case typeof o.p === "string": o.p; break; default: o.p; } }
+function f4() { switch (true) { case x !== null && typeof x === "string": x; default: x; } }
+function f5() { switch (true) { default: x; break; case x === null: x; } }
+function f7(y: unknown) { switch (true) { case y instanceof Date: y; break; case Array.isArray(y): y; break; } }`;
+
+		expect(statements(code)).toEqual([
+			"x => string",
+			"x => null",
+			"x => number",
+			"x => string | number",
+			"x => null",
+			"o.p => string",
+			"o.p => number",
+			"x => string",
+			"x => string | null | number",
+			"x => string | number",
+			"x => null",
+			"y => Date",
+			"y => any[]",
+		]);
+	});
+
+	it("reads nothing into a switch on anything else", () => {
+		const code = `declare const x: string | number | null; declare const t: boolean;
+function f6() { switch (false) { case typeof x === "string": x; break; default: x; } }
+function f8() { switch (t) { case typeof x === "string": x; break; default: x; } }
+function f9() { switch (true) { case (() => x === null)(): x; break; case x: x; break; } }`;
+
+		expect(statements(code)).toEqual([
+			"x => string | number | null",
+			"x => string | number | null",
+			"x => string | number | null",
+			"x => string | number | null",
+			"x => string | number | null",
+			"x => string | number",
+		]);
+	});
+});

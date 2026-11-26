@@ -1514,6 +1514,12 @@ export class TypesWalker {
 	 */
 	readonly #thisKeys = new Set<number>();
 
+	/**
+	 * The `case` tests of a `switch (true)` typed as its guards were
+	 * read, each to be skipped once when its clause is typed.
+	 */
+	readonly #testedCases = new Set<number>();
+
 	/** For each such path, the scope symbol it starts at, `-1` for `this`. */
 	readonly #pathRoots: number[] = [];
 
@@ -12722,7 +12728,8 @@ export class TypesWalker {
 			case N_SwitchCase: {
 				const test = reader.field(node, NODE_A);
 
-				if (test !== 0) {
+				// A test read as a condition was typed then.
+				if (test !== 0 && !this.#testedCases.delete(test)) {
 					this.#express(test);
 				}
 
@@ -18131,17 +18138,22 @@ export class TypesWalker {
 		const entered: (readonly number[])[] = [];
 		let otherwise: readonly number[] = NO_GUARDS;
 
-		this.#express(subject);
+		const switched = this.#express(subject);
 
 		// `switch (typeof x)`: each case is `typeof x === "…"`.
 		const kinds =
 			reader.kind(subject) === N_UnaryExpression &&
 			reader.field(subject, NODE_B) === T_typeof;
 
+		// `switch (true)`: each case is a condition that held.
+		const truths =
+			reader.kind(subject) === N_Literal && switched === TYPE_TRUE;
+
 		// Each case's value in turn, where none before it was the one.
 		for (let i = 0; i < count; i++) {
 			const test = reader.field(reader.listItem(cases, i), NODE_A);
-			const unit = test === 0 || kinds ? TYPE_NONE : this.#unitOf(test);
+			const unit =
+				test === 0 || kinds || truths ? TYPE_NONE : this.#unitOf(test);
 
 			this.#whenTrue = NO_GUARDS;
 			this.#whenFalse = NO_GUARDS;
@@ -18150,6 +18162,10 @@ export class TypesWalker {
 				this.#unitGuards(subject, unit, true);
 			} else if (kinds && test !== 0) {
 				this.#compared(subject, test, T_EQ_EQ_EQ);
+			} else if (truths && test !== 0) {
+				// Typed here, where every case before it has failed.
+				this.#condition(test);
+				this.#testedCases.add(test);
 			}
 
 			// None before it was the one, and this one is.

@@ -915,6 +915,10 @@ pub struct TypesWalker<'a, 'b> {
     /// tested as, since `this` in a function of its own is another value.
     this_keys: HashSet<u32>,
 
+    /// The `case` tests of a `switch (true)` typed as its guards were
+    /// read, each to be skipped once when its clause is typed.
+    tested_cases: HashSet<u32>,
+
     /// For each such path, the scope symbol it starts at, `-1` for `this`.
     path_roots: Vec<i64>,
 
@@ -1239,6 +1243,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             after_if: Vec::new(),
             path_ids: HashMap::new(),
             this_keys: HashSet::new(),
+            tested_cases: HashSet::new(),
             path_roots: Vec::new(),
             path_prefixes: Vec::new(),
             path_writes: Vec::new(),
@@ -10730,7 +10735,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             N_SWITCH_CASE => {
                 let test = ast.field(node, NODE_A);
 
-                if test != 0 {
+                // A test read as a condition was typed then.
+                if test != 0 && !self.tested_cases.remove(&test) {
                     self.express(test);
                 }
 
@@ -15138,16 +15144,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut entered: Vec<Vec<u32>> = Vec::new();
         let mut otherwise: Vec<u32> = Vec::new();
 
-        self.express(subject);
+        let switched = self.express(subject);
 
         // `switch (typeof x)`: each case is `typeof x === "…"`.
         let kinds =
             ast.kind(subject) == N_UNARY_EXPRESSION && ast.field(subject, NODE_B) == T_TYPEOF;
 
+        // `switch (true)`: each case is a condition that held.
+        let truths = ast.kind(subject) == N_LITERAL && switched == TYPE_TRUE;
+
         // Each case's value in turn, where none before it was the one.
         for i in 0..count {
             let test = ast.field(ast.raw_list_item(cases, i), NODE_A);
-            let unit = if test == 0 || kinds {
+            let unit = if test == 0 || kinds || truths {
                 TYPE_NONE
             } else {
                 self.unit_of(test)
@@ -15160,6 +15169,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 self.unit_guards(subject, unit, true);
             } else if kinds && test != 0 {
                 self.compared(subject, test, T_EQ_EQ_EQ);
+            } else if truths && test != 0 {
+                // Typed here, where every case before it has failed.
+                self.condition(test);
+                self.tested_cases.insert(test);
             }
 
             // None before it was the one, and this one is.
