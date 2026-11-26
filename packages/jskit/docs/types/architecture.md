@@ -573,7 +573,23 @@ The rules are fixed and conservative. The ones worth knowing:
   earlier in the pass — from a function declared above the arrow — has
   already seen it without a return type. Such a call is typed once the
   pass is done, as the next entry says.
-- **A call written before its function is typed** is typed after the
+- **A call to a function declared further down** types the function
+  first. A top-level function declaration, and a top-level `const`
+  whose every initializer is a function, are noted when the pass
+  starts; a call to one the pass has not reached types its statement
+  there and then, as it would be typed in its place — no narrowing, no
+  `this`, no class, no chain around it — so the call has the function's
+  return type and so has everything worked out from it. What is typed
+  ahead may read what the pass has not reached, a variable or a class
+  declared between the call and the function, and then it was typed
+  with something missing: such a statement is typed again in its place,
+  the later records taking the earlier ones' place, and so is one left
+  with no return type. Only a statement that read nothing of the kind
+  stands as typed and is skipped in its place. A statement already
+  being typed is not started again, and one more than eight calls deep
+  is not started at all; those calls are typed late.
+- **A call written before its function is typed**, where the function
+  could not be typed first, is typed after the
   pass. A function's return type is worked out from its body, which the
   pass reaches in source order, so `function early() { return late(); }`
   above `const late = () => 1` types `late()` while `late` has no type

@@ -353,6 +353,11 @@ const PATH_BASE: u32 = 0x4000_0000;
 /// How many property reads back a test can find the type of one.
 const RECENT_MEMBERS: usize = 16;
 
+/// How many statements may be typed ahead of their place, one from inside
+/// another: a call to a function declared further down, which calls one
+/// declared further down still. Deeper than this the calls are typed late.
+const EARLY_DEPTH: u32 = 8;
+
 /// A test of a value's truth.
 const TEST_TRUTH: u32 = 0;
 
@@ -1019,6 +1024,43 @@ pub struct TypesWalker<'a, 'b> {
     /// only once that is typed, so the pattern waits here until then.
     logical_patterns: HashMap<u32, u32>,
 
+    /// Scope symbol to the top-level statement that declares it a
+    /// function: a function declaration, or a `const` whose every
+    /// initializer is a function. A call to one written before the walk
+    /// reaches it types the statement first, so the call is typed by what
+    /// the function returns. Filled when the expression pass starts.
+    hoistable: HashMap<u32, u32>,
+
+    /// Those statements.
+    hoistable_nodes: HashSet<u32>,
+
+    /// The ones the walk has begun to type, whichever way it got there.
+    begun: HashSet<u32>,
+
+    /// The ones typed ahead of their place with nothing missing, which the
+    /// walk then skips. One typed ahead that read something the walk had
+    /// not reached is typed again in its place.
+    typed_early: HashSet<u32>,
+
+    /// Scope symbol to the top-level statement that declares it a value
+    /// other than a function declaration: a variable, a class, an enum.
+    /// Read from a statement typed ahead of its place, one the walk has
+    /// not reached has no type yet.
+    top_values: HashMap<u32, u32>,
+
+    /// Where the top-level statement the walk has reached starts.
+    top_start: u32,
+
+    /// Where the last top-level class declaration starts, `-1` for none.
+    last_top_class: i64,
+
+    /// Whether the statement being typed ahead of its place has read
+    /// something the walk has not reached.
+    preview_incomplete: bool,
+
+    /// How many statements are being typed ahead of their place, nested.
+    early_depth: u32,
+
     /// Type ID to what iterating it yields, for the arguments of the `new`
     /// being typed that are neither arrays nor tuples.
     yielded: HashMap<u32, u32>,
@@ -1287,6 +1329,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             row_literals: HashMap::new(),
             context_patterns: HashMap::new(),
             logical_patterns: HashMap::new(),
+            hoistable: HashMap::new(),
+            hoistable_nodes: HashSet::new(),
+            begun: HashSet::new(),
+            typed_early: HashSet::new(),
+            top_values: HashMap::new(),
+            top_start: 0,
+            last_top_class: -1,
+            preview_incomplete: false,
+            early_depth: 0,
             yielded: HashMap::new(),
             contextual_this: HashMap::new(),
             contextual_patterns: HashMap::new(),
@@ -1369,6 +1420,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         self.interface_of.clear();
 
+        self.note_hoistable();
         self.express(self.ast.root);
         self.settle_late_calls();
         self.name_declared_parameters();
@@ -11322,6 +11374,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     fn express_function(&mut self, node: u32, this_type: u32) -> u32 {
         let ast = self.ast;
         let type_id = self.function_type(node);
+
+        // A call written before it may have typed it already.
+        if self.hoistable_nodes.contains(&node) {
+            if self.typed_early.contains(&node) {
+                return type_id;
+            }
+
+            self.begun.insert(node);
+        }
         let id = ast.field(node, NODE_A);
         let params = ast.field(node, NODE_B);
         let body = ast.field(node, NODE_C);
@@ -12239,6 +12300,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.record(node, global);
 
             return global;
+        }
+
+        // Read ahead of the statement that gives it its type.
+        if self.early_depth != 0 && !self.preview_incomplete {
+            if let Some(&declared) = self.top_values.get(&(symbol as u32)) {
+                self.preview_incomplete = !self.typed_early.contains(&declared)
+                    && self.ast.start(declared) >= self.top_start;
+            }
         }
 
         let type_id = self.narrowed_type(node, symbol as u32);
@@ -15431,11 +15500,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut outer: Option<Vec<u32>> = None;
 
         let mut open = true;
+        let top = last == ast.root;
 
         for i in 0..size {
             let statement = ast.raw_list_item(list, i);
             let kind = ast.kind(statement);
             let base = self.assignments.len();
+
+            if top {
+                self.top_start = ast.start(statement);
+            }
 
             if kind == N_IF_STATEMENT
                 || kind == N_WHILE_STATEMENT
@@ -17776,6 +17850,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// Types a call through its callee's declared return type.
     fn express_call(&mut self, node: u32) -> u32 {
         let ast = self.ast;
+
+        self.type_ahead(ast.field(node, NODE_A));
+
         let callee = self.express(ast.field(node, NODE_A));
         let callee = self.chain_link(callee, (ast.flags(node) & NF_OPTIONAL) != 0);
         let callee = self.callee_type(callee);
@@ -17996,6 +18073,265 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.record(node, type_id);
 
         type_id
+    }
+
+    /// Notes the top-level statements that declare a name a function: the
+    /// ones a call written above them can be typed through.
+    fn note_hoistable(&mut self) {
+        let ast = self.ast;
+        let list = ast.field(ast.root, NODE_A);
+        let size = ast.raw_list_size(list);
+
+        for i in 0..size {
+            let mut statement = ast.raw_list_item(list, i);
+            let mut kind = ast.kind(statement);
+
+            if kind == N_EXPORT_NAMED_DECLARATION || kind == N_EXPORT_DEFAULT_DECLARATION {
+                statement = ast.field(statement, NODE_A);
+                kind = if statement == 0 {
+                    0
+                } else {
+                    ast.kind(statement)
+                };
+            }
+
+            if kind == N_FUNCTION_DECLARATION {
+                let id = ast.field(statement, NODE_A);
+                let symbol = if id == 0 {
+                    -1
+                } else {
+                    self.declared_symbol(id)
+                };
+
+                if symbol != -1 && ast.field(statement, NODE_C) != 0 {
+                    self.hoistable.insert(symbol as u32, statement);
+                    self.hoistable_nodes.insert(statement);
+                }
+
+                continue;
+            }
+
+            if kind == N_CLASS_DECLARATION || kind == N_TS_ENUM_DECLARATION {
+                self.note_top_values(ast.field(statement, NODE_A), statement);
+
+                if kind == N_CLASS_DECLARATION {
+                    self.last_top_class = i64::from(ast.start(statement));
+                }
+
+                continue;
+            }
+
+            if kind != N_VARIABLE_DECLARATION {
+                continue;
+            }
+
+            self.note_top_values(statement, statement);
+
+            if (ast.flags(statement) & DECL_MASK) >> DECL_SHIFT != DECL_CONST {
+                continue;
+            }
+
+            let declarators = ast.field(statement, NODE_A);
+            let count = ast.raw_list_size(declarators);
+            let mut symbols: Vec<u32> = Vec::new();
+
+            for j in 0..count {
+                let declarator = ast.raw_list_item(declarators, j);
+                let id = ast.field(declarator, NODE_A);
+                let init = ast.field(declarator, NODE_B);
+                let symbol = if ast.kind(id) == N_IDENTIFIER
+                    && init != 0
+                    && (ast.kind(init) == N_ARROW_FUNCTION_EXPRESSION
+                        || ast.kind(init) == N_FUNCTION_EXPRESSION)
+                {
+                    self.declared_symbol(id)
+                } else {
+                    -1
+                };
+
+                if symbol == -1 {
+                    symbols.clear();
+                    break;
+                }
+
+                symbols.push(symbol as u32);
+            }
+
+            for symbol in symbols {
+                self.hoistable.insert(symbol, statement);
+                self.hoistable_nodes.insert(statement);
+            }
+        }
+    }
+
+    /// Notes the names a top-level statement declares as values.
+    fn note_top_values(&mut self, node: u32, statement: u32) {
+        let ast = self.ast;
+
+        if node == 0 {
+            return;
+        }
+
+        match ast.kind(node) {
+            N_IDENTIFIER => {
+                let symbol = self.declared_symbol(node);
+
+                if symbol != -1 {
+                    self.top_values.insert(symbol as u32, statement);
+                }
+            }
+
+            N_VARIABLE_DECLARATION => {
+                let list = ast.field(node, NODE_A);
+                let size = ast.raw_list_size(list);
+
+                for i in 0..size {
+                    let id = ast.field(ast.raw_list_item(list, i), NODE_A);
+
+                    self.note_top_values(id, statement);
+                }
+            }
+
+            N_OBJECT_PATTERN | N_ARRAY_PATTERN | N_PROPERTY | N_REST_ELEMENT
+            | N_ASSIGNMENT_PATTERN => {
+                for child in self.child_nodes(node) {
+                    self.note_top_values(child, statement);
+                }
+            }
+
+            _ => {}
+        }
+    }
+
+    /// Whether a statement that declares functions has left one with no
+    /// return type.
+    fn returns_unknown(&mut self, statement: u32) -> bool {
+        let ast = self.ast;
+
+        if ast.kind(statement) == N_FUNCTION_DECLARATION {
+            let function = self.function_type(statement);
+
+            return self.builder.type_field(function, TY_DATA1) == TYPE_NONE;
+        }
+
+        let list = ast.field(statement, NODE_A);
+        let size = ast.raw_list_size(list);
+
+        for i in 0..size {
+            let init = ast.field(ast.raw_list_item(list, i), NODE_B);
+            let function = self.function_type(init);
+
+            if self.builder.type_field(function, TY_DATA1) == TYPE_NONE {
+                return true;
+            }
+        }
+
+        false
+    }
+
+    /// Types the statement that declares a called name a function, when
+    /// the walk has not reached it yet: a call to a function declared
+    /// further down the file is then typed by what the function returns,
+    /// and so is everything worked out from the call.
+    ///
+    /// The statement is typed as it would be in its place at the top of
+    /// the file, with nothing of where the call stands: no narrowing, no
+    /// `this`, no class, no chain. One being typed already — the function
+    /// calls itself, or two call each other — is left to
+    /// `settle_late_calls()`, and so is one more than a few calls deep.
+    ///
+    /// What is typed ahead may read what the walk has not reached: a
+    /// variable or a class declared between the call and the function.
+    /// Then it was typed with something missing, and it is typed again in
+    /// its place; so is one left with no return type. Only a statement
+    /// that read nothing of the kind stands as typed.
+    fn type_ahead(&mut self, callee: u32) {
+        if self.hoistable.is_empty()
+            || self.early_depth == EARLY_DEPTH
+            || self.ast.kind(callee) != N_IDENTIFIER
+        {
+            return;
+        }
+
+        let symbol = self.resolved_symbol(callee, RF_VALUE);
+
+        if symbol == -1 {
+            return;
+        }
+
+        let Some(&statement) = self.hoistable.get(&(symbol as u32)) else {
+            return;
+        };
+
+        if self.begun.contains(&statement) {
+            // Still being typed, or waiting to be typed again in its place.
+            if self.early_depth != 0
+                && !self.typed_early.contains(&statement)
+                && self.ast.start(statement) >= self.top_start
+            {
+                self.preview_incomplete = true;
+            }
+
+            return;
+        }
+
+        self.begun.insert(statement);
+
+        let outer_incomplete = self.preview_incomplete;
+
+        self.preview_incomplete = false;
+
+        let narrowed = std::mem::take(&mut self.narrowed);
+        let dead = self.dead;
+        let this_type = self.this_type;
+        let class_instance = self.class_instance;
+        let class_constructor = self.class_constructor;
+        let chain_short = self.chain_short;
+        let chain_end = self.chain_end;
+        let block_end = self.block_end.take();
+        let after_if = std::mem::take(&mut self.after_if);
+        let when_true = std::mem::take(&mut self.when_true);
+        let when_false = std::mem::take(&mut self.when_false);
+        let initialized = std::mem::take(&mut self.initialized);
+        let member_node = self.member_node;
+        let member_declared = self.member_declared;
+        let free_function = self.free_function;
+
+        self.dead = false;
+        self.this_type = TYPE_NONE;
+        self.class_instance = TYPE_NONE;
+        self.class_constructor = TYPE_NONE;
+        self.chain_short = false;
+        self.chain_end = 0;
+        self.free_function = 0;
+        self.early_depth += 1;
+        self.express(statement);
+        self.early_depth -= 1;
+
+        let incomplete = self.preview_incomplete
+            || self.last_top_class >= i64::from(self.top_start)
+            || self.returns_unknown(statement);
+
+        if !incomplete {
+            self.typed_early.insert(statement);
+        }
+
+        self.preview_incomplete = outer_incomplete || incomplete;
+        self.narrowed = narrowed;
+        self.dead = dead;
+        self.this_type = this_type;
+        self.class_instance = class_instance;
+        self.class_constructor = class_constructor;
+        self.chain_short = chain_short;
+        self.chain_end = chain_end;
+        self.block_end = block_end;
+        self.after_if = after_if;
+        self.when_true = when_true;
+        self.when_false = when_false;
+        self.initialized = initialized;
+        self.member_node = member_node;
+        self.member_declared = member_declared;
+        self.free_function = free_function;
     }
 
     /// Types the calls that were typed before their callee's return type
@@ -20555,6 +20891,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// binds `bound` each iteration.
     fn express_declaration(&mut self, node: u32, loop_head: bool, bound: u32) {
         let ast = self.ast;
+
+        // A call written before it may have typed it already.
+        if self.hoistable_nodes.contains(&node) {
+            if self.typed_early.contains(&node) {
+                return;
+            }
+
+            self.begun.insert(node);
+        }
         let decl_kind = (ast.flags(node) & DECL_MASK) >> DECL_SHIFT;
 
         // A loop head binds each value exactly as iterated — the checker

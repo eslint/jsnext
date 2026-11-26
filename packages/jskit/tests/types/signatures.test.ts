@@ -846,7 +846,7 @@ describe("a call written before its function is typed", () => {
 		).toMatchObject({ "isString(x)": "boolean", "late()": "number" });
 	});
 
-	it("leaves a generic callee and a type parameter alone", () => {
+	it("types a generic callee declared further down, and leaves a method that returns a type parameter", () => {
 		expect(
 			calls(
 				`function gen<T>(x: T) { return wrap(x); }
@@ -856,9 +856,9 @@ describe("a call written before its function is typed", () => {
 				const late = <V>() => [] as V[];`,
 			),
 		).toEqual({
-			"wrap(x)": "unknown",
+			"wrap(x)": "T",
 			"this.b()": "unknown",
-			"late<string>()": "unknown",
+			"late<string>()": "string[]",
 		});
 	});
 
@@ -881,11 +881,11 @@ describe("a call written before its function is typed", () => {
 			"notYet()": "unknown",
 			"value()": "unknown",
 			"late()": "number",
-			"ends(true)": "unknown",
+			"ends(true)": "number | undefined",
 		});
 	});
 
-	it("does not type what was derived from the call in passing", () => {
+	it("types what is worked out from the call", () => {
 		const parsed = parse(
 			`function uses() { const v = late(); return v; }
 			const late = () => 1;
@@ -898,7 +898,7 @@ describe("a call written before its function is typed", () => {
 		);
 		const last = toAST(parsed).body[2] as unknown as { expression: never };
 
-		expect(queries.typeToString(last.expression)).toBe("unknown");
+		expect(queries.typeToString(last.expression)).toBe("number");
 	});
 });
 

@@ -938,6 +938,13 @@ const PATH_BASE = 0x40000000;
 /** How many property reads back a test can find the type of one. */
 const RECENT_MEMBERS = 16;
 
+/**
+ * How many statements may be typed ahead of their place, one from inside
+ * another: a call to a function declared further down, which calls one
+ * declared further down still. Deeper than this the calls are typed late.
+ */
+const EARLY_DEPTH = 8;
+
 /** A test of a value's truth. */
 const TEST_TRUTH = 0;
 
@@ -1366,6 +1373,51 @@ export class TypesWalker {
 	 * only once that is typed, so the pattern waits here until then.
 	 */
 	readonly #logicalPatterns = new Map<number, number>();
+
+	/**
+	 * Scope symbol to the top-level statement that declares it a
+	 * function: a function declaration, or a `const` whose every
+	 * initializer is a function. A call to one written before the walk
+	 * reaches it types the statement first, so the call is typed by what
+	 * the function returns. Filled when the expression pass starts.
+	 */
+	readonly #hoistable = new Map<number, number>();
+
+	/** Those statements. */
+	readonly #hoistableNodes = new Set<number>();
+
+	/** The ones the walk has begun to type, whichever way it got there. */
+	readonly #begun = new Set<number>();
+
+	/**
+	 * The ones typed ahead of their place with nothing missing, which the
+	 * walk then skips. One typed ahead that read something the walk had
+	 * not reached is typed again in its place.
+	 */
+	readonly #typedEarly = new Set<number>();
+
+	/**
+	 * Scope symbol to the top-level statement that declares it a value
+	 * other than a function declaration: a variable, a class, an enum.
+	 * Read from a statement typed ahead of its place, one the walk has
+	 * not reached has no type yet.
+	 */
+	readonly #topValues = new Map<number, number>();
+
+	/** Where the top-level statement the walk has reached starts. */
+	#topStart = 0;
+
+	/** Where the last top-level class declaration starts, `-1` for none. */
+	#lastTopClass = -1;
+
+	/**
+	 * Whether the statement being typed ahead of its place has read
+	 * something the walk has not reached.
+	 */
+	#previewIncomplete = false;
+
+	/** How many statements are being typed ahead of their place, nested. */
+	#earlyDepth = 0;
 
 	/**
 	 * Type ID to what iterating it yields, for the arguments of the `new`
@@ -1935,6 +1987,7 @@ export class TypesWalker {
 		}
 
 		this.#interfaces.clear();
+		this.#noteHoistable();
 		this.#express(this.#reader.root);
 		this.#settleLateCalls();
 		this.#nameDeclaredParameters();
@@ -13387,6 +13440,15 @@ export class TypesWalker {
 	 */
 	#expressFunction(node: number, thisType: number): number {
 		const type = this.#functionType(node);
+
+		// A call written before it may have typed it already.
+		if (this.#hoistableNodes.has(node)) {
+			if (this.#typedEarly.has(node)) {
+				return type;
+			}
+
+			this.#begun.add(node);
+		}
 		const reader = this.#reader;
 		const id = reader.field(node, NODE_A);
 		const params = reader.field(node, NODE_B);
@@ -14467,6 +14529,16 @@ export class TypesWalker {
 			this.#record(node, global);
 
 			return global;
+		}
+
+		// Read ahead of the statement that gives it its type.
+		if (this.#earlyDepth !== 0 && !this.#previewIncomplete) {
+			const declared = this.#topValues.get(symbol);
+
+			this.#previewIncomplete =
+				declared !== undefined &&
+				!this.#typedEarly.has(declared) &&
+				this.#reader.start(declared) >= this.#topStart;
 		}
 
 		const type = this.#narrowedType(node, symbol);
@@ -17869,11 +17941,17 @@ export class TypesWalker {
 
 		let open = true;
 
+		const top = last === reader.root;
+
 		for (let i = 0; i < size; i++) {
 			const statement = reader.listItem(list, i);
 			const kind = reader.kind(statement);
 			const assignments = this.#assignments;
 			const base = assignments.length;
+
+			if (top) {
+				this.#topStart = reader.start(statement);
+			}
 
 			if (
 				kind === N_IfStatement ||
@@ -21067,6 +21145,9 @@ export class TypesWalker {
 	 */
 	#expressCall(node: number): number {
 		const reader = this.#reader;
+
+		this.#typeAhead(reader.field(node, NODE_A));
+
 		const callee = this.#calleeType(
 			this.#chainLink(
 				this.#express(reader.field(node, NODE_A)),
@@ -21326,6 +21407,296 @@ export class TypesWalker {
 		this.#record(node, type);
 
 		return type;
+	}
+
+	/**
+	 * Notes the top-level statements that declare a name a function: the
+	 * ones a call written above them can be typed through.
+	 * @returns Nothing.
+	 */
+	#noteHoistable(): void {
+		const reader = this.#reader;
+		const list = reader.field(reader.root, NODE_A);
+		const size = reader.listSize(list);
+
+		for (let i = 0; i < size; i++) {
+			let statement = reader.listItem(list, i);
+			let kind = reader.kind(statement);
+
+			if (
+				kind === N_ExportNamedDeclaration ||
+				kind === N_ExportDefaultDeclaration
+			) {
+				statement = reader.field(statement, NODE_A);
+				kind = statement === 0 ? 0 : reader.kind(statement);
+			}
+
+			if (kind === N_FunctionDeclaration) {
+				const id = reader.field(statement, NODE_A);
+				const symbol = id === 0 ? -1 : this.#declaredSymbol(id);
+
+				if (symbol !== -1 && reader.field(statement, NODE_C) !== 0) {
+					this.#hoistable.set(symbol, statement);
+					this.#hoistableNodes.add(statement);
+				}
+
+				continue;
+			}
+
+			if (kind === N_ClassDeclaration || kind === N_TSEnumDeclaration) {
+				this.#noteTopValues(reader.field(statement, NODE_A), statement);
+
+				if (kind === N_ClassDeclaration) {
+					this.#lastTopClass = reader.start(statement);
+				}
+
+				continue;
+			}
+
+			if (kind !== N_VariableDeclaration) {
+				continue;
+			}
+
+			this.#noteTopValues(statement, statement);
+
+			if (
+				(reader.flags(statement) & DECL_MASK) >>> DECL_SHIFT !==
+				DECL_CONST
+			) {
+				continue;
+			}
+
+			const declarators = reader.field(statement, NODE_A);
+			const count = reader.listSize(declarators);
+			const symbols: number[] = [];
+
+			for (let j = 0; j < count; j++) {
+				const declarator = reader.listItem(declarators, j);
+				const id = reader.field(declarator, NODE_A);
+				const init = reader.field(declarator, NODE_B);
+				const symbol =
+					reader.kind(id) === N_Identifier &&
+					init !== 0 &&
+					(reader.kind(init) === N_ArrowFunctionExpression ||
+						reader.kind(init) === N_FunctionExpression)
+						? this.#declaredSymbol(id)
+						: -1;
+
+				if (symbol === -1) {
+					symbols.length = 0;
+					break;
+				}
+
+				symbols.push(symbol);
+			}
+
+			for (let j = 0; j < symbols.length; j++) {
+				this.#hoistable.set(symbols[j], statement);
+				this.#hoistableNodes.add(statement);
+			}
+		}
+	}
+
+	/**
+	 * Notes the names a top-level statement declares as values.
+	 * @param node The node to look in: a name, a pattern, a declaration.
+	 * @param statement The statement that declares them.
+	 * @returns Nothing.
+	 */
+	#noteTopValues(node: number, statement: number): void {
+		const reader = this.#reader;
+
+		if (node === 0) {
+			return;
+		}
+
+		switch (reader.kind(node)) {
+			case N_Identifier: {
+				const symbol = this.#declaredSymbol(node);
+
+				if (symbol !== -1) {
+					this.#topValues.set(symbol, statement);
+				}
+
+				return;
+			}
+
+			case N_VariableDeclaration: {
+				const list = reader.field(node, NODE_A);
+				const size = reader.listSize(list);
+
+				for (let i = 0; i < size; i++) {
+					this.#noteTopValues(
+						reader.field(reader.listItem(list, i), NODE_A),
+						statement,
+					);
+				}
+
+				return;
+			}
+
+			case N_ObjectPattern:
+			case N_ArrayPattern:
+			case N_Property:
+			case N_RestElement:
+			case N_AssignmentPattern:
+				this.#eachChild(node, child =>
+					this.#noteTopValues(child, statement),
+				);
+				return;
+
+			default:
+		}
+	}
+
+	/**
+	 * Whether a statement that declares functions has left one with no
+	 * return type.
+	 * @param statement The function declaration, or the `const`.
+	 * @returns `true` when some function it declares returns nothing known.
+	 */
+	#returnsUnknown(statement: number): boolean {
+		const reader = this.#reader;
+		const builder = this.#builder;
+
+		if (reader.kind(statement) === N_FunctionDeclaration) {
+			return (
+				builder.typeField(this.#functionType(statement), TY_DATA1) ===
+				TYPE_NONE
+			);
+		}
+
+		const list = reader.field(statement, NODE_A);
+		const size = reader.listSize(list);
+
+		for (let i = 0; i < size; i++) {
+			const init = reader.field(reader.listItem(list, i), NODE_B);
+
+			if (
+				builder.typeField(this.#functionType(init), TY_DATA1) ===
+				TYPE_NONE
+			) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Types the statement that declares a called name a function, when
+	 * the walk has not reached it yet: a call to a function declared
+	 * further down the file is then typed by what the function returns,
+	 * and so is everything worked out from the call.
+	 *
+	 * The statement is typed as it would be in its place at the top of
+	 * the file, with nothing of where the call stands: no narrowing, no
+	 * `this`, no class, no chain. One being typed already — the function
+	 * calls itself, or two call each other — is left to
+	 * `#settleLateCalls()`, and so is one more than a few calls deep.
+	 *
+	 * What is typed ahead may read what the walk has not reached: a
+	 * variable or a class declared between the call and the function.
+	 * Then it was typed with something missing, and it is typed again in
+	 * its place; so is one left with no return type. Only a statement
+	 * that read nothing of the kind stands as typed.
+	 * @param callee The callee's node index.
+	 * @returns Nothing.
+	 */
+	#typeAhead(callee: number): void {
+		if (
+			this.#hoistable.size === 0 ||
+			this.#earlyDepth === EARLY_DEPTH ||
+			this.#reader.kind(callee) !== N_Identifier
+		) {
+			return;
+		}
+
+		const symbol = this.#resolvedSymbol(callee, RF_VALUE);
+		const statement =
+			symbol === -1 ? undefined : this.#hoistable.get(symbol);
+
+		if (statement === undefined) {
+			return;
+		}
+
+		if (this.#begun.has(statement)) {
+			// Still being typed, or waiting to be typed again in its place.
+			if (
+				this.#earlyDepth !== 0 &&
+				!this.#typedEarly.has(statement) &&
+				this.#reader.start(statement) >= this.#topStart
+			) {
+				this.#previewIncomplete = true;
+			}
+
+			return;
+		}
+
+		this.#begun.add(statement);
+
+		const outerIncomplete = this.#previewIncomplete;
+
+		this.#previewIncomplete = false;
+
+		const narrowed = this.#narrowed;
+		const dead = this.#dead;
+		const thisType = this.#thisType;
+		const classInstance = this.#classInstance;
+		const classConstructor = this.#classConstructor;
+		const chainShort = this.#chainShort;
+		const chainEnd = this.#chainEnd;
+		const blockEnd = this.#blockEnd;
+		const afterIf = this.#afterIf;
+		const whenTrue = this.#whenTrue;
+		const whenFalse = this.#whenFalse;
+		const initialized = this.#initialized.slice();
+		const memberNode = this.#memberNode;
+		const memberDeclared = this.#memberDeclared;
+		const freeFunction = this.#freeFunction;
+
+		this.#narrowed = [];
+		this.#dead = false;
+		this.#thisType = TYPE_NONE;
+		this.#classInstance = TYPE_NONE;
+		this.#classConstructor = TYPE_NONE;
+		this.#chainShort = false;
+		this.#chainEnd = 0;
+		this.#freeFunction = 0;
+		this.#earlyDepth++;
+		this.#express(statement);
+		this.#earlyDepth--;
+
+		const incomplete =
+			this.#previewIncomplete ||
+			this.#lastTopClass >= this.#topStart ||
+			this.#returnsUnknown(statement);
+
+		if (!incomplete) {
+			this.#typedEarly.add(statement);
+		}
+
+		this.#previewIncomplete = outerIncomplete || incomplete;
+		this.#narrowed = narrowed;
+		this.#dead = dead;
+		this.#thisType = thisType;
+		this.#classInstance = classInstance;
+		this.#classConstructor = classConstructor;
+		this.#chainShort = chainShort;
+		this.#chainEnd = chainEnd;
+		this.#blockEnd = blockEnd;
+		this.#afterIf = afterIf;
+		this.#whenTrue = whenTrue;
+		this.#whenFalse = whenFalse;
+		this.#initialized.length = 0;
+
+		for (let i = 0; i < initialized.length; i++) {
+			this.#initialized.push(initialized[i]);
+		}
+
+		this.#memberNode = memberNode;
+		this.#memberDeclared = memberDeclared;
+		this.#freeFunction = freeFunction;
 	}
 
 	/**
@@ -25146,6 +25517,15 @@ export class TypesWalker {
 	 */
 	#expressDeclaration(node: number, loop: boolean, bound: number): void {
 		const reader = this.#reader;
+
+		// A call written before it may have typed it already.
+		if (this.#hoistableNodes.has(node)) {
+			if (this.#typedEarly.has(node)) {
+				return;
+			}
+
+			this.#begun.add(node);
+		}
 		const declKind = (reader.flags(node) & DECL_MASK) >>> DECL_SHIFT;
 
 		/*
