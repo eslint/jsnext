@@ -1494,7 +1494,7 @@ function f8(b: boolean) { b ||= true; b; b &&= false; b; }`;
 		]);
 	});
 
-	it("says nothing of a target it cannot type, or one assigned inside an expression", () => {
+	it("reads one made inside an expression, and says nothing of a target it cannot type", () => {
 		const code = `declare const o: { c?: number[] };
 function f9(n: string | null) { const r = (n ??= "d"); r; n; }
 function f6() { (o.c ??= []).push(1); o.c; }
@@ -1504,9 +1504,9 @@ function f18() { missing ??= 1; other += 1; }`;
 
 		expect(statements(code)).toEqual([
 			"r => string",
-			"n => string | null",
+			"n => string",
 			"(o.c ??= []).push(1) => number",
-			"o.c => number[] | undefined",
+			"o.c => number[]",
 			"u ??= 1 => unknown",
 			"u => unknown",
 			"a ??= 1 => any",
@@ -1848,6 +1848,81 @@ function f9() { switch (true) { case (() => x === null)(): x; break; case x: x; 
 			"x => string | number | null",
 			"x => string | number | null",
 			"x => string | number",
+		]);
+	});
+});
+
+describe("narrowing by an assignment inside a larger expression", () => {
+	it("reads every assignment the statement certainly makes", () => {
+		const code = `declare const o: { c?: number[]; p: string | number }; declare function use(...a: unknown[]): void;
+function f1() { (o.c ??= []).push(1); o.c; }
+function f2(n: string | null) { const r = (n ??= "d"); r; n; }
+function f3(n: string | null, m: string | null) { n = m = "x"; n; m; }
+function f4(n: string | number) { use(n = 1); n; }
+function f7(n: string | number) { const a = [n = 1, 2]; n; a; }
+function f10() { use(o.p = 1); o.p; use(o.p = "s", o.p = 2); o.p; }
+function f12(n: string | number) { let z = (n = 1) + 1; n; z; }
+function f16(n: string | number) { n = 1; n = "s"; n; }
+function f17(n: string | null) { use(n ??= "d", (n = null)); n; }`;
+
+		expect(statements(code)).toEqual([
+			"(o.c ??= []).push(1) => number",
+			"o.c => number[]",
+			"r => string",
+			"n => string",
+			'n = m = "x" => "x"',
+			"n => string",
+			"m => string",
+			"use(n = 1) => void",
+			"n => number",
+			"n => number",
+			"a => number[]",
+			"use(o.p = 1) => void",
+			"o.p => number",
+			'use(o.p = "s", o.p = 2) => void',
+			"o.p => number",
+			"n => number",
+			"z => number",
+			"n = 1 => 1",
+			'n = "s" => "s"',
+			"n => string",
+			'use(n ??= "d", (n = null)) => void',
+			"n => null",
+		]);
+	});
+
+	it("reads none the statement may not make, or may undo", () => {
+		const code = `declare const o: { c?: number[] }; declare const cond: boolean; declare function use(...a: unknown[]): void;
+function f5(n: string | number) { cond && (n = 1); n; }
+function f6(n: string | number) { n = 1, cond && (n = "s"); n; }
+function f8(n: string | number) { cond ? (n = 1) : (n = "s"); n; }
+function f11(n: string | number) { o?.c?.push(n = 1); n; }
+function f13(n: string | number) { use(n = 1, n++); n; }
+function f18(n: string | number) { use(() => { n = 1; }); n; }
+function f19(n: string | number, k: string | null) { k ??= (n = 1, "s"); n; k; }
+function f20(n: string | number) { o.c?.[n = 1]; n; use\`\${(n = 1)}\`; n; }`;
+
+		expect(statements(code)).toEqual([
+			"cond && (n = 1) => false | 1",
+			"n => string | number",
+			'n = 1, cond && (n = "s") => false | "s"',
+			"n => string | number",
+			'cond ? (n = 1) : (n = "s") => 1 | "s"',
+			"n => string | number",
+			"o?.c?.push(n = 1) => number | undefined",
+			"n => string | number",
+			"use(n = 1, n++) => void",
+			"n => string | number",
+			"use(() => { n = 1; }) => void",
+			"n = 1 => 1",
+			"n => string | number",
+			'k ??= (n = 1, "s") => string',
+			"n => string | number",
+			"k => string",
+			"o.c?.[n = 1] => number | undefined",
+			"n => string | number",
+			"use`${(n = 1)}` => void",
+			"n => number",
 		]);
 	});
 });
