@@ -21,11 +21,16 @@ import { typesOf } from "./helpers.js";
 function derivedAt(
 	code: string,
 	snippet: string,
-	query: "awaitedTypeIdById",
+	query:
+		| "awaitedTypeIdById"
+		| "nonNullableTypeIdById"
+		| "baseTypeOfLiteralIdById",
 ): string | null {
 	const fixture = typesOf(code);
 	const name = /^[\w$]+/u.exec(snippet)![0];
-	const start = code.indexOf(snippet);
+
+	// The name on its own, and not the end of a longer word.
+	const start = new RegExp(`(?<![\\w$])${name};`, "u").exec(code)!.index;
 	const type = fixture.queries.getTypeId({
 		type: "Identifier",
 		start,
@@ -165,5 +170,228 @@ one;`;
 		});
 
 		expect(fixture.queries.typeToStringById(awaited)).toBe("string");
+	});
+});
+
+describe("a type without null and undefined", () => {
+	/**
+	 * The type an identifier has, without `null` and `undefined`.
+	 * @param code The source text.
+	 * @param snippet The identifier's text.
+	 * @returns The rendered type, or `null`.
+	 */
+	function nonNullableAt(code: string, snippet: string): string | null {
+		return derivedAt(code, snippet, "nonNullableTypeIdById");
+	}
+
+	it("answers with the one constituent left", () => {
+		const code = `interface Row { id: number }
+declare const a: string | null;
+declare const b: Row | undefined;
+declare const c: null | undefined | boolean;
+declare const d: string[] | null;
+type Maybe = Map<string, number> | undefined;
+declare const e: Maybe;
+function f(optional?: number) { optional; }
+a; b; c; d; e;`;
+
+		expect(nonNullableAt(code, "a;")).toBe("string");
+		expect(nonNullableAt(code, "b;")).toBe("Row");
+		expect(nonNullableAt(code, "c;")).toBe("boolean");
+		expect(nonNullableAt(code, "d;")).toBe("string[]");
+		expect(nonNullableAt(code, "e;")).toBe("Map<string, number>");
+		expect(nonNullableAt(code, "optional;")).toBe("number");
+	});
+
+	it("answers never where nothing is left", () => {
+		const code = `declare const a: null;
+declare const b: undefined;
+declare const c: null | undefined;
+a; b; c;`;
+
+		expect(nonNullableAt(code, "a;")).toBe("never");
+		expect(nonNullableAt(code, "b;")).toBe("never");
+		expect(nonNullableAt(code, "c;")).toBe("never");
+	});
+
+	it("answers with the type itself where it admits neither", () => {
+		const code = `interface Row { id: number }
+enum Color { Red }
+declare const a: string;
+declare const b: Row;
+declare const c: string | number;
+declare const d: () => void;
+declare const e: Color;
+declare const f: any;
+declare const g: never;
+declare const h: Promise<null>;
+a; b; c; d; e; f; g; h;`;
+
+		expect(nonNullableAt(code, "a;")).toBe("string");
+		expect(nonNullableAt(code, "b;")).toBe("Row");
+		expect(nonNullableAt(code, "c;")).toBe("string | number");
+		expect(nonNullableAt(code, "d;")).toBe("() => void");
+		expect(nonNullableAt(code, "e;")).toBe("Color");
+		expect(nonNullableAt(code, "f;")).toBe("any");
+		expect(nonNullableAt(code, "g;")).toBe("never");
+		expect(nonNullableAt(code, "h;")).toBe("Promise<null>");
+	});
+
+	it("answers TYPE_NONE where several constituents are left", () => {
+		const code = `declare const several: string | number | null;
+several;`;
+		const fixture = typesOf(code);
+		const start = code.lastIndexOf("several;");
+		const ref = { type: "Identifier", start, end: start + 7 };
+		const type = fixture.queries.getTypeId(ref);
+
+		expect(fixture.queries.getNonNullableTypeId(ref)).toBe(TYPE_NONE);
+
+		// What is left is still there to be read, one at a time.
+		expect(
+			fixture.queries
+				.constituentTypeIds(type)
+				.filter(part => !fixture.queries.isNullishById(part))
+				.map(part => fixture.queries.typeToStringById(part)),
+		).toEqual(["string", "number"]);
+	});
+
+	it("answers TYPE_NONE for what may hide a nullable type", () => {
+		const code = `import { Far } from "./far.js";
+declare const a: Far;
+declare const b: Far | null;
+declare const c: Missing | undefined;
+declare const d: unknown;
+declare const e: void;
+declare const f: string | void;
+declare const g: NonNullable<string | null>;
+declare const h: { a: 1 } & { b: 2 };
+function k<T>(open: T, maybe: T | null) { open; maybe; }
+a; b; c; d; e; f; g; h;
+untyped;`;
+
+		for (const name of [
+			"a",
+			"b",
+			"c",
+			"d",
+			"e",
+			"f",
+			"g",
+			"h",
+			"open",
+			"maybe",
+			"untyped",
+		]) {
+			expect(nonNullableAt(code, `${name};`)).toBeNull();
+		}
+	});
+});
+
+describe("the type a literal type belongs to", () => {
+	/**
+	 * The type the type of an identifier widens to.
+	 * @param code The source text.
+	 * @param snippet The identifier's text.
+	 * @returns The rendered type, or `null`.
+	 */
+	function baseAt(code: string, snippet: string): string | null {
+		return derivedAt(code, snippet, "baseTypeOfLiteralIdById");
+	}
+
+	it("answers with the primitive a literal belongs to", () => {
+		const code = [
+			'declare const a: "a";',
+			"declare const b: 1;",
+			"declare const c: 1n;",
+			"declare const d: true;",
+			"declare const e: `id-${number}`;",
+			'type Name = "x";',
+			"declare const f: Name;",
+			'const g = "inferred";',
+			"a; b; c; d; e; f; g;",
+		].join("\n");
+
+		expect(baseAt(code, "a;")).toBe("string");
+		expect(baseAt(code, "b;")).toBe("number");
+		expect(baseAt(code, "c;")).toBe("bigint");
+		expect(baseAt(code, "d;")).toBe("boolean");
+		expect(baseAt(code, "e;")).toBe("string");
+		expect(baseAt(code, "f;")).toBe("string");
+		expect(baseAt(code, "g;")).toBe("string");
+	});
+
+	it("answers with the enum for one of its members", () => {
+		const code = `enum Color { Red, Green }
+enum Named { A = "a" }
+declare const red: Color.Red;
+declare const named: Named.A;
+declare const color: Color;
+red; named; color;`;
+
+		expect(baseAt(code, "red;")).toBe("Color");
+		expect(baseAt(code, "named;")).toBe("Named");
+		expect(baseAt(code, "color;")).toBe("Color");
+	});
+
+	it("answers for a union that widens to one type or not at all", () => {
+		const code = `declare const names: "a" | "b";
+declare const digits: 1 | 2 | 3;
+declare const plain: string | number;
+declare const mixed: "a" | 1;
+declare const partly: "a" | number;
+names; digits; plain; mixed; partly;`;
+
+		expect(baseAt(code, "names;")).toBe("string");
+		expect(baseAt(code, "digits;")).toBe("number");
+		expect(baseAt(code, "plain;")).toBe("string | number");
+		expect(baseAt(code, "mixed;")).toBeNull();
+		expect(baseAt(code, "partly;")).toBeNull();
+	});
+
+	it("answers with the type itself for what is no literal", () => {
+		const code = `interface Row { id: number }
+declare const a: string;
+declare const b: Row;
+declare const c: string[];
+declare const d: null;
+declare const e: () => "a";
+function f<T extends "a">(constrained: T) { constrained; }
+a; b; c; d; e;`;
+
+		expect(baseAt(code, "a;")).toBe("string");
+		expect(baseAt(code, "b;")).toBe("Row");
+		expect(baseAt(code, "c;")).toBe("string[]");
+		expect(baseAt(code, "d;")).toBe("null");
+		expect(baseAt(code, "e;")).toBe('() => "a"');
+		expect(baseAt(code, "constrained;")).toBe("T");
+	});
+
+	it("answers TYPE_NONE for a name that may be an alias of a literal", () => {
+		const code = `import { Far } from "./far.js";
+declare const a: Far;
+declare const b: Missing;
+declare const c: Far | "a";
+declare const d: Uppercase<"a">;
+a; b; c; d;
+untyped;`;
+
+		for (const name of ["a", "b", "c", "d", "untyped"]) {
+			expect(baseAt(code, `${name};`)).toBeNull();
+		}
+	});
+
+	it("answers by node as it does by type", () => {
+		const code = `declare const a: "a";
+a;`;
+		const fixture = typesOf(code);
+		const start = code.lastIndexOf("a;");
+		const base = fixture.queries.getBaseTypeOfLiteralId({
+			type: "Identifier",
+			start,
+			end: start + 1,
+		});
+
+		expect(fixture.queries.typeToStringById(base)).toBe("string");
 	});
 });

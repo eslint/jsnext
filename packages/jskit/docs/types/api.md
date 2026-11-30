@@ -305,6 +305,31 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           too for a type parameter, a `Promise<T>` of one, a name
           declared in another file, an object with a `then` of its
           own, and a class that extends `Promise`.
+        - `getNonNullableTypeId(node)` — the type without `null` and
+          `undefined`: the `string` of a `string | null`, `never` for
+          `null` alone, and the type itself when it admits neither. A
+          union with several constituents left — the
+          `string | number` of a `string | number | null` — is
+          `TYPE_NONE`, and `constituentTypeIds()` lists what is left
+          to test one at a time. `TYPE_NONE` too for a type parameter,
+          `unknown`, a name that may be an alias of a nullable type,
+          and a union with `void` in it.
+        - `getBaseTypeOfLiteralId(node)` — the type a literal type
+          belongs to: `string` for `"a"` and for a template literal
+          type, `number` for `1`, `bigint` for `1n`, `boolean` for
+          `true`, the enum for one of its members, and the type itself
+          when it is no literal. A union is answered when it holds no
+          literal or all of it widens to one type: `"a" | "b"` is
+          `string`, and `"a" | 1` is `TYPE_NONE`, as is a name that
+          may be an alias of a literal type.
+
+        There is no counterpart to `getWidenedType()`. The checker
+        widens a literal type only while it is fresh — the `"a"` of
+        `let x = "a"`, and not the `"a"` of `const x = "a"` read later —
+        and the buffer does not record which a type is. The walk has
+        already widened where the checker does, so the type recorded for
+        a `let` binding is the widened one.
+
     - Every predicate and reader also has a `…ById` form taking a type ID, plus
       `constituentTypeIds(typeId)` for union decomposition. It lists what a
       `ts.TypeChecker` would: `boolean` is expanded to `false` and `true`,
