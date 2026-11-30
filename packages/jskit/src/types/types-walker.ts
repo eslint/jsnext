@@ -260,6 +260,7 @@ import {
 	D_TYPE,
 	V_DEFINITIONS,
 	V_FLAGS,
+	VF_DEFINITION_SHIFT,
 	V_IDENTIFIERS,
 	V_NAME,
 	V_REFERENCES,
@@ -274,6 +275,8 @@ import {
 	EX_NAME,
 	EX_PARAMETERS,
 	EXF_DEPRECATED,
+	EXF_TYPE,
+	EXF_VALUE,
 	EX_FLAGS,
 	EX_TYPE,
 	EX_VALUE,
@@ -477,6 +480,37 @@ const MARK_DEPRECATED = 1;
 
 /** A read found a member that is not marked. */
 const MARK_PLAIN = 2;
+
+/*
+ * The kinds of declaration a scope symbol has, as its flags hold them
+ * once shifted down by `VF_DEFINITION_SHIFT`: bit `code` for the
+ * definition type whose code in the scope format's
+ * `DEFINITION_TYPE_CODES` is `code`.
+ */
+
+/**
+ * The declarations that make a name a value: a catch clause's binding, a
+ * parameter, a function, a class, a variable, an implicit global, an
+ * enum, and an enum member.
+ */
+const DEFINES_VALUE =
+	(1 << 0) |
+	(1 << 1) |
+	(1 << 2) |
+	(1 << 3) |
+	(1 << 4) |
+	(1 << 6) |
+	(1 << 8) |
+	(1 << 10);
+
+/** The declarations that make a name a type: a class, a type, an enum. */
+const DEFINES_TYPE = (1 << 3) | (1 << 7) | (1 << 8);
+
+/** The declarations that make a name both at once: a class, an enum. */
+const DEFINES_BOTH = (1 << 3) | (1 << 8);
+
+/** The declaration of a namespace. */
+const DEFINES_NAMESPACE = 1 << 9;
 
 /** The tag that marks a declaration deprecated. */
 const DEPRECATED_TAG = "@deprecated";
@@ -2235,12 +2269,23 @@ export class TypesWalker {
 					this.#export("default", symbol);
 				} else if (!this.#exported.has("default")) {
 					this.#exported.add("default");
+					// A name that resolved to nothing may be a type's.
+					let meaning = EXF_VALUE;
+
+					if (kind === N_ClassDeclaration) {
+						meaning = EXF_VALUE | EXF_TYPE;
+					} else if (kind === N_TSInterfaceDeclaration) {
+						meaning = EXF_TYPE;
+					} else if (kind === N_Identifier) {
+						meaning = 0;
+					}
+
 					this.#builder.addExport(
 						this.#builder.intern("default"),
 						this.#defaultExport,
 						TYPE_NONE,
 						0,
-						0,
+						meaning,
 					);
 				}
 			} else if (reader.kind(statement) !== N_ExportNamedDeclaration) {
@@ -2688,8 +2733,45 @@ export class TypesWalker {
 				? declared
 				: (this.#namespaceTypes.get(symbol) ?? TYPE_NONE),
 			parameters.length === 0 ? 0 : builder.poolList(parameters),
-			this.#isDeprecatedSymbol(symbol) ? EXF_DEPRECATED : 0,
+			(this.#isDeprecatedSymbol(symbol) ? EXF_DEPRECATED : 0) |
+				this.#meaningOf(symbol),
 		);
+	}
+
+	/**
+	 * What a name the file declares means: a value, a type, or both, read
+	 * off the kinds of its declarations.
+	 *
+	 * A namespace is a value only when something in it is, which its name
+	 * does not say. So a name that is a namespace and not a value by any
+	 * other declaration — `namespace N {}`, or an interface and a
+	 * namespace of one name — has no meaning claimed for it at all: saying
+	 * "a type" of it would say "not a value". An import binding says
+	 * nothing either, being whatever the other file exports.
+	 *
+	 * Nor is anything claimed for a name one declaration makes a value
+	 * and another a type: `type Shape = …` beside
+	 * `export const Shape = …` exports the value alone, and
+	 * `export { Shape }` exports both. Which it is turns on how each
+	 * declaration is exported. A class or an enum is both by itself.
+	 * @param symbol The scope symbol ID.
+	 * @returns `EXF_VALUE`, `EXF_TYPE`, both, or `0` for "not known".
+	 */
+	#meaningOf(symbol: number): number {
+		const kinds =
+			this.#scope.symbolField(symbol, V_FLAGS) >>> VF_DEFINITION_SHIFT;
+		const value = (kinds & DEFINES_VALUE) !== 0;
+		const type = (kinds & DEFINES_TYPE) !== 0;
+
+		if ((kinds & DEFINES_BOTH) !== 0) {
+			return EXF_VALUE | EXF_TYPE;
+		}
+
+		if (value === type || (!value && (kinds & DEFINES_NAMESPACE) !== 0)) {
+			return 0;
+		}
+
+		return value ? EXF_VALUE : EXF_TYPE;
 	}
 
 	//-------------------------------------------------------------------------
@@ -15401,7 +15483,8 @@ export class TypesWalker {
 			),
 			TYPE_NONE,
 			0,
-			0,
+			// The other file, whole: an object, and a value.
+			EXF_VALUE,
 		);
 	}
 

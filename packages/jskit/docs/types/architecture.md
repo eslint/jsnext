@@ -1453,6 +1453,32 @@ record lists is [the record of the types the namespace
 exports](#namespaces), which is how a name inside it is found from
 another buffer.
 
+**What a name means.** The two type words cannot say whether a name is a
+value, a type, or both: a value whose type the walk does not know has no
+value type, exactly as a name that is no value has none. A rule that asks
+"is this export only a type" needs the second of those ruled out, so the
+flags word carries `EXF_VALUE` and `EXF_TYPE`, read off the kinds of the
+name's declarations in the scope buffer: a variable or a function is a
+value, an interface or a type alias a type, a class or an enum both. A
+name exported from another file's buffer carries what that buffer says.
+
+Neither bit set is "not known", and four cases are left there on purpose:
+
+- a name imported from a file no buffer was given for and exported again,
+  which is listed with nothing known of it;
+- a namespace that no other declaration makes a value, since a namespace
+  is a value only when something in it is — and so an interface and a
+  namespace of one name, where saying "a type" would say "not a value";
+- a name one declaration makes a value and another a type, as in
+  `type Shape = …` beside `export const Shape = …`. That exports the
+  value alone, where `export { Shape }` exports both, and which it is
+  turns on how each declaration is exported;
+- a default export of a name the walk cannot resolve.
+
+`typeExportsOf()` reads the section from a type buffer alone, which is
+what lets a host keep one buffer for each file and still answer for a name
+followed across an import.
+
 ### What the record does not hold
 
 A type's record has two data words, and for a generic type they are taken:
@@ -2038,6 +2064,10 @@ analysis narrowed further. So the answers are compared outright only
 where both hold the same type for the node. Elsewhere an intrinsic answer
 has to cover the checker's, which must be assignable to it, and an
 answer the checker's merely includes is skipped.
+
+What an exported name means is graded against the flags of the checker's
+symbol for it, an alias followed to what it names: a value, a type, or
+both, exactly.
 
 A type whose declarations are spread over several files is skipped, since
 the standard library's files add to each other's interfaces and one file

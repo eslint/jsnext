@@ -86,6 +86,13 @@ pub const EX_FLAGS: usize = 4;
 /// Every declaration of the exported name is marked `@deprecated`.
 pub const EXF_DEPRECATED: u32 = 1;
 
+/// The exported name can stand where a value is expected. A name with
+/// neither this nor `EXF_TYPE` is one whose meaning is not known.
+pub const EXF_VALUE: u32 = 2;
+
+/// The exported name can stand where a type is expected.
+pub const EXF_TYPE: u32 = 4;
+
 /// Words per type record.
 pub const TYPE_WORDS: usize = 8;
 pub const TY_FLAGS: usize = 0;

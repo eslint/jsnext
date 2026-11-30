@@ -35,6 +35,13 @@ import { type NodeRef } from "../scope/index.js";
 import { typeNodeAtHandle, typeNodeHandle } from "./handles.js";
 import { TypesBufferReader } from "./types-buffer-reader.js";
 import {
+	EXF_DEPRECATED,
+	EXF_TYPE,
+	EXF_VALUE,
+	EX_FLAGS,
+	EX_NAME,
+	EX_TYPE,
+	EX_VALUE,
 	NT_NODE,
 	PARAMETER_THIS,
 	RC_NODE,
@@ -187,6 +194,82 @@ export interface TypePredicate {
 
 	/** Whether the predicate is an assertion: `asserts x is T`, `asserts x`. */
 	asserts: boolean;
+}
+
+/** One name a file exports, as its type buffer lists it. */
+export interface TypeExport {
+	/** The name it is exported under, `default` for a default export. */
+	name: string;
+
+	/**
+	 * The type of its value, `TYPE_NONE` for a name that is no value or
+	 * whose value's type is not known. An ID into the buffer that lists
+	 * the export.
+	 */
+	valueTypeId: number;
+
+	/** The type the name declares, `TYPE_NONE` for a name that declares none. */
+	typeId: number;
+
+	/**
+	 * Whether the name can stand where a value is expected. With
+	 * `isType` it says what the name means: both `false` is "not
+	 * known", never "neither".
+	 */
+	isValue: boolean;
+
+	/** Whether the name can stand where a type is expected. */
+	isType: boolean;
+
+	/** Whether every declaration of the name is marked `@deprecated`. */
+	isDeprecated: boolean;
+}
+
+/**
+ * Lists what a file exports, from its type buffer alone: the names a
+ * module's `export` declarations give, or the names a script declares at
+ * its top level, in source order.
+ *
+ * It is how a name is followed from one file into another. A rule that
+ * holds `import { a } from "./a.js"` finds `a` in the list of that
+ * file's buffer — the buffer a host hands `inferTypes()` as
+ * `imports["./a.js"]` — and reads whether it is a value, a type, or
+ * both, and whether it is deprecated. No parse buffer is needed, so a
+ * host can keep a file's type buffer and nothing else of it.
+ *
+ * The type IDs are the listed buffer's own. To ask about one of them,
+ * build a `Types` over that file's buffers; the type the importing file
+ * recorded for its binding is the one to ask of its own `Types`.
+ * @param types A type buffer returned by `inferTypes()`.
+ * @returns The exports, in the order the buffer lists them.
+ * @throws {TypeError} When the buffer is not a type buffer.
+ */
+export function typeExportsOf(types: ArrayBufferLike): TypeExport[] {
+	return listExports(new TypesBufferReader(types));
+}
+
+/**
+ * Lists the exports a reader's buffer holds.
+ * @param buffer The reader over the type buffer.
+ * @returns The exports, in the order the buffer lists them.
+ */
+function listExports(buffer: TypesBufferReader): TypeExport[] {
+	const exported: TypeExport[] = [];
+
+	for (let i = 0; i < buffer.exportCount; i++) {
+		const flags = buffer.exportField(i, EX_FLAGS);
+
+		exported.push({
+			name: buffer.string(buffer.exportField(i, EX_NAME)),
+			valueTypeId: buffer.exportField(i, EX_VALUE),
+			typeId: buffer.exportField(i, EX_TYPE),
+			isValue: (flags & EXF_VALUE) !== 0,
+			isType: (flags & EXF_TYPE) !== 0,
+			isDeprecated: (flags & EXF_DEPRECATED) !== 0,
+		});
+	}
+
+	return exported;
 }
 
 /** One index signature of a type: `[key: string]: T`. */
@@ -381,6 +464,17 @@ export class Types<TNode extends number = number> {
 		}
 
 		return 0;
+	}
+
+	/**
+	 * What the file exports, as `typeExportsOf()` lists it for any
+	 * file's buffer: each name, the type of its value and the type it
+	 * declares, whether it is a value, a type, or both, and whether it
+	 * is deprecated.
+	 * @returns The exports, in source order.
+	 */
+	getExports(): TypeExport[] {
+		return listExports(this.#buffer);
 	}
 
 	/**

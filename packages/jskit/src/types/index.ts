@@ -24,9 +24,10 @@ import { TypesBuilder } from "./types-builder.js";
 import { TypesWalker } from "./types-walker.js";
 
 export { TypesBufferReader } from "./types-buffer-reader.js";
-export { Types, type TypesOptions } from "./types.js";
+export { Types, typeExportsOf, type TypesOptions } from "./types.js";
 export type {
 	IndexSignature,
+	TypeExport,
 	TypeOfName,
 	TypeOrigin,
 	TypePredicate,

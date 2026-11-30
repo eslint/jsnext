@@ -24,6 +24,7 @@ use crate::scope::buffer::{
     SCOPE_H_IDENT_REF_COUNT, SCOPE_H_POOL_BASE, SCOPE_H_REFERENCES_BASE, SCOPE_H_STRINGS_BASE,
     SCOPE_H_STRING_COUNT, SCOPE_H_SYMBOLS_BASE, SCOPE_H_SYMBOL_COUNT, SYMBOL_WORDS,
     V_DEFINITIONS, V_FLAGS, V_IDENTIFIERS, V_NAME, V_REFERENCES, V_WRITE_COUNT, VF_LIB_GLOBAL,
+    VF_DEFINITION_SHIFT,
 };
 
 use super::buffer::*;
@@ -65,6 +66,25 @@ const MARK_DEPRECATED: u32 = 1;
 
 /// A read found a member that is not marked.
 const MARK_PLAIN: u32 = 2;
+
+// The kinds of declaration a scope symbol has, as its flags hold them once
+// shifted down by `VF_DEFINITION_SHIFT`: bit `code` for the definition
+// type with that code.
+
+/// The declarations that make a name a value: a catch clause's binding, a
+/// parameter, a function, a class, a variable, an implicit global, an
+/// enum, and an enum member.
+const DEFINES_VALUE: u32 =
+    (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 6) | (1 << 8) | (1 << 10);
+
+/// The declarations that make a name a type: a class, a type, an enum.
+const DEFINES_TYPE: u32 = (1 << 3) | (1 << 7) | (1 << 8);
+
+/// The declarations that make a name both at once: a class, an enum.
+const DEFINES_BOTH: u32 = (1 << 3) | (1 << 8);
+
+/// The declaration of a namespace.
+const DEFINES_NAMESPACE: u32 = 1 << 9;
 
 /// The tag that marks a declaration deprecated, as UTF-16 code units.
 const DEPRECATED_TAG: [u16; 11] = [
@@ -1633,9 +1653,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 } else if !self.exported.contains(&name) {
                     let id = self.builder.intern(&name);
 
+                    // A name that resolved to nothing may be a type's.
+                    let meaning = if kind == N_CLASS_DECLARATION {
+                        EXF_VALUE | EXF_TYPE
+                    } else if kind == N_TS_INTERFACE_DECLARATION {
+                        EXF_TYPE
+                    } else if kind == N_IDENTIFIER {
+                        0
+                    } else {
+                        EXF_VALUE
+                    };
+
                     self.exported.insert(name);
                     self.builder
-                        .add_export(id, self.default_export, TYPE_NONE, 0, 0);
+                        .add_export(id, self.default_export, TYPE_NONE, 0, meaning);
                 }
             } else if ast.kind(statement) != N_EXPORT_NAMED_DECLARATION {
                 continue;
@@ -2037,10 +2068,34 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             EXF_DEPRECATED
         } else {
             0
-        };
+        } | self.meaning_of(symbol);
 
         self.exported.insert(name);
         self.builder.add_export(id, value, declared, pool, flags);
+    }
+
+    /// What a name the file declares means: a value, a type, or both, read
+    /// off the kinds of its declarations. A name that is a namespace and
+    /// not a value by any other declaration has no meaning claimed for it,
+    /// since a namespace is a value only when something in it is; neither
+    /// has an import binding, which is whatever the other file exports,
+    /// nor a name one declaration makes a value and another a type, where
+    /// what is exported turns on how each declaration is. A class or an
+    /// enum is both by itself.
+    fn meaning_of(&self, symbol: u32) -> u32 {
+        let kinds = scope_symbol_field(self.scope_words, symbol, V_FLAGS) >> VF_DEFINITION_SHIFT;
+        let value = kinds & DEFINES_VALUE != 0;
+        let type_too = kinds & DEFINES_TYPE != 0;
+
+        if kinds & DEFINES_BOTH != 0 {
+            return EXF_VALUE | EXF_TYPE;
+        }
+
+        if value == type_too || (!value && kinds & DEFINES_NAMESPACE != 0) {
+            return 0;
+        }
+
+        if value { EXF_VALUE } else { EXF_TYPE }
     }
 
     //-------------------------------------------------------------------------
@@ -13073,7 +13128,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         );
 
         self.exported.insert(name);
-        self.builder.add_export(id, made, TYPE_NONE, 0, 0);
+        // The other file, whole: an object, and a value.
+        self.builder.add_export(id, made, TYPE_NONE, 0, EXF_VALUE);
     }
 
     /// The symbol this file names a class or an interface of another
