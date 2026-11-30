@@ -1926,3 +1926,157 @@ function f20(n: string | number) { o.c?.[n = 1]; n; use\`\${(n = 1)}\`; n; }`;
 		]);
 	});
 });
+
+describe("a test that writes a name", () => {
+	it("drops what the left of && or || said of a name the right writes", () => {
+		const code = `declare function f(): string | null;
+declare const cond: boolean;
+function and(x: string | number) { if (typeof x === "string" && (x = 5)) { x; } x; }
+function or(x: string | number | null) { if (x === null || (x = 5)) { x; } else { x; } x; }
+function member(o: { p: string | number }) { if (typeof o.p === "string" && (o.p = 5)) { o.p; } }
+function kept(x: string | number, y: number) { if (typeof x === "string" && (y = 5)) { x; } }
+function inner(x: string | number) { if (typeof x === "string") { if ((x = 5) > 0) { x; } x; } }
+function joined(x: string | null) { if (x !== null) { if (cond && (x = f())) { x; } x; } }
+and; or; member; kept; inner; joined;`;
+
+		expect(statements(code)).toEqual([
+			"x => number",
+			"x => number",
+			"x => null | number",
+			"x => number",
+			"x => null | number",
+			"o.p => string | number",
+			"x => string",
+			"x => string | number",
+			"x => string | number",
+			"x => string",
+			"x => string | null",
+			"and => (string | number) => void",
+			"or => (string | number | null) => void",
+			"member => ({ p: string | number }) => void",
+			"kept => (string | number, number) => void",
+			"inner => (string | number) => void",
+			"joined => (string | null) => void",
+		]);
+	});
+
+	it("reads an assignment tested as a test of the name assigned", () => {
+		const code = `declare function f(): string | null;
+declare function g(): string | number | null;
+declare function isS(v: unknown): v is string;
+declare const cond: boolean;
+class C { c = 1; }
+function truthy() { let x: string | null; if ((x = f())) { x; } else { x; } x; }
+function equal() { let x: string | number | null; if ((x = f()) === null) { x; return; } x; }
+function kind() { let x: string | number | null; if (typeof (x = g()) === "string") { x; } else { x; } x; }
+function instance() { let x: C | string; if ((x = cond ? new C() : "s") instanceof C) { x; } else { x; } }
+function predicate() { let x: string | number; if (isS((x = cond ? "a" : 1))) { x; } else { x; } }
+function unit() { let x: "a" | "b" | null; if ((x = cond ? "a" : "b") === "a") { x; } else { x; } }
+function switched() { let x: "a" | "b"; switch ((x = cond ? "a" : "b")) { case "a": x; break; default: x; } }
+function chained() { let o: { v: number } | null; if ((o = cond ? { v: 1 } : null)?.v) { o; } else { o; } }
+function negated() { let x: string | null; if (!(x = f())) { x; return; } x; }
+function ternary() { let x: string | null; const r = (x = f()) ? x : "none"; r; x; }
+function both() { let x: string | null; let y: string | null; if ((x = f()) !== null && (y = f()) !== null) { x; y; } }
+truthy; equal; kind; instance; predicate; unit; switched; chained; negated; ternary; both;`;
+
+		expect(statements(code)).toEqual([
+			"x => string",
+			"x => string | null",
+			"x => string | null",
+			"x => null",
+			"x => string",
+			"x => string",
+			"x => number | null",
+			"x => string | number | null",
+			"x => C",
+			"x => string",
+			"x => string",
+			"x => number",
+			'x => "a"',
+			'x => "b"',
+			'x => "a"',
+			'x => "b"',
+			"o => { v: number }",
+			"o => { v: number } | null",
+			"x => string | null",
+			"x => string",
+			"r => string",
+			"x => string | null",
+			"x => string",
+			"y => string",
+			"truthy => () => void",
+			"equal => () => void",
+			"kind => () => void",
+			"instance => () => void",
+			"predicate => () => void",
+			"unit => () => void",
+			"switched => () => void",
+			"chained => () => void",
+			"negated => () => void",
+			"ternary => () => void",
+			"both => () => void",
+		]);
+	});
+
+	it("keeps what the assignment itself leaves, whichever way the test goes", () => {
+		const code = `declare function f(): string | null;
+declare function g(): string | number | null;
+function reduced() { let x: string | number | null; if ((x = f()) !== null) { x; } else { x; } x; }
+function untested() { let x: string | number | null; if ((x = "a") !== null) { x; } x; }
+function prior(x: string | number | null) { if (typeof x === "string") { if ((x = g())) { x; } x; } }
+function compound() { let x: string | null = f(); if ((x ??= "d") !== null) { x; } }
+function written() { let x: string | null; const w = () => { x = null; }; if ((x = f()) !== null) { x; } w; }
+function property(o: { p: string | null }) { if ((o.p = f()) !== null) { o.p; } }
+reduced; untested; prior; compound; written; property;`;
+
+		expect(statements(code)).toEqual([
+			"x => string",
+			"x => null",
+			"x => string | null",
+			"x => string",
+			"x => string",
+			"x => string | number",
+			"x => string | number | null",
+			"x => string | null",
+			"x = null => null",
+			"x => string | null",
+			"w => () => void",
+			"o.p => string | null",
+			"reduced => () => void",
+			"untested => () => void",
+			"prior => (string | number | null) => void",
+			"compound => () => void",
+			"written => () => void",
+			"property => ({ p: string | null }) => void",
+		]);
+	});
+
+	it("narrows a loop's body by an assignment in its test", () => {
+		const code = `declare function f(): string | null;
+declare const re: RegExp;
+function matches(s: string) { let m: RegExpExecArray | null; while ((m = re.exec(s)) !== null) { m; m.index; } m; }
+function truthy(s: string) { let m: RegExpExecArray | null; while ((m = re.exec(s))) { m; } m; }
+function head() { let n: string | null; for (; (n = f()) !== null; ) { n; } n; }
+function tail() { let n: string | null; do { 1; } while ((n = f()) !== null); n; }
+function broken() { let n: string | null; while ((n = f()) !== null) { if (n === "q") { break; } } n; }
+matches; truthy; head; tail; broken;`;
+
+		expect(statements(code)).toEqual([
+			"m => RegExpExecArray",
+			"m.index => number",
+			"m => RegExpExecArray | null",
+			"m => RegExpExecArray",
+			"m => RegExpExecArray | null",
+			"n => string",
+			"n => null",
+			"1 => 1",
+			"n => null",
+			"n => string | null",
+			"matches => (string) => void",
+			"truthy => (string) => void",
+			"head => () => void",
+			"tail => () => void",
+			"broken => () => void",
+		]);
+	});
+});

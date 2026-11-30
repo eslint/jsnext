@@ -954,6 +954,10 @@ pub struct TypesWalker<'a, 'b> {
     /// is declared to hold, else `TYPE_NONE`.
     assignments: Vec<u32>,
 
+    /// What the assignment `tested_name()` last read as the thing tested
+    /// leaves its target as, whichever way the test goes.
+    tested_assigned: Vec<u32>,
+
     /// The property read last typed.
     member_node: u32,
 
@@ -1296,6 +1300,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             recent_at: 0,
             block_end: None,
             assignments: Vec::new(),
+            tested_assigned: Vec::new(),
             member_node: 0,
             member_declared: TYPE_NONE,
             initialized: Vec::new(),
@@ -14118,6 +14123,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         self.when_true.clear();
         self.when_false.clear();
+        self.tested_assigned.clear();
 
         if kind == N_IDENTIFIER {
             let symbol = self.guarded(node, type_id);
@@ -14129,7 +14135,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 self.when_true = guard(symbol as u32, type_id, holds);
                 self.when_false = guard(symbol as u32, type_id, fails);
             }
-        } else if kind == N_THIS_EXPRESSION {
+        } else if kind == N_THIS_EXPRESSION || kind == N_ASSIGNMENT_EXPRESSION {
             if let Some((key, held)) = self.tested_name(node) {
                 let holds = self.narrow_truth(held, true);
                 let fails = self.narrow_truth(held, false);
@@ -14161,6 +14167,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             } else if operator == T_IN {
                 self.tested_in(ast.field(node, NODE_A), ast.field(node, NODE_B));
             }
+        }
+
+        // An assignment tested was made whichever way the test went.
+        if !self.tested_assigned.is_empty() {
+            let assigned = std::mem::take(&mut self.tested_assigned);
+
+            self.when_true.splice(0..0, assigned.iter().copied());
+            self.when_false.splice(0..0, assigned);
         }
 
         type_id
@@ -14265,6 +14279,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.tested_this(name);
         }
 
+        if self.ast.kind(name) == N_ASSIGNMENT_EXPRESSION {
+            return self.tested_assignment(name);
+        }
+
         if self.ast.kind(name) != N_IDENTIFIER {
             return None;
         }
@@ -14282,6 +14300,64 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         } else {
             Some((symbol as u32, type_id))
         }
+    }
+
+    /// `tested_name()` for `name = value`, which is a test of the name as
+    /// the assignment leaves it: the type it is declared with, less what
+    /// the value certainly is none of. That much holds whichever way the
+    /// test goes, and is left in `tested_assigned`.
+    fn tested_assignment(&mut self, node: u32) -> Option<(u32, u32)> {
+        let ast = self.ast;
+        let target = ast.field(node, NODE_A);
+
+        if ast.field(node, NODE_C) != T_ASSIGN || ast.kind(target) != N_IDENTIFIER {
+            return None;
+        }
+
+        let symbol = self.resolved_symbol(target, RF_VALUE);
+
+        if symbol == -1 {
+            return None;
+        }
+
+        let symbol = symbol as u32;
+        let declared = self.builder.symbol_type(symbol);
+
+        if declared == TYPE_NONE || !self.note_writes(symbol) {
+            return None;
+        }
+
+        let assigned = self
+            .assignments
+            .chunks_exact(3)
+            .rev()
+            .find(|entry| entry[0] == node)
+            .map(|entry| entry[1]);
+        let left = match assigned {
+            Some(assigned) => self.assigned_guard(symbol, declared, assigned),
+            None => Vec::new(),
+        };
+        let type_id = if left.is_empty() { declared } else { left[1] };
+
+        self.tested_assigned = left;
+
+        Some((symbol, type_id))
+    }
+
+    /// The guards among some that a stretch of code does not end: those of
+    /// the names and properties nothing in it writes.
+    fn unwritten(&mut self, guards: &[u32], node: u32) -> Vec<u32> {
+        let start = self.ast.start(node);
+        let end = self.ast.end(node);
+        let mut kept: Vec<u32> = Vec::with_capacity(guards.len());
+
+        for pair in guards.chunks_exact(2) {
+            if self.first_write(pair[0], start, end) == NO_LIMIT {
+                kept.extend_from_slice(pair);
+            }
+        }
+
+        kept
     }
 
     /// `tested_name()` for `this`. A class's own `this` type is weighed as
@@ -14797,6 +14873,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let either = std::mem::take(&mut self.when_false);
 
             when_false = self.either_guards(&when_false, &either);
+            when_true = self.unwritten(&when_true, right_node);
             when_true.extend_from_slice(&self.when_true);
         } else if operator == T_PIPEPIPE {
             let mark = self.narrow(&when_false, right_node, right_node);
@@ -14808,6 +14885,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let either = std::mem::take(&mut self.when_true);
 
             when_true = self.either_guards(&when_true, &either);
+            when_false = self.unwritten(&when_false, right_node);
             when_false.extend_from_slice(&self.when_false);
         } else {
             right = self.express(right_node);
@@ -14925,7 +15003,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let then_pairs = then_end.clone().unwrap_or_default();
             let else_pairs = else_end.clone().unwrap_or_default();
             let mut keys: Vec<u32> = Vec::new();
-            let at = ast.start(node);
+
+            // Where the test ends, since a test may itself write a name.
+            let at = ast.end(test);
 
             for list in [&when_true, &when_false, &then_pairs, &else_pairs] {
                 for pair in list.chunks_exact(2) {
@@ -16054,7 +16134,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             );
         }
 
-        if mask == 0 || (ast.kind(name) != N_IDENTIFIER && ast.kind(name) != N_THIS_EXPRESSION) {
+        if mask == 0
+            || (ast.kind(name) != N_IDENTIFIER
+                && ast.kind(name) != N_THIS_EXPRESSION
+                && ast.kind(name) != N_ASSIGNMENT_EXPRESSION)
+        {
             return false;
         }
 
@@ -16178,7 +16262,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 && self.tested_member(subject, TEST_UNIT, value, operator == T_EQ_EQ_EQ);
         }
 
-        if self.ast.kind(subject) != N_IDENTIFIER && self.ast.kind(subject) != N_THIS_EXPRESSION {
+        if self.ast.kind(subject) != N_IDENTIFIER
+            && self.ast.kind(subject) != N_THIS_EXPRESSION
+            && self.ast.kind(subject) != N_ASSIGNMENT_EXPRESSION
+        {
             return false;
         }
 
@@ -16202,7 +16289,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.tested_member(subject, TEST_UNIT, unit, holds);
         }
 
-        if kind != N_IDENTIFIER && kind != N_THIS_EXPRESSION {
+        if kind != N_IDENTIFIER && kind != N_THIS_EXPRESSION && kind != N_ASSIGNMENT_EXPRESSION {
             return false;
         }
 

@@ -1010,7 +1010,19 @@ x: string)` adds `x` to the class's member run where the constructor
   value, each as written or under `!`, `&&`, and `||`. Where `a || b`
   held, a name both speak of is the union of what each leaves it, `b`
   having been read where `a` failed; the same goes for where `a && b`
-  failed.
+  failed. What `a` says of a name or a property `b` writes ends there:
+  after `typeof x === "string" && (x = 5)`, only what `b` says of `x`
+  is left.
+
+    **An assignment tested** — `name = value` wherever a name is read
+    as tested — is a test of the name as the assignment leaves it: the
+    type it is declared with, less what the value is certainly none of.
+    That much holds whichever way the test goes, so it is said both
+    where the test held and where it did not, under whatever the test
+    adds. What stood before an `if` is read where its test ends, since
+    the test may be what wrote the name. A compound assignment, an
+    assignment to a property, and one to a name a closure writes are
+    not read as tests.
 
     **One value** is a literal, a name declared `const` with a literal
     type, or a member of an enum. Where the name equals it, a constituent
