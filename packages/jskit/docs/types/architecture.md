@@ -2000,6 +2000,12 @@ checker's:
 - the type arguments with `getTypeArguments()`: as many, and the same
   type wherever the analysis names an intrinsic one.
 
+A type the analysis derives from another is graded where it names one:
+
+- the awaited type with `getAwaitedType()`: the type itself where the
+  analysis says awaiting changes nothing, and otherwise another type,
+  the same one wherever the analysis names an intrinsic type.
+
 A type whose declarations are spread over several files is skipped, since
 the standard library's files add to each other's interfaces and one file
 sees its own part.

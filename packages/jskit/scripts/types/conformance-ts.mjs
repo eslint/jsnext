@@ -735,6 +735,43 @@ function gradeTypeArguments(names, type, checker, sourceFile) {
 }
 
 /**
+ * Grades a claim about what `await` makes of a type, against
+ * `getAwaitedType()`: the type itself where the analysis says awaiting
+ * changes nothing, and otherwise another type — the same one, wherever
+ * the analysis names an intrinsic type.
+ * @param same Whether the analysis answers with the type itself.
+ * @param name The name of the awaited type when it is an intrinsic one,
+ *      `null` for any other.
+ * @param type The checker's type.
+ * @param checker The type checker.
+ * @param sourceFile The file the claim was made about.
+ * @returns `"agree"`, `"disagree"`, or `"skip"`.
+ */
+function gradeAwaited(same, name, type, checker, sourceFile) {
+	if (
+		partsOf(type).some(part => (part.flags & UNJUDGEABLE) !== 0) ||
+		heritageMergedElsewhere(type, checker, sourceFile, 8)
+	) {
+		return "skip";
+	}
+
+	const expected = checker.getAwaitedType(type);
+
+	if (expected === undefined) {
+		return "skip";
+	}
+
+	if (same) {
+		return expected === type ? "agree" : "disagree";
+	}
+
+	return expected !== type &&
+		(name === null || checker.typeToString(expected) === name)
+		? "agree"
+		: "disagree";
+}
+
+/**
  * Maps every span in a TypeScript source file to the deepest node covering
  * exactly that span, which is how a typed node in the buffer finds its
  * counterpart: children are visited after their parents, so the last node
@@ -931,6 +968,7 @@ for (const file of [...fixtures.keys(), ...files]) {
 		const bases = queries.baseTypeIdsById(typeId);
 		const indexes = queries.indexSignaturesById(typeId);
 		const typeArguments = queries.typeArgumentIdsById(typeId);
+		const awaited = queries.awaitedTypeIdById(typeId);
 
 		if (
 			typeofClaims.length === 0 &&
@@ -941,7 +979,8 @@ for (const file of [...fixtures.keys(), ...files]) {
 			properties === null &&
 			bases === null &&
 			indexes === null &&
-			typeArguments === null
+			typeArguments === null &&
+			awaited === 0
 		) {
 			continue;
 		}
@@ -1025,6 +1064,21 @@ for (const file of [...fixtures.keys(), ...files]) {
 					sourceFile,
 				),
 				detail(`type-arguments<${rendered}>`),
+			);
+		}
+
+		if (awaited !== 0) {
+			record(
+				gradeAwaited(
+					awaited === typeId,
+					awaited < TYPE_INTRINSIC_COUNT
+						? queries.typeToStringById(awaited)
+						: null,
+					tsType,
+					checker,
+					sourceFile,
+				),
+				detail(`awaited=${queries.typeToStringById(awaited)}`),
 			);
 		}
 
