@@ -1641,6 +1641,12 @@ export class TypesWalker {
 	/** The type of what `#testedKey()` last found a key for. */
 	#testedType = TYPE_NONE;
 
+	/**
+	 * What the assignment `#testedKey()` last read as the thing tested
+	 * leaves its target as, whichever way the test goes.
+	 */
+	#testedAssigned: readonly number[] = NO_GUARDS;
+
 	/** The property read last typed. */
 	#memberNode = 0;
 
@@ -16772,6 +16778,7 @@ export class TypesWalker {
 
 		this.#whenTrue = NO_GUARDS;
 		this.#whenFalse = NO_GUARDS;
+		this.#testedAssigned = NO_GUARDS;
 
 		if (kind === N_Identifier) {
 			const symbol = this.#guarded(node, type);
@@ -16788,7 +16795,10 @@ export class TypesWalker {
 					this.#narrowTruth(type, false),
 				);
 			}
-		} else if (kind === N_ThisExpression) {
+		} else if (
+			kind === N_ThisExpression ||
+			kind === N_AssignmentExpression
+		) {
 			const key = this.#testedKey(node);
 
 			if (key !== -1) {
@@ -16836,6 +16846,13 @@ export class TypesWalker {
 					reader.field(node, NODE_B),
 				);
 			}
+		}
+
+		// An assignment tested was made whichever way the test went.
+		if (this.#testedAssigned.length !== 0) {
+			this.#whenTrue = joinGuards(this.#testedAssigned, this.#whenTrue);
+			this.#whenFalse = joinGuards(this.#testedAssigned, this.#whenFalse);
+			this.#testedAssigned = NO_GUARDS;
 		}
 
 		return type;
@@ -16996,6 +17013,10 @@ export class TypesWalker {
 			return this.#thisKey();
 		}
 
+		if (kind === N_AssignmentExpression) {
+			return this.#testedAssignment(node);
+		}
+
 		const symbol =
 			kind === N_Identifier ? this.#resolvedSymbol(node, RF_VALUE) : -1;
 
@@ -17008,6 +17029,79 @@ export class TypesWalker {
 		this.#testedType = type;
 
 		return this.#guarded(node, type);
+	}
+
+	/**
+	 * `#testedKey()` for `name = value`, which is a test of the name as
+	 * the assignment leaves it: the type it is declared with, less what
+	 * the value certainly is none of. That much holds whichever way the
+	 * test goes, and is left in `#testedAssigned`.
+	 * @param node The `AssignmentExpression` node's index.
+	 * @returns The name's scope symbol, or `-1` for any other assignment.
+	 */
+	#testedAssignment(node: number): number {
+		const reader = this.#reader;
+		const target = reader.field(node, NODE_A);
+
+		if (
+			reader.field(node, NODE_C) !== T_ASSIGN ||
+			reader.kind(target) !== N_Identifier
+		) {
+			return -1;
+		}
+
+		const symbol = this.#resolvedSymbol(target, RF_VALUE);
+		const declared =
+			symbol === -1 ? TYPE_NONE : this.#builder.symbolType(symbol);
+
+		if (
+			declared === TYPE_NONE ||
+			this.#writesOf(symbol) === CLOSURE_WRITES
+		) {
+			return -1;
+		}
+
+		const assignments = this.#assignments;
+		let left: readonly number[] = NO_GUARDS;
+
+		for (let i = assignments.length - 3; i >= 0; i -= 3) {
+			if (assignments[i] === node) {
+				left = this.#assignedGuard(
+					symbol,
+					declared,
+					assignments[i + 1],
+				);
+				break;
+			}
+		}
+
+		this.#testedAssigned = left;
+		this.#testedType = left.length === 0 ? declared : left[1];
+
+		return symbol;
+	}
+
+	/**
+	 * The guards among some that a stretch of code does not end: those of
+	 * the names and properties nothing in it writes.
+	 * @param guards The guards.
+	 * @param node The node whose code may write them.
+	 * @returns The guards that still hold where it ends.
+	 */
+	#unwritten(guards: readonly number[], node: number): readonly number[] {
+		const start = this.#reader.start(node);
+		const end = this.#reader.end(node);
+		let kept: number[] | null = null;
+
+		for (let i = 0; i < guards.length; i += 2) {
+			if (this.#firstWrite(guards[i], start, end) !== NO_LIMIT) {
+				kept ??= guards.slice(0, i);
+			} else if (kept !== null) {
+				kept.push(guards[i], guards[i + 1]);
+			}
+		}
+
+		return kept ?? guards;
 	}
 
 	/**
@@ -17581,7 +17675,10 @@ export class TypesWalker {
 
 			// False when either was: a name is what either leaves it.
 			whenFalse = this.#eitherGuards(whenFalse, this.#whenFalse);
-			whenTrue = joinGuards(whenTrue, this.#whenTrue);
+			whenTrue = joinGuards(
+				this.#unwritten(whenTrue, rightNode),
+				this.#whenTrue,
+			);
 		} else if (operator === T_PIPEPIPE) {
 			const mark = this.#narrow(whenFalse, rightNode, rightNode);
 
@@ -17590,7 +17687,10 @@ export class TypesWalker {
 
 			// True when either was.
 			whenTrue = this.#eitherGuards(whenTrue, this.#whenTrue);
-			whenFalse = joinGuards(whenFalse, this.#whenFalse);
+			whenFalse = joinGuards(
+				this.#unwritten(whenFalse, rightNode),
+				this.#whenFalse,
+			);
 		} else {
 			right = this.#express(rightNode);
 			whenTrue = NO_GUARDS;
@@ -17734,7 +17834,9 @@ export class TypesWalker {
 		) {
 			const keys: number[] = [];
 			const lists = [whenTrue, whenFalse, thenEnd ?? [], elseEnd ?? []];
-			const at = reader.start(node);
+
+			// Where the test ends, since a test may itself write a name.
+			const at = reader.end(test);
 
 			for (let i = 0; i < lists.length; i++) {
 				for (let j = 0; j < lists[i].length; j += 2) {
@@ -19087,7 +19189,8 @@ export class TypesWalker {
 		if (
 			mask === 0 ||
 			(reader.kind(name) !== N_Identifier &&
-				reader.kind(name) !== N_ThisExpression)
+				reader.kind(name) !== N_ThisExpression &&
+				reader.kind(name) !== N_AssignmentExpression)
 		) {
 			return false;
 		}
@@ -19251,7 +19354,8 @@ export class TypesWalker {
 
 		if (
 			this.#reader.kind(subject) !== N_Identifier &&
-			this.#reader.kind(subject) !== N_ThisExpression
+			this.#reader.kind(subject) !== N_ThisExpression &&
+			this.#reader.kind(subject) !== N_AssignmentExpression
 		) {
 			return false;
 		}
@@ -19281,7 +19385,9 @@ export class TypesWalker {
 		}
 
 		const symbol =
-			kind === N_Identifier || kind === N_ThisExpression
+			kind === N_Identifier ||
+			kind === N_ThisExpression ||
+			kind === N_AssignmentExpression
 				? this.#testedKey(subject)
 				: -1;
 
