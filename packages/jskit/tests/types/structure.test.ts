@@ -368,3 +368,130 @@ untyped;`;
 		}
 	});
 });
+
+/**
+ * The index signatures of the type an identifier has, each rendered.
+ * @param code The source text.
+ * @param snippet The identifier's text, with enough after it to be found.
+ * @returns One `[key]: type` for each, after `readonly` where it is, or
+ *      `null`.
+ */
+function indexesAt(code: string, snippet: string): string[] | null {
+	const fixture = typesOf(code);
+	const name = /^[\w$]+/u.exec(snippet)![0];
+	const start = code.indexOf(snippet);
+	const found = fixture.queries.getIndexSignatures({
+		type: "Identifier",
+		start,
+		end: start + name.length,
+	});
+
+	return (
+		found &&
+		found.map(
+			index =>
+				`${index.readonly ? "readonly " : ""}[${fixture.queries.typeToStringById(index.keyTypeId)}]: ${fixture.queries.typeToStringById(index.typeId)}`,
+		)
+	);
+}
+
+describe("the index signatures of a type", () => {
+	it("lists string and number signatures, readonly or not", () => {
+		const code = `interface Bag { [key: string]: unknown; size: number }
+interface Row { readonly [index: number]: string }
+declare const literal: { [key: string]: boolean; [index: number]: true };
+declare const bag: Bag;
+declare const row: Row;
+bag; row; literal;`;
+
+		expect(indexesAt(code, "bag;")).toEqual(["[string]: unknown"]);
+		expect(indexesAt(code, "row;")).toEqual(["readonly [number]: string"]);
+		expect(indexesAt(code, "literal;")).toEqual([
+			"[string]: boolean",
+			"[number]: true",
+		]);
+	});
+
+	it("answers with an empty list for a type that declares none", () => {
+		const code = `interface Point { x: number }
+class Box { value = 1; }
+declare const point: Point;
+const box = new Box();
+const literal = { a: 1 };
+point; box; literal;`;
+
+		expect(indexesAt(code, "point;")).toEqual([]);
+		expect(indexesAt(code, "box;")).toEqual([]);
+		expect(indexesAt(code, "literal;")).toEqual([]);
+	});
+
+	it("inherits a signature, and lets a nearer one hide it", () => {
+		const code = `interface A { [key: string]: unknown; [index: number]: unknown }
+interface B extends A { [key: string]: string }
+class C { [key: string]: number }
+class D extends C {}
+declare const b: B;
+declare const d: D;
+b; d;`;
+
+		expect(indexesAt(code, "b;")).toEqual([
+			"[string]: string",
+			"[number]: unknown",
+		]);
+		expect(indexesAt(code, "d;")).toEqual(["[string]: number"]);
+	});
+
+	it("reads an array by number", () => {
+		const code = `declare const list: string[];
+declare const fixed: readonly number[];
+declare const generic: Array<boolean>;
+function f<T extends string[]>(constrained: T) { constrained; }
+list; fixed; generic;`;
+
+		expect(indexesAt(code, "list;")).toEqual(["[number]: string"]);
+		expect(indexesAt(code, "fixed;")).toEqual([
+			"readonly [number]: number",
+		]);
+		expect(indexesAt(code, "generic;")).toEqual(["[number]: boolean"]);
+		expect(indexesAt(code, "constrained;")).toEqual(["[number]: string"]);
+	});
+
+	it("leaves a class's static signature to its constructor", () => {
+		const code = `class K { [key: string]: unknown; static [key: string]: number }
+const k = new K();
+k;`;
+
+		expect(indexesAt(code, "k;")).toEqual(["[string]: unknown"]);
+	});
+
+	it("answers null for a key that is neither string nor number", () => {
+		const code = `interface BySymbol { [key: symbol]: number }
+interface ByPattern { [key: \`data-\${string}\`]: number }
+interface ByUnion { [key: string | number]: number }
+declare const a: BySymbol;
+declare const b: ByPattern;
+declare const c: ByUnion;
+a; b; c;`;
+
+		for (const name of ["a", "b", "c"]) {
+			expect(indexesAt(code, `${name};`)).toBeNull();
+		}
+	});
+
+	it("answers null where the structure is out of reach", () => {
+		const code = `class FromLib extends Map<string, number> {}
+type Mapped = { [K in "a" | "b"]: number };
+declare const a: FromLib;
+declare const b: Mapped;
+declare const c: Record<string, number>;
+declare const d: [string, number];
+declare const e: string;
+declare const f: { a: 1 } | { b: 2 };
+a; b; c; d; e; f;
+untyped;`;
+
+		for (const name of ["a", "b", "c", "d", "e", "f", "untyped"]) {
+			expect(indexesAt(code, `${name};`)).toBeNull();
+		}
+	});
+});
