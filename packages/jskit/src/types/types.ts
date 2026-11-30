@@ -17,7 +17,10 @@ import {
 	AstReader,
 	NF_OPTIONAL,
 	NODE_A,
+	NODE_B,
 	NODE_KIND_NAMES,
+	N_ClassDeclaration,
+	N_TSInterfaceDeclaration,
 	N_TSNamedTupleMember,
 	N_TSOptionalType,
 	N_TSRestType,
@@ -85,6 +88,7 @@ import {
 	TY_NODE,
 	TY_SHAPE,
 	TY_SYMBOL,
+	TYS_ANONYMOUS,
 	TYS_ARRAY,
 	TYS_CALLABLE,
 	TYS_CLASS,
@@ -223,6 +227,12 @@ export class Types<TNode extends number = number> {
 
 	/** Whether reading the source text has already failed once. */
 	#sourceMissing = false;
+
+	/**
+	 * The names of the classes and interfaces another declaration may add
+	 * members to, built on the first question about a type's structure.
+	 */
+	#declaredApart: Set<string> | null = null;
 
 	/**
 	 * Creates the query interface over a program's buffers.
@@ -1638,6 +1648,247 @@ export class Types<TNode extends number = number> {
 			typeId: buffer.typeField(returns, TY_DATA1),
 			asserts: (buffer.typeField(returns, TY_FLAGS) & TYF_VOID) !== 0,
 		};
+	}
+
+	//-------------------------------------------------------------------------
+	// Structure
+	//-------------------------------------------------------------------------
+
+	/**
+	 * The names of the properties of a node's value.
+	 * @param node The node index or reference.
+	 * @returns The names, or `null` when the type's members are not all
+	 *      known.
+	 */
+	getPropertyNames(node: TNode | NodeRef): string[] | null {
+		return this.propertyNamesById(this.getTypeId(node));
+	}
+
+	/**
+	 * The names of a type's properties, as a `ts.TypeChecker`'s
+	 * `getPropertiesOfType()` lists them: the members the type declares,
+	 * then those of each type it extends, a name once. Each is read by
+	 * name with `propertyTypeIdById()`, `propertyFlagsById()`, and
+	 * `propertyDeclarationById()`. An index signature is not a property,
+	 * and neither is a static member, which belongs to the class's
+	 * constructor.
+	 *
+	 * A list is a claim to be complete, so it is given only for a type
+	 * whose whole structure is in this buffer: a class, an interface, a
+	 * type literal, or an object literal, with every base it extends. A
+	 * type that extends one declared in another file or in the standard
+	 * library answers `null`, as does a primitive, a union, an
+	 * intersection, a function, an array, and an object written with a
+	 * spread or a computed key.
+	 * @param type The type ID.
+	 * @returns The names, in the order declared, or `null` when the
+	 *      type's members are not all known.
+	 */
+	propertyNamesById(type: number): string[] | null {
+		const records = this.#structure(type);
+
+		if (records === null) {
+			return null;
+		}
+
+		const buffer = this.#buffer;
+		const names: string[] = [];
+
+		for (let i = 0; i < records.length; i++) {
+			const first = buffer.typeField(records[i], TY_MEMBER_FIRST);
+			const count = buffer.typeField(records[i], TY_MEMBER_COUNT);
+
+			for (let member = first; member < first + count; member++) {
+				if (
+					(buffer.memberField(member, TM_FLAGS) &
+						(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !==
+					0
+				) {
+					continue;
+				}
+
+				const name = buffer.string(buffer.memberField(member, TM_NAME));
+
+				// A getter and its setter, or a member a base declares too.
+				if (names.indexOf(name) === -1) {
+					names.push(name);
+				}
+			}
+		}
+
+		return names;
+	}
+
+	/**
+	 * The records that hold a type's members: its own, then that of every
+	 * type it extends, nearest first.
+	 * @param type The type ID.
+	 * @returns The records' type IDs, or `null` when the type is not an
+	 *      object type whose whole structure this buffer holds.
+	 */
+	#structure(type: number): number[] | null {
+		const records: number[] = [];
+
+		return this.#collectStructure(type, records, LOOKUP_DEPTH)
+			? records
+			: null;
+	}
+
+	/**
+	 * The recursive core of `#structure()`.
+	 * @param type The type ID.
+	 * @param records The records found so far, added to.
+	 * @param depth How many bases remain to follow.
+	 * @returns `false` when part of the structure is out of reach.
+	 */
+	#collectStructure(type: number, records: number[], depth: number): boolean {
+		if (type === TYPE_NONE || depth === 0) {
+			return false;
+		}
+
+		const buffer = this.#buffer;
+
+		type = this.#resolved(type);
+
+		const shape = buffer.typeField(type, TY_SHAPE);
+
+		if (
+			buffer.typeField(type, TY_FLAGS) !== TYF_OBJECT ||
+			(shape & (TYS_CLASS | TYS_INTERFACE | TYS_ANONYMOUS)) === 0 ||
+			(shape & ~(TYS_CLASS | TYS_INTERFACE | TYS_ANONYMOUS)) !== 0
+		) {
+			return false;
+		}
+
+		// A base reached along two paths is listed once.
+		if (records.indexOf(type) !== -1) {
+			return true;
+		}
+
+		records.push(type);
+
+		const bases = buffer.typeField(type, TY_DATA0);
+		const count = buffer.listCount(bases);
+
+		if (
+			(shape & TYS_ANONYMOUS) === 0 &&
+			(this.#isDeclaredApart(type) ||
+				((shape & TYS_CLASS) !== 0 && !this.#hasEveryBase(type, count)))
+		) {
+			return false;
+		}
+
+		for (let i = 0; i < count; i++) {
+			if (
+				!this.#collectStructure(
+					buffer.listItem(bases, i),
+					records,
+					depth - 1,
+				)
+			) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Whether a class or an interface may have members its record lacks
+	 * because another declaration of its name adds them. The record of an
+	 * interface holds every declaration the walk merged: those that share
+	 * one scope. An interface that adds to a class of its name is not
+	 * merged into the class's record, and two declarations in different
+	 * blocks may be one type all the same, as in a namespace written
+	 * twice. Both are judged by name over the whole file — any two
+	 * declarations of a name that the walk did not make one record —
+	 * which errs toward answering nothing.
+	 * @param type The class's or interface's type ID.
+	 * @returns `true` when the record may not be the whole type.
+	 */
+	#isDeclaredApart(type: number): boolean {
+		let apart = this.#declaredApart;
+
+		if (apart === null) {
+			const reader = this.#reader;
+			const records = new Map<string, number>();
+
+			apart = new Set();
+
+			for (let node = 1; node < reader.nodeCount; node++) {
+				const kind = reader.kind(node);
+
+				if (
+					kind !== N_ClassDeclaration &&
+					kind !== N_TSInterfaceDeclaration
+				) {
+					continue;
+				}
+
+				const id = reader.field(node, NODE_A);
+
+				if (id === 0) {
+					continue;
+				}
+
+				/*
+				 * Declarations the walk merged are typed by one record. A
+				 * class is typed by its constructor, which is no other
+				 * declaration's record.
+				 */
+				const name = reader.text(id);
+				const record = this.#buffer.typeOfNode(
+					typeNodeHandle(reader, node),
+				);
+				const seen = records.get(name);
+
+				if (seen === undefined) {
+					records.set(name, record);
+				} else if (seen !== record || record === TYPE_NONE) {
+					apart.add(name);
+				}
+			}
+
+			this.#declaredApart = apart;
+		}
+
+		const symbol = this.#buffer.typeField(type, TY_SYMBOL);
+
+		return (
+			symbol !== 0 &&
+			apart.has(
+				this.#buffer.string(
+					this.#buffer.symbolField(symbol - 1, SY_NAME),
+				),
+			)
+		);
+	}
+
+	/**
+	 * Whether a class's record lists the class it extends. The walk
+	 * records a base it can name — a class of this file, or one of the
+	 * standard library's — and leaves out one it cannot, such as
+	 * `extends mixin(Base)`, so an empty list is "no base" only when the
+	 * declaration writes no `extends`.
+	 * @param type The class's instance type ID.
+	 * @param count How many bases its record lists.
+	 * @returns `true` when the list is the whole of its heritage.
+	 */
+	#hasEveryBase(type: number, count: number): boolean {
+		const handle = this.#buffer.typeField(type, TY_NODE);
+
+		// A class read from another file's buffer has no node to ask.
+		if (handle === 0) {
+			return false;
+		}
+
+		return (
+			count !== 0 ||
+			this.#reader.field(
+				typeNodeAtHandle(this.#reader, handle),
+				NODE_B,
+			) === 0
+		);
 	}
 
 	//-------------------------------------------------------------------------

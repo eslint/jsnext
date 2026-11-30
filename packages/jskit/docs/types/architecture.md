@@ -1986,6 +1986,16 @@ signature it resolves to, and every other name by the tags of its symbol,
 an import followed to what it names. That is how
 `@typescript-eslint/no-deprecated` decides what to report.
 
+A list is graded as one claim. `Types` lists what a type holds only where
+it holds all of it, so each list it gives is compared whole with the
+checker's:
+
+- the property names with `getPropertiesOfType()`, as a set.
+
+A type whose declarations are spread over several files is skipped, since
+the standard library's files add to each other's interfaces and one file
+sees its own part.
+
 The corpus is mostly declaration files, which hold almost no calls, so the
 programs in
 [`tests/types/fixtures/conformance.json`](../../tests/types/fixtures/conformance.json)

@@ -4,7 +4,8 @@
  *
  * The type analysis has no reference implementation to diff buffers against,
  * but its *claims* are checkable: every positive answer `Types` gives —
- * `isTypeOf()`, `isNullish()`, `isArray()`, `isTuple()`, `isAwaitable()` —
+ * `isTypeOf()`, `isNullish()`, `isArray()`, `isTuple()`, `isAwaitable()`,
+ * and each list of what a type holds —
  * is a statement about runtime behavior that TypeScript's own checker can
  * confirm or contradict. This script runs a corpus through `inferTypes()`,
  * asks `Types` about every node the analysis recorded a type for, and holds
@@ -497,6 +498,93 @@ function gradeDeprecated(tsNode, checker) {
 }
 
 /**
+ * Whether a type, or a type it extends, is declared in part outside the
+ * file under test: the standard library's files add to each other's
+ * interfaces, and a single-file analysis sees one of them.
+ * @param type The checker's type.
+ * @param checker The type checker.
+ * @param sourceFile The file the claim was made about.
+ * @param depth How many bases remain to follow.
+ * @returns `true` when part of the structure is merged in from elsewhere.
+ */
+function heritageMergedElsewhere(type, checker, sourceFile, depth) {
+	if (mergedElsewhere(type, sourceFile)) {
+		return true;
+	}
+
+	if (depth === 0 || (type.flags & ts.TypeFlags.Object) === 0) {
+		return false;
+	}
+
+	const target = type.target ?? type;
+
+	if ((target.objectFlags & ts.ObjectFlags.ClassOrInterface) === 0) {
+		return false;
+	}
+
+	return checker
+		.getBaseTypes(target)
+		.some(base =>
+			heritageMergedElsewhere(base, checker, sourceFile, depth - 1),
+		);
+}
+
+/**
+ * How two lists of names differ, for a disagreement's report.
+ * @param claimed The names the analysis lists.
+ * @param expected The names the checker lists.
+ * @returns What each has that the other lacks.
+ */
+function differenceOf(claimed, expected) {
+	const extra = claimed.filter(name => !expected.includes(name));
+	const missing = expected.filter(name => !claimed.includes(name));
+
+	return `extra=[${extra.slice(0, 6)}] missing=[${missing.slice(0, 6)}]`;
+}
+
+/**
+ * The name a property is listed under by `Types.propertyNamesById()`: a
+ * private name as it is written, where the checker's symbol is named
+ * `__#1@#x`.
+ * @param symbol The property's symbol.
+ * @returns The name.
+ */
+function propertyName(symbol) {
+	const mangled = /^__#\d+@(#.+)$/u.exec(symbol.name);
+
+	return mangled === null ? symbol.name : mangled[1];
+}
+
+/**
+ * Grades a claim to list every property of a type, against
+ * `getPropertiesOfType()`.
+ * @param names The names the analysis lists.
+ * @param type The checker's type.
+ * @param checker The type checker.
+ * @returns `"agree"` or `"disagree"`.
+ */
+function gradeProperties(names, type, checker, sourceFile) {
+	// A type parameter's properties are its constraint's.
+	if (
+		heritageMergedElsewhere(
+			checker.getApparentType(type),
+			checker,
+			sourceFile,
+			8,
+		)
+	) {
+		return "skip";
+	}
+
+	const expected = checker.getPropertiesOfType(type).map(propertyName);
+
+	return expected.length === names.length &&
+		expected.every(name => names.includes(name))
+		? "agree"
+		: "disagree";
+}
+
+/**
  * Maps every span in a TypeScript source file to the deepest node covering
  * exactly that span, which is how a typed node in the buffer finds its
  * counterpart: children are visited after their parents, so the last node
@@ -689,13 +777,15 @@ for (const file of [...fixtures.keys(), ...files]) {
 		const array = queries.isArrayById(typeId);
 		const tuple = queries.isTupleById(typeId);
 		const awaitable = queries.isAwaitableById(typeId);
+		const properties = queries.propertyNamesById(typeId);
 
 		if (
 			typeofClaims.length === 0 &&
 			!nullish &&
 			!array &&
 			!tuple &&
-			!awaitable
+			!awaitable &&
+			properties === null
 		) {
 			continue;
 		}
@@ -739,6 +829,18 @@ for (const file of [...fixtures.keys(), ...files]) {
 
 		if (awaitable) {
 			record(gradeAwaitable(tsType, checker), detail("awaitable"));
+		}
+
+		if (properties !== null) {
+			record(
+				gradeProperties(properties, tsType, checker, sourceFile),
+				detail(
+					`properties(${differenceOf(
+						properties,
+						checker.getPropertiesOfType(tsType).map(propertyName),
+					)})`,
+				),
+			);
 		}
 	}
 
