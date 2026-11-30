@@ -126,6 +126,31 @@ describe("the JSON view", () => {
 	});
 });
 
+describe("rendering", () => {
+	it("ends for a function that returns itself", () => {
+		const code = `function self() { return self; }
+const arrow = () => [arrow];
+self; arrow;`;
+		const fixture = typesOf(code);
+		const selfAt = code.lastIndexOf("self;");
+		const arrowAt = code.lastIndexOf("arrow;");
+		const self = fixture.queries.typeToString({
+			type: "Identifier",
+			start: selfAt,
+			end: selfAt + 4,
+		});
+		const arrow = fixture.queries.typeToString({
+			type: "Identifier",
+			start: arrowAt,
+			end: arrowAt + 5,
+		});
+
+		expect(self.startsWith("() => () => ")).toBe(true);
+		expect(self.endsWith("=> Function")).toBe(true);
+		expect(typeof arrow).toBe("string");
+	});
+});
+
 describe("input validation", () => {
 	it("refuses a scope buffer from analyzeTree()", () => {
 		const parsed = parse(`let x = 1;`);
