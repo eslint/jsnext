@@ -918,6 +918,39 @@ function gradeSignature(span, parameters, call, checker, sourceFile) {
 }
 
 /**
+ * Grades a claim about what an exported name means — a value, a type, or
+ * both — against the flags of the checker's symbol for it, an alias
+ * followed to what it names.
+ * @param isValue Whether the analysis says the name is a value.
+ * @param isType Whether the analysis says the name is a type.
+ * @param symbol The checker's symbol for the export.
+ * @param checker The type checker.
+ * @param sourceFile The file the claim was made about.
+ * @returns `"agree"`, `"disagree"`, or `"skip"`.
+ */
+function gradeMeaning(isValue, isType, symbol, checker, sourceFile) {
+	const target =
+		(symbol.flags & ts.SymbolFlags.Alias) !== 0
+			? checker.getAliasedSymbol(symbol)
+			: symbol;
+
+	// Nothing resolved, or declared in part where one file cannot see.
+	if (
+		target.declarations === undefined ||
+		target.declarations.some(
+			declaration => declaration.getSourceFile() !== sourceFile,
+		)
+	) {
+		return "skip";
+	}
+
+	return ((target.flags & ts.SymbolFlags.Value) !== 0) === isValue &&
+		((target.flags & ts.SymbolFlags.Type) !== 0) === isType
+		? "agree"
+		: "disagree";
+}
+
+/**
  * Maps every span in a TypeScript source file to the deepest node covering
  * exactly that span, which is how a typed node in the buffer finds its
  * counterpart: children are visited after their parents, so the last node
@@ -1308,6 +1341,43 @@ for (const file of [...fixtures.keys(), ...files]) {
 				`jskit=${queries.typeToStringById(signature)} ` +
 				`at=${declared === 0 ? "elsewhere" : `${ast.start(at)}-${ast.end(at)}`}`,
 		);
+	}
+
+	// Every exported name said to be a value, a type, or both.
+	const moduleSymbol = checker.getSymbolAtLocation(sourceFile);
+
+	if (moduleSymbol !== undefined) {
+		const exported = new Map(
+			checker
+				.getExportsOfModule(moduleSymbol)
+				.map(symbol => [symbol.name, symbol]),
+		);
+
+		for (const entry of queries.getExports()) {
+			if (!entry.isValue && !entry.isType) {
+				continue;
+			}
+
+			const symbol = exported.get(entry.name);
+
+			if (symbol === undefined) {
+				tally.unmatched++;
+				continue;
+			}
+
+			record(
+				gradeMeaning(
+					entry.isValue,
+					entry.isType,
+					symbol,
+					checker,
+					sourceFile,
+				),
+				() =>
+					`DIFF ${file} export ${entry.name} claim=meaning ` +
+					`value=${entry.isValue} type=${entry.isType}`,
+			);
+		}
 	}
 
 	// Every identifier said to name something deprecated.

@@ -263,6 +263,21 @@ export const EX_FLAGS = 4; // EXF_* bitfield
 export const EXF_DEPRECATED = 1;
 
 /*
+ * What the exported name means, which its two type words cannot say: a
+ * value whose type the walk does not know has no value type, as a name
+ * that is no value has none. A name the file declares carries one bit or
+ * both. One it imported from a file no buffer was given for, and exports
+ * again, carries neither — "not known" — and so does a namespace on its
+ * own, which is a value only when something in it is.
+ */
+
+/** The name can stand where a value is expected. */
+export const EXF_VALUE = 2;
+
+/** The name can stand where a type is expected. */
+export const EXF_TYPE = 4;
+
+/*
  * A generic type's parameters are type records of their own, and nothing
  * in the generic type's record names them: a function's two data words
  * hold its parameters and its return type, a class's hold its bases. The

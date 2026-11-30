@@ -348,6 +348,25 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       declaration's members for an enum declared more than once. A type that is neither a union nor an
       intersection comes back alone.
 
+- **`typeExportsOf(types)`** — what a file exports, from its type buffer
+  alone: for each name, `{ name, valueTypeId, typeId, isValue, isType,
+isDeprecated }`, in source order. A module lists what its `export`
+  declarations name, a default export under `default`; a script lists
+  the names it declares at its top level. `Types` has the same list for
+  its own file as `getExports()`.
+
+    It is how a name is followed from one file into another. A rule
+    holding `import { a } from "./a.js"` looks `a` up in the list of that
+    file's buffer — the one handed to `inferTypes()` as
+    `imports["./a.js"]` — and reads whether it is a value, a type, or
+    both, and whether it is deprecated. `isValue` and `isType` both
+    `false` is "not known", never "neither": a name imported from a file
+    no buffer was given for and exported again, a namespace on its own, a
+    name one declaration makes a value and another a type. The type IDs
+    are the listed buffer's own, to be asked of a `Types` over that file;
+    the type the importing file recorded for its binding is its own
+    `Types`' to answer.
+
 - **`TypesBufferReader`** — direct queries against the words: counts,
   `(id, field)` record reads, pooled lists, the sorted node-type index, the
   file's exports (`exportCount`, `exportField()`), a generic type's

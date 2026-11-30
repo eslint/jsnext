@@ -18,6 +18,8 @@ import {
 	EX_NAME,
 	EX_PARAMETERS,
 	EXF_DEPRECATED,
+	EXF_TYPE,
+	EXF_VALUE,
 	EX_FLAGS,
 	EX_TYPE,
 	EX_VALUE,
@@ -299,6 +301,12 @@ export interface TypeTreeExport {
 
 	/** Whether every declaration of the name is marked `@deprecated`. */
 	deprecated: boolean;
+
+	/**
+	 * What the name means: `"value"`, `"type"`, both, or neither for a
+	 * name whose meaning is not known.
+	 */
+	meaning: string[];
 }
 
 export interface TypeTree {
@@ -503,6 +511,10 @@ export function toTypeTree(
 			parameters: buffer.listItems(buffer.exportField(i, EX_PARAMETERS)),
 			deprecated:
 				(buffer.exportField(i, EX_FLAGS) & EXF_DEPRECATED) !== 0,
+			meaning: namesOf(buffer.exportField(i, EX_FLAGS), [
+				[EXF_VALUE, "value"],
+				[EXF_TYPE, "type"],
+			]),
 		});
 	}
 
