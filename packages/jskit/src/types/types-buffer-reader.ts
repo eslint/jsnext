@@ -10,11 +10,16 @@
 import {
 	MEMBER_WORDS,
 	NODE_TYPE_WORDS,
+	RC_NODE,
+	RC_SIGNATURE,
+	RESOLVED_CALL_WORDS,
 	NT_NODE,
 	NT_TYPE,
 	TYPES_BUFFER_MAGIC,
 	TYPES_BUFFER_VERSION,
 	TYPES_H_DECLARED_TYPES_BASE,
+	TYPES_H_CALLS_BASE,
+	TYPES_H_CALL_COUNT,
 	TYPES_H_DEPRECATED_BASE,
 	TYPES_H_DEPRECATED_COUNT,
 	TYPES_H_MAGIC,
@@ -116,6 +121,12 @@ export class TypesBufferReader {
 	/** Word index of the deprecated uses. */
 	readonly #deprecatedBase: number;
 
+	/** How many calls have a resolved signature. */
+	readonly resolvedCallCount: number;
+
+	/** Word index of the resolved calls. */
+	readonly #callsBase: number;
+
 	/** The string table's bytes. */
 	readonly #stringBytes: Uint8Array;
 
@@ -153,6 +164,8 @@ export class TypesBufferReader {
 		this.exportCount = words[TYPES_H_EXPORT_COUNT];
 		this.deprecatedCount = words[TYPES_H_DEPRECATED_COUNT];
 		this.#deprecatedBase = words[TYPES_H_DEPRECATED_BASE];
+		this.resolvedCallCount = words[TYPES_H_CALL_COUNT];
+		this.#callsBase = words[TYPES_H_CALLS_BASE];
 		this.#exportsBase = words[TYPES_H_EXPORTS_BASE];
 		this.typeParameterCount = words[TYPES_H_PARAMETER_COUNT];
 		this.#parametersBase = words[TYPES_H_PARAMETERS_BASE];
@@ -423,6 +436,60 @@ export class TypesBufferReader {
 			words[base + low * TYPE_PARAMETERS_WORDS + TP_TYPE] === type
 			? words[base + low * TYPE_PARAMETERS_WORDS + field]
 			: 0;
+	}
+
+	//-------------------------------------------------------------------------
+	// Resolved calls
+	//-------------------------------------------------------------------------
+
+	/**
+	 * Reads one field of a resolved call.
+	 * @param entry The entry's position, in handle order.
+	 * @param field `RC_NODE` or `RC_SIGNATURE`.
+	 * @returns The word.
+	 * @throws {RangeError} When the position is out of range.
+	 */
+	resolvedCallField(entry: number, field: number): number {
+		if (entry < 0 || entry >= this.resolvedCallCount) {
+			throw new RangeError(`There is no resolved call ${entry}.`);
+		}
+
+		return this.words[
+			this.#callsBase + entry * RESOLVED_CALL_WORDS + field
+		];
+	}
+
+	/**
+	 * The signature a call goes through, by binary search over the sorted
+	 * pairs.
+	 * @param handle The call's node handle.
+	 * @returns The signature's type ID, `TYPE_NONE` when the walk did not
+	 *      settle which signature takes the call.
+	 */
+	resolvedSignature(handle: number): number {
+		const words = this.words;
+		const base = this.#callsBase;
+		let low = 0;
+		let high = this.resolvedCallCount - 1;
+
+		while (low <= high) {
+			const middle = (low + high) >>> 1;
+			const found = words[base + middle * RESOLVED_CALL_WORDS + RC_NODE];
+
+			if (found === handle) {
+				return words[
+					base + middle * RESOLVED_CALL_WORDS + RC_SIGNATURE
+				];
+			}
+
+			if (found < handle) {
+				low = middle + 1;
+			} else {
+				high = middle - 1;
+			}
+		}
+
+		return TYPE_NONE;
 	}
 
 	//-------------------------------------------------------------------------

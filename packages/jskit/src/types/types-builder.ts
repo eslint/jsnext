@@ -44,6 +44,8 @@ import {
 	TYPES_BUFFER_MAGIC,
 	TYPES_BUFFER_VERSION,
 	TYPES_H_DECLARED_TYPES_BASE,
+	TYPES_H_CALLS_BASE,
+	TYPES_H_CALL_COUNT,
 	TYPES_H_DEPRECATED_BASE,
 	TYPES_H_DEPRECATED_COUNT,
 	TYPES_H_FLAGS,
@@ -66,6 +68,9 @@ import {
 	TYPES_H_TYPE_COUNT,
 	TYPES_H_VERSION,
 	EXPORT_WORDS,
+	RC_NODE,
+	RC_SIGNATURE,
+	RESOLVED_CALL_WORDS,
 	EX_NAME,
 	EX_PARAMETERS,
 	EX_FLAGS,
@@ -84,6 +89,7 @@ import {
 	TYPE_PARAMETERS_WORDS,
 	TYPES_HEADER_WORDS,
 	TYPE_SYMBOL_WORDS,
+	TYPE_NONE,
 	TYPE_WORDS,
 	TY_DATA0,
 	TY_DATA1,
@@ -315,6 +321,9 @@ export class TypesBuilder {
 
 	/** The handle of every identifier that names something deprecated. */
 	readonly #deprecated = new Set<number>();
+
+	/** The signature each resolved call goes through, by the call's handle. */
+	readonly #calls = new Map<number, number>();
 
 	/**
 	 * Type ID to what the type index holds for it: a word for each `TP_*`
@@ -726,6 +735,22 @@ export class TypesBuilder {
 	}
 
 	/**
+	 * Notes the one signature a call goes through, or that it is not
+	 * known after all: a call typed twice keeps what the last typing
+	 * found.
+	 * @param node The call's node handle.
+	 * @param signature The signature's type ID, `TYPE_NONE` for none.
+	 * @returns Nothing.
+	 */
+	setResolvedCall(node: number, signature: number): void {
+		if (signature === TYPE_NONE) {
+			this.#calls.delete(node);
+		} else {
+			this.#calls.set(node, signature);
+		}
+	}
+
+	/**
 	 * Names the type parameters of a generic function, class, or interface.
 	 * @param type The generic type's ID.
 	 * @param parameters The pool handle of the run: how many type
@@ -970,7 +995,9 @@ export class TypesBuilder {
 		const deprecated = Uint32Array.from(this.#deprecated).sort();
 		const deprecatedBase =
 			parametersBase + generics.length * TYPE_PARAMETERS_WORDS;
-		const stringsBase = deprecatedBase + deprecated.length;
+		const calls = Uint32Array.from(this.#calls.keys()).sort();
+		const callsBase = deprecatedBase + deprecated.length;
+		const stringsBase = callsBase + calls.length * RESOLVED_CALL_WORDS;
 		const stringDataBase = stringsBase + stringOffsets.length;
 		const totalWords = stringDataBase + Math.ceil(byteLength / 4);
 
@@ -1003,6 +1030,8 @@ export class TypesBuilder {
 		out[TYPES_H_PARAMETER_COUNT] = generics.length;
 		out[TYPES_H_DEPRECATED_BASE] = deprecatedBase;
 		out[TYPES_H_DEPRECATED_COUNT] = deprecated.length;
+		out[TYPES_H_CALLS_BASE] = callsBase;
+		out[TYPES_H_CALL_COUNT] = calls.length;
 
 		out.set(this.#types.data.subarray(0, this.#types.length), typesBase);
 		out.set(
@@ -1029,6 +1058,14 @@ export class TypesBuilder {
 		}
 
 		out.set(deprecated, deprecatedBase);
+
+		for (let i = 0; i < calls.length; i++) {
+			const base = callsBase + i * RESOLVED_CALL_WORDS;
+
+			out[base + RC_NODE] = calls[i];
+			out[base + RC_SIGNATURE] = this.#calls.get(calls[i]) as number;
+		}
+
 		out.set(stringOffsets, stringsBase);
 
 		const bytes = new Uint8Array(buffer, stringDataBase * 4, byteLength);

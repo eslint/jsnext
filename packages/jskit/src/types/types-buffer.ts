@@ -100,8 +100,15 @@ export const TYPES_H_PARAMETER_COUNT = 23;
 export const TYPES_H_DEPRECATED_BASE = 24;
 export const TYPES_H_DEPRECATED_COUNT = 25;
 
+/*
+ * The resolved calls: for every call the walk knows the one signature
+ * of, the call's handle and that signature's type ID, sorted by handle.
+ */
+export const TYPES_H_CALLS_BASE = 26;
+export const TYPES_H_CALL_COUNT = 27;
+
 /** How many words the header occupies. */
-export const TYPES_HEADER_WORDS = 26;
+export const TYPES_HEADER_WORDS = 28;
 
 //-----------------------------------------------------------------------------
 // Records
@@ -602,6 +609,22 @@ export const TYPE_INTRINSIC_NAMES: readonly string[] = [
  *   instance type, an alias's target, an enum's type. `TYPE_NONE` for
  *   symbols that declare no type.
  */
+
+/*
+ * A fourth says which signature a call goes through. A function has one
+ * and an overloaded one several, and where the walk can tell which of
+ * them takes a call — the only one there is, or the one the arguments
+ * select beyond doubt — the **resolved calls** hold the pair, sorted by
+ * the call's handle. The signature is the ID of a function type, as it
+ * is declared: its own type parameters are not replaced by what the
+ * call infers for them. A call the walk could not settle has no entry,
+ * and neither has a `new`.
+ */
+
+/** Words per resolved call. Entries are sorted by node handle. */
+export const RESOLVED_CALL_WORDS = 2;
+export const RC_NODE = 0; // node handle of the call
+export const RC_SIGNATURE = 1; // type ID of the signature
 
 /** Words per node-type index entry. Entries are sorted by node handle. */
 export const NODE_TYPE_WORDS = 2;

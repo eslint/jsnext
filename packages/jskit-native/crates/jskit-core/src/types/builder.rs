@@ -33,6 +33,9 @@ pub struct TypesBuilder {
     /// The handle of every identifier that names something deprecated.
     deprecated: BTreeSet<u32>,
 
+    /// The signature each resolved call goes through, by the call's handle.
+    calls: BTreeMap<u32, u32>,
+
     /// Type ID to what the type index holds for it — a word for each
     /// `TP_*` field after the type's own ID — in type ID order.
     indexed: BTreeMap<u32, [u32; TYPE_PARAMETERS_WORDS - 1]>,
@@ -70,6 +73,7 @@ impl TypesBuilder {
             node_types: Vec::with_capacity(1024),
             exports: Vec::new(),
             deprecated: BTreeSet::new(),
+            calls: BTreeMap::new(),
             indexed: BTreeMap::new(),
             strings: Vec::new(),
             string_ids: HashMap::new(),
@@ -355,6 +359,17 @@ impl TypesBuilder {
         self.deprecated.insert(node);
     }
 
+    /// Notes the one signature a call goes through, or that it is not
+    /// known after all: a call typed twice keeps what the last typing
+    /// found.
+    pub fn set_resolved_call(&mut self, node: u32, signature: u32) {
+        if signature == TYPE_NONE {
+            self.calls.remove(&node);
+        } else {
+            self.calls.insert(node, signature);
+        }
+    }
+
     /// Names the type parameters of a generic function, class, or
     /// interface: the pool handle of a run that holds how many type
     /// parameters one declaration has, then the parameters.
@@ -523,7 +538,8 @@ impl TypesBuilder {
         let exports_base = node_type_base + pair_count * NODE_TYPE_WORDS;
         let parameters_base = exports_base + self.exports.len();
         let deprecated_base = parameters_base + self.indexed.len() * TYPE_PARAMETERS_WORDS;
-        let strings_base = deprecated_base + self.deprecated.len();
+        let calls_base = deprecated_base + self.deprecated.len();
+        let strings_base = calls_base + self.calls.len() * RESOLVED_CALL_WORDS;
         let string_data_base = strings_base + string_offsets.len();
         let total_words = string_data_base + byte_length.div_ceil(4) as usize;
 
@@ -555,6 +571,8 @@ impl TypesBuilder {
         out[TYPES_H_PARAMETER_COUNT] = self.indexed.len() as u32;
         out[TYPES_H_DEPRECATED_BASE] = deprecated_base as u32;
         out[TYPES_H_DEPRECATED_COUNT] = self.deprecated.len() as u32;
+        out[TYPES_H_CALLS_BASE] = calls_base as u32;
+        out[TYPES_H_CALL_COUNT] = self.calls.len() as u32;
 
         out[types_base..types_base + self.types.len()].copy_from_slice(&self.types);
         out[members_base..members_base + self.members.len()].copy_from_slice(&self.members);
@@ -576,6 +594,12 @@ impl TypesBuilder {
         }
         for (i, &handle) in self.deprecated.iter().enumerate() {
             out[deprecated_base + i] = handle;
+        }
+        for (i, (&handle, &signature)) in self.calls.iter().enumerate() {
+            let base = calls_base + i * RESOLVED_CALL_WORDS;
+
+            out[base + RC_NODE] = handle;
+            out[base + RC_SIGNATURE] = signature;
         }
 
         out[strings_base..strings_base + string_offsets.len()].copy_from_slice(&string_offsets);

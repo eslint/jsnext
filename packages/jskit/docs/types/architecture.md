@@ -1304,7 +1304,9 @@ The Rust walk must write the same bytes, so every ordering is pinned:
   diverge between languages;
 - the node-type index is sorted by `(handle, type ID)` with exact duplicates
   dropped, a total order, so the sort algorithm cannot matter;
-- the deprecated uses are sorted by handle, each once.
+- the deprecated uses are sorted by handle, each once;
+- the resolved calls are sorted by the call's handle, each call once, with
+  the signature its last typing found.
 
 ## The binary type format
 
@@ -1319,12 +1321,12 @@ indexes into their own record sections; optional ID fields store `id + 1` so
 
 ### Layout
 
-Little-endian 32-bit words throughout. The header is 24 words
+Little-endian 32-bit words throughout. The header is 28 words
 (`TYPES_H_*`); two words are reserved for a future imports section (see
 [Future affordances](#future-affordances)).
 
 ```text
-header          24 words                  TYPES_H_*
+header          28 words                  TYPES_H_*
 types           TYPE_WORDS (8) each       flags, shape, symbol+1, data0,
                                           data1, memberFirst, memberCount,
                                           node handle
@@ -1347,6 +1349,8 @@ type index      TYPE_PARAMETERS_WORDS (6) sorted by type ID: the type's
                                           signatures
 deprecated uses 1 word each               sorted handles of the identifiers
                                           that name something deprecated
+resolved calls  RESOLVED_CALL_WORDS (2)   sorted (call handle, signature
+                each                      type ID) pairs
 strings         offsets, then UTF-8 bytes padded to a word
 ```
 
@@ -1569,6 +1573,19 @@ at hand; nothing that reads another file's buffer has one.
 
 Beside them, the **deprecated uses** answer "does this identifier name
 something deprecated" by binary search over sorted handles.
+
+The **resolved calls** answer "which signature does this call go through"
+the same way, over `(call handle, signature type ID)` pairs. Typing a call
+means finding its signature first — the one a function has, or the one of
+an overloaded function's that the arguments select — and the walk used to
+keep only what that signature returns. It now keeps the signature too,
+wherever it settled on one: `Types.getResolvedSignature()` reads it, and
+a call with no entry is one the walk could not settle, which is the "no
+idea" answer. The signature is the function type as declared. Where the
+call infers type arguments, they are in the type recorded for the call
+and not in the signature, whose parameters still mention its type
+parameters. A `new` has no entry: a class's constructor is recorded as
+what it constructs, not as a signature with parameters.
 
 ### The consumers
 
@@ -1999,6 +2016,11 @@ checker's:
   each readonly or not as the checker has it;
 - the type arguments with `getTypeArguments()`: as many, and the same
   type wherever the analysis names an intrinsic one.
+
+A resolved call is graded against `getResolvedSignature()`: the
+declaration the checker resolved to has to hold the node the analysis
+recorded for the signature, and a signature read from the standard
+library, which has no node in the file, has to take as many parameters.
 
 A type the analysis derives from another is graded where it names one:
 

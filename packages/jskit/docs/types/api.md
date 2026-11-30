@@ -197,6 +197,15 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       `getConstructSignatures(node)` lists what `new` goes through the
       same way, for an interface, a type literal, and a constructor type
       written out; a class's own constructor is not listed.
+      `getResolvedSignature(call)` — the one signature a
+      `CallExpression` goes through: the function's own, or the
+      overload the arguments select, read off what the walk settled
+      while typing the call. It is the signature as declared, so a
+      generic one still mentions its type parameters; what the call
+      infers for them is in the call's own type. `TYPE_NONE` where the
+      walk did not settle on one — arguments that leave a doubt between
+      overloads, a spread argument, a callee that is a union or `any`
+      — and for a `new`.
       `parameterTypeIdsById(signature)` and `returnTypeIdById(signature)`
       read one signature, and `thisParameterTypeIdById(signature)` the
       type of its `this` parameter, which is not among the parameters.
@@ -343,13 +352,15 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
   `(id, field)` record reads, pooled lists, the sorted node-type index, the
   file's exports (`exportCount`, `exportField()`), a generic type's
   parameters (`typeParameters()`), the deprecated uses (`deprecatedCount`,
-  `deprecatedAt()`, `isDeprecated()`), and the string table. This and the builder are the only two modules that know
+  `deprecatedAt()`, `isDeprecated()`), the resolved calls
+  (`resolvedCallCount`, `resolvedCallField()`, `resolvedSignature()`),
+  and the string table. This and the builder are the only two modules that know
   the layout.
 
 - **`toTypeTree(types, parsed, scope)`** — a plain JSON tree: every type
   with its flags spelled out, every exported name, every typed symbol by
   name, every typed node by position, every identifier that names
-  something deprecated. For debugging and golden files, not for consumption.
+  something deprecated, every call with a resolved signature. For debugging and golden files, not for consumption.
 
 - The layout constants (`TYPES_H_*`, `TY_*`, `TM_*`, `SY_*`, `NT_*`), the
   flag words (`TYF_*`, `TYS_*`, `TMF_*`), the origin codes (`TYO_*`), and the

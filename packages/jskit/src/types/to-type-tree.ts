@@ -23,6 +23,8 @@ import {
 	EX_VALUE,
 	NT_NODE,
 	NT_TYPE,
+	RC_NODE,
+	RC_SIGNATURE,
 	SY_NAME,
 	SY_ORIGIN,
 	SY_SPECIFIER,
@@ -314,6 +316,12 @@ export interface TypeTree {
 
 	/** Every identifier that names something deprecated, in handle order. */
 	deprecated: TypeTreeNode[];
+
+	/**
+	 * Every call with a resolved signature, in handle order: the call's
+	 * node, with the signature's type ID in place of the call's own type.
+	 */
+	calls: TypeTreeEntry[];
 }
 
 /**
@@ -508,5 +516,25 @@ export function toTypeTree(
 		}
 	}
 
-	return { types: typeList, exports: exported, symbols, nodes, deprecated };
+	const calls: TypeTreeEntry[] = [];
+
+	for (let i = 0; i < buffer.resolvedCallCount; i++) {
+		const node = nodeOf(buffer.resolvedCallField(i, RC_NODE));
+
+		if (node !== null) {
+			calls.push({
+				node,
+				type: buffer.resolvedCallField(i, RC_SIGNATURE),
+			});
+		}
+	}
+
+	return {
+		types: typeList,
+		exports: exported,
+		symbols,
+		nodes,
+		deprecated,
+		calls,
+	};
 }
