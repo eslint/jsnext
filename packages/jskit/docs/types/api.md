@@ -332,12 +332,15 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           `string`, and `"a" | 1` is `TYPE_NONE`, as is a name that
           may be an alias of a literal type.
 
-        There is no counterpart to `getWidenedType()`. The checker
-        widens a literal type only while it is fresh — the `"a"` of
-        `let x = "a"`, and not the `"a"` of `const x = "a"` read later —
-        and the buffer does not record which a type is. The walk has
-        already widened where the checker does, so the type recorded for
-        a `let` binding is the widened one.
+        There is no counterpart to `getWidenedType()`. That method does
+        not widen a literal type: it answers `"a"` for `"a"`, and what it
+        changes is `null` and `undefined`, which become `any` where
+        `strictNullChecks` is off. The widening of `let x = "a"` to
+        `string` is the checker's own, done as it infers the binding's
+        type, and the walk has already done the same, so the type
+        recorded for a `let` binding is the widened one.
+        `getBaseTypeOfLiteralId()` is the query that turns `"a"` into
+        `string`.
 
     - Every predicate and reader also has a `…ById` form taking a type ID, plus
       `constituentTypeIds(typeId)` for union decomposition. It lists what a
