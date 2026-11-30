@@ -2838,6 +2838,18 @@ export class Types<TNode extends number = number> {
 			return this.#renderSource(type);
 		}
 
+		/*
+		 * A function can be its own return type — `function f() { return
+		 * f; }` — and then has no finite spelling. Nothing a program
+		 * writes by hand nests this deep.
+		 */
+		if (
+			(shape & (TYS_FUNCTION | TYS_CONSTRUCTOR)) !== 0 &&
+			depth <= -LOOKUP_DEPTH
+		) {
+			return "Function";
+		}
+
 		if ((shape & TYS_CONSTRUCTOR) !== 0) {
 			/*
 			 * A class's constructor is named by its class, as the checker
