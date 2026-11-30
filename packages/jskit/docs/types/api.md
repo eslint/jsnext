@@ -243,6 +243,20 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           written with a spread or a computed key, for a type with a
           call signature, and for anything that is not one object type:
           a primitive, a union, an intersection, a function, an array.
+        - `getBaseTypeIds(node)` — the types a class or an interface
+          extends: the one class a class extends, each interface an
+          interface extends, in the order written, and not what a
+          class `implements`. Each is the record of a class of this
+          file or a reference — `Base<string>`, the library's `Error`,
+          an imported name — to read with `typeNameById()` and
+          `typeOriginById()`, so "is this an `Error`" is a walk up the
+          chain: ask again of each base. An empty list is "extends
+          nothing". `null` for a type that is neither, for a class
+          whose `extends` the walk could not follow
+          (`extends mixin(Base)`, a name it cannot resolve), for an
+          interface that extends a qualified name or an alias of
+          something that is no object type, and for a name another
+          declaration may add heritage to.
     - Every predicate and reader also has a `…ById` form taking a type ID, plus
       `constituentTypeIds(typeId)` for union decomposition. It lists what a
       `ts.TypeChecker` would: `boolean` is expanded to `false` and `true`,
