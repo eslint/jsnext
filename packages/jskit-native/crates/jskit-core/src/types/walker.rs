@@ -18596,6 +18596,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
+        let call_handle = self.handle(node);
+
+        self.builder.set_resolved_call(call_handle, signature);
         self.called_node = node;
         self.called_predicate = TYPE_NONE;
 

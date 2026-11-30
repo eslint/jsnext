@@ -45,6 +45,9 @@ import {
 	NT_NODE,
 	NT_TYPE,
 	parse,
+	RC_NODE,
+	RC_SIGNATURE,
+	TY_NODE,
 	TYPE_INTRINSIC_COUNT,
 	Types,
 	TypesBufferReader,
@@ -877,6 +880,44 @@ function gradeDerived(sameInput, same, name, type, expected, checker) {
 }
 
 /**
+ * Grades a claim that a call goes through one signature, against
+ * `getResolvedSignature()`. A signature this file declares is the one
+ * the checker resolved to when its declaration is where the analysis
+ * says: the checker's node holds the analysis' own, which for a method
+ * is the function inside it. A signature read from the standard library
+ * has no node in this file, and is held to take as many parameters.
+ * @param span The extent of the signature's declaration as the analysis
+ *      has it, `null` for one declared outside the file.
+ * @param parameters How many parameters the signature takes.
+ * @param call The checker's call expression.
+ * @param checker The type checker.
+ * @param sourceFile The file the claim was made about.
+ * @returns `"agree"`, `"disagree"`, or `"skip"`.
+ */
+function gradeSignature(span, parameters, call, checker, sourceFile) {
+	const resolved = checker.getResolvedSignature(call);
+	const declaration = resolved?.declaration;
+
+	// A signature the checker made up, as for a call of an `any`.
+	if (declaration === undefined) {
+		return "skip";
+	}
+
+	if (span === null || declaration.getSourceFile() !== sourceFile) {
+		return span === null &&
+			declaration.getSourceFile() !== sourceFile &&
+			resolved.parameters.length === parameters
+			? "agree"
+			: "disagree";
+	}
+
+	return declaration.getStart(sourceFile) <= span[0] &&
+		span[1] <= declaration.getEnd()
+		? "agree"
+		: "disagree";
+}
+
+/**
  * Maps every span in a TypeScript source file to the deepest node covering
  * exactly that span, which is how a typed node in the buffer finds its
  * counterpart: children are visited after their parents, so the last node
@@ -1232,6 +1273,41 @@ for (const file of [...fixtures.keys(), ...files]) {
 				),
 			);
 		}
+	}
+
+	// Every call said to go through one signature.
+	for (let entry = 0; entry < buffer.resolvedCallCount; entry++) {
+		const handle = buffer.resolvedCallField(entry, RC_NODE);
+		const signature = buffer.resolvedCallField(entry, RC_SIGNATURE);
+		const node = (handle / 4 - ast.nodesBase) / ast.nodeWords;
+		const start = ast.start(node);
+		const end = ast.end(node);
+
+		spans ??= spansOf(sourceFile);
+
+		const tsNode = spans.get(`${start}:${end}`);
+
+		if (tsNode === undefined || !ts.isCallExpression(tsNode)) {
+			tally.unmatched++;
+			continue;
+		}
+
+		const declared = buffer.typeField(signature, TY_NODE);
+		const at = (declared / 4 - ast.nodesBase) / ast.nodeWords;
+
+		record(
+			gradeSignature(
+				declared === 0 ? null : [ast.start(at), ast.end(at)],
+				queries.parameterTypeIdsById(signature).length,
+				tsNode,
+				checker,
+				sourceFile,
+			),
+			() =>
+				`DIFF ${file}:${start}-${end} CallExpression claim=signature ` +
+				`jskit=${queries.typeToStringById(signature)} ` +
+				`at=${declared === 0 ? "elsewhere" : `${ast.start(at)}-${ast.end(at)}`}`,
+		);
 	}
 
 	// Every identifier said to name something deprecated.

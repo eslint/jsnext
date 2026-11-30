@@ -47,7 +47,17 @@ pub const TYPES_H_PARAMETER_COUNT: usize = 23;
 pub const TYPES_H_DEPRECATED_BASE: usize = 24;
 pub const TYPES_H_DEPRECATED_COUNT: usize = 25;
 
-pub const TYPES_HEADER_WORDS: usize = 26;
+/// The resolved calls: for every call the walk knows the one signature
+/// of, the call's handle and that signature's type ID, sorted by handle.
+pub const TYPES_H_CALLS_BASE: usize = 26;
+pub const TYPES_H_CALL_COUNT: usize = 27;
+
+pub const TYPES_HEADER_WORDS: usize = 28;
+
+/// Words per resolved call. Entries are sorted by node handle.
+pub const RESOLVED_CALL_WORDS: usize = 2;
+pub const RC_NODE: usize = 0;
+pub const RC_SIGNATURE: usize = 1;
 
 /// Words per type index entry. Entries are sorted by type ID, and a
 /// field that does not apply to the type is `0`.

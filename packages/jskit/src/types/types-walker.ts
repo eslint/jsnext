@@ -21978,6 +21978,7 @@ export class TypesWalker {
 			}
 		}
 
+		this.#builder.setResolvedCall(this.#handle(node), signature);
 		this.#calledNode = node;
 		this.#calledPredicate = TYPE_NONE;
 

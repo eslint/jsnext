@@ -37,6 +37,8 @@ import { TypesBufferReader } from "./types-buffer-reader.js";
 import {
 	NT_NODE,
 	PARAMETER_THIS,
+	RC_NODE,
+	RC_SIGNATURE,
 	SY_NAME,
 	SY_ORIGIN,
 	SY_SPECIFIER,
@@ -2857,6 +2859,45 @@ export class Types<TNode extends number = number> {
 		}
 
 		return [];
+	}
+
+	/**
+	 * The signature a call goes through.
+	 * @param node The call's node index or reference: a
+	 *      `CallExpression`.
+	 * @returns The signature's type ID, `TYPE_NONE` when it is not known.
+	 */
+	getResolvedSignature(node: TNode | NodeRef): number {
+		if (typeof node === "number") {
+			return this.#buffer.resolvedSignature(
+				typeNodeHandle(this.#reader, node),
+			);
+		}
+
+		// A call may have no type recorded and still have a signature.
+		const buffer = this.#buffer;
+
+		for (let i = 0; i < buffer.resolvedCallCount; i++) {
+			const at = typeNodeAtHandle(
+				this.#reader,
+				buffer.resolvedCallField(i, RC_NODE),
+			);
+			const start = this.#reader.start(at);
+
+			if (start > node.start) {
+				break;
+			}
+
+			if (
+				start === node.start &&
+				NODE_KIND_NAMES[this.#reader.kind(at)] === node.type &&
+				(node.end === undefined || this.#reader.end(at) === node.end)
+			) {
+				return buffer.resolvedCallField(i, RC_SIGNATURE);
+			}
+		}
+
+		return TYPE_NONE;
 	}
 
 	/**
