@@ -11109,6 +11109,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 type_id
             }
 
+            // `export as namespace Name` names the module, as a global.
+            // The name is no reference to whatever else the file declares
+            // under it, so it is not typed as one.
+            N_TS_NAMESPACE_EXPORT_DECLARATION => TYPE_NONE,
+
             N_TAGGED_TEMPLATE_EXPRESSION => {
                 let type_arguments = ast.field(node, NODE_C);
                 let tag = self.express(ast.field(node, NODE_A));

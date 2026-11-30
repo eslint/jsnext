@@ -633,6 +633,32 @@ declare const x: R1; declare const y: Q; declare const z: P1; x; y; z;`;
 		expect(fixture.queries.typeToString(at("b;"))).toBe("Id<null>");
 	});
 
+	it("does not type the name of a namespace export as a reference", () => {
+		const code = `export const version: string;
+export as namespace kit;
+declare const kit: { version: string };
+export default kit;`;
+		const fixture = typesOf(code);
+		const named = code.indexOf("kit;");
+		const exported = code.lastIndexOf("kit;");
+
+		// The name stands for the module, not for the constant below it.
+		expect(
+			fixture.queries.getTypeId({
+				type: "Identifier",
+				start: named,
+				end: named + 3,
+			}),
+		).toBe(TYPE_NONE);
+		expect(
+			fixture.queries.typeToString({
+				type: "Identifier",
+				start: exported,
+				end: exported + 3,
+			}),
+		).toBe("{ version: string }");
+	});
+
 	it("scales to many declarations in one program", () => {
 		const parts: string[] = [];
 
