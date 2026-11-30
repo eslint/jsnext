@@ -224,6 +224,25 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       parameter with a default and no annotation has the type of its
       default, as its name has inside the function: `function f(x = 1) {}`
       is `(number) => void`, with `x` marked optional.
+    - The listing queries say what a type holds, and each answers `null`
+      — "no idea", which is not an empty list — unless the whole of
+      what it lists is in the buffer. A list is a claim to be complete,
+      and a rule that reports "this type has no such member" acts on
+      that.
+        - `getPropertyNames(node)` — the names of the type's properties:
+          what it declares, then what each type it extends declares, a
+          name once, in the order written. Read each with
+          `getPropertyTypeId()`, `getPropertyFlags()`, and
+          `getPropertyDeclaration()`. It answers for a class, an
+          interface, a type literal, and an object literal, through an
+          alias and through a type parameter's constraint. An index
+          signature and a static member are not listed. `null` for a
+          type that extends one declared in another file or the
+          standard library, for a class whose `extends` is not a plain
+          name, for a class and an interface of one name, for an object
+          written with a spread or a computed key, for a type with a
+          call signature, and for anything that is not one object type:
+          a primitive, a union, an intersection, a function, an array.
     - Every predicate and reader also has a `…ById` form taking a type ID, plus
       `constituentTypeIds(typeId)` for union decomposition. It lists what a
       `ts.TypeChecker` would: `boolean` is expanded to `false` and `true`,
