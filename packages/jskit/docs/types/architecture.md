@@ -1996,7 +1996,9 @@ checker's:
   to the checker and missing from its list, so a list that differs only
   by what the declaration does write after `extends` is skipped;
 - the index signatures with `getIndexInfosOfType()`: the same key types,
-  each readonly or not as the checker has it.
+  each readonly or not as the checker has it;
+- the type arguments with `getTypeArguments()`: as many, and the same
+  type wherever the analysis names an intrinsic one.
 
 A type whose declarations are spread over several files is skipped, since
 the standard library's files add to each other's interfaces and one file

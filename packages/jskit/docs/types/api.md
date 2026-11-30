@@ -267,6 +267,24 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           `null` on the terms `getPropertyNames()` keeps, and for a
           type that declares a signature keyed by a symbol or a
           template pattern, which is not recorded, and for a tuple.
+        - `getTypeArgumentIds(node)` — the type arguments of a
+          reference: the `string` and `number` of a
+          `Map<string, number>`, the element of an array, the elements
+          of a tuple, through an alias. They are what the program
+          wrote or what the walk worked out for a `new`, with
+          `TYPE_NONE` in the place of one it could not, and are given
+          when there is one for each type parameter: counted off the
+          declaration for a class or an interface of this file, and
+          off a short table for the standard library's promises,
+          arrays, and keyed collections. A type that takes none
+          answers with an empty list. `null` for a reference that
+          leaves an argument to its default, for a name from another
+          file — which may be an alias of anything — and for any other
+          name of the standard library, for a class or an interface
+          declared inside a function or a class, which takes the
+          enclosing type parameters too, for an array or a tuple the
+          walk made of an array literal, for a tuple with an optional
+          or a rest element, and for a type that is no reference.
     - Every predicate and reader also has a `…ById` form taking a type ID, plus
       `constituentTypeIds(typeId)` for union decomposition. It lists what a
       `ts.TypeChecker` would: `boolean` is expanded to `false` and `true`,

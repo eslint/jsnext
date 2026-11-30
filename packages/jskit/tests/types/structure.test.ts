@@ -495,3 +495,178 @@ untyped;`;
 		}
 	});
 });
+
+/**
+ * The type arguments of the type an identifier has, each rendered.
+ * @param code The source text.
+ * @param snippet The identifier's text, with enough after it to be found.
+ * @returns The arguments, or `null`.
+ */
+function argumentsAt(code: string, snippet: string): string[] | null {
+	const fixture = typesOf(code);
+	const name = /^[\w$]+/u.exec(snippet)![0];
+	const start = code.indexOf(snippet);
+	const found = fixture.queries.getTypeArgumentIds({
+		type: "Identifier",
+		start,
+		end: start + name.length,
+	});
+
+	return found && found.map(id => fixture.queries.typeToStringById(id));
+}
+
+describe("the type arguments of a type", () => {
+	it("lists what a reference to the standard library writes", () => {
+		const code = `declare const map: Map<string, number>;
+declare const promise: Promise<boolean>;
+declare const set: ReadonlySet<bigint>;
+map; promise; set;`;
+
+		expect(argumentsAt(code, "map;")).toEqual(["string", "number"]);
+		expect(argumentsAt(code, "promise;")).toEqual(["boolean"]);
+		expect(argumentsAt(code, "set;")).toEqual(["bigint"]);
+	});
+
+	it("lists what a reference to a class or an interface of the file writes", () => {
+		const code = `class Box<T> { value!: T; }
+interface Pair<A, B> { a: A; b: B }
+class Plain {}
+declare const box: Box<string>;
+declare const pair: Pair<number, Box<boolean>>;
+declare const plain: Plain;
+box; pair; plain;`;
+
+		expect(argumentsAt(code, "box;")).toEqual(["string"]);
+		expect(argumentsAt(code, "pair;")).toEqual(["number", "Box<boolean>"]);
+		expect(argumentsAt(code, "plain;")).toEqual([]);
+	});
+
+	it("answers with the element of an array and the elements of a tuple", () => {
+		const code = `declare const list: string[];
+declare const fixed: ReadonlyArray<number>;
+declare const pair: [string, number];
+declare const named: readonly [first: boolean, second: null];
+list; fixed; pair; named;`;
+
+		expect(argumentsAt(code, "list;")).toEqual(["string"]);
+		expect(argumentsAt(code, "fixed;")).toEqual(["number"]);
+		expect(argumentsAt(code, "pair;")).toEqual(["string", "number"]);
+		expect(argumentsAt(code, "named;")).toEqual(["boolean", "null"]);
+	});
+
+	it("sees through an alias", () => {
+		const code = `class Box<T> { value!: T; }
+type Ids = Set<number>;
+type Boxed<T> = Box<T>;
+type Point = [number, number];
+declare const ids: Ids;
+declare const boxed: Boxed<string>;
+declare const point: Point;
+ids; boxed; point;`;
+
+		expect(argumentsAt(code, "ids;")).toEqual(["number"]);
+		expect(argumentsAt(code, "boxed;")).toEqual(["string"]);
+		expect(argumentsAt(code, "point;")).toEqual(["number", "number"]);
+	});
+
+	it("answers with what a call was given or worked out", () => {
+		const code = `class Box<T> { constructor(public value: T) {} }
+const written = new Box<string>("a");
+const inferred = new Box(1);
+const map = new Map<string, boolean>();
+written; inferred; map;`;
+
+		expect(argumentsAt(code, "written;")).toEqual(["string"]);
+		expect(argumentsAt(code, "inferred;")).toEqual(["number"]);
+		expect(argumentsAt(code, "map;")).toEqual(["string", "boolean"]);
+	});
+
+	it("answers null where an argument is left to a default", () => {
+		const code = `class Box<T = string> { value!: T; }
+interface Pair<A, B = A> { a: A; b: B }
+declare const box: Box;
+declare const pair: Pair<number>;
+declare const bare: Map;
+box; pair; bare;`;
+
+		expect(argumentsAt(code, "box;")).toBeNull();
+		expect(argumentsAt(code, "pair;")).toBeNull();
+		expect(argumentsAt(code, "bare;")).toBeNull();
+	});
+
+	it("answers null for an array or a tuple the walk made of a literal", () => {
+		const code = `const literal = ["a", 1];
+const constant = ["a", 1] as const;
+declare const optional: [string, number?];
+declare const rest: [string, ...number[]];
+literal; constant; optional; rest;`;
+
+		for (const name of ["literal", "constant", "optional", "rest"]) {
+			expect(argumentsAt(code, `${name};`)).toBeNull();
+		}
+	});
+
+	it("answers null for a name that may be an alias of anything", () => {
+		const code = `import { Far } from "./far.js";
+declare const far: Far<string>;
+declare const missing: Missing<string>;
+declare const utility: Partial<{ a: number }>;
+declare const iterable: Iterable<string>;
+declare const typed: Uint8Array;
+far; missing; utility; iterable; typed;`;
+
+		for (const name of ["far", "missing", "utility", "iterable", "typed"]) {
+			expect(argumentsAt(code, `${name};`)).toBeNull();
+		}
+	});
+
+	it("answers null for a declaration inside a function or a class", () => {
+		const code = `function outer<T>() {
+	class Inner<U> { t!: T; u!: U; }
+	interface Shape<V> { v: V }
+	const inner = new Inner<string>();
+	let shape!: Shape<number>;
+	inner; shape;
+}
+const Expression = class<T> { value!: T; };
+const made = new Expression<string>();
+made;`;
+
+		expect(argumentsAt(code, "inner;")).toBeNull();
+		expect(argumentsAt(code, "shape;")).toBeNull();
+		expect(argumentsAt(code, "made;")).toBeNull();
+	});
+
+	it("answers null for a class and an interface of one name", () => {
+		const code = `class Both<T> { value!: T; }
+interface Both<T> { other: T }
+declare const both: Both<string>;
+both;`;
+
+		expect(argumentsAt(code, "both;")).toBeNull();
+	});
+
+	it("answers null for what is no reference", () => {
+		const code = `declare const text: string;
+declare const literal: { a: number };
+declare const either: Map<string, number> | Set<string>;
+declare const call: () => void;
+type Maybe<T> = T | undefined;
+declare const maybe: Maybe<string>;
+function f<T extends Set<string>>(constrained: T) { constrained; }
+text; literal; either; call; maybe;
+untyped;`;
+
+		for (const name of [
+			"text",
+			"literal",
+			"either",
+			"call",
+			"maybe",
+			"constrained",
+			"untyped",
+		]) {
+			expect(argumentsAt(code, `${name};`)).toBeNull();
+		}
+	});
+});
