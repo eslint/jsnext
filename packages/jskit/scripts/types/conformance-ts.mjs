@@ -33,7 +33,6 @@
  * member read off an interface declared twice.
  */
 
-import ts from "typescript";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,6 +51,13 @@ import {
 	Types,
 	TypesBufferReader,
 } from "../../dist/jskit.js";
+
+/*
+ * The checker to grade against. A third argument names another installed
+ * package with the same API, `typescript-6` say, so one run can be
+ * repeated against each version a rule may meet.
+ */
+const { default: ts } = await import(process.argv[4] ?? "typescript");
 
 /** The `typeof` answers `Types.isTypeOf()` accepts. */
 const TYPEOF_NAMES = [
@@ -1440,7 +1446,8 @@ for (const file of [...fixtures.keys(), ...files]) {
 }
 
 console.log(
-	`files=${tally.files} claims=${tally.claims} agree=${tally.agree} ` +
+	`typescript=${ts.version} ` +
+		`files=${tally.files} claims=${tally.claims} agree=${tally.agree} ` +
 		`disagree=${tally.disagree} skipped=${tally.skipped} ` +
 		`unmatched=${tally.unmatched} threw=${tally.threw}`,
 );
