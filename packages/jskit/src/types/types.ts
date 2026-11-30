@@ -78,7 +78,9 @@ import {
 	TYPE_INTRINSIC_COUNT,
 	TYPE_INTRINSIC_NAMES,
 	TYPE_NONE,
+	TYPE_NUMBER,
 	TYPE_ORIGIN_NAMES,
+	TYPE_STRING,
 	TYPE_TRUE,
 	TY_DATA0,
 	TY_DATA1,
@@ -145,6 +147,18 @@ export interface TypePredicate {
 
 	/** Whether the predicate is an assertion: `asserts x is T`, `asserts x`. */
 	asserts: boolean;
+}
+
+/** One index signature of a type: `[key: string]: T`. */
+export interface IndexSignature {
+	/** The key's type: `TYPE_STRING` or `TYPE_NUMBER`. */
+	keyTypeId: number;
+
+	/** The type a read through the signature has. */
+	typeId: number;
+
+	/** Whether the signature is written `readonly`. */
+	readonly: boolean;
 }
 
 export interface TypeOrigin {
@@ -1800,6 +1814,97 @@ export class Types<TNode extends number = number> {
 		}
 
 		return bases;
+	}
+
+	/**
+	 * The index signatures of a node's type.
+	 * @param node The node index or reference.
+	 * @returns The signatures, or `null` when the type's structure is not
+	 *      all known.
+	 */
+	getIndexSignatures(node: TNode | NodeRef): IndexSignature[] | null {
+		return this.indexSignaturesById(this.getTypeId(node));
+	}
+
+	/**
+	 * The index signatures of a type, as a `ts.TypeChecker`'s
+	 * `getIndexInfosOfType()` lists them: `[key: string]: T` and
+	 * `[index: number]: T`, those the type declares and those of each
+	 * type it extends. A signature a type declares hides one for the
+	 * same key further up.
+	 *
+	 * An array is read by number: `string[]` answers with one signature
+	 * from `number` to `string`, marked readonly for a `readonly
+	 * string[]`.
+	 *
+	 * An object type with none answers with an empty list. `null` is "no
+	 * idea", on the terms `propertyNamesById()` keeps: the whole
+	 * structure has to be in the buffer. A signature keyed by anything
+	 * but `string` or `number` — a symbol, a template pattern — is not
+	 * recorded, and a type that declares one answers `null`, as a tuple
+	 * does.
+	 * @param type The type ID.
+	 * @returns The signatures, or `null` when the type's structure is not
+	 *      all known.
+	 */
+	indexSignaturesById(type: number): IndexSignature[] | null {
+		const buffer = this.#buffer;
+		const apparent = this.#apparent(type);
+
+		if (this.isArrayById(apparent)) {
+			const element = buffer.typeField(apparent, TY_DATA0);
+
+			return [
+				{
+					keyTypeId: TYPE_NUMBER,
+					typeId:
+						buffer.listCount(element) > 0
+							? buffer.listItem(element, 0)
+							: TYPE_NONE,
+					readonly:
+						(buffer.typeField(apparent, TY_SHAPE) &
+							TYS_READONLY) !==
+						0,
+				},
+			];
+		}
+
+		const records = this.#structure(type);
+
+		if (records === null) {
+			return null;
+		}
+
+		const signatures: IndexSignature[] = [];
+		let keys = 0;
+
+		for (let i = 0; i < records.length; i++) {
+			const first = buffer.typeField(records[i], TY_MEMBER_FIRST);
+			const count = buffer.typeField(records[i], TY_MEMBER_COUNT);
+			let declared = 0;
+
+			for (let member = first; member < first + count; member++) {
+				const flags = buffer.memberField(member, TM_FLAGS);
+				const key = flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER);
+
+				// One a nearer type declares for the same key hides this one.
+				if (key === 0 || (keys & key) !== 0) {
+					continue;
+				}
+
+				declared |= key;
+				signatures.push({
+					keyTypeId:
+						key === TMF_INDEX_STRING ? TYPE_STRING : TYPE_NUMBER,
+					typeId: buffer.memberField(member, TM_TYPE),
+					readonly: (flags & TMF_READONLY) !== 0,
+				});
+			}
+
+			keys |= declared;
+		}
+
+		return signatures;
 	}
 
 	/**

@@ -257,6 +257,16 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           interface that extends a qualified name or an alias of
           something that is no object type, and for a name another
           declaration may add heritage to.
+        - `getIndexSignatures(node)` — the type's index signatures,
+          each `{ keyTypeId, typeId, readonly }` with a key of
+          `TYPE_STRING` or `TYPE_NUMBER`: those the type declares and
+          those of each type it extends, a nearer one hiding a farther
+          one for the same key. An array is read by number, so
+          `readonly string[]` answers with one readonly signature from
+          `number` to `string`. An empty list is "declares none".
+          `null` on the terms `getPropertyNames()` keeps, and for a
+          type that declares a signature keyed by a symbol or a
+          template pattern, which is not recorded, and for a tuple.
     - Every predicate and reader also has a `…ById` form taking a type ID, plus
       `constituentTypeIds(typeId)` for union decomposition. It lists what a
       `ts.TypeChecker` would: `boolean` is expanded to `false` and `true`,

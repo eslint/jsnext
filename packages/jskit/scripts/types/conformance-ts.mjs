@@ -666,6 +666,37 @@ function declaredHeritage(type) {
 }
 
 /**
+ * Grades a claim to list the index signatures of a type, against
+ * `getIndexInfosOfType()`: the same keys, each readonly or not as the
+ * checker has it.
+ * @param keys The key type of each signature the analysis lists, after
+ *      `readonly` where it is.
+ * @param type The checker's type.
+ * @param checker The type checker.
+ * @param sourceFile The file the claim was made about.
+ * @returns `"agree"`, `"disagree"`, or `"skip"`.
+ */
+function gradeIndexes(keys, type, checker, sourceFile) {
+	const apparent = checker.getApparentType(type);
+
+	if (heritageMergedElsewhere(apparent, checker, sourceFile, 8)) {
+		return "skip";
+	}
+
+	const expected = checker
+		.getIndexInfosOfType(apparent)
+		.map(
+			info =>
+				`${info.isReadonly ? "readonly " : ""}${checker.typeToString(info.keyType)}`,
+		);
+
+	return expected.length === keys.length &&
+		expected.every(key => keys.includes(key))
+		? "agree"
+		: "disagree";
+}
+
+/**
  * Maps every span in a TypeScript source file to the deepest node covering
  * exactly that span, which is how a typed node in the buffer finds its
  * counterpart: children are visited after their parents, so the last node
@@ -860,6 +891,7 @@ for (const file of [...fixtures.keys(), ...files]) {
 		const awaitable = queries.isAwaitableById(typeId);
 		const properties = queries.propertyNamesById(typeId);
 		const bases = queries.baseTypeIdsById(typeId);
+		const indexes = queries.indexSignaturesById(typeId);
 
 		if (
 			typeofClaims.length === 0 &&
@@ -868,7 +900,8 @@ for (const file of [...fixtures.keys(), ...files]) {
 			!tuple &&
 			!awaitable &&
 			properties === null &&
-			bases === null
+			bases === null &&
+			indexes === null
 		) {
 			continue;
 		}
@@ -920,6 +953,18 @@ for (const file of [...fixtures.keys(), ...files]) {
 			record(
 				gradeBases(names, tsType, checker, sourceFile),
 				detail(`bases[${names}]`),
+			);
+		}
+
+		if (indexes !== null) {
+			const keys = indexes.map(
+				index =>
+					`${index.readonly ? "readonly " : ""}${queries.typeToStringById(index.keyTypeId)}`,
+			);
+
+			record(
+				gradeIndexes(keys, tsType, checker, sourceFile),
+				detail(`indexes[${keys}]`),
 			);
 		}
 

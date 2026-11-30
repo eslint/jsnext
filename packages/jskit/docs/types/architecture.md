@@ -1994,7 +1994,9 @@ checker's:
 - the base types with `getBaseTypes()`: as many, under the same names.
   With nothing resolved, a base imported from another file is an error
   to the checker and missing from its list, so a list that differs only
-  by what the declaration does write after `extends` is skipped.
+  by what the declaration does write after `extends` is skipped;
+- the index signatures with `getIndexInfosOfType()`: the same key types,
+  each readonly or not as the checker has it.
 
 A type whose declarations are spread over several files is skipped, since
 the standard library's files add to each other's interfaces and one file
