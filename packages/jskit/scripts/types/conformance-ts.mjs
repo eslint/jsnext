@@ -45,6 +45,7 @@ import {
 	NT_NODE,
 	NT_TYPE,
 	parse,
+	TYPE_INTRINSIC_COUNT,
 	Types,
 	TypesBufferReader,
 } from "../../dist/jskit.js";
@@ -697,6 +698,43 @@ function gradeIndexes(keys, type, checker, sourceFile) {
 }
 
 /**
+ * Grades a claim to list the type arguments of a type, against
+ * `getTypeArguments()`: as many, and the same type wherever the
+ * analysis names one of the intrinsic types.
+ * @param names The name of each argument that is an intrinsic type,
+ *      `null` for any other.
+ * @param type The checker's type.
+ * @param checker The type checker.
+ * @param sourceFile The file the claim was made about.
+ * @returns `"agree"`, `"disagree"`, or `"skip"`.
+ */
+function gradeTypeArguments(names, type, checker, sourceFile) {
+	if (
+		(type.flags & UNJUDGEABLE) !== 0 ||
+		mergedElsewhere(type.target ?? type, sourceFile)
+	) {
+		return "skip";
+	}
+
+	// A type that takes none is no reference to the checker.
+	const expected =
+		(type.flags & ts.TypeFlags.Object) !== 0 &&
+		(type.objectFlags & ts.ObjectFlags.Reference) !== 0
+			? checker.getTypeArguments(type)
+			: [];
+
+	return expected.length === names.length &&
+		expected.every(
+			(argument, index) =>
+				names[index] === null ||
+				(argument.flags & UNJUDGEABLE) !== 0 ||
+				checker.typeToString(argument) === names[index],
+		)
+		? "agree"
+		: "disagree";
+}
+
+/**
  * Maps every span in a TypeScript source file to the deepest node covering
  * exactly that span, which is how a typed node in the buffer finds its
  * counterpart: children are visited after their parents, so the last node
@@ -892,6 +930,7 @@ for (const file of [...fixtures.keys(), ...files]) {
 		const properties = queries.propertyNamesById(typeId);
 		const bases = queries.baseTypeIdsById(typeId);
 		const indexes = queries.indexSignaturesById(typeId);
+		const typeArguments = queries.typeArgumentIdsById(typeId);
 
 		if (
 			typeofClaims.length === 0 &&
@@ -901,7 +940,8 @@ for (const file of [...fixtures.keys(), ...files]) {
 			!awaitable &&
 			properties === null &&
 			bases === null &&
-			indexes === null
+			indexes === null &&
+			typeArguments === null
 		) {
 			continue;
 		}
@@ -965,6 +1005,26 @@ for (const file of [...fixtures.keys(), ...files]) {
 			record(
 				gradeIndexes(keys, tsType, checker, sourceFile),
 				detail(`indexes[${keys}]`),
+			);
+		}
+
+		if (typeArguments !== null) {
+			const rendered = typeArguments.map(argument =>
+				queries.typeToStringById(argument),
+			);
+
+			record(
+				gradeTypeArguments(
+					typeArguments.map(argument =>
+						argument !== 0 && argument < TYPE_INTRINSIC_COUNT
+							? queries.typeToStringById(argument)
+							: null,
+					),
+					tsType,
+					checker,
+					sourceFile,
+				),
+				detail(`type-arguments<${rendered}>`),
 			);
 		}
 
