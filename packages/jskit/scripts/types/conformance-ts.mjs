@@ -561,7 +561,8 @@ function propertyName(symbol) {
  * @param names The names the analysis lists.
  * @param type The checker's type.
  * @param checker The type checker.
- * @returns `"agree"` or `"disagree"`.
+ * @param sourceFile The file the claim was made about.
+ * @returns `"agree"`, `"disagree"`, or `"skip"`.
  */
 function gradeProperties(names, type, checker, sourceFile) {
 	// A type parameter's properties are its constraint's.
@@ -582,6 +583,86 @@ function gradeProperties(names, type, checker, sourceFile) {
 		expected.every(name => names.includes(name))
 		? "agree"
 		: "disagree";
+}
+
+/**
+ * Grades a claim to list the types a class or an interface extends,
+ * against `getBaseTypes()`: as many, under the same names.
+ * @param names The name of each base the analysis lists, `null` for one
+ *      it has no name for.
+ * @param type The checker's type.
+ * @param checker The type checker.
+ * @param sourceFile The file the claim was made about.
+ * @returns `"agree"`, `"disagree"`, or `"skip"`.
+ */
+function gradeBases(names, type, checker, sourceFile) {
+	// `this`, narrowed: an intersection with the `this` type.
+	if (
+		(type.flags & ts.TypeFlags.Intersection) !== 0 &&
+		type.types.some(part => (part.flags & ts.TypeFlags.TypeParameter) !== 0)
+	) {
+		return "skip";
+	}
+
+	if ((type.flags & ts.TypeFlags.Object) === 0) {
+		return "disagree";
+	}
+
+	const target = type.target ?? type;
+
+	if ((target.objectFlags & ts.ObjectFlags.ClassOrInterface) === 0) {
+		return "disagree";
+	}
+
+	if (mergedElsewhere(target, sourceFile)) {
+		return "skip";
+	}
+
+	const expected = checker.getBaseTypes(target);
+
+	/*
+	 * With nothing resolved, a base imported from another file is an
+	 * error to the checker, and it lists none.
+	 */
+	if (
+		expected.length !== names.length &&
+		declaredHeritage(target) === names.length
+	) {
+		return "skip";
+	}
+
+	return expected.length === names.length &&
+		expected.every((base, index) => {
+			const symbol = base.aliasSymbol ?? base.symbol;
+
+			return (
+				names[index] === null ||
+				symbol === undefined ||
+				symbol.name === names[index]
+			);
+		})
+		? "agree"
+		: "disagree";
+}
+
+/**
+ * How many types a class's or an interface's declarations write after
+ * `extends`.
+ * @param type The checker's class or interface type.
+ * @returns The count over every declaration.
+ */
+function declaredHeritage(type) {
+	let count = 0;
+
+	for (const declaration of type.symbol?.declarations ?? []) {
+		for (const clause of declaration.heritageClauses ?? []) {
+			if (clause.token === ts.SyntaxKind.ExtendsKeyword) {
+				count += clause.types.length;
+			}
+		}
+	}
+
+	return count;
 }
 
 /**
@@ -778,6 +859,7 @@ for (const file of [...fixtures.keys(), ...files]) {
 		const tuple = queries.isTupleById(typeId);
 		const awaitable = queries.isAwaitableById(typeId);
 		const properties = queries.propertyNamesById(typeId);
+		const bases = queries.baseTypeIdsById(typeId);
 
 		if (
 			typeofClaims.length === 0 &&
@@ -785,7 +867,8 @@ for (const file of [...fixtures.keys(), ...files]) {
 			!array &&
 			!tuple &&
 			!awaitable &&
-			properties === null
+			properties === null &&
+			bases === null
 		) {
 			continue;
 		}
@@ -829,6 +912,15 @@ for (const file of [...fixtures.keys(), ...files]) {
 
 		if (awaitable) {
 			record(gradeAwaitable(tsType, checker), detail("awaitable"));
+		}
+
+		if (bases !== null) {
+			const names = bases.map(base => queries.typeNameById(base));
+
+			record(
+				gradeBases(names, tsType, checker, sourceFile),
+				detail(`bases[${names}]`),
+			);
 		}
 
 		if (properties !== null) {

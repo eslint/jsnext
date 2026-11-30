@@ -216,3 +216,155 @@ value;`;
 		).toEqual(["number", "string"]);
 	});
 });
+
+/**
+ * The types the type of an identifier extends, each by name and origin.
+ * @param code The source text.
+ * @param snippet The identifier's text, with enough after it to be found.
+ * @returns One `name@origin` for each base, or `null`.
+ */
+function basesAt(code: string, snippet: string): string[] | null {
+	const fixture = typesOf(code);
+	const name = /^[\w$]+/u.exec(snippet)![0];
+	const start = code.indexOf(snippet);
+	const bases = fixture.queries.getBaseTypeIds({
+		type: "Identifier",
+		start,
+		end: start + name.length,
+	});
+
+	return (
+		bases &&
+		bases.map(
+			base =>
+				`${fixture.queries.typeToStringById(base)}@${fixture.queries.typeOriginById(base)?.kind}`,
+		)
+	);
+}
+
+describe("the types a type extends", () => {
+	it("lists the class a class extends", () => {
+		const code = `class Base { b = 1; }
+class Generic<T> { g!: T; }
+class Plain extends Base {}
+class Applied extends Generic<string> {}
+class Alone {}
+declare const plain: Plain;
+declare const applied: Applied;
+declare const alone: Alone;
+plain; applied; alone;`;
+
+		expect(basesAt(code, "plain;")).toEqual(["Base@local"]);
+		expect(basesAt(code, "applied;")).toEqual(["Generic<string>@local"]);
+		expect(basesAt(code, "alone;")).toEqual([]);
+	});
+
+	it("lists a base the standard library or another file declares", () => {
+		const code = `import { Far } from "./far.js";
+class MyError extends Error { code = 1; }
+class FromFile extends Far {}
+declare const mine: MyError;
+declare const far: FromFile;
+mine; far;`;
+
+		expect(basesAt(code, "mine;")).toEqual(["Error@lib"]);
+		expect(basesAt(code, "far;")).toEqual(["Far@file"]);
+	});
+
+	it("lists every interface an interface extends, in order", () => {
+		const code = `interface A { a: string }
+interface B { b: string }
+interface C extends A, B, Iterable<string> { c: string }
+interface D extends C {}
+interface D extends A {}
+declare const c: C;
+declare const d: D;
+c; d;`;
+
+		expect(basesAt(code, "c;")).toEqual([
+			"A@local",
+			"B@local",
+			"Iterable<string>@lib",
+		]);
+		expect(basesAt(code, "d;")).toEqual(["C@local", "A@local"]);
+	});
+
+	it("leaves out what a class implements", () => {
+		const code = `interface Shape { area(): number }
+class Square implements Shape { area() { return 1; } }
+declare const square: Square;
+square;`;
+
+		expect(basesAt(code, "square;")).toEqual([]);
+	});
+
+	it("walks up the chain one base at a time", () => {
+		const code = `class A {}
+class B extends A {}
+class C extends B {}
+declare const c: C;
+c;`;
+		const fixture = typesOf(code);
+		const start = code.lastIndexOf("c;");
+		const chain: string[] = [];
+		let bases = fixture.queries.getBaseTypeIds({
+			type: "Identifier",
+			start,
+			end: start + 1,
+		});
+
+		while (bases !== null && bases.length === 1) {
+			chain.push(fixture.queries.typeToStringById(bases[0]));
+			bases = fixture.queries.baseTypeIdsById(bases[0]);
+		}
+
+		expect(chain).toEqual(["B", "A"]);
+		expect(bases).toEqual([]);
+	});
+
+	it("answers null where the heritage is not known", () => {
+		const code = `declare function mixin<T>(base: T): T;
+namespace ns { export interface Inner { i: number } }
+class Plain {}
+type Conditional = Plain extends object ? { a: 1 } : { b: 2 };
+class FromCall extends mixin(Plain) {}
+class FromMissing extends Missing {}
+interface FromQualified extends ns.Inner {}
+interface FromConditional extends Conditional {}
+class Both {}
+interface Both extends Plain {}
+declare const a: FromCall;
+declare const b: FromMissing;
+declare const c: FromQualified;
+declare const d: FromConditional;
+declare const e: Both;
+a; b; c; d; e;`;
+
+		for (const name of ["a", "b", "c", "d", "e"]) {
+			expect(basesAt(code, `${name};`)).toBeNull();
+		}
+	});
+
+	it("answers null for what is neither a class nor an interface", () => {
+		const code = `class K {}
+declare const text: string;
+declare const literal: { a: number };
+declare const either: K | string;
+declare const list: K[];
+function f<T extends K>(constrained: T) { constrained; }
+text; literal; either; list; K;
+untyped;`;
+
+		for (const name of [
+			"text",
+			"literal",
+			"either",
+			"list",
+			"K",
+			"constrained",
+			"untyped",
+		]) {
+			expect(basesAt(code, `${name};`)).toBeNull();
+		}
+	});
+});

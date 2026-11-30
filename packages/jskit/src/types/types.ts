@@ -1720,6 +1720,89 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
+	 * The types a node's type extends.
+	 * @param node The node index or reference.
+	 * @returns The base types' IDs, or `null` when the type is no class
+	 *      or interface whose heritage is known.
+	 */
+	getBaseTypeIds(node: TNode | NodeRef): number[] | null {
+		return this.baseTypeIdsById(this.getTypeId(node));
+	}
+
+	/**
+	 * The types a class or an interface extends, as a `ts.TypeChecker`'s
+	 * `getBaseTypes()` lists them: the class a class extends, and each
+	 * interface an interface extends, in the order written. What a class
+	 * `implements` is not among them.
+	 *
+	 * Each is as the walk recorded it: the record of a class of this
+	 * file, or a reference — `Base<string>`, the standard library's
+	 * `Error`, a name imported from another file — which
+	 * `typeNameById()`, `typeOriginById()`, and `typeArgumentIdsById()`
+	 * read. Asking again of a base walks up the chain.
+	 *
+	 * A class or an interface that extends nothing answers with an empty
+	 * list. `null` is "no idea": a type that is neither, a class whose
+	 * `extends` is not a name the walk could follow, such as
+	 * `extends mixin(Base)`, and a name another declaration may add
+	 * heritage to.
+	 * @param type The type ID.
+	 * @returns The base types' IDs, or `null` when the type is no class
+	 *      or interface whose heritage is known.
+	 */
+	baseTypeIdsById(type: number): number[] | null {
+		if (type === TYPE_NONE) {
+			return null;
+		}
+
+		const buffer = this.#buffer;
+
+		type = this.resolveTypeId(type);
+
+		const shape = buffer.typeField(type, TY_SHAPE);
+
+		if (
+			buffer.typeField(type, TY_FLAGS) !== TYF_OBJECT ||
+			(shape & (TYS_CLASS | TYS_INTERFACE)) === 0 ||
+			(shape & TYS_REFERENCE) !== 0 ||
+			this.#isDeclaredApart(type)
+		) {
+			return null;
+		}
+
+		const bases = buffer.listItems(buffer.typeField(type, TY_DATA0));
+
+		if (
+			(shape & TYS_CLASS) !== 0 &&
+			!this.#hasEveryBase(type, bases.length)
+		) {
+			return null;
+		}
+
+		/*
+		 * A base written as a name the walk followed to something that is
+		 * no object type — an alias of a conditional type, a qualified
+		 * name it read past — may be no base at all to the checker.
+		 */
+		for (let i = 0; i < bases.length; i++) {
+			const base = this.resolveTypeId(bases[i]);
+			const baseShape = buffer.typeField(base, TY_SHAPE);
+
+			if (
+				(baseShape & TYS_REFERENCE) === 0 &&
+				(buffer.typeField(base, TY_FLAGS) !== TYF_OBJECT ||
+					(baseShape &
+						(TYS_CLASS | TYS_INTERFACE | TYS_ANONYMOUS)) ===
+						0)
+			) {
+				return null;
+			}
+		}
+
+		return bases;
+	}
+
+	/**
 	 * The records that hold a type's members: its own, then that of every
 	 * type it extends, nearest first.
 	 * @param type The type ID.

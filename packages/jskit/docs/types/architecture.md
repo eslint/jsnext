@@ -1990,7 +1990,11 @@ A list is graded as one claim. `Types` lists what a type holds only where
 it holds all of it, so each list it gives is compared whole with the
 checker's:
 
-- the property names with `getPropertiesOfType()`, as a set.
+- the property names with `getPropertiesOfType()`, as a set;
+- the base types with `getBaseTypes()`: as many, under the same names.
+  With nothing resolved, a base imported from another file is an error
+  to the checker and missing from its list, so a list that differs only
+  by what the declaration does write after `extends` is skipped.
 
 A type whose declarations are spread over several files is skipped, since
 the standard library's files add to each other's interfaces and one file
