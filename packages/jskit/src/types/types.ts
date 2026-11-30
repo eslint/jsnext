@@ -1177,6 +1177,146 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
+	 * The type `await` makes of a node's value.
+	 * @param node The node index or reference.
+	 * @returns The awaited type's ID, `TYPE_NONE` when it is not known.
+	 */
+	getAwaitedTypeId(node: TNode | NodeRef): number {
+		return this.awaitedTypeIdById(this.getTypeId(node));
+	}
+
+	/**
+	 * The type `await` makes of a value of a type, as a
+	 * `ts.TypeChecker`'s `getAwaitedType()` answers: the `string` of a
+	 * `Promise<string>` or a `PromiseLike<string>`, through as many
+	 * promises as are nested and through an alias, and the type itself
+	 * when a value of it is not a thenable.
+	 *
+	 * The answer is a type the buffer already holds, since a query
+	 * cannot write one. A union is answered when awaiting changes none
+	 * of its constituents, or makes one type of them all:
+	 * `string | Promise<string>` is `string`, and
+	 * `Promise<string> | Promise<number>` — `string | number`, which may
+	 * be nowhere in the buffer — is not answered.
+	 *
+	 * `TYPE_NONE` is "no idea": a type parameter, a name declared in
+	 * another file, an object with a `then` of its own, and a type whose
+	 * structure is not all known, any of which may be a thenable.
+	 * @param type The type ID.
+	 * @returns The awaited type's ID, `TYPE_NONE` when it is not known.
+	 */
+	awaitedTypeIdById(type: number): number {
+		return this.#awaited(type, LOOKUP_DEPTH);
+	}
+
+	/**
+	 * The recursive core of `awaitedTypeIdById()`.
+	 * @param type The type ID.
+	 * @param depth How many promises and unions remain to enter.
+	 * @returns The awaited type's ID, `TYPE_NONE` when it is not known.
+	 */
+	#awaited(type: number, depth: number): number {
+		if (type === TYPE_NONE || depth === 0) {
+			return TYPE_NONE;
+		}
+
+		const buffer = this.#buffer;
+		const resolved = this.resolveTypeId(type);
+		const flags = buffer.typeField(resolved, TY_FLAGS);
+
+		if ((flags & (TYF_TYPE_PARAMETER | TYF_INTERSECTION)) !== 0) {
+			return TYPE_NONE;
+		}
+
+		if ((flags & TYF_UNION) !== 0) {
+			const parts = this.#recordedParts(resolved);
+			let changed = false;
+			let only = TYPE_NONE;
+
+			for (let i = 0; i < parts.length; i++) {
+				const awaited = this.#awaited(parts[i], depth - 1);
+
+				if (awaited === TYPE_NONE) {
+					return TYPE_NONE;
+				}
+
+				changed ||= awaited !== parts[i];
+
+				if (i === 0) {
+					only = awaited;
+				} else if (only !== awaited) {
+					only = TYPE_NONE;
+				}
+			}
+
+			return changed ? only : type;
+		}
+
+		const shape = buffer.typeField(resolved, TY_SHAPE);
+
+		/*
+		 * A primitive, a literal, an enum: no value of it has a `then`.
+		 * A record with no flags, or one the walk read past, says nothing
+		 * of its values.
+		 */
+		if ((flags & TYF_OBJECT) === 0) {
+			return flags !== 0 &&
+				(shape &
+					(TYS_REFERENCE |
+						TYS_DEFERRED |
+						TYS_UNRESOLVED |
+						TYS_FOREIGN)) ===
+					0
+				? type
+				: TYPE_NONE;
+		}
+
+		if (this.#isLibReference(resolved, "Promise", "PromiseLike")) {
+			const args = buffer.typeField(resolved, TY_DATA0);
+
+			return buffer.listCount(args) === 1
+				? this.#awaited(buffer.listItem(args, 0), depth - 1)
+				: TYPE_NONE;
+		}
+
+		if ((shape & (TYS_ARRAY | TYS_TUPLE)) !== 0) {
+			return type;
+		}
+
+		if ((shape & TYS_REFERENCE) !== 0) {
+			// One of the standard library's collections has no `then`.
+			const symbol = buffer.typeField(resolved, TY_SYMBOL);
+
+			return symbol !== 0 &&
+				buffer.symbolField(symbol - 1, SY_ORIGIN) === TYO_LIB &&
+				LIB_TYPE_PARAMETERS.has(
+					buffer.string(buffer.symbolField(symbol - 1, SY_NAME)),
+				)
+				? type
+				: TYPE_NONE;
+		}
+
+		// A function written out is called, and has no members to await.
+		if (this.#isSignature(resolved)) {
+			return type;
+		}
+
+		const records = this.#structure(resolved);
+
+		if (records === null) {
+			return TYPE_NONE;
+		}
+
+		for (let i = 0; i < records.length; i++) {
+			if (this.#findMember(records[i], "then", 1) !== -1) {
+				return TYPE_NONE;
+			}
+		}
+
+		return type;
+	}
+
+	/**
 	 * Whether a type is a reference to one of two standard-library names.
 	 * @param type The type ID.
 	 * @param first One name.

@@ -285,6 +285,26 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           enclosing type parameters too, for an array or a tuple the
           walk made of an array literal, for a tuple with an optional
           or a rest element, and for a type that is no reference.
+    - The deriving queries answer with a type made from another. A query
+      reads the buffer and cannot add a type to it, so each answers with
+      a type the buffer already holds, and with `TYPE_NONE` — "no idea"
+      — where the answer is a type it does not hold or cannot be known
+      from one file.
+        - `getAwaitedTypeId(node)` — what `await` makes of the type:
+          the `string` of a `Promise<string>` or a
+          `PromiseLike<string>`, through as many promises as are
+          nested and through an alias, and the type itself when no
+          value of it is a thenable — a primitive, an array, a tuple,
+          a function, one of the standard library's collections, an
+          object type whose whole structure is known and has no
+          `then`. A union is answered when awaiting changes none of
+          its constituents or makes one type of them all:
+          `string | Promise<string>` is `string`, and
+          `Promise<string> | Promise<number>` is `TYPE_NONE`, since
+          `string | number` may be nowhere in the buffer. `TYPE_NONE`
+          too for a type parameter, a `Promise<T>` of one, a name
+          declared in another file, an object with a `then` of its
+          own, and a class that extends `Promise`.
     - Every predicate and reader also has a `…ById` form taking a type ID, plus
       `constituentTypeIds(typeId)` for union decomposition. It lists what a
       `ts.TypeChecker` would: `boolean` is expanded to `false` and `true`,
