@@ -417,6 +417,85 @@ function typeAt(tsNode, checker) {
 	return checker.getTypeAtLocation(tsNode);
 }
 
+/** The declarations whose calls answer by the signature the call resolves to. */
+const SIGNATURE_KINDS = new Set([
+	ts.SyntaxKind.FunctionDeclaration,
+	ts.SyntaxKind.MethodDeclaration,
+	ts.SyntaxKind.MethodSignature,
+	ts.SyntaxKind.Constructor,
+]);
+
+/**
+ * Whether a symbol's or a signature's JSDoc tags say `@deprecated`.
+ * @param tagged The symbol or signature, or `undefined`.
+ * @param checker The type checker.
+ * @returns `true` when the tag is there.
+ */
+function hasDeprecatedTag(tagged, checker) {
+	return (
+		tagged !== undefined &&
+		tagged.getJsDocTags(checker).some(tag => tag.name === "deprecated")
+	);
+}
+
+/**
+ * Grades a claim that an identifier names something deprecated, the way
+ * `@typescript-eslint/no-deprecated` decides it: a call of a function or
+ * a method by the signature it resolves to, and every other name by its
+ * symbol, an import followed to what it names.
+ * @param tsNode The checker's node for the identifier.
+ * @param checker The type checker.
+ * @returns `"agree"` or `"disagree"`.
+ */
+function gradeDeprecated(tsNode, checker) {
+	if (!ts.isIdentifier(tsNode) && !ts.isPrivateIdentifier(tsNode)) {
+		return "disagree";
+	}
+
+	const parent = tsNode.parent;
+	let symbol;
+
+	if (ts.isShorthandPropertyAssignment(parent)) {
+		symbol = checker.getShorthandAssignmentValueSymbol(parent);
+	} else if (ts.isExportSpecifier(parent)) {
+		symbol = checker.getExportSpecifierLocalTargetSymbol(parent);
+	} else {
+		symbol = checker.getSymbolAtLocation(tsNode);
+	}
+
+	if (symbol !== undefined && (symbol.flags & ts.SymbolFlags.Alias) !== 0) {
+		symbol = checker.getAliasedSymbol(symbol);
+	}
+
+	let callee = tsNode;
+	let call = parent;
+
+	if (ts.isPropertyAccessExpression(parent) && parent.name === tsNode) {
+		callee = parent;
+		call = parent.parent;
+	}
+
+	const signature =
+		(ts.isCallExpression(call) || ts.isNewExpression(call)) &&
+		call.expression === callee
+			? checker.getResolvedSignature(call)
+			: undefined;
+	const first = symbol?.declarations?.[0];
+
+	if (
+		signature !== undefined &&
+		first !== undefined &&
+		SIGNATURE_KINDS.has(first.kind)
+	) {
+		return hasDeprecatedTag(signature, checker) ? "agree" : "disagree";
+	}
+
+	return hasDeprecatedTag(symbol, checker) ||
+		hasDeprecatedTag(signature, checker)
+		? "agree"
+		: "disagree";
+}
+
 /**
  * Maps every span in a TypeScript source file to the deepest node covering
  * exactly that span, which is how a typed node in the buffer finds its
@@ -661,6 +740,30 @@ for (const file of [...fixtures.keys(), ...files]) {
 		if (awaitable) {
 			record(gradeAwaitable(tsType, checker), detail("awaitable"));
 		}
+	}
+
+	// Every identifier said to name something deprecated.
+	for (let entry = 0; entry < buffer.deprecatedCount; entry++) {
+		const handle = buffer.deprecatedAt(entry);
+		const node = (handle / 4 - ast.nodesBase) / ast.nodeWords;
+		const start = ast.start(node);
+		const end = ast.end(node);
+
+		spans ??= spansOf(sourceFile);
+
+		const tsNode = spans.get(`${start}:${end}`);
+
+		if (tsNode === undefined) {
+			tally.unmatched++;
+			continue;
+		}
+
+		record(
+			gradeDeprecated(tsNode, checker),
+			() =>
+				`DIFF ${file}:${start}-${end} ${NODE_KIND_NAMES[ast.kind(node)]} ` +
+				`claim=deprecated name=${code.slice(start, end)}`,
+		);
 	}
 }
 

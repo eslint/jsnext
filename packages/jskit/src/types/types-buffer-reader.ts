@@ -15,6 +15,8 @@ import {
 	TYPES_BUFFER_MAGIC,
 	TYPES_BUFFER_VERSION,
 	TYPES_H_DECLARED_TYPES_BASE,
+	TYPES_H_DEPRECATED_BASE,
+	TYPES_H_DEPRECATED_COUNT,
 	TYPES_H_MAGIC,
 	TYPES_H_MEMBERS_BASE,
 	EXPORT_WORDS,
@@ -108,6 +110,12 @@ export class TypesBufferReader {
 	/** Word index of the string offset table. */
 	readonly #stringsBase: number;
 
+	/** How many identifiers name something deprecated. */
+	readonly deprecatedCount: number;
+
+	/** Word index of the deprecated uses. */
+	readonly #deprecatedBase: number;
+
 	/** The string table's bytes. */
 	readonly #stringBytes: Uint8Array;
 
@@ -143,6 +151,8 @@ export class TypesBufferReader {
 		this.scopeSymbolCount = words[TYPES_H_SYMBOL_TYPES_COUNT];
 		this.nodeTypeCount = words[TYPES_H_NODE_TYPE_COUNT];
 		this.exportCount = words[TYPES_H_EXPORT_COUNT];
+		this.deprecatedCount = words[TYPES_H_DEPRECATED_COUNT];
+		this.#deprecatedBase = words[TYPES_H_DEPRECATED_BASE];
 		this.#exportsBase = words[TYPES_H_EXPORTS_BASE];
 		this.typeParameterCount = words[TYPES_H_PARAMETER_COUNT];
 		this.#parametersBase = words[TYPES_H_PARAMETERS_BASE];
@@ -278,6 +288,52 @@ export class TypesBufferReader {
 		}
 
 		return this.words[this.#exportsBase + entry * EXPORT_WORDS + field];
+	}
+
+	//-------------------------------------------------------------------------
+	// Deprecated uses
+	//-------------------------------------------------------------------------
+
+	/**
+	 * The handle of one identifier that names something deprecated.
+	 * @param index The use's position, in handle order.
+	 * @returns The identifier's node handle.
+	 * @throws {RangeError} When the position is out of range.
+	 */
+	deprecatedAt(index: number): number {
+		if (index < 0 || index >= this.deprecatedCount) {
+			throw new RangeError(`There is no deprecated use ${index}.`);
+		}
+
+		return this.words[this.#deprecatedBase + index];
+	}
+
+	/**
+	 * Whether an identifier names something its declaration marks
+	 * `@deprecated`, by binary search over the sorted handles.
+	 * @param handle The identifier's node handle.
+	 * @returns `true` when the walk recorded it.
+	 */
+	isDeprecated(handle: number): boolean {
+		let low = this.#deprecatedBase;
+		let high = low + this.deprecatedCount - 1;
+
+		while (low <= high) {
+			const middle = (low + high) >>> 1;
+			const found = this.words[middle];
+
+			if (found === handle) {
+				return true;
+			}
+
+			if (found < handle) {
+				low = middle + 1;
+			} else {
+				high = middle - 1;
+			}
+		}
+
+		return false;
 	}
 
 	//-------------------------------------------------------------------------

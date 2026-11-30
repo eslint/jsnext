@@ -18,6 +18,7 @@ sees, read [api.md](./api.md); for what the analysis was built to do, read
     - [References do not copy their targets](#references-do-not-copy-their-targets)
     - [Origins](#origins)
     - [Expressions](#expressions)
+    - [Deprecation](#deprecation)
     - [Determinism](#determinism)
 - [The binary type format](#the-binary-type-format)
     - [Handles](#handles)
@@ -1224,6 +1225,71 @@ x: string)` adds `x` to the class's member run where the constructor
       `false` rules out. Whether a statement can end is judged from its
       shape alone and errs toward "may not".
 
+### Deprecation
+
+A `@deprecated` JSDoc tag is the one thing the walk reads out of a comment,
+in TypeScript and JavaScript files alike. Comments are not in the tree, and
+the parse buffer holds them only as tokens, when tokens were asked for. So
+the walk starts from the text: it searches the source for the tag, which few
+files hold at all, and asks the tree what a tag is about only where it finds
+one. A file without the tag pays for one search.
+
+**Which declaration a tag marks.** For each tag the walk descends to the
+innermost node whose own text holds it. That node must be a list of
+statements or of members — a program, a block, a namespace's body, a class
+body, an interface body, a type literal, an enum body, an object literal —
+and the declaration is the next child after the tag. What lies between the
+child before it, or the list's opening, and the declaration is read forward
+the way the checker reads it:
+
+- a doc comment counts from the first line break after the token before
+  it, since a comment on that token's own line belongs to that token;
+- of several doc comments, the last is the one whose tags are read;
+- `/* */` and `//` comments in between change nothing.
+
+The tag must be a word of its own — `@deprecatedly` is another tag — and
+outside backticks. An `export` passes the mark to what it declares, and a
+variable statement to its declarator when it has exactly one. Among
+statements only a function, a class, a variable, an interface, a type
+alias, an enum, and a namespace take the mark.
+
+**What is deprecated.** A scope symbol is deprecated when every declaration
+of it is marked and names it directly, so a parameter of a deprecated
+function is not, and neither is a name a pattern binds. An overloaded
+function is its signatures; the implementation is none of them. A member is
+deprecated when its declaration is marked, which is `TMF_DEPRECATED`, and a
+method with several signatures only when each is. An import binding is what
+the other file's export record says, `EXF_DEPRECATED`, and a global the
+standard library declares is what the library's buffer says.
+
+"Every" is the rule because the checker has two answers and a lint rule
+reads both: a symbol's tags are those of any of its declarations, and a
+call's are those of the one signature it resolves to. With every
+declaration marked, both hold.
+
+**What is recorded.** The **deprecated uses**: the handle of every
+identifier that names something deprecated, sorted. References are found
+through the scope buffer once the walk is done — every reference whose
+symbol is deprecated, except the name a declaration writes. The name in
+`object.name` is found as the read is typed: the member lookup notes
+whether each member it found was marked, and the name is recorded when all
+of them were. `Types.isDeprecated()` is a binary search over the handles.
+
+**What it leaves unsaid**, each of which the checker does say:
+
+- a call of an overloaded function or method only some signatures of which
+  are deprecated, which turns on the signature the call resolves to;
+- a member a subclass declares again without a comment, which inherits the
+  base's tags;
+- the first variable of a statement that declares several, a parameter, a
+  name bound by destructuring, and the property a pattern reads, as in
+  `const { old } = object`;
+- a member read by a computed key, a call or construct signature, and a
+  `constructor`;
+- a declaration that is not a direct child of a list, such as one under a
+  `case`;
+- the text after the tag. Only the fact is recorded.
+
 ### Determinism
 
 The Rust walk must write the same bytes, so every ordering is pinned:
@@ -1237,7 +1303,8 @@ The Rust walk must write the same bytes, so every ordering is pinned:
   source slice for numbers and bigints — so no numeric formatting exists to
   diverge between languages;
 - the node-type index is sorted by `(handle, type ID)` with exact duplicates
-  dropped, a total order, so the sort algorithm cannot matter.
+  dropped, a total order, so the sort algorithm cannot matter;
+- the deprecated uses are sorted by handle, each once.
 
 ## The binary type format
 
@@ -1269,14 +1336,17 @@ symbols         TYPE_SYMBOL_WORDS (5)     name, origin, specifier+1,
 symbol types    1 word per scope symbol   value types
 declared types  1 word per scope symbol   declared types
 node-type index NODE_TYPE_WORDS (2) each  sorted (handle, type ID) pairs
-exports         EXPORT_WORDS (4) each     name, value type, declared type,
-                                          a generic alias's type parameters
+exports         EXPORT_WORDS (5) each     name, value type, declared type,
+                                          a generic alias's type parameters,
+                                          EXF_* flags
 type index      TYPE_PARAMETERS_WORDS (6) sorted by type ID: the type's
                 each                      type parameters, a function's
                                           parameter markers, the order its
                                           overloads are tried in, and an
                                           object type's call and construct
                                           signatures
+deprecated uses 1 word each               sorted handles of the identifiers
+                                          that name something deprecated
 strings         offsets, then UTF-8 bytes padded to a word
 ```
 
@@ -1302,6 +1372,10 @@ an accessor, an index signature, and a constructor's parameter property.
 named `#x` is private by its name and carries no flag for it. No answer
 the walk gives turns on these: a read of a private member from outside its
 class is an error to the checker and is typed all the same, here as there.
+
+A member whose declaration is marked `@deprecated` carries
+`TMF_DEPRECATED`, and a method with several signatures only when each one
+is marked. [Deprecation](#deprecation) says which comment marks what.
 
 Every flag table — `TYF_*`, `TYS_*`, `TMF_*`, `TYO_*` — and the intrinsic
 order are **append-only**.
@@ -1346,7 +1420,10 @@ What it costs is that a test for one flag cannot tell `string` from
 The **exports section** is what the file makes visible to other files: one
 record for each name, holding the type of its value, the type it declares,
 and — for a generic alias, whose target record is not its own — the pool
-handle of its type parameters. It is what lets a name another file imports
+handle of its type parameters. Its flags word holds `EXF_DEPRECATED` when
+every declaration of the name is marked `@deprecated`, which is how an
+import of the name is known to be deprecated in the file that imports it.
+The section is what lets a name another file imports
 be followed into this buffer without this file's syntax tree, and it is
 written from what the two passes already bound to the scope symbols, so it
 costs one pass over the program's top-level statements.
@@ -1489,6 +1566,9 @@ at hand; nothing that reads another file's buffer has one.
 - The **symbol-types array** and **declared-types array** answer by scope
   symbol ID in one indexed read, and are what reference-chasing consumers
   resolve through.
+
+Beside them, the **deprecated uses** answer "does this identifier name
+something deprecated" by binary search over sorted handles.
 
 ### The consumers
 
@@ -1899,6 +1979,12 @@ structure one file cannot see) is skipped rather than graded. Each file gets
 a checker program of its own, because the analysis is per-file by contract
 and one shared program would let cross-file declaration merging inform the
 reference.
+
+A deprecation is graded the same way, against the checker's JSDoc tags
+rather than its types: a call of a function or a method by the tags of the
+signature it resolves to, and every other name by the tags of its symbol,
+an import followed to what it names. That is how
+`@typescript-eslint/no-deprecated` decides what to report.
 
 The corpus is mostly declaration files, which hold almost no calls, so the
 programs in

@@ -20,7 +20,7 @@ use crate::scope::buffer::{
     DEF_CODE_CLASS, DEF_CODE_ENUM, DEF_CODE_ENUM_MEMBER, DEF_CODE_FUNCTION, DEF_CODE_IMPORT,
     DEF_CODE_MODULE, DEF_CODE_PARAMETER, DEF_CODE_TYPE, DEF_CODE_VARIABLE,
     DEFINITION_WORDS, D_NAME, D_NODE, D_PARENT, D_TYPE, REFERENCE_WORDS, RF_CAPTURED, RF_INIT,
-    RF_TYPE, RF_VALUE, RF_WRITE, R_FLAGS, R_IDENTIFIER, R_RESOLVED, SCOPE_H_DEFINITIONS_BASE, SCOPE_H_IDENT_REF_BASE,
+    RF_TYPE, RF_VALUE, RF_WRITE, R_FLAGS, R_IDENTIFIER, R_NAME, R_RESOLVED, SCOPE_H_DEFINITIONS_BASE, SCOPE_H_IDENT_REF_BASE, SCOPE_H_REFERENCE_COUNT,
     SCOPE_H_IDENT_REF_COUNT, SCOPE_H_POOL_BASE, SCOPE_H_REFERENCES_BASE, SCOPE_H_STRINGS_BASE,
     SCOPE_H_STRING_COUNT, SCOPE_H_SYMBOLS_BASE, SCOPE_H_SYMBOL_COUNT, SYMBOL_WORDS,
     V_DEFINITIONS, V_FLAGS, V_IDENTIFIERS, V_NAME, V_REFERENCES, V_WRITE_COUNT, VF_LIB_GLOBAL,
@@ -59,6 +59,22 @@ const APPLIED_ALIAS_DEPTH: u32 = 4;
 
 /// How deep a member lookup follows references and heritage before giving up.
 const MEMBER_LOOKUP_DEPTH: u32 = 8;
+
+/// A read found a member marked `@deprecated`.
+const MARK_DEPRECATED: u32 = 1;
+
+/// A read found a member that is not marked.
+const MARK_PLAIN: u32 = 2;
+
+/// The tag that marks a declaration deprecated, as UTF-16 code units.
+const DEPRECATED_TAG: [u16; 11] = [
+    0x40, 0x64, 0x65, 0x70, 0x72, 0x65, 0x63, 0x61, 0x74, 0x65, 0x64,
+];
+
+/// Whether a character ends a line.
+fn is_line_break(code: u16) -> bool {
+    code == 0x0a || code == 0x0d || code == 0x2028 || code == 0x2029
+}
 
 /// The members every object has from `Object.prototype`. A read of one is
 /// that member, never what an index signature says of the name.
@@ -207,6 +223,11 @@ const ENTRY_CALL: u32 = 1 << 16;
 
 /// An entry that is a construct signature, not a member.
 const ENTRY_CONSTRUCT: u32 = 1 << 17;
+
+/// An entry whose `TMF_DEPRECATED` is settled: several signatures folded
+/// into one member are deprecated only when each is, whatever the first
+/// one's declaration says.
+const ENTRY_SETTLED: u32 = 1 << 18;
 
 /// An interface's declarations so far, for merging the ones that follow.
 struct InterfaceMerge {
@@ -958,6 +979,23 @@ pub struct TypesWalker<'a, 'b> {
     /// leaves its target as, whichever way the test goes.
     tested_assigned: Vec<u32>,
 
+    /// The declarations a `@deprecated` doc comment stands before, by node
+    /// index: a function, a class, the one declarator of a variable
+    /// statement, a member.
+    deprecated_nodes: HashSet<u32>,
+
+    /// Whether each scope symbol is deprecated, once asked: `0` for not
+    /// asked yet, `1` for no, `2` for yes.
+    deprecated_symbols: Vec<u8>,
+
+    /// The name of the member being read, `None` when none is.
+    marked_name: Option<Vec<u16>>,
+
+    /// What the read of `marked_name` found: `MARK_DEPRECATED` for a
+    /// deprecated member, `MARK_PLAIN` for any other, both for some of
+    /// each.
+    member_marks: u32,
+
     /// The property read last typed.
     member_node: u32,
 
@@ -1301,6 +1339,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             block_end: None,
             assignments: Vec::new(),
             tested_assigned: Vec::new(),
+            deprecated_nodes: HashSet::new(),
+            deprecated_symbols: vec![0; symbol_count],
+            marked_name: None,
+            member_marks: 0,
             member_node: 0,
             member_declared: TYPE_NONE,
             initialized: Vec::new(),
@@ -1381,6 +1423,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// Runs both passes over the whole program.
     pub fn build(&mut self) {
+        self.find_deprecated();
         self.declare(self.ast.root);
 
         // An overloaded function's record was written at its second
@@ -1430,6 +1473,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.settle_late_calls();
         self.name_declared_parameters();
         self.write_namespaces();
+        self.note_deprecated();
         self.write_exports();
         self.copy_foreign();
     }
@@ -1590,7 +1634,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     let id = self.builder.intern(&name);
 
                     self.exported.insert(name);
-                    self.builder.add_export(id, self.default_export, TYPE_NONE, 0);
+                    self.builder
+                        .add_export(id, self.default_export, TYPE_NONE, 0, 0);
                 }
             } else if ast.kind(statement) != N_EXPORT_NAMED_DECLARATION {
                 continue;
@@ -1865,12 +1910,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 };
 
                 let node = self.handle(id);
+                let flags = TMF_READONLY
+                    | if self.is_deprecated_symbol(exported) {
+                        TMF_DEPRECATED
+                    } else {
+                        0
+                    };
 
                 if value != TYPE_NONE {
                     values.push(MemberEntry {
                         name,
                         type_id: value,
-                        flags: TMF_READONLY,
+                        flags,
                         node,
                     });
                 }
@@ -1879,7 +1930,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     types.push(MemberEntry {
                         name,
                         type_id: declared,
-                        flags: TMF_READONLY,
+                        flags,
                         node,
                     });
                 }
@@ -1982,8 +2033,380 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.builder.pool_list(&parameters)
         };
 
+        let flags = if self.is_deprecated_symbol(symbol) {
+            EXF_DEPRECATED
+        } else {
+            0
+        };
+
         self.exported.insert(name);
-        self.builder.add_export(id, value, declared, pool);
+        self.builder.add_export(id, value, declared, pool, flags);
+    }
+
+    //-------------------------------------------------------------------------
+    // Deprecation
+    //-------------------------------------------------------------------------
+
+    /// Finds every declaration a `@deprecated` tag marks. Few files hold
+    /// the tag at all, so the text is searched for it first and the tree
+    /// is consulted only where it is found: the tag marks the declaration
+    /// its doc comment stands before.
+    fn find_deprecated(&mut self) {
+        let source = self.ast.source;
+        let length = DEPRECATED_TAG.len();
+        let mut at = 0usize;
+
+        while at + length <= source.len() {
+            if source[at] != DEPRECATED_TAG[0] || source[at..at + length] != DEPRECATED_TAG {
+                at += 1;
+                continue;
+            }
+
+            let before = if at == 0 { 0x20 } else { source[at - 1] };
+            let after = source.get(at + length).copied().unwrap_or(0);
+
+            // A tag starts a word and ends one: `@deprecatedly` is another
+            // tag, and `a@deprecated` may be none.
+            if (before == 0x20
+                || before == 0x09
+                || before == 0x0a
+                || before == 0x0d
+                || before == 0x2a)
+                && !((0x30..=0x39).contains(&after)
+                    || (0x41..=0x5a).contains(&after)
+                    || (0x61..=0x7a).contains(&after)
+                    || after == 0x5f
+                    || after == 0x24
+                    || after >= 0x80)
+            {
+                self.mark_deprecated(at as u32);
+            }
+
+            at += length;
+        }
+    }
+
+    /// Marks the declaration a `@deprecated` tag belongs to, when the tag
+    /// is in the last doc comment before one. The position is the offset
+    /// of the tag's `@`.
+    fn mark_deprecated(&mut self, position: u32) {
+        let ast = self.ast;
+        let mut node = ast.root;
+
+        // Down to the innermost node whose own text the tag is in.
+        loop {
+            let inner = self
+                .child_nodes(node)
+                .into_iter()
+                .find(|&child| ast.start(child) <= position && position < ast.end(child));
+
+            match inner {
+                Some(child) => node = child,
+                None => break,
+            }
+        }
+
+        // Only a list of statements or of members holds declarations.
+        match ast.kind(node) {
+            N_PROGRAM
+            | N_BLOCK_STATEMENT
+            | N_TS_MODULE_BLOCK
+            | N_CLASS_BODY
+            | N_TS_INTERFACE_BODY
+            | N_TS_TYPE_LITERAL
+            | N_TS_ENUM_BODY
+            | N_OBJECT_EXPRESSION => {}
+            _ => return,
+        }
+
+        let mut unit = 0u32;
+        let mut from = if node == ast.root { 0 } else { ast.start(node) };
+
+        for child in self.child_nodes(node) {
+            if ast.end(child) <= position {
+                from = from.max(ast.end(child));
+            } else if unit == 0 || ast.start(child) < ast.start(unit) {
+                unit = child;
+            }
+        }
+
+        if unit == 0 || !self.is_last_doc(from as usize, ast.start(unit) as usize, position as usize)
+        {
+            return;
+        }
+
+        // What an `export` declares is what the comment is about.
+        if ast.kind(unit) == N_EXPORT_NAMED_DECLARATION
+            || ast.kind(unit) == N_EXPORT_DEFAULT_DECLARATION
+        {
+            unit = ast.field(unit, NODE_A);
+        }
+
+        // A statement that declares several variables is passed over: the
+        // checker reads the comment as the first one's alone.
+        if unit != 0 && ast.kind(unit) == N_VARIABLE_DECLARATION {
+            let list = ast.field(unit, NODE_A);
+
+            unit = if ast.raw_list_size(list) == 1 {
+                ast.raw_list_item(list, 0)
+            } else {
+                0
+            };
+        }
+
+        if unit == 0 {
+            return;
+        }
+
+        // Among statements, only these declare a name the comment is
+        // about. An `import x = require()` is left out: the checker
+        // answers for what it names, not for the alias.
+        if matches!(
+            ast.kind(node),
+            N_PROGRAM | N_BLOCK_STATEMENT | N_TS_MODULE_BLOCK
+        ) && !matches!(
+            ast.kind(unit),
+            N_FUNCTION_DECLARATION
+                | N_TS_DECLARE_FUNCTION
+                | N_CLASS_DECLARATION
+                | N_VARIABLE_DECLARATOR
+                | N_TS_INTERFACE_DECLARATION
+                | N_TS_TYPE_ALIAS_DECLARATION
+                | N_TS_ENUM_DECLARATION
+                | N_TS_MODULE_DECLARATION
+        ) {
+            return;
+        }
+
+        self.deprecated_nodes.insert(unit);
+    }
+
+    /// Whether an offset is inside the last doc comment of the trivia
+    /// before a declaration, outside any backticks. The checker reads a
+    /// declaration's doc comments from the first line break after the
+    /// token before it — a comment on that token's own line belongs to
+    /// the token — and its tags from the last of them. The trivia runs
+    /// from the end of the token before to where the declaration starts.
+    fn is_last_doc(&self, from: usize, to: usize, position: usize) -> bool {
+        let source = self.ast.source;
+        let code_at = |index: usize| source.get(index).copied().unwrap_or(0);
+        let mut at = from;
+        let mut doc: Option<usize> = None;
+        let mut doc_end = 0usize;
+
+        // Nothing comes before the start of a file, hashbang or no.
+        let mut fresh = from == 0;
+
+        if from == 0 && code_at(0) == 0x23 && code_at(1) == 0x21 {
+            while at < to && !is_line_break(code_at(at)) {
+                at += 1;
+            }
+        }
+
+        while at < to {
+            let code = code_at(at);
+            let next = code_at(at + 1);
+
+            if is_line_break(code) {
+                fresh = true;
+                at += 1;
+            } else if code == 0x2f && next == 0x2f {
+                while at < to && !is_line_break(code_at(at)) {
+                    at += 1;
+                }
+            } else if code == 0x2f && next == 0x2a {
+                let mut end = at + 2;
+
+                while end + 1 < source.len() && !(source[end] == 0x2a && source[end + 1] == 0x2f) {
+                    end += 1;
+                }
+
+                if end + 1 >= source.len() || end + 2 > to {
+                    return false;
+                }
+
+                // `/**/` is no doc comment; `/***/` is one.
+                if fresh && code_at(at + 2) == 0x2a && code_at(at + 3) != 0x2f {
+                    doc = Some(at);
+                    doc_end = end + 2;
+                }
+
+                at = end + 2;
+            } else if code == 0x20
+                || code == 0x09
+                || code == 0x0b
+                || code == 0x0c
+                || code == 0xa0
+                || code == 0xfeff
+            {
+                at += 1;
+            } else {
+                // A token: whatever came before it is not this declaration's.
+                doc = None;
+                fresh = false;
+                at += 1;
+            }
+        }
+
+        let Some(doc) = doc else {
+            return false;
+        };
+
+        if position < doc || position >= doc_end {
+            return false;
+        }
+
+        source[doc..position]
+            .iter()
+            .filter(|&&code| code == 0x60)
+            .count()
+            % 2
+            == 0
+    }
+
+    /// Whether every declaration of a scope symbol is marked
+    /// `@deprecated`. A function with overloads is its signatures: the
+    /// implementation is none of them. An import binding is what the file
+    /// it names says of the name, and a global the standard library
+    /// declares is what the library says.
+    fn is_deprecated_symbol(&mut self, symbol: u32) -> bool {
+        let mut state = self.deprecated_symbols[symbol as usize];
+
+        if state == 0 {
+            state = if self.finds_deprecated(symbol) { 2 } else { 1 };
+            self.deprecated_symbols[symbol as usize] = state;
+        }
+
+        state == 2
+    }
+
+    /// Works out what `is_deprecated_symbol()` keeps.
+    fn finds_deprecated(&mut self, symbol: u32) -> bool {
+        let ast = self.ast;
+
+        if self.is_lib_global(symbol) {
+            let name = scope_string(
+                self.scope_words,
+                scope_symbol_field(self.scope_words, symbol, V_NAME),
+            );
+
+            return match self.library {
+                Some(source) => self.sources[source].types.is_deprecated_export(&name),
+                None => false,
+            };
+        }
+
+        if let Some(&entry) = self.imported_entries.get(&symbol) {
+            let named = self.symbol_for(symbol);
+
+            return match self.source_of(named) {
+                Some(source) => {
+                    (self.sources[source].types.export_field(entry, EX_FLAGS) & EXF_DEPRECATED)
+                        != 0
+                }
+                None => false,
+            };
+        }
+
+        if self.deprecated_nodes.is_empty() {
+            return false;
+        }
+
+        let defs_pool = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
+        let count = scope_list_count(self.scope_words, defs_pool);
+        let mut overloaded = false;
+
+        for i in 0..count {
+            let def = scope_list_item(self.scope_words, defs_pool, i);
+            let node = self.node_at(scope_definition_field(self.scope_words, def, D_NODE));
+
+            overloaded |= ast.kind(node) == N_TS_DECLARE_FUNCTION;
+        }
+
+        for i in 0..count {
+            let def = scope_list_item(self.scope_words, defs_pool, i);
+            let node = self.node_at(scope_definition_field(self.scope_words, def, D_NODE));
+
+            if overloaded && ast.kind(node) == N_FUNCTION_DECLARATION {
+                continue;
+            }
+
+            // The name must be the declaration's own: a parameter's
+            // declaration is the function it belongs to, and a name bound
+            // by a pattern is not what the comment is about.
+            if !self.deprecated_nodes.contains(&node)
+                || ast.field(node, NODE_A)
+                    != self.node_at(scope_definition_field(self.scope_words, def, D_NAME))
+            {
+                return false;
+            }
+        }
+
+        count > 0
+    }
+
+    /// Notes every reference to a deprecated symbol. The name a
+    /// declaration writes is no use of it, initializer or not.
+    fn note_deprecated(&mut self) {
+        let library = self.library.map(|source| self.sources[source].types);
+
+        if self.deprecated_nodes.is_empty()
+            && self.imported_entries.is_empty()
+            && !library.is_some_and(|types| types.has_deprecated_exports)
+        {
+            return;
+        }
+
+        for i in 0..self.scope_words[SCOPE_H_REFERENCE_COUNT] {
+            let resolved = self.reference_field(i, R_RESOLVED);
+            let ident = self.reference_field(i, R_IDENTIFIER);
+
+            if resolved == 0 {
+                // A name nothing declares is the library's, if anything's.
+                if let Some(types) = library {
+                    let name = scope_string(self.scope_words, self.reference_field(i, R_NAME));
+
+                    if types.is_deprecated_export(&name) {
+                        self.builder.add_deprecated(ident);
+                    }
+                }
+            } else if self.is_deprecated_symbol(resolved - 1)
+                && self.symbol_of_ident.get(&ident) != Some(&(resolved - 1))
+            {
+                self.builder.add_deprecated(ident);
+            }
+        }
+    }
+
+    /// Marks the read under way with what a namespace's export is.
+    fn mark_export(&mut self, exported: Option<u32>, name: &[u16]) {
+        if let Some(exported) = exported {
+            if self.marked_name.as_deref() == Some(name) {
+                self.member_marks |= if self.is_deprecated_symbol(exported) {
+                    MARK_DEPRECATED
+                } else {
+                    MARK_PLAIN
+                };
+            }
+        }
+    }
+
+    /// A member entry's flags as they are written: with `TMF_DEPRECATED`
+    /// where its declaration is deprecated, unless that was settled when
+    /// its signatures were folded together.
+    fn settled_flags(&self, entry: &MemberEntry) -> u32 {
+        if (entry.flags & ENTRY_SETTLED) != 0 {
+            return entry.flags & !ENTRY_SETTLED;
+        }
+
+        if entry.node != 0
+            && !self.deprecated_nodes.is_empty()
+            && self.deprecated_nodes.contains(&self.node_at(entry.node))
+        {
+            entry.flags | TMF_DEPRECATED
+        } else {
+            entry.flags
+        }
     }
 
     //-------------------------------------------------------------------------
@@ -5167,10 +5590,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// beside `namespace merged { export const extra = 1 }`. `TYPE_NONE`
     /// when the type is not what a merged namespace's name holds or the
     /// namespace exports no such value.
-    fn merged_member(&self, type_id: u32, name: &[u16]) -> u32 {
-        for &symbol in &self.merged_namespaces {
+    fn merged_member(&mut self, type_id: u32, name: &[u16]) -> u32 {
+        for i in 0..self.merged_namespaces.len() {
+            let symbol = self.merged_namespaces[i];
+
             if self.builder.symbol_type(symbol) == type_id {
-                return match self.namespace_export(symbol, name) {
+                let exported = self.namespace_export(symbol, name);
+
+                self.mark_export(exported, name);
+
+                return match exported {
                     Some(exported) => self.builder.symbol_type(exported),
                     None => TYPE_NONE,
                 };
@@ -5240,7 +5669,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 return TYPE_NONE;
             }
 
-            return match self.namespace_export(target - 1, name) {
+            let exported = self.namespace_export(target - 1, name);
+
+            self.mark_export(exported, name);
+
+            return match exported {
                 Some(exported) => self.builder.symbol_type(exported),
                 None => TYPE_NONE,
             };
@@ -5349,6 +5782,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         == 0
                 {
                     let found = self.builder.member_field(first + i, TM_TYPE);
+
+                    if self.marked_name.as_deref() == Some(name) {
+                        self.member_marks |= if (self.builder.member_field(first + i, TM_FLAGS)
+                            & TMF_DEPRECATED)
+                            != 0
+                        {
+                            MARK_DEPRECATED
+                        } else {
+                            MARK_PLAIN
+                        };
+                    }
 
                     // An optional member may simply be absent, so reading
                     // it produces `undefined` as readily as its type —
@@ -7605,8 +8049,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             } else if (entry.flags & ENTRY_CONSTRUCT) != 0 {
                 self.written_construct = entry.type_id;
             } else {
+                let flags = self.settled_flags(entry);
+
                 self.builder
-                    .add_member(entry.name, entry.type_id, entry.flags, entry.node);
+                    .add_member(entry.name, entry.type_id, flags, entry.node);
                 count += 1;
             }
         }
@@ -7928,8 +8374,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let mut declarations: Vec<u32> = Vec::new();
                 let mut kept = i + 1;
 
+                // A method is deprecated when every signature of it is.
+                let mut flags = self.settled_flags(&entries[i]);
+
                 for j in (i + 1)..entries.len() {
                     if entries[j].name == name && (entries[j].flags & TMF_METHOD) != 0 {
+                        flags &= self.settled_flags(&entries[j]) | !TMF_DEPRECATED;
+
                         if signatures.is_empty() {
                             signatures.push(entries[i].type_id);
 
@@ -7965,6 +8416,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         if grouped { Some(&declarations) } else { None },
                     );
                     entries[i].type_id = type_id;
+                    entries[i].flags = if self.deprecated_nodes.is_empty() {
+                        flags
+                    } else {
+                        flags | ENTRY_SETTLED
+                    };
                 }
             }
 
@@ -12554,7 +13010,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         };
 
         self.exported.insert(name);
-        self.builder.add_export(id, value, declared, pool);
+        self.builder.add_export(
+            id,
+            value,
+            declared,
+            pool,
+            types.export_field(entry, EX_FLAGS),
+        );
     }
 
     /// Lists the name `export * as name from` exports: an object with a
@@ -12611,7 +13073,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         );
 
         self.exported.insert(name);
-        self.builder.add_export(id, made, TYPE_NONE, 0);
+        self.builder.add_export(id, made, TYPE_NONE, 0, 0);
     }
 
     /// The symbol this file names a class or an interface of another
@@ -12966,6 +13428,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let types = self.sources[source].types;
 
         if let Some(member) = types.member_of(declared, name) {
+            if self.marked_name.as_deref() == Some(name) {
+                self.member_marks |=
+                    if (types.member_field(member, TM_FLAGS) & TMF_DEPRECATED) != 0 {
+                        MARK_DEPRECATED
+                    } else {
+                        MARK_PLAIN
+                    };
+            }
+
             let type_id =
                 self.import_type(source, types.member_field(member, TM_TYPE), FOREIGN_DEPTH);
 
@@ -20475,7 +20946,21 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         } else if object != TYPE_NONE {
             let name = ast.name(property);
 
+            // A read inside this one keeps its own marks.
+            let outer_name = self.marked_name.replace(name.clone());
+            let outer_marks = self.member_marks;
+
+            self.member_marks = 0;
             type_id = self.member_type(object, &name, MEMBER_LOOKUP_DEPTH);
+
+            if self.member_marks == MARK_DEPRECATED {
+                let handle = self.handle(property);
+
+                self.builder.add_deprecated(handle);
+            }
+
+            self.marked_name = outer_name;
+            self.member_marks = outer_marks;
         }
 
         type_id = self.received(object, type_id);

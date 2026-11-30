@@ -138,6 +138,7 @@ import {
 	N_TSConstructorType,
 	N_TSDeclareFunction,
 	N_TSEmptyBodyFunctionExpression,
+	N_TSEnumBody,
 	N_TSEnumDeclaration,
 	N_TSEnumMember,
 	N_TSExportAssignment,
@@ -146,6 +147,7 @@ import {
 	N_TSIndexedAccessType,
 	N_TSIndexSignature,
 	N_TSInstantiationExpression,
+	N_TSInterfaceBody,
 	N_TSInterfaceDeclaration,
 	N_TSInterfaceHeritage,
 	N_TSIntersectionType,
@@ -242,6 +244,7 @@ import {
 	RF_WRITE,
 	R_FLAGS,
 	R_IDENTIFIER,
+	R_NAME,
 	R_RESOLVED,
 	ScopeBufferReader,
 	DEF_CLASS_NAME,
@@ -270,6 +273,8 @@ import { TypesBuilder } from "./types-builder.js";
 import {
 	EX_NAME,
 	EX_PARAMETERS,
+	EXF_DEPRECATED,
+	EX_FLAGS,
 	EX_TYPE,
 	EX_VALUE,
 	PARAMETER_OPTIONAL,
@@ -294,6 +299,7 @@ import {
 	TMF_INDEX_STRING,
 	TMF_METHOD,
 	TMF_OPTIONAL,
+	TMF_DEPRECATED,
 	TMF_PRIVATE,
 	TMF_PROTECTED,
 	TMF_READONLY,
@@ -466,6 +472,24 @@ const APPLIED_ALIAS_DEPTH = 4;
 /** How deep a member lookup follows references and heritage before giving up. */
 const MEMBER_LOOKUP_DEPTH = 8;
 
+/** A read found a member marked `@deprecated`. */
+const MARK_DEPRECATED = 1;
+
+/** A read found a member that is not marked. */
+const MARK_PLAIN = 2;
+
+/** The tag that marks a declaration deprecated. */
+const DEPRECATED_TAG = "@deprecated";
+
+/**
+ * Whether a character ends a line.
+ * @param code The character's code unit.
+ * @returns `true` for a line terminator.
+ */
+function isLineBreak(code: number): boolean {
+	return code === 0x0a || code === 0x0d || code === 0x2028 || code === 0x2029;
+}
+
 /**
  * The members every object has from `Object.prototype`. A read of one is
  * that member, never what an index signature says of the name.
@@ -566,6 +590,13 @@ const ENTRY_CALL = 1 << 16;
 
 /** An entry that is a construct signature, not a member. */
 const ENTRY_CONSTRUCT = 1 << 17;
+
+/**
+ * An entry whose `TMF_DEPRECATED` is settled: several signatures folded
+ * into one member are deprecated only when each is, whatever the first
+ * one's declaration says.
+ */
+const ENTRY_SETTLED = 1 << 18;
 
 /** A signature cannot take the call. */
 const FIT_NO = 0;
@@ -1644,6 +1675,28 @@ export class TypesWalker {
 	 */
 	#testedAssigned: readonly number[] = NO_GUARDS;
 
+	/**
+	 * The declarations a `@deprecated` doc comment stands before, by node
+	 * index: a function, a class, the one declarator of a variable
+	 * statement, a member.
+	 */
+	readonly #deprecatedNodes = new Set<number>();
+
+	/**
+	 * Whether each scope symbol is deprecated, once asked: `0` for not
+	 * asked yet, `1` for no, `2` for yes.
+	 */
+	readonly #deprecatedSymbols: Uint8Array;
+
+	/** The name of the member being read, `null` when none is. */
+	#markedName: string | null = null;
+
+	/**
+	 * What the read of `#markedName` found: `MARK_DEPRECATED` for a
+	 * deprecated member, `MARK_PLAIN` for any other, both for some of each.
+	 */
+	#memberMarks = 0;
+
 	/** The property read last typed. */
 	#memberNode = 0;
 
@@ -1911,6 +1964,7 @@ export class TypesWalker {
 						rewritten: new Map(),
 					};
 		this.#typeSymbolOf = new Int32Array(scope.symbolCount).fill(-1);
+		this.#deprecatedSymbols = new Uint8Array(scope.symbolCount);
 		this.#canonical = new Int32Array(scope.symbolCount);
 
 		/*
@@ -1942,6 +1996,7 @@ export class TypesWalker {
 	 * @returns Nothing.
 	 */
 	build(): void {
+		this.#findDeprecated();
 		this.#declare(this.#reader.root);
 
 		/*
@@ -1998,6 +2053,7 @@ export class TypesWalker {
 		this.#settleLateCalls();
 		this.#nameDeclaredParameters();
 		this.#writeNamespaces();
+		this.#noteDeprecated();
 		this.#writeExports();
 		this.#copyForeign();
 	}
@@ -2183,6 +2239,7 @@ export class TypesWalker {
 						this.#builder.intern("default"),
 						this.#defaultExport,
 						TYPE_NONE,
+						0,
 						0,
 					);
 				}
@@ -2484,23 +2541,16 @@ export class TypesWalker {
 						: (this.#namespaceTypes.get(exported) ?? TYPE_NONE);
 
 				const node = this.#handle(id);
+				const flags =
+					TMF_READONLY |
+					(this.#isDeprecatedSymbol(exported) ? TMF_DEPRECATED : 0);
 
 				if (value !== TYPE_NONE) {
-					values.push({
-						name,
-						type: value,
-						flags: TMF_READONLY,
-						node,
-					});
+					values.push({ name, type: value, flags, node });
 				}
 
 				if (declared !== TYPE_NONE) {
-					types.push({
-						name,
-						type: declared,
-						flags: TMF_READONLY,
-						node,
-					});
+					types.push({ name, type: declared, flags, node });
 				}
 			});
 
@@ -2638,7 +2688,421 @@ export class TypesWalker {
 				? declared
 				: (this.#namespaceTypes.get(symbol) ?? TYPE_NONE),
 			parameters.length === 0 ? 0 : builder.poolList(parameters),
+			this.#isDeprecatedSymbol(symbol) ? EXF_DEPRECATED : 0,
 		);
+	}
+
+	//-------------------------------------------------------------------------
+	// Deprecation
+	//-------------------------------------------------------------------------
+
+	/**
+	 * Finds every declaration a `@deprecated` tag marks. Few files hold
+	 * the tag at all, so the text is searched for it first and the tree
+	 * is consulted only where it is found: the tag marks the declaration
+	 * its doc comment stands before.
+	 * @returns Nothing.
+	 */
+	#findDeprecated(): void {
+		const source = this.#reader.source;
+		let at = source.indexOf(DEPRECATED_TAG);
+
+		while (at !== -1) {
+			const before = at === 0 ? 0x20 : source.charCodeAt(at - 1);
+			const after = source.charCodeAt(at + DEPRECATED_TAG.length);
+
+			/*
+			 * A tag starts a word and ends one: `@deprecatedly` is another
+			 * tag, and `a@deprecated` may be none.
+			 */
+			if (
+				(before === 0x20 ||
+					before === 0x09 ||
+					before === 0x0a ||
+					before === 0x0d ||
+					before === 0x2a) &&
+				!(
+					(after >= 0x30 && after <= 0x39) ||
+					(after >= 0x41 && after <= 0x5a) ||
+					(after >= 0x61 && after <= 0x7a) ||
+					after === 0x5f ||
+					after === 0x24 ||
+					after >= 0x80
+				)
+			) {
+				this.#markDeprecated(at);
+			}
+
+			at = source.indexOf(DEPRECATED_TAG, at + DEPRECATED_TAG.length);
+		}
+	}
+
+	/**
+	 * Marks the declaration a `@deprecated` tag belongs to, when the tag
+	 * is in the last doc comment before one.
+	 * @param position The offset of the tag's `@`.
+	 * @returns Nothing.
+	 */
+	#markDeprecated(position: number): void {
+		const reader = this.#reader;
+		let node = reader.root;
+
+		// Down to the innermost node whose own text the tag is in.
+		for (;;) {
+			let inner = 0;
+
+			this.#eachChild(node, child => {
+				if (
+					inner === 0 &&
+					reader.start(child) <= position &&
+					position < reader.end(child)
+				) {
+					inner = child;
+				}
+			});
+
+			if (inner === 0) {
+				break;
+			}
+
+			node = inner;
+		}
+
+		// Only a list of statements or of members holds declarations.
+		switch (reader.kind(node)) {
+			case N_Program:
+			case N_BlockStatement:
+			case N_TSModuleBlock:
+			case N_ClassBody:
+			case N_TSInterfaceBody:
+			case N_TSTypeLiteral:
+			case N_TSEnumBody:
+			case N_ObjectExpression:
+				break;
+			default:
+				return;
+		}
+
+		let unit = 0;
+		let from = node === reader.root ? 0 : reader.start(node);
+
+		this.#eachChild(node, child => {
+			if (reader.end(child) <= position) {
+				from = Math.max(from, reader.end(child));
+			} else if (unit === 0 || reader.start(child) < reader.start(unit)) {
+				unit = child;
+			}
+		});
+
+		if (
+			unit === 0 ||
+			!this.#isLastDoc(from, reader.start(unit), position)
+		) {
+			return;
+		}
+
+		// What an `export` declares is what the comment is about.
+		if (
+			reader.kind(unit) === N_ExportNamedDeclaration ||
+			reader.kind(unit) === N_ExportDefaultDeclaration
+		) {
+			unit = reader.field(unit, NODE_A);
+		}
+
+		/*
+		 * A statement that declares several variables is passed over: the
+		 * checker reads the comment as the first one's alone.
+		 */
+		if (unit !== 0 && reader.kind(unit) === N_VariableDeclaration) {
+			const list = reader.field(unit, NODE_A);
+
+			unit = reader.listSize(list) === 1 ? reader.listItem(list, 0) : 0;
+		}
+
+		if (unit === 0) {
+			return;
+		}
+
+		/*
+		 * Among statements, only these declare a name the comment is
+		 * about. An `import x = require()` is left out: the checker
+		 * answers for what it names, not for the alias.
+		 */
+		switch (reader.kind(node)) {
+			case N_Program:
+			case N_BlockStatement:
+			case N_TSModuleBlock:
+				switch (reader.kind(unit)) {
+					case N_FunctionDeclaration:
+					case N_TSDeclareFunction:
+					case N_ClassDeclaration:
+					case N_VariableDeclarator:
+					case N_TSInterfaceDeclaration:
+					case N_TSTypeAliasDeclaration:
+					case N_TSEnumDeclaration:
+					case N_TSModuleDeclaration:
+						break;
+					default:
+						return;
+				}
+
+				break;
+			default:
+				break;
+		}
+
+		this.#deprecatedNodes.add(unit);
+	}
+
+	/**
+	 * Whether an offset is inside the last doc comment of the trivia
+	 * before a declaration. The checker reads a declaration's doc
+	 * comments from the first line break after the token before it —
+	 * a comment on that token's own line belongs to the token — and its
+	 * tags from the last of them.
+	 * @param from Where the trivia starts: the end of the token before.
+	 * @param to Where the declaration starts.
+	 * @param position The offset asked about.
+	 * @returns `true` when the last doc comment holds the offset, outside
+	 *      any backticks.
+	 */
+	#isLastDoc(from: number, to: number, position: number): boolean {
+		const source = this.#reader.source;
+		let at = from;
+		let doc = -1;
+		let docEnd = -1;
+
+		// Nothing comes before the start of a file, hashbang or no.
+		let fresh = from === 0;
+
+		if (from === 0 && source.startsWith("#!")) {
+			while (at < to && !isLineBreak(source.charCodeAt(at))) {
+				at++;
+			}
+		}
+
+		while (at < to) {
+			const code = source.charCodeAt(at);
+			const next = source.charCodeAt(at + 1);
+
+			if (isLineBreak(code)) {
+				fresh = true;
+				at++;
+			} else if (code === 0x2f && next === 0x2f) {
+				while (at < to && !isLineBreak(source.charCodeAt(at))) {
+					at++;
+				}
+			} else if (code === 0x2f && next === 0x2a) {
+				const end = source.indexOf("*/", at + 2);
+
+				if (end === -1 || end + 2 > to) {
+					return false;
+				}
+
+				// `/**/` is no doc comment; `/***/` is one.
+				if (
+					fresh &&
+					source.charCodeAt(at + 2) === 0x2a &&
+					source.charCodeAt(at + 3) !== 0x2f
+				) {
+					doc = at;
+					docEnd = end + 2;
+				}
+
+				at = end + 2;
+			} else if (
+				code === 0x20 ||
+				code === 0x09 ||
+				code === 0x0b ||
+				code === 0x0c ||
+				code === 0xa0 ||
+				code === 0xfeff
+			) {
+				at++;
+			} else {
+				// A token: whatever came before it is not this declaration's.
+				doc = -1;
+				fresh = false;
+				at++;
+			}
+		}
+
+		if (doc === -1 || position < doc || position >= docEnd) {
+			return false;
+		}
+
+		let ticks = 0;
+
+		for (let i = doc; i < position; i++) {
+			if (source.charCodeAt(i) === 0x60) {
+				ticks++;
+			}
+		}
+
+		return ticks % 2 === 0;
+	}
+
+	/**
+	 * Whether every declaration of a scope symbol is marked `@deprecated`.
+	 * A function with overloads is its signatures: the implementation is
+	 * none of them. An import binding is what the file it names says of
+	 * the name, and a global the standard library declares is what the
+	 * library says.
+	 * @param symbol The scope symbol ID.
+	 * @returns `true` for a deprecated symbol.
+	 */
+	#isDeprecatedSymbol(symbol: number): boolean {
+		let state = this.#deprecatedSymbols[symbol];
+
+		if (state === 0) {
+			state = this.#findsDeprecated(symbol) ? 2 : 1;
+			this.#deprecatedSymbols[symbol] = state;
+		}
+
+		return state === 2;
+	}
+
+	/**
+	 * Works out what `#isDeprecatedSymbol()` keeps.
+	 * @param symbol The scope symbol ID.
+	 * @returns `true` for a deprecated symbol.
+	 */
+	#findsDeprecated(symbol: number): boolean {
+		const scope = this.#scope;
+		const reader = this.#reader;
+
+		if (this.#isLibGlobal(symbol)) {
+			return (
+				this.#library !== null &&
+				this.#library.types.isDeprecatedExport(
+					scope.string(scope.symbolField(symbol, V_NAME)),
+				)
+			);
+		}
+
+		const entry = this.#importedEntries.get(symbol);
+
+		if (entry !== undefined) {
+			const source = this.#sourceOf(this.#symbolFor(symbol));
+
+			return (
+				source !== null &&
+				(source.types.reader.exportField(entry, EX_FLAGS) &
+					EXF_DEPRECATED) !==
+					0
+			);
+		}
+
+		if (this.#deprecatedNodes.size === 0) {
+			return false;
+		}
+
+		const defs = scope.listItems(scope.symbolField(symbol, V_DEFINITIONS));
+		let overloaded = false;
+
+		for (let i = 0; i < defs.length; i++) {
+			overloaded ||=
+				reader.kind(
+					this.#nodeAt(scope.definitionField(defs[i], D_NODE)),
+				) === N_TSDeclareFunction;
+		}
+
+		for (let i = 0; i < defs.length; i++) {
+			const node = this.#nodeAt(scope.definitionField(defs[i], D_NODE));
+
+			if (overloaded && reader.kind(node) === N_FunctionDeclaration) {
+				continue;
+			}
+
+			/*
+			 * The name must be the declaration's own: a parameter's
+			 * declaration is the function it belongs to, and a name bound
+			 * by a pattern is not what the comment is about.
+			 */
+			if (
+				!this.#deprecatedNodes.has(node) ||
+				reader.field(node, NODE_A) !==
+					this.#nodeAt(scope.definitionField(defs[i], D_NAME))
+			) {
+				return false;
+			}
+		}
+
+		return defs.length > 0;
+	}
+
+	/**
+	 * Notes every reference to a deprecated symbol. The name a declaration
+	 * writes is no use of it, initializer or not.
+	 * @returns Nothing.
+	 */
+	#noteDeprecated(): void {
+		const scope = this.#scope;
+		const library = this.#library?.types ?? null;
+
+		if (
+			this.#deprecatedNodes.size === 0 &&
+			this.#importedEntries.size === 0 &&
+			(library === null || !library.hasDeprecatedExports)
+		) {
+			return;
+		}
+
+		for (let i = 0; i < scope.referenceCount; i++) {
+			const resolved = scope.referenceField(i, R_RESOLVED);
+			const ident = scope.referenceField(i, R_IDENTIFIER);
+
+			if (resolved === 0) {
+				// A name nothing declares is the library's, if anything's.
+				if (
+					library !== null &&
+					library.isDeprecatedExport(
+						scope.string(scope.referenceField(i, R_NAME)),
+					)
+				) {
+					this.#builder.addDeprecated(ident);
+				}
+			} else if (
+				this.#isDeprecatedSymbol(resolved - 1) &&
+				this.#symbolOfIdent.get(ident) !== resolved - 1
+			) {
+				this.#builder.addDeprecated(ident);
+			}
+		}
+	}
+
+	/**
+	 * Marks the read under way with what a namespace's export is.
+	 * @param exported The scope symbol ID the namespace exports, `-1` for
+	 *      none.
+	 * @param name The name it was read by.
+	 * @returns Nothing.
+	 */
+	#markExport(exported: number, name: string): void {
+		if (exported !== -1 && name === this.#markedName) {
+			this.#memberMarks |= this.#isDeprecatedSymbol(exported)
+				? MARK_DEPRECATED
+				: MARK_PLAIN;
+		}
+	}
+
+	/**
+	 * A member entry's flags as they are written: with `TMF_DEPRECATED`
+	 * where its declaration is deprecated, unless that was settled when
+	 * its signatures were folded together.
+	 * @param entry The entry.
+	 * @returns The `TMF_*` flags.
+	 */
+	#settledFlags(entry: MemberEntry): number {
+		if ((entry.flags & ENTRY_SETTLED) !== 0) {
+			return entry.flags & ~ENTRY_SETTLED;
+		}
+
+		return entry.node !== 0 &&
+			this.#deprecatedNodes.size > 0 &&
+			this.#deprecatedNodes.has(this.#nodeAt(entry.node))
+			? entry.flags | TMF_DEPRECATED
+			: entry.flags;
 	}
 
 	//-------------------------------------------------------------------------
@@ -6330,6 +6794,8 @@ export class TypesWalker {
 			if (builder.symbolType(merged[i]) === type) {
 				const exported = this.#namespaceExport(merged[i], name);
 
+				this.#markExport(exported, name);
+
 				return exported === -1
 					? TYPE_NONE
 					: builder.symbolType(exported);
@@ -6401,6 +6867,8 @@ export class TypesWalker {
 				symbol === 0 ? 0 : builder.symbolField(symbol - 1, SY_TARGET);
 			const exported =
 				target === 0 ? -1 : this.#namespaceExport(target - 1, name);
+
+			this.#markExport(exported, name);
 
 			return exported === -1 ? TYPE_NONE : builder.symbolType(exported);
 		}
@@ -6524,6 +6992,15 @@ export class TypesWalker {
 						0
 				) {
 					const found = builder.memberField(first + i, TM_TYPE);
+
+					if (name === this.#markedName) {
+						this.#memberMarks |=
+							(builder.memberField(first + i, TM_FLAGS) &
+								TMF_DEPRECATED) !==
+							0
+								? MARK_DEPRECATED
+								: MARK_PLAIN;
+					}
 
 					/*
 					 * An optional member may simply be absent, so reading
@@ -9083,7 +9560,7 @@ export class TypesWalker {
 				this.#builder.addMember(
 					entries[i].name,
 					entries[i].type,
-					entries[i].flags,
+					this.#settledFlags(entries[i]),
 					entries[i].node,
 				);
 				count++;
@@ -9405,6 +9882,9 @@ export class TypesWalker {
 			let declarations: number[] | null = null;
 			let kept = i + 1;
 
+			// A method is deprecated when every signature of it is.
+			let flags = this.#settledFlags(entry);
+
 			for (let j = i + 1; j < entries.length; j++) {
 				const other = entries[j];
 
@@ -9413,6 +9893,7 @@ export class TypesWalker {
 					(other.flags & TMF_METHOD) !== 0
 				) {
 					(signatures ??= [entry.type]).push(other.type);
+					flags &= this.#settledFlags(other) | ~TMF_DEPRECATED;
 
 					if (groups !== null) {
 						(declarations ??= [groups[i]]).push(groups[j]);
@@ -9440,7 +9921,10 @@ export class TypesWalker {
 				entries[i] = {
 					name: entry.name,
 					type,
-					flags: entry.flags,
+					flags:
+						this.#deprecatedNodes.size > 0
+							? flags | ENTRY_SETTLED
+							: flags,
 					node: entry.node,
 				};
 			}
@@ -14844,6 +15328,7 @@ export class TypesWalker {
 			value,
 			type,
 			parameters.length === 0 ? 0 : builder.poolList(parameters),
+			foreign.exportField(entry, EX_FLAGS),
 		);
 	}
 
@@ -14915,6 +15400,7 @@ export class TypesWalker {
 				0,
 			),
 			TYPE_NONE,
+			0,
 			0,
 		);
 	}
@@ -15359,6 +15845,14 @@ export class TypesWalker {
 		const member = source.types.memberOf(declared, name);
 
 		if (member !== -1) {
+			if (name === this.#markedName) {
+				this.#memberMarks |=
+					(reader.memberField(member, TM_FLAGS) & TMF_DEPRECATED) !==
+					0
+						? MARK_DEPRECATED
+						: MARK_PLAIN;
+			}
+
 			const type = this.#importType(
 				source,
 				reader.memberField(member, TM_TYPE),
@@ -24327,11 +24821,24 @@ export class TypesWalker {
 				type = this.#keyedMember(object, index);
 			}
 		} else if (object !== TYPE_NONE) {
+			// A read inside this one keeps its own marks.
+			const outerName = this.#markedName;
+			const outerMarks = this.#memberMarks;
+
+			this.#markedName = this.#ast.name(property);
+			this.#memberMarks = 0;
 			type = this.#memberType(
 				object,
-				this.#ast.name(property),
+				this.#markedName,
 				MEMBER_LOOKUP_DEPTH,
 			);
+
+			if (this.#memberMarks === MARK_DEPRECATED) {
+				this.#builder.addDeprecated(this.#handle(property));
+			}
+
+			this.#markedName = outerName;
+			this.#memberMarks = outerMarks;
 		}
 
 		type = this.#received(object, type);

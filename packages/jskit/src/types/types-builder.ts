@@ -44,6 +44,8 @@ import {
 	TYPES_BUFFER_MAGIC,
 	TYPES_BUFFER_VERSION,
 	TYPES_H_DECLARED_TYPES_BASE,
+	TYPES_H_DEPRECATED_BASE,
+	TYPES_H_DEPRECATED_COUNT,
 	TYPES_H_FLAGS,
 	TYPES_H_IMPORTS_BASE,
 	TYPES_H_IMPORT_COUNT,
@@ -66,6 +68,7 @@ import {
 	EXPORT_WORDS,
 	EX_NAME,
 	EX_PARAMETERS,
+	EX_FLAGS,
 	EX_TYPE,
 	EX_VALUE,
 	TYPES_H_EXPORTS_BASE,
@@ -309,6 +312,9 @@ export class TypesBuilder {
 
 	/** Export records, `EXPORT_WORDS` words each, in source order. */
 	readonly #exports = new WordList(16);
+
+	/** The handle of every identifier that names something deprecated. */
+	readonly #deprecated = new Set<number>();
 
 	/**
 	 * Type ID to what the type index holds for it: a word for each `TP_*`
@@ -698,6 +704,7 @@ export class TypesBuilder {
 		value: number,
 		type: number,
 		parameters: number,
+		flags: number,
 	): void {
 		const base = this.#exports.reserve(EXPORT_WORDS);
 		const data = this.#exports.data;
@@ -706,6 +713,16 @@ export class TypesBuilder {
 		data[base + EX_VALUE] = value;
 		data[base + EX_TYPE] = type;
 		data[base + EX_PARAMETERS] = parameters;
+		data[base + EX_FLAGS] = flags;
+	}
+
+	/**
+	 * Notes an identifier that names something marked `@deprecated`.
+	 * @param node The identifier's node handle.
+	 * @returns Nothing.
+	 */
+	addDeprecated(node: number): void {
+		this.#deprecated.add(node);
 	}
 
 	/**
@@ -950,8 +967,10 @@ export class TypesBuilder {
 		const exportsBase = nodeTypeBase + pairCount * NODE_TYPE_WORDS;
 		const parametersBase = exportsBase + this.#exports.length;
 		const generics = [...this.#indexed.keys()].sort((a, b) => a - b);
-		const stringsBase =
+		const deprecated = Uint32Array.from(this.#deprecated).sort();
+		const deprecatedBase =
 			parametersBase + generics.length * TYPE_PARAMETERS_WORDS;
+		const stringsBase = deprecatedBase + deprecated.length;
 		const stringDataBase = stringsBase + stringOffsets.length;
 		const totalWords = stringDataBase + Math.ceil(byteLength / 4);
 
@@ -982,6 +1001,8 @@ export class TypesBuilder {
 		out[TYPES_H_EXPORT_COUNT] = this.#exports.length / EXPORT_WORDS;
 		out[TYPES_H_PARAMETERS_BASE] = parametersBase;
 		out[TYPES_H_PARAMETER_COUNT] = generics.length;
+		out[TYPES_H_DEPRECATED_BASE] = deprecatedBase;
+		out[TYPES_H_DEPRECATED_COUNT] = deprecated.length;
 
 		out.set(this.#types.data.subarray(0, this.#types.length), typesBase);
 		out.set(
@@ -1007,6 +1028,7 @@ export class TypesBuilder {
 			out.set(this.#indexed.get(generics[i]) as number[], base + 1);
 		}
 
+		out.set(deprecated, deprecatedBase);
 		out.set(stringOffsets, stringsBase);
 
 		const bytes = new Uint8Array(buffer, stringDataBase * 4, byteLength);

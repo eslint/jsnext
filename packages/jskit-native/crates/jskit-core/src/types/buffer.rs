@@ -41,7 +41,13 @@ pub const TYPES_H_EXPORT_COUNT: usize = 21;
 pub const TYPES_H_PARAMETERS_BASE: usize = 22;
 pub const TYPES_H_PARAMETER_COUNT: usize = 23;
 
-pub const TYPES_HEADER_WORDS: usize = 24;
+/// The deprecated uses: the handle of every identifier the walk found to
+/// name something its declaration marks `@deprecated`, sorted, one word
+/// each.
+pub const TYPES_H_DEPRECATED_BASE: usize = 24;
+pub const TYPES_H_DEPRECATED_COUNT: usize = 25;
+
+pub const TYPES_HEADER_WORDS: usize = 26;
 
 /// Words per type index entry. Entries are sorted by type ID, and a
 /// field that does not apply to the type is `0`.
@@ -60,11 +66,15 @@ pub const PARAMETER_REST: u32 = 2;
 pub const PARAMETER_THIS: u32 = 3;
 
 /// Words per export record. Exports are in source order.
-pub const EXPORT_WORDS: usize = 4;
+pub const EXPORT_WORDS: usize = 5;
 pub const EX_NAME: usize = 0;
 pub const EX_VALUE: usize = 1;
 pub const EX_TYPE: usize = 2;
 pub const EX_PARAMETERS: usize = 3;
+pub const EX_FLAGS: usize = 4;
+
+/// Every declaration of the exported name is marked `@deprecated`.
+pub const EXF_DEPRECATED: u32 = 1;
 
 /// Words per type record.
 pub const TYPE_WORDS: usize = 8;
@@ -96,6 +106,10 @@ pub const TMF_ENUM_UNSETTLED: u32 = 256;
 pub const TMF_PRIVATE: u32 = 512;
 pub const TMF_PROTECTED: u32 = 1024;
 pub const TMF_STATIC: u32 = 2048;
+
+/// A member every declaration of which is marked `@deprecated`: the one
+/// that writes it, or each signature of an overloaded method.
+pub const TMF_DEPRECATED: u32 = 4096;
 
 /// Words per symbol record.
 pub const TYPE_SYMBOL_WORDS: usize = 5;
