@@ -28,6 +28,9 @@ pub struct ForeignTypes {
     /// Exported name to the position of its export record.
     exports: HashMap<Vec<u16>, u32>,
 
+    /// Whether any name the file exports is marked `@deprecated`.
+    pub has_deprecated_exports: bool,
+
     /// Type ID to the member ID each of its member names has.
     members: HashMap<u32, HashMap<Vec<u16>, u32>>,
 
@@ -76,6 +79,7 @@ impl ForeignTypes {
             words,
             strings,
             exports: HashMap::new(),
+            has_deprecated_exports: false,
             members: HashMap::new(),
             records: HashMap::new(),
             constructors: HashMap::new(),
@@ -85,6 +89,8 @@ impl ForeignTypes {
             let name = foreign.string(foreign.export_field(entry, EX_NAME)).to_vec();
 
             foreign.exports.insert(name, entry);
+            foreign.has_deprecated_exports |=
+                (foreign.export_field(entry, EX_FLAGS) & EXF_DEPRECATED) != 0;
         }
 
         // Every type's member names, once: one buffer serves every file.
@@ -179,6 +185,19 @@ impl ForeignTypes {
     /// Reads one field of an export record.
     pub fn export_field(&self, entry: u32, field: usize) -> u32 {
         self.words[self.words[TYPES_H_EXPORTS_BASE] as usize + entry as usize * EXPORT_WORDS + field]
+    }
+
+    /// Whether the file marks a name it exports `@deprecated`: it exports
+    /// the name, and every declaration of it is deprecated.
+    pub fn is_deprecated_export(&self, name: &[u16]) -> bool {
+        if !self.has_deprecated_exports {
+            return false;
+        }
+
+        match self.export_of(name) {
+            Some(entry) => (self.export_field(entry, EX_FLAGS) & EXF_DEPRECATED) != 0,
+            None => false,
+        }
     }
 
     /// The export record of a name, `None` when the file exports no such

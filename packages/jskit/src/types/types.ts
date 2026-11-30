@@ -700,6 +700,40 @@ export class Types<TNode extends number = number> {
 	//-------------------------------------------------------------------------
 
 	/**
+	 * Whether an identifier names something every declaration of which is
+	 * marked `@deprecated`: a variable, function, class, or type where it
+	 * is referred to, or a member where it is read as `object.name`. The
+	 * node asked about is the identifier itself — in `object.old()`, the
+	 * `old`.
+	 * @param node The identifier's node index or reference.
+	 * @returns `true` when the walk found the name deprecated. Any other
+	 *      node, and a name the walk could not follow to its declaration,
+	 *      answers `false`.
+	 */
+	isDeprecated(node: TNode | NodeRef): boolean {
+		const buffer = this.#buffer;
+
+		if (typeof node === "number") {
+			return buffer.isDeprecated(typeNodeHandle(this.#reader, node));
+		}
+
+		// Few enough to look through: an identifier may have no type recorded.
+		for (let i = 0; i < buffer.deprecatedCount; i++) {
+			const at = typeNodeAtHandle(this.#reader, buffer.deprecatedAt(i));
+
+			if (
+				this.#reader.start(at) === node.start &&
+				NODE_KIND_NAMES[this.#reader.kind(at)] === node.type &&
+				(node.end === undefined || this.#reader.end(at) === node.end)
+			) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
 	 * Whether a node's value is definitely `null` or `undefined`.
 	 * @param node The node index or reference.
 	 * @returns `true` when every constituent of the type is nullish.

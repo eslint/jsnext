@@ -13,6 +13,8 @@
 
 import { TypesBufferReader } from "./types-buffer-reader.js";
 import {
+	EXF_DEPRECATED,
+	EX_FLAGS,
 	EX_NAME,
 	TMF_INDEX_NUMBER,
 	TMF_INDEX_STRING,
@@ -38,6 +40,9 @@ export class ForeignTypes {
 
 	/** Exported name to the position of its export record. */
 	readonly #exports = new Map<string, number>();
+
+	/** Whether any name the file exports is marked `@deprecated`. */
+	readonly hasDeprecatedExports: boolean;
 
 	/** Type ID to the member ID each of its member names has. */
 	readonly #members = new Map<number, Map<string, number>>();
@@ -65,9 +70,30 @@ export class ForeignTypes {
 
 		this.reader = reader;
 
+		let deprecated = false;
+
 		for (let i = 0; i < reader.exportCount; i++) {
 			this.#exports.set(reader.string(reader.exportField(i, EX_NAME)), i);
+			deprecated ||=
+				(reader.exportField(i, EX_FLAGS) & EXF_DEPRECATED) !== 0;
 		}
+
+		this.hasDeprecatedExports = deprecated;
+	}
+
+	/**
+	 * Whether the file marks a name it exports `@deprecated`.
+	 * @param name The name the file exports it under.
+	 * @returns `true` when it exports the name and every declaration of
+	 *      it is deprecated.
+	 */
+	isDeprecatedExport(name: string): boolean {
+		const entry = this.hasDeprecatedExports ? this.exportOf(name) : -1;
+
+		return (
+			entry !== -1 &&
+			(this.reader.exportField(entry, EX_FLAGS) & EXF_DEPRECATED) !== 0
+		);
 	}
 
 	/**

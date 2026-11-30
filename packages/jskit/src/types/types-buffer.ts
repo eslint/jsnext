@@ -92,8 +92,16 @@ export const TYPES_H_EXPORT_COUNT = 21;
 export const TYPES_H_PARAMETERS_BASE = 22;
 export const TYPES_H_PARAMETER_COUNT = 23;
 
+/*
+ * The deprecated uses: the handle of every identifier the walk found to
+ * name something its declaration marks `@deprecated`, sorted, one word
+ * each.
+ */
+export const TYPES_H_DEPRECATED_BASE = 24;
+export const TYPES_H_DEPRECATED_COUNT = 25;
+
 /** How many words the header occupies. */
-export const TYPES_HEADER_WORDS = 24;
+export const TYPES_HEADER_WORDS = 26;
 
 //-----------------------------------------------------------------------------
 // Records
@@ -219,6 +227,12 @@ export const TMF_PROTECTED = 1024;
  */
 export const TMF_STATIC = 2048;
 
+/**
+ * A member every declaration of which is marked `@deprecated`: the one
+ * that writes it, or each signature of an overloaded method.
+ */
+export const TMF_DEPRECATED = 4096;
+
 /*
  * An export is a name and the two things a name can mean. A module exports
  * what its `export` declarations name, a default export under `default`;
@@ -231,11 +245,15 @@ export const TMF_STATIC = 2048;
  */
 
 /** Words per export record. */
-export const EXPORT_WORDS = 4;
+export const EXPORT_WORDS = 5;
 export const EX_NAME = 0; // string ID of the name exported under
 export const EX_VALUE = 1; // type ID of the value, TYPE_NONE for none
 export const EX_TYPE = 2; // type ID the name declares, TYPE_NONE for none
 export const EX_PARAMETERS = 3; // pool handle: a generic alias's type parameters
+export const EX_FLAGS = 4; // EXF_* bitfield
+
+/** Every declaration of the exported name is marked `@deprecated`. */
+export const EXF_DEPRECATED = 1;
 
 /*
  * A generic type's parameters are type records of their own, and nothing

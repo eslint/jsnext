@@ -5,7 +5,7 @@
 //! independent of the sort algorithm; everything else is emitted in the
 //! exact order the TypeScript emitter produces.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::buffer::*;
 
@@ -29,6 +29,9 @@ pub struct TypesBuilder {
 
     /// Export records, `EXPORT_WORDS` words each, in source order.
     exports: Vec<u32>,
+
+    /// The handle of every identifier that names something deprecated.
+    deprecated: BTreeSet<u32>,
 
     /// Type ID to what the type index holds for it — a word for each
     /// `TP_*` field after the type's own ID — in type ID order.
@@ -66,6 +69,7 @@ impl TypesBuilder {
             pool: vec![0],
             node_types: Vec::with_capacity(1024),
             exports: Vec::new(),
+            deprecated: BTreeSet::new(),
             indexed: BTreeMap::new(),
             strings: Vec::new(),
             string_ids: HashMap::new(),
@@ -340,8 +344,15 @@ impl TypesBuilder {
     /// Lists a name the file exports: the string ID of the name, the type
     /// of its value, the type it declares, and the pool handle of a
     /// generic alias's type parameters.
-    pub fn add_export(&mut self, name: u32, value: u32, type_id: u32, parameters: u32) {
-        self.exports.extend_from_slice(&[name, value, type_id, parameters]);
+    pub fn add_export(&mut self, name: u32, value: u32, type_id: u32, parameters: u32, flags: u32) {
+        self.exports
+            .extend_from_slice(&[name, value, type_id, parameters, flags]);
+    }
+
+    /// Notes an identifier that names something marked `@deprecated`, by
+    /// its node handle.
+    pub fn add_deprecated(&mut self, node: u32) {
+        self.deprecated.insert(node);
     }
 
     /// Names the type parameters of a generic function, class, or
@@ -511,7 +522,8 @@ impl TypesBuilder {
         let node_type_base = declared_types_base + scope_symbol_count;
         let exports_base = node_type_base + pair_count * NODE_TYPE_WORDS;
         let parameters_base = exports_base + self.exports.len();
-        let strings_base = parameters_base + self.indexed.len() * TYPE_PARAMETERS_WORDS;
+        let deprecated_base = parameters_base + self.indexed.len() * TYPE_PARAMETERS_WORDS;
+        let strings_base = deprecated_base + self.deprecated.len();
         let string_data_base = strings_base + string_offsets.len();
         let total_words = string_data_base + byte_length.div_ceil(4) as usize;
 
@@ -541,6 +553,8 @@ impl TypesBuilder {
         out[TYPES_H_EXPORT_COUNT] = (self.exports.len() / EXPORT_WORDS) as u32;
         out[TYPES_H_PARAMETERS_BASE] = parameters_base as u32;
         out[TYPES_H_PARAMETER_COUNT] = self.indexed.len() as u32;
+        out[TYPES_H_DEPRECATED_BASE] = deprecated_base as u32;
+        out[TYPES_H_DEPRECATED_COUNT] = self.deprecated.len() as u32;
 
         out[types_base..types_base + self.types.len()].copy_from_slice(&self.types);
         out[members_base..members_base + self.members.len()].copy_from_slice(&self.members);
@@ -560,6 +574,10 @@ impl TypesBuilder {
             out[base + TP_TYPE] = type_id;
             out[base + 1..base + TYPE_PARAMETERS_WORDS].copy_from_slice(entry);
         }
+        for (i, &handle) in self.deprecated.iter().enumerate() {
+            out[deprecated_base + i] = handle;
+        }
+
         out[strings_base..strings_base + string_offsets.len()].copy_from_slice(&string_offsets);
 
         // Serialize to little-endian bytes, then splice the UTF-8 string data

@@ -144,6 +144,14 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       returns it returns the type of whatever it is called on.
     - `isNullish(node)` / `mayBeNullish(node)` — definitely nullish versus
       cannot-rule-it-out (`any` and `unknown` count as "may").
+    - `isDeprecated(node)` — whether an identifier names something every
+      declaration of which carries a `@deprecated` JSDoc tag. The node is
+      the identifier itself: a reference to a variable, a function, a
+      class, or a type, or the name a member is read by — in
+      `object.old()`, the `old`. It answers for names this file declares,
+      names it imports from a file whose buffer was given, and the
+      standard library's. It answers for a declaration's uses and not for
+      the declaration, and it says nothing of the reason the tag gives.
     - `isTypeOf(node, name)` — whether `typeof` definitely produces `name`;
       unions must agree on every constituent, and an intersection answers by
       the constituent that pins the runtime value — a primitive first
@@ -173,7 +181,8 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       another file or the standard library;
       `getPropertyFlags(node, name)` — the member's `TMF_*` flags:
       optional, readonly, method, getter, setter, and for a class member
-      `TMF_PRIVATE` or `TMF_PROTECTED` and `TMF_STATIC`. A static member
+      `TMF_PRIVATE` or `TMF_PROTECTED` and `TMF_STATIC`, and
+      `TMF_DEPRECATED` for a member marked `@deprecated`. A static member
       is a property of the class's own name, never of an instance, and
       `#x` is not `private`: it is told by its name;
       `getElementTypeId(node)`;
@@ -227,12 +236,14 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
 - **`TypesBufferReader`** — direct queries against the words: counts,
   `(id, field)` record reads, pooled lists, the sorted node-type index, the
   file's exports (`exportCount`, `exportField()`), a generic type's
-  parameters (`typeParameters()`), and the string table. This and the builder are the only two modules that know
+  parameters (`typeParameters()`), the deprecated uses (`deprecatedCount`,
+  `deprecatedAt()`, `isDeprecated()`), and the string table. This and the builder are the only two modules that know
   the layout.
 
 - **`toTypeTree(types, parsed, scope)`** — a plain JSON tree: every type
   with its flags spelled out, every exported name, every typed symbol by
-  name, every typed node by position. For debugging and golden files, not for consumption.
+  name, every typed node by position, every identifier that names
+  something deprecated. For debugging and golden files, not for consumption.
 
 - The layout constants (`TYPES_H_*`, `TY_*`, `TM_*`, `SY_*`, `NT_*`), the
   flag words (`TYF_*`, `TYS_*`, `TMF_*`), the origin codes (`TYO_*`), and the
@@ -253,8 +264,8 @@ is what keeps the two producers one format.
 Its _claims_ do have a referee:
 [`scripts/types/conformance-ts.mjs`](../../scripts/types/conformance-ts.mjs)
 runs a corpus through the analysis and holds every positive answer —
-`isTypeOf()`, `isNullish()`, `isArray()`, `isTuple()`, `isAwaitable()` — up
-against `ts.TypeChecker` on the same span. Silence is always allowed;
+`isTypeOf()`, `isNullish()`, `isArray()`, `isTuple()`, `isAwaitable()`,
+`isDeprecated()` — up against `ts.TypeChecker` on the same span. Silence is always allowed;
 `disagree=0` is the standard. `npm run test:conformance:types` runs it.
 
 ## Where the format is specified

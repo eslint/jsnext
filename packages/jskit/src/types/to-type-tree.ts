@@ -17,6 +17,8 @@ import { Types, type TypesOptions } from "./types.js";
 import {
 	EX_NAME,
 	EX_PARAMETERS,
+	EXF_DEPRECATED,
+	EX_FLAGS,
 	EX_TYPE,
 	EX_VALUE,
 	NT_NODE,
@@ -32,6 +34,7 @@ import {
 	TMF_ENUM_UNSETTLED,
 	TMF_PRIVATE,
 	TMF_PROTECTED,
+	TMF_DEPRECATED,
 	TMF_STATIC,
 	TMF_GETTER,
 	TMF_INDEX_NUMBER,
@@ -159,6 +162,7 @@ const MEMBER_FLAG_NAMES: readonly [number, string][] = [
 	[TMF_PRIVATE, "private"],
 	[TMF_PROTECTED, "protected"],
 	[TMF_STATIC, "static"],
+	[TMF_DEPRECATED, "deprecated"],
 ];
 
 /**
@@ -290,6 +294,9 @@ export interface TypeTreeExport {
 
 	/** A generic alias's type parameters, as type IDs. */
 	parameters: number[];
+
+	/** Whether every declaration of the name is marked `@deprecated`. */
+	deprecated: boolean;
 }
 
 export interface TypeTree {
@@ -304,6 +311,9 @@ export interface TypeTree {
 
 	/** Every typed node, in handle order. */
 	nodes: TypeTreeEntry[];
+
+	/** Every identifier that names something deprecated, in handle order. */
+	deprecated: TypeTreeNode[];
 }
 
 /**
@@ -483,8 +493,20 @@ export function toTypeTree(
 			value: buffer.exportField(i, EX_VALUE),
 			type: buffer.exportField(i, EX_TYPE),
 			parameters: buffer.listItems(buffer.exportField(i, EX_PARAMETERS)),
+			deprecated:
+				(buffer.exportField(i, EX_FLAGS) & EXF_DEPRECATED) !== 0,
 		});
 	}
 
-	return { types: typeList, exports: exported, symbols, nodes };
+	const deprecated: TypeTreeNode[] = [];
+
+	for (let i = 0; i < buffer.deprecatedCount; i++) {
+		const node = nodeOf(buffer.deprecatedAt(i));
+
+		if (node !== null) {
+			deprecated.push(node);
+		}
+	}
+
+	return { types: typeList, exports: exported, symbols, nodes, deprecated };
 }
