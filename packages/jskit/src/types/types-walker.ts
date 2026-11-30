@@ -159,6 +159,7 @@ import {
 	N_TSModuleBlock,
 	N_TSModuleDeclaration,
 	N_TSNamedTupleMember,
+	N_TSNamespaceExportDeclaration,
 	N_TSNeverKeyword,
 	N_TSNonNullExpression,
 	N_TSNullKeyword,
@@ -13188,6 +13189,14 @@ export class TypesWalker {
 
 				return type;
 			}
+
+			/*
+			 * `export as namespace Name` names the module, as a global.
+			 * The name is no reference to whatever else the file declares
+			 * under it, so it is not typed as one.
+			 */
+			case N_TSNamespaceExportDeclaration:
+				return TYPE_NONE;
 
 			case N_TaggedTemplateExpression: {
 				const typeArguments = reader.field(node, NODE_C);

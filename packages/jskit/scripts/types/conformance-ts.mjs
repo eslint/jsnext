@@ -82,6 +82,13 @@ const UNJUDGEABLE =
 	ts.TypeFlags.Substitution;
 
 /**
+ * What the checker has where it could not resolve a type, since nothing
+ * is resolved across files here, or where it narrowed every possibility
+ * away. A list of what such a type holds compares with nothing.
+ */
+const UNSETTLED = ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never;
+
+/**
  * Collects every TypeScript file under a directory.
  * @param dir The directory to walk.
  * @param out Where to collect the paths.
@@ -569,6 +576,11 @@ function propertyName(symbol) {
  * @returns `"agree"`, `"disagree"`, or `"skip"`.
  */
 function gradeProperties(names, type, checker, sourceFile) {
+	// Unresolved to the checker, or narrowed away: nothing to compare.
+	if ((type.flags & UNSETTLED) !== 0) {
+		return "skip";
+	}
+
 	// A type parameter's properties are its constraint's.
 	if (
 		heritageMergedElsewhere(
@@ -600,6 +612,10 @@ function gradeProperties(names, type, checker, sourceFile) {
  * @returns `"agree"`, `"disagree"`, or `"skip"`.
  */
 function gradeBases(names, type, checker, sourceFile) {
+	if ((type.flags & UNSETTLED) !== 0) {
+		return "skip";
+	}
+
 	// `this`, narrowed: an intersection with the `this` type.
 	if (
 		(type.flags & ts.TypeFlags.Intersection) !== 0 &&
@@ -681,6 +697,10 @@ function declaredHeritage(type) {
  * @returns `"agree"`, `"disagree"`, or `"skip"`.
  */
 function gradeIndexes(keys, type, checker, sourceFile) {
+	if ((type.flags & UNSETTLED) !== 0) {
+		return "skip";
+	}
+
 	const apparent = checker.getApparentType(type);
 
 	if (heritageMergedElsewhere(apparent, checker, sourceFile, 8)) {
@@ -1209,7 +1229,21 @@ for (const file of [...fixtures.keys(), ...files]) {
 			record(gradeAwaitable(tsType, checker), detail("awaitable"));
 		}
 
-		if (bases !== null) {
+		/*
+		 * A list says what the type the analysis holds for the node has.
+		 * Where the checker narrowed the node to another named type — a
+		 * subclass, after `instanceof` — its list is of that one, and the
+		 * two do not compare.
+		 */
+		const named = queries.typeNameById(queries.resolveTypeId(typeId));
+		const tsNamed = (tsType.aliasSymbol ?? tsType.symbol)?.name;
+		const sameNamed =
+			named === null ||
+			tsNamed === undefined ||
+			tsNamed.startsWith("__") ||
+			named === tsNamed;
+
+		if (bases !== null && sameNamed) {
 			const names = bases.map(base => queries.typeNameById(base));
 
 			record(
@@ -1218,7 +1252,7 @@ for (const file of [...fixtures.keys(), ...files]) {
 			);
 		}
 
-		if (indexes !== null) {
+		if (indexes !== null && sameNamed) {
 			const keys = indexes.map(
 				index =>
 					`${index.readonly ? "readonly " : ""}${queries.typeToStringById(index.keyTypeId)}`,
@@ -1230,7 +1264,7 @@ for (const file of [...fixtures.keys(), ...files]) {
 			);
 		}
 
-		if (typeArguments !== null) {
+		if (typeArguments !== null && sameNamed) {
 			const rendered = typeArguments.map(argument =>
 				queries.typeToStringById(argument),
 			);
@@ -1295,7 +1329,7 @@ for (const file of [...fixtures.keys(), ...files]) {
 			}
 		}
 
-		if (properties !== null) {
+		if (properties !== null && sameNamed) {
 			record(
 				gradeProperties(properties, tsType, checker, sourceFile),
 				detail(
