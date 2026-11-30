@@ -2004,7 +2004,18 @@ A type the analysis derives from another is graded where it names one:
 
 - the awaited type with `getAwaitedType()`: the type itself where the
   analysis says awaiting changes nothing, and otherwise another type,
-  the same one wherever the analysis names an intrinsic type.
+  the same one wherever the analysis names an intrinsic type;
+- the type without `null` and `undefined` with `getNonNullableType()`,
+  and the type a literal belongs to with `getBaseTypeOfLiteralType()`,
+  on the same terms.
+
+These two are derived from the type the analysis holds for a node, which
+may be wider than the checker's — the declared type where the checker
+narrowed, `number` where the checker kept `-1` — or narrower, where the
+analysis narrowed further. So the answers are compared outright only
+where both hold the same type for the node. Elsewhere an intrinsic answer
+has to cover the checker's, which must be assignable to it, and an
+answer the checker's merely includes is skipped.
 
 A type whose declarations are spread over several files is skipped, since
 the standard library's files add to each other's interfaces and one file

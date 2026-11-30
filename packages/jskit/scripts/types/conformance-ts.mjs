@@ -772,6 +772,111 @@ function gradeAwaited(same, name, type, checker, sourceFile) {
 }
 
 /**
+ * The checker's own type for the name of an intrinsic type.
+ * @param name The name, as `Types.typeToStringById()` spells it.
+ * @param checker The type checker.
+ * @returns The type, or `undefined` for a name with none.
+ */
+function intrinsicType(name, checker) {
+	switch (name) {
+		case "any":
+			return checker.getAnyType();
+		case "unknown":
+			return checker.getUnknownType();
+		case "never":
+			return checker.getNeverType();
+		case "void":
+			return checker.getVoidType();
+		case "undefined":
+			return checker.getUndefinedType();
+		case "null":
+			return checker.getNullType();
+		case "string":
+			return checker.getStringType();
+		case "number":
+			return checker.getNumberType();
+		case "bigint":
+			return checker.getBigIntType();
+		case "boolean":
+			return checker.getBooleanType();
+		case "symbol":
+			return checker.getESSymbolType();
+		case "object":
+			return checker.getNonPrimitiveType();
+		case "true":
+			return checker.getTrueType();
+		case "false":
+			return checker.getFalseType();
+		default:
+			return undefined;
+	}
+}
+
+/**
+ * Grades a claim about a type the analysis derives from another, against
+ * what the checker derives.
+ *
+ * Where the two hold the same type for the node, the answers have to
+ * match: the checker's is the intrinsic type the analysis names, or —
+ * where the analysis answers with the type it was asked about — that
+ * type again, assignable each way, since the checker may build the same
+ * union anew. Any other answer names a type of the program, which has
+ * no counterpart to compare, and is taken as it is.
+ *
+ * The analysis may hold a wider type for a node than the checker does:
+ * the declared type where the checker narrowed, `number` where the
+ * checker kept `-1`. What it derives from that is right about what it
+ * holds and need not be what the checker derives from less, so there
+ * the answer is only held to cover the checker's: an intrinsic type the
+ * checker's answer is assignable to. It may hold a narrower one too — a
+ * later `case` of a `switch (true)` is reached only when the earlier
+ * ones failed, which the checker does not use — so an answer the
+ * checker's merely includes is skipped, and only one unrelated to it is
+ * a disagreement.
+ * @param sameInput Whether both hold the same type for the node.
+ * @param same Whether the analysis answers with the type itself.
+ * @param name The name of the derived type when it is an intrinsic one,
+ *      `null` for any other.
+ * @param type The checker's type.
+ * @param expected What the checker derives from it.
+ * @param checker The type checker.
+ * @returns `"agree"`, `"disagree"`, or `"skip"`.
+ */
+function gradeDerived(sameInput, same, name, type, expected, checker) {
+	if (partsOf(type).some(part => (part.flags & UNJUDGEABLE) !== 0)) {
+		return "skip";
+	}
+
+	if (!sameInput) {
+		const covering =
+			name === null ? undefined : intrinsicType(name, checker);
+
+		if (covering === undefined) {
+			return "skip";
+		}
+
+		if (checker.isTypeAssignableTo(expected, covering)) {
+			return "agree";
+		}
+
+		// Narrower than the checker's, where the analysis narrowed further.
+		return checker.isTypeAssignableTo(covering, expected)
+			? "skip"
+			: "disagree";
+	}
+
+	if (name !== null) {
+		return checker.typeToString(expected) === name ? "agree" : "disagree";
+	}
+
+	return !same ||
+		(checker.isTypeAssignableTo(expected, type) &&
+			checker.isTypeAssignableTo(type, expected))
+		? "agree"
+		: "disagree";
+}
+
+/**
  * Maps every span in a TypeScript source file to the deepest node covering
  * exactly that span, which is how a typed node in the buffer finds its
  * counterpart: children are visited after their parents, so the last node
@@ -969,6 +1074,8 @@ for (const file of [...fixtures.keys(), ...files]) {
 		const indexes = queries.indexSignaturesById(typeId);
 		const typeArguments = queries.typeArgumentIdsById(typeId);
 		const awaited = queries.awaitedTypeIdById(typeId);
+		const nonNullable = queries.nonNullableTypeIdById(typeId);
+		const literalBase = queries.baseTypeOfLiteralIdById(typeId);
 
 		if (
 			typeofClaims.length === 0 &&
@@ -980,7 +1087,9 @@ for (const file of [...fixtures.keys(), ...files]) {
 			bases === null &&
 			indexes === null &&
 			typeArguments === null &&
-			awaited === 0
+			awaited === 0 &&
+			nonNullable === 0 &&
+			literalBase === 0
 		) {
 			continue;
 		}
@@ -1080,6 +1189,36 @@ for (const file of [...fixtures.keys(), ...files]) {
 				),
 				detail(`awaited=${queries.typeToStringById(awaited)}`),
 			);
+		}
+
+		for (const [claim, derived, expected] of [
+			[
+				"non-nullable",
+				nonNullable,
+				() => checker.getNonNullableType(tsType),
+			],
+			[
+				"literal-base",
+				literalBase,
+				() => checker.getBaseTypeOfLiteralType(tsType),
+			],
+		]) {
+			if (derived !== 0) {
+				record(
+					gradeDerived(
+						queries.typeToStringById(typeId) ===
+							checker.typeToString(tsType),
+						derived === typeId,
+						derived < TYPE_INTRINSIC_COUNT
+							? queries.typeToStringById(derived)
+							: null,
+						tsType,
+						expected(),
+						checker,
+					),
+					detail(`${claim}=${queries.typeToStringById(derived)}`),
+				);
+			}
 		}
 
 		if (properties !== null) {

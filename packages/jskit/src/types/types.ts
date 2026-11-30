@@ -57,6 +57,7 @@ import {
 	TYF_BIGINT_LIKE,
 	TYF_BIGINT_LITERAL,
 	TYF_BOOLEAN_LIKE,
+	TYF_BOOLEAN_LITERAL,
 	TYF_ENUM,
 	TYF_ENUM_LIKE,
 	TYF_ENUM_LITERAL,
@@ -78,15 +79,19 @@ import {
 	TYF_UNKNOWN,
 	TYF_VOID,
 	TYO_LIB,
+	TYPE_BIGINT,
 	TYPE_BOOLEAN,
 	TYPE_FALSE,
 	TYPE_INTRINSIC_COUNT,
 	TYPE_INTRINSIC_NAMES,
+	TYPE_NEVER,
 	TYPE_NONE,
+	TYPE_NULL,
 	TYPE_NUMBER,
 	TYPE_ORIGIN_NAMES,
 	TYPE_STRING,
 	TYPE_TRUE,
+	TYPE_UNDEFINED,
 	TY_DATA0,
 	TY_DATA1,
 	TY_FLAGS,
@@ -1314,6 +1319,231 @@ export class Types<TNode extends number = number> {
 		}
 
 		return type;
+	}
+
+	/**
+	 * A node's type without `null` and `undefined`.
+	 * @param node The node index or reference.
+	 * @returns The type's ID, `TYPE_NONE` when it is not known.
+	 */
+	getNonNullableTypeId(node: TNode | NodeRef): number {
+		return this.nonNullableTypeIdById(this.getTypeId(node));
+	}
+
+	/**
+	 * A type without `null` and `undefined`, as a `ts.TypeChecker`'s
+	 * `getNonNullableType()` answers: the `string` of a
+	 * `string | null`, `never` for `null` alone, and the type itself
+	 * when it admits neither.
+	 *
+	 * The answer is a type the buffer already holds. A union with one
+	 * constituent left answers with that one, and one with none left
+	 * with `never`; with several left — the `string | number` of a
+	 * `string | number | null`, which may be nowhere in the buffer — it
+	 * answers `TYPE_NONE`. `constituentTypeIds()` lists what is left in
+	 * that case, to be tested one at a time.
+	 *
+	 * `TYPE_NONE` is "no idea" otherwise too: a type parameter, a name
+	 * that may be an alias of a nullable type, `unknown`, and a union
+	 * with `void` in it, which the checker keeps.
+	 * @param type The type ID.
+	 * @returns The type's ID, `TYPE_NONE` when it is not known.
+	 */
+	nonNullableTypeIdById(type: number): number {
+		if (type === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		const buffer = this.#buffer;
+		const resolved = this.resolveTypeId(type);
+		const flags = buffer.typeField(resolved, TY_FLAGS);
+
+		if ((flags & TYF_UNION) === 0) {
+			if (resolved === TYPE_NULL || resolved === TYPE_UNDEFINED) {
+				return TYPE_NEVER;
+			}
+
+			return (flags & (TYF_VOID | TYF_UNKNOWN)) === 0 &&
+				this.#isSettled(resolved)
+				? type
+				: TYPE_NONE;
+		}
+
+		const parts = this.#recordedParts(resolved);
+		let kept = TYPE_NONE;
+		let count = 0;
+
+		for (let i = 0; i < parts.length; i++) {
+			const part = this.resolveTypeId(parts[i]);
+
+			if (part === TYPE_NULL || part === TYPE_UNDEFINED) {
+				continue;
+			}
+
+			if (
+				(buffer.typeField(part, TY_FLAGS) &
+					(TYF_VOID | TYF_UNKNOWN | TYF_UNION)) !==
+					0 ||
+				!this.#isSettled(part)
+			) {
+				return TYPE_NONE;
+			}
+
+			kept = parts[i];
+			count++;
+		}
+
+		if (count === parts.length) {
+			return type;
+		}
+
+		if (count === 0) {
+			return TYPE_NEVER;
+		}
+
+		return count === 1 ? kept : TYPE_NONE;
+	}
+
+	/**
+	 * The type a literal type widens to.
+	 * @param node The node index or reference.
+	 * @returns The type's ID, `TYPE_NONE` when it is not known.
+	 */
+	getBaseTypeOfLiteralId(node: TNode | NodeRef): number {
+		return this.baseTypeOfLiteralIdById(this.getTypeId(node));
+	}
+
+	/**
+	 * The type a literal type belongs to, as a `ts.TypeChecker`'s
+	 * `getBaseTypeOfLiteralType()` answers: `string` for `"a"` and for a
+	 * template literal type, `number` for `1`, `bigint` for `1n`,
+	 * `boolean` for `true`, the enum for one of its members, and the
+	 * type itself when it is no literal.
+	 *
+	 * The answer is a type the buffer already holds, so a union is
+	 * answered when it holds no literal, or when all of it widens to one
+	 * type — `"a" | "b"` is `string` — and `"a" | 1`, whose answer is
+	 * `string | number`, is `TYPE_NONE`. So is a name that may be an
+	 * alias of a literal type: one declared in another file, or one the
+	 * walk could not resolve.
+	 * @param type The type ID.
+	 * @returns The type's ID, `TYPE_NONE` when it is not known.
+	 */
+	baseTypeOfLiteralIdById(type: number): number {
+		if (type === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		const resolved = this.resolveTypeId(type);
+
+		if ((this.#buffer.typeField(resolved, TY_FLAGS) & TYF_UNION) === 0) {
+			const base = this.#literalBase(resolved);
+
+			return base === resolved ? type : base;
+		}
+
+		const parts = this.#recordedParts(resolved);
+		let changed = false;
+		let only = TYPE_NONE;
+
+		for (let i = 0; i < parts.length; i++) {
+			const part = this.resolveTypeId(parts[i]);
+			const base =
+				(this.#buffer.typeField(part, TY_FLAGS) & TYF_UNION) === 0
+					? this.#literalBase(part)
+					: TYPE_NONE;
+
+			if (base === TYPE_NONE) {
+				return TYPE_NONE;
+			}
+
+			changed ||= base !== part;
+
+			if (i === 0) {
+				only = base;
+			} else if (only !== base) {
+				only = TYPE_NONE;
+			}
+		}
+
+		return changed ? only : type;
+	}
+
+	/**
+	 * The type one literal type belongs to.
+	 * @param type The resolved type ID, no union.
+	 * @returns The widened type's ID, the type itself when it is no
+	 *      literal, and `TYPE_NONE` when it may be one unseen.
+	 */
+	#literalBase(type: number): number {
+		const buffer = this.#buffer;
+		const flags = buffer.typeField(type, TY_FLAGS);
+
+		// An enum member first: its flags say number or string as well.
+		if ((flags & TYF_ENUM_LITERAL) !== 0) {
+			return buffer.typeField(type, TY_DATA1);
+		}
+
+		if ((flags & TYF_INTERSECTION) !== 0) {
+			return type;
+		}
+
+		if ((flags & (TYF_STRING_LITERAL | TYF_TEMPLATE_LITERAL)) !== 0) {
+			return TYPE_STRING;
+		}
+
+		if ((flags & TYF_NUMBER_LITERAL) !== 0) {
+			return TYPE_NUMBER;
+		}
+
+		if ((flags & TYF_BIGINT_LITERAL) !== 0) {
+			return TYPE_BIGINT;
+		}
+
+		if ((flags & TYF_BOOLEAN_LITERAL) !== 0) {
+			return TYPE_BOOLEAN;
+		}
+
+		return (flags & TYF_TYPE_PARAMETER) !== 0 || this.#isSettled(type)
+			? type
+			: TYPE_NONE;
+	}
+
+	/**
+	 * Whether a resolved type is the whole of what it stands for: not a
+	 * name the walk could not follow — which may be an alias of a
+	 * nullable type, or of a literal one — and not a type it read past.
+	 * A reference to an array or to one of the standard library's
+	 * generic classes is to an object, whatever its arguments.
+	 * @param type The resolved type ID.
+	 * @returns `true` when nothing about the type is out of sight.
+	 */
+	#isSettled(type: number): boolean {
+		const buffer = this.#buffer;
+		const flags = buffer.typeField(type, TY_FLAGS);
+		const shape = buffer.typeField(type, TY_SHAPE);
+
+		if (
+			flags === 0 ||
+			(flags & (TYF_TYPE_PARAMETER | TYF_INTERSECTION)) !== 0 ||
+			(shape & (TYS_DEFERRED | TYS_UNRESOLVED | TYS_FOREIGN)) !== 0
+		) {
+			return false;
+		}
+
+		if ((shape & TYS_REFERENCE) === 0 || (shape & TYS_ARRAY) !== 0) {
+			return true;
+		}
+
+		const symbol = buffer.typeField(type, TY_SYMBOL);
+
+		return (
+			symbol !== 0 &&
+			buffer.symbolField(symbol - 1, SY_ORIGIN) === TYO_LIB &&
+			LIB_TYPE_PARAMETERS.has(
+				buffer.string(buffer.symbolField(symbol - 1, SY_NAME)),
+			)
+		);
 	}
 
 	/**

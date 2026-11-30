@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { typesOf, refAt } from "./helpers.js";
+import { typesOf } from "./helpers.js";
 
 /**
  * The property names of the type an identifier has where it is read.
@@ -19,12 +19,12 @@ import { typesOf, refAt } from "./helpers.js";
 function propertiesAt(code: string, snippet: string): string[] | null {
 	const fixture = typesOf(code);
 	const name = /^[\w$]+/u.exec(snippet)![0];
-	const ref = refAt(fixture, code, "Identifier", snippet);
+	const start = new RegExp(`(?<![\\w$])${name};`, "u").exec(code)!.index;
 
 	return fixture.queries.getPropertyNames({
 		type: "Identifier",
-		start: ref.start,
-		end: ref.start + name.length,
+		start,
+		end: start + name.length,
 	});
 }
 
@@ -226,7 +226,7 @@ value;`;
 function basesAt(code: string, snippet: string): string[] | null {
 	const fixture = typesOf(code);
 	const name = /^[\w$]+/u.exec(snippet)![0];
-	const start = code.indexOf(snippet);
+	const start = new RegExp(`(?<![\\w$])${name};`, "u").exec(code)!.index;
 	const bases = fixture.queries.getBaseTypeIds({
 		type: "Identifier",
 		start,
@@ -379,7 +379,7 @@ untyped;`;
 function indexesAt(code: string, snippet: string): string[] | null {
 	const fixture = typesOf(code);
 	const name = /^[\w$]+/u.exec(snippet)![0];
-	const start = code.indexOf(snippet);
+	const start = new RegExp(`(?<![\\w$])${name};`, "u").exec(code)!.index;
 	const found = fixture.queries.getIndexSignatures({
 		type: "Identifier",
 		start,
@@ -505,7 +505,7 @@ untyped;`;
 function argumentsAt(code: string, snippet: string): string[] | null {
 	const fixture = typesOf(code);
 	const name = /^[\w$]+/u.exec(snippet)![0];
-	const start = code.indexOf(snippet);
+	const start = new RegExp(`(?<![\\w$])${name};`, "u").exec(code)!.index;
 	const found = fixture.queries.getTypeArgumentIds({
 		type: "Identifier",
 		start,
