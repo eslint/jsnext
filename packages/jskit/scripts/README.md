@@ -76,8 +76,14 @@ calls, so the programs in `tests/types/fixtures/conformance.json` are graded
 ahead of it on every run: they are where an overloaded call or an interface
 declared twice gets checked.
 
+A third argument names the package the checker is loaded from, and
+`npm run test:conformance:types` runs the corpus twice: against `typescript`,
+and against `typescript-6`, the newest release line whose API the script can
+call and the newest `typescript-eslint` accepts. TypeScript 7 has no
+`ts.createProgram()`, so it is not graded against.
+
 ```
-files=… claims=… agree=… disagree=0 skipped=… unmatched=… threw=0
+typescript=… files=… claims=… agree=… disagree=0 skipped=… unmatched=… threw=0
 ```
 
 `disagree` and `threw` are its two zeros: a disagreement is an unsound claim,
@@ -172,7 +178,8 @@ files=… threw=0 kinds=… exercised=… problems=0        # parse/conformance-
 derived=… declared=… identical=… differ=0             # parse/derive-shapes
 binary files=… ok=… mismatch=0 threw=0                # scope/conformance-js
 tree   files=… ok=… mismatch=0 threw=0
-files=… claims=… agree=… disagree=0 skipped=… …       # types/conformance-ts
+typescript=5.… files=… claims=… disagree=0 …         # types/conformance-ts
+typescript=6.… files=… claims=… disagree=0 …         # the same, against TypeScript 6
 ```
 
 ## Two scripts test the rejecting half
@@ -373,6 +380,7 @@ node scripts/parse/conformance-ts.mjs ../some-project/src 500
 node scripts/parse/conformance-types.mjs ../../node_modules 5000
 node scripts/scope/conformance-js.mjs ../some-react-app/src 500
 node scripts/types/conformance-ts.mjs ../../node_modules 300
+node scripts/types/conformance-ts.mjs ../../node_modules 300 typescript-6
 ```
 
 Pointing one at a React codebase is the way to cover JSX with something wider
