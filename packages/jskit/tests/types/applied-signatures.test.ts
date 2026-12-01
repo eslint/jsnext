@@ -261,48 +261,183 @@ host.g(s);`;
 		).toBe("{ g: unknown }");
 	});
 
-	it("answers as declared where the return type does not say", () => {
+	it("reads a type parameter off the argument where the return type does not say", () => {
 		const code = `declare function log<T>(x: T): void;
 declare function cb<T, U>(x: T, f: (v: T) => U): U;
-declare function opt<T>(x?: T): T | undefined;
-declare function is<T>(x: unknown, y: T): x is T;
+declare function two<A, B>(a: A, b: B[]): A;
+declare function same<T>(a: T, b: T): boolean;
+declare function boxed<T>(x: Promise<T>): void;
+declare function part<T>(x: T): [T | undefined, T];
 declare function plain(x: string): string;
-declare const s: string;
+declare const s: string; declare const n: number; declare const ns: number[];
+declare const sn: string | undefined; declare const p: Promise<Date>;
 log(s);
+log(ns);
+log(sn);
+log(sn!);
+log(s as unknown);
+log(new Date());
 cb(s, v => v.length);
-opt(s);
-is(s, s);
+two(s, ns);
+same(s, n);
+boxed(p);
+part(s);
 plain(s);`;
 
 		expect(
 			signaturesOf(
 				code,
 				"log(s)",
+				"log(ns)",
+				"log(sn)",
+				"log(sn!)",
+				"log(s as unknown)",
+				"log(new Date())",
 				"cb(s, v => v.length)",
-				"opt(s)",
-				"is(s, s)",
+				"two(s, ns)",
+				"same(s, n)",
+				"boxed(p)",
+				"part(s)",
 				"plain(s)",
 			),
 		).toEqual([
-			"(T) => void",
-			"(T, (T) => U) => U",
-			"(T | undefined) => T | undefined",
-			"(unknown, T) => x is T",
+			"(string) => void",
+			"(number[]) => void",
+			"(string | undefined) => void",
+			"(string) => void",
+			"(unknown) => void",
+			"(Date) => void",
+			"(string, (string) => number) => number",
+			"(string, number[]) => string",
+			"(string, string) => boolean",
+			"(Promise<Date>) => void",
+			"(string) => [string | undefined, string]",
 			"(string) => string",
 		]);
 	});
 
-	it("answers as declared where a ?. may stop the call short", () => {
-		const code = `declare const o: { f<T>(x: T): T; g: { h<T>(x: T): T } } | undefined;
+	it("reads a type parameter off the type arguments a call writes", () => {
+		const code = `declare function log<T>(x: T): void;
+declare function two<A, B>(a: A, b: B): void;
+declare const s: string; declare const n: number;
+log<string>(s);
+log<number | string>(n);
+log<"a">("a");
+two<string, number>(s, n);
+two<string>(s, n);`;
+
+		expect(
+			signaturesOf(
+				code,
+				"log<string>(s)",
+				"log<number | string>(n)",
+				'log<"a">("a")',
+				"two<string, number>(s, n)",
+				"two<string>(s, n)",
+			),
+		).toEqual([
+			"(string) => void",
+			"(number | string) => void",
+			'("a") => void',
+			"(string, number) => void",
+
+			// One too few is an error, and is read off the arguments.
+			"(string, number) => void",
+		]);
+	});
+
+	it("answers as declared where an argument may not be what the checker infers", () => {
+		const code = `declare function log<T>(x: T): void;
+declare function opt<T>(x?: T): T | undefined;
+declare function is<T>(x: unknown, y: T): x is T;
+declare function bound<T extends object>(x: T): void;
+declare function rest<T>(...xs: T[]): void;
+declare function back<T>(f: (x: T) => void): void;
+declare function two<A, B>(a: A, b: B[]): A;
+enum Color { Red }
+declare const s: string; declare const ns: number[]; declare const k: "a";
+declare const t: true; declare const key: unique symbol;
+log(k);
+log("written");
+log(1);
+log(t);
+log(Color.Red);
+log(key);
+log([s]);
+log({ s });
+log(missing);
+log(...ns);
+opt(s);
+opt();
+is(s, s);
+bound(ns);
+rest(s, s);
+back(log);
+two(s, [1]);`;
+
+		expect(
+			signaturesOf(
+				code,
+				"log(k)",
+				'log("written")',
+				"log(1)",
+				"log(t)",
+				"log(Color.Red)",
+				"log(key)",
+				"log([s])",
+				"log({ s })",
+				"log(missing)",
+				"log(...ns)",
+				"opt(s)",
+				"opt()",
+				"is(s, s)",
+				"bound(ns)",
+				"rest(s, s)",
+				"back(log)",
+				"two(s, [1])",
+			),
+		).toEqual([
+			// A literal may be the argument's own, which the checker widens.
+			"(T) => void",
+			"(T) => void",
+			"(T) => void",
+			"(T) => void",
+			"(T) => void",
+			"(T) => void",
+
+			// A literal written in place is typed by where it is.
+			"(T) => void",
+			"(T) => void",
+			"(T) => void",
+			"(T) => void",
+			"(T | undefined) => T | undefined",
+			"(T | undefined) => T | undefined",
+
+			// A type predicate is no type the call has.
+			"(unknown, T) => x is T",
+			"(T) => void",
+			"(T[]) => void",
+			"((T) => void) => void",
+			"(A, B[]) => A",
+		]);
+	});
+
+	it("applies the type arguments of a call a ?. may stop short", () => {
+		const code = `declare const o: { f<T>(x: T): T; g: { h<T>(x: T): void } } | undefined;
 declare const s: string;
 o?.f(s);
 o?.g.h(s);
-o!.f(s);`;
+o!.f(s);
+o?.f("a");`;
 
-		expect(signaturesOf(code, "o?.f(s)", "o?.g.h(s)", "o!.f(s)")).toEqual([
-			"(T) => T",
-			"(T) => T",
+		expect(
+			signaturesOf(code, "o?.f(s)", "o?.g.h(s)", "o!.f(s)", 'o?.f("a")'),
+		).toEqual([
+			// What it returns has the `undefined` the `?.` adds.
+			"(string) => string | undefined",
+			"(string) => void | undefined",
 			"(string) => string",
+			"(T) => T",
 		]);
 	});
 
@@ -420,8 +555,8 @@ const g: string = gen<string>(a);`;
 				"gen<string>(a)",
 			),
 		).toEqual([
-			"(T) => ?",
-			"(T) => [T | undefined, T]",
+			"(string) => ?",
+			"(string) => [string | undefined, string]",
 			"(T, T | E | undefined) => T",
 			"(W<T>) => T",
 			"((V, T) => void) => T",

@@ -234,18 +234,28 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       `new (number) => Box<number>` for `new Box(1)`. That
       signature is no type of the buffer, so its ID is one the `Types`
       object keeps beside it, as it keeps a union it makes; it returns
-      the type recorded for the call, and is as exact as that type is —
-      `number` where the checker kept a literal the walk widened.
-      What a type parameter stands for is read off that type and the
-      return type declared: `T` beside `string`, `T[]` beside
-      `string[]`, `Box<T>` beside `Box<string>`. Where that does
-      not say — a type parameter the return type does not mention, or
-      mentions only in a union, a type predicate, or a member of an
-      object type — and where a parameter's type mentions one inside an
+      the type recorded for the call, and is as exact as that type is.
+      What a type parameter stands for is read off the type arguments
+      the call writes, `log<string>(s)`; off the call's type and the
+      return type declared, `T` beside `string`, `T[]` beside
+      `string[]`, `Box<T>` beside `Box<string>`; and, for one the
+      return type does not give up, off the argument handed to a
+      parameter that mentions it, so `log(s)` through
+      `function log<T>(x: T): void` answers `(string) => void`. An
+      argument is read only where it is a name, a member, a call, or
+      an assertion and its type has no literal in it, since the checker
+      widens a literal that is the argument's own and nothing here
+      says which is; and only for a type parameter with no constraint.
+      A call a `?.` may stop short answers the same way, returning
+      the call's type with the `undefined` the `?.` adds. Where a
+      type parameter a parameter mentions is still not known — one
+      behind a union, a rest parameter, or a callback, or handed a
+      literal — and where a parameter's type mentions one inside an
       object type, an intersection, a conditional or mapped type, or a
       generic callback, the answer is the signature as declared, which
-      still mentions its type parameters. So is the answer for a call
-      a `?.` may stop short, and for a `new` through a generic
+      still mentions its type parameters. So is the answer for a
+      signature that returns a type predicate about a type parameter,
+      and for a `new` through a generic
       construct signature. A call through a union of functions,
       `f("a")` for `f` typed
       `((x: string) => void) | ((x: string) => number)`, goes through
