@@ -10127,11 +10127,7 @@ export class TypesWalker {
 				? reader.field(parameter, NODE_B)
 				: 0;
 
-		if (
-			annotation !== 0 &&
-			reader.kind(reader.field(annotation, NODE_A)) ===
-				N_TSTemplateLiteralType
-		) {
+		if (annotation !== 0) {
 			this.#annotated(annotation);
 		}
 	}
@@ -12341,8 +12337,10 @@ export class TypesWalker {
 							modifiers,
 						node: this.#handle(member),
 					});
-				} else if (!isStatic) {
-					inexact = true;
+				} else {
+					// Read as an interface's is, for the queries to name.
+					this.#patternKey(reader.field(member, NODE_A));
+					inexact = inexact || !isStatic;
 				}
 			}
 		}

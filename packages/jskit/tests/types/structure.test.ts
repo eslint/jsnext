@@ -111,7 +111,9 @@ indexed;`;
 		expect(propertiesAt(shadowed, "it1;")).toBeNull();
 		expect(propertiesAt(computed, "keyed;")).toBeNull();
 		expect(propertiesAt(computed, "patterned;")).toBeNull();
-		expect(propertiesAt(computed, "indexed;")).toBeNull();
+
+		// A pattern in a class's body is read as an interface's is.
+		expect(propertiesAt(computed, "indexed;")).toEqual([]);
 	});
 
 	it("answers no index signatures for a library type that has one", () => {
@@ -555,7 +557,6 @@ computed; quoted; method; named; bySymbol; byString; byFloat; ofClass; ofIndexed
 			"computed",
 			"quoted",
 			"method",
-			"named",
 			"bySymbol",
 			"byFloat",
 			"ofList",
@@ -568,6 +569,9 @@ computed; quoted; method; named; bySymbol; byString; byFloat; ofClass; ofIndexed
 
 		// Indexed by number, which is no property.
 		expect(propertiesAt(code, "like;")).toEqual(["length"]);
+
+		// Indexed by every key `PropertyKey` stands for.
+		expect(propertiesAt(code, "named;")).toEqual(["a"]);
 
 		// What a spread copies, and a key that makes an index signature.
 		expect(propertiesAt(code, "byString;")).toEqual([]);
@@ -1253,15 +1257,76 @@ a; b; c; d; e;`;
 		expect(propertiesAt(code, "a;")).toEqual(["a"]);
 	});
 
-	it("answers null for a key written any other way", () => {
+	it("lists one signature for each key a union or a name stands for", () => {
 		const code = `type Key = string;
+type Keys = string | number;
+type Pattern = \`data-\${string}\`;
 interface ByUnion { [key: string | number]: number }
+interface WithSymbol { [key: string | symbol]: boolean; a: true }
 interface ByName { [key: Key]: number }
+interface ByNames { [key: Keys]: number }
+interface ByAny { [key: PropertyKey]: unknown }
+interface ByPattern { readonly [key: Pattern | number]: string }
+interface Sub extends ByUnion { [key: symbol]: 3 }
+class Held { [key: Keys]: number; q = 1; static [key: Key]: number }
 declare const a: ByUnion;
-declare const b: ByName;
-a; b;`;
+declare const b: WithSymbol;
+declare const c: ByName;
+declare const d: ByNames;
+declare const e: ByAny;
+declare const f: ByPattern;
+declare const g: Sub;
+declare const h: Held;
+a; b; c; d; e; f; g; h;`;
 
-		for (const name of ["a", "b"]) {
+		expect(indexesAt(code, "a;")).toEqual([
+			"[string]: number",
+			"[number]: number",
+		]);
+		expect(indexesAt(code, "b;")).toEqual([
+			"[string]: boolean",
+			"[symbol]: boolean",
+		]);
+		expect(indexesAt(code, "c;")).toEqual(["[string]: number"]);
+		expect(indexesAt(code, "d;")).toEqual([
+			"[string]: number",
+			"[number]: number",
+		]);
+		expect(indexesAt(code, "e;")).toEqual([
+			"[string]: unknown",
+			"[number]: unknown",
+			"[symbol]: unknown",
+		]);
+		expect(indexesAt(code, "f;")).toEqual([
+			"readonly [`data-${string}`]: string",
+			"readonly [number]: string",
+		]);
+
+		// A nearer signature first, then those of what it extends.
+		expect(indexesAt(code, "g;")).toEqual([
+			"[symbol]: 3",
+			"[string]: number",
+			"[number]: number",
+		]);
+		expect(indexesAt(code, "h;")).toEqual([
+			"[string]: number",
+			"[number]: number",
+		]);
+		expect(propertiesAt(code, "h;")).toEqual(["q"]);
+	});
+
+	it("answers null for a key that is no key type", () => {
+		const code = `enum Color { Red }
+type Mixed = string | Color;
+interface ByEnum { [key: Color]: number }
+interface ByMixed { [key: Mixed]: number }
+interface ByMissing { [key: Missing]: number }
+declare const a: ByEnum;
+declare const b: ByMixed;
+declare const c: ByMissing;
+a; b; c;`;
+
+		for (const name of ["a", "b", "c"]) {
 			expect(indexesAt(code, `${name};`)).toBeNull();
 		}
 	});

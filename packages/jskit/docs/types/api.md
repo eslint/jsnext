@@ -388,7 +388,10 @@ mixin(Base)`, answers with the instance type of the class
           template literal type of a pattern such as
           `data-${string}`: those the type declares and
           those of each type it extends, a nearer one hiding a farther
-          one for the same key. An array is read by number, so
+          one for the same key. A key written as a union has one
+          signature for each constituent, `[key: string | number]`,
+          and one written as a name has those of what the name stands
+          for, the library's `PropertyKey` among them. An array is read by number, so
           `readonly string[]` answers with one readonly signature from
           `number` to `string`. An object literal has one for a key
           computed from no literal, `{ [text]: 1 }`, with `TYPE_NONE`
@@ -400,8 +403,8 @@ mixin(Base)`, answers with the instance type of the class
           none of them readonly, and one with anything beside the
           spread has none. An empty list is "declares none". `null` on
           the terms `getPropertyNames()` keeps; for a type that
-          declares a signature keyed any other way — a union,
-          `[key: string | number]`, or a type by another name; for a
+          declares a signature keyed by anything else, an enum or a
+          name nothing declares; for a
           type of the library that has one, `string` among them, whose
           type has no ID here; and for a tuple.
         - `getTypeArgumentIds(node)` — the type arguments of a

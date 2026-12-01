@@ -70,8 +70,6 @@ import {
 	N_TSNumberKeyword,
 	N_TSPropertySignature,
 	N_TSStringKeyword,
-	N_TSSymbolKeyword,
-	N_TSTemplateLiteralType,
 	N_TSTypeLiteral,
 	supplySource,
 } from "../parse/index.js";
@@ -5356,18 +5354,18 @@ export class Types<TNode extends number = number> {
 					continue;
 				}
 
-				const index =
+				const indexes =
 					memberKind === N_TSIndexSignature
-						? this.#indexSignatureAt(member)
+						? this.#indexSignaturesAt(member)
 						: null;
 
-				// A call signature, or a key that is a type by another name.
-				if (index === null) {
+				// A call signature, or a key that is no key type this reads.
+				if (indexes === null) {
 					return null;
 				}
 
-				if (index.keyTypeId !== TYPE_NONE) {
-					unrecorded.indexes.push(index);
+				for (let k = 0; k < indexes.length; k++) {
+					unrecorded.indexes.push(indexes[k]);
 				}
 			}
 		}
@@ -5430,18 +5428,14 @@ export class Types<TNode extends number = number> {
 			}
 
 			if (kind === N_TSIndexSignature) {
-				const index = this.#indexSignatureAt(member);
+				const indexes = this.#indexSignaturesAt(member);
 
-				if (
-					index === null ||
-					(index.keyTypeId !== TYPE_NONE &&
-						index.keyTypeId !== TYPE_SYMBOL)
-				) {
+				if (indexes === null) {
 					return false;
 				}
 
-				if (index.keyTypeId !== TYPE_NONE) {
-					unrecorded.indexes.push(index);
+				for (let j = 0; j < indexes.length; j++) {
+					unrecorded.indexes.push(indexes[j]);
 				}
 
 				continue;
@@ -5546,14 +5540,18 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
-	 * The index signature a `TSIndexSignature` node writes, where its
-	 * key is a symbol or a template pattern.
+	 * The index signatures a `TSIndexSignature` node writes that the
+	 * record does not hold: one for each key type but a lone `string` or
+	 * `number`. A key written as a union makes one for each constituent,
+	 * and one written as a name makes those of what the name stands for,
+	 * which the walk read and recorded against the key's node.
 	 * @param member The node index.
-	 * @returns The signature; one keyed by `TYPE_NONE` for a key that is
-	 *      `string` or `number`, which the record holds; and `null` for
-	 *      a key written any other way.
+	 * @returns The signatures, none for a key written `string` or
+	 *      `number`, which the record holds; `null` for a key that is
+	 *      no `string`, `number`, `symbol`, or template pattern, nor a
+	 *      union of those.
 	 */
-	#indexSignatureAt(member: number): IndexSignature | null {
+	#indexSignaturesAt(member: number): IndexSignature[] | null {
 		const buffer = this.#buffer;
 		const reader = this.#reader;
 		const parameters = reader.field(member, NODE_A);
@@ -5564,43 +5562,115 @@ export class Types<TNode extends number = number> {
 		const annotation =
 			parameter === 0 ? 0 : reader.field(parameter, NODE_B);
 		const key = annotation === 0 ? 0 : reader.field(annotation, NODE_A);
+		const kind = key === 0 ? 0 : reader.kind(key);
 		const written = reader.field(member, NODE_B);
-		let keyTypeId: number;
+		const signatures: IndexSignature[] = [];
+		const parts: number[] = [];
 
-		switch (key === 0 ? 0 : reader.kind(key)) {
-			case N_TSStringKeyword:
-			case N_TSNumberKeyword:
-				keyTypeId = TYPE_NONE;
-				break;
-			case N_TSSymbolKeyword:
-				keyTypeId = TYPE_SYMBOL;
-				break;
-			case N_TSTemplateLiteralType:
-				keyTypeId = buffer.typeOfNode(typeNodeHandle(reader, key));
-
-				// A pattern the walk did not read, as in a class's body.
-				if (keyTypeId === TYPE_NONE) {
-					return null;
-				}
-
-				break;
-			default:
-				return null;
+		if (kind === N_TSStringKeyword || kind === N_TSNumberKeyword) {
+			return signatures;
 		}
 
-		return {
-			keyTypeId,
-			typeId:
-				written === 0
-					? TYPE_NONE
-					: buffer.typeOfNode(
-							typeNodeHandle(
-								reader,
-								reader.field(written, NODE_A),
-							),
-						),
-			readonly: (reader.flags(member) & NF_READONLY) !== 0,
-		};
+		const named =
+			key === 0
+				? TYPE_NONE
+				: this.#resolved(
+						buffer.typeOfNode(typeNodeHandle(reader, key)),
+					);
+		const aliased = this.#libAliasParts(named);
+
+		if (aliased !== null) {
+			for (let i = 0; i < aliased.length; i++) {
+				parts.push(aliased[i]);
+			}
+		} else if (
+			named === TYPE_NONE ||
+			!this.#flatten(named, parts, LOOKUP_DEPTH) ||
+			parts.length === 0
+		) {
+			return null;
+		}
+
+		const typeId =
+			written === 0
+				? TYPE_NONE
+				: buffer.typeOfNode(
+						typeNodeHandle(reader, reader.field(written, NODE_A)),
+					);
+
+		for (let i = 0; i < parts.length; i++) {
+			const part = this.#resolved(parts[i]);
+			const flags = buffer.typeField(part, TY_FLAGS);
+			let keyTypeId: number;
+
+			if (flags === TYF_STRING) {
+				keyTypeId = TYPE_STRING;
+			} else if (flags === TYF_NUMBER) {
+				keyTypeId = TYPE_NUMBER;
+			} else if (flags === TYF_SYMBOL) {
+				keyTypeId = TYPE_SYMBOL;
+			} else if (flags === TYF_TEMPLATE_LITERAL) {
+				keyTypeId = part;
+			} else {
+				return null;
+			}
+
+			signatures.push({
+				keyTypeId,
+				typeId,
+				readonly: (reader.flags(member) & NF_READONLY) !== 0,
+			});
+		}
+
+		return signatures;
+	}
+
+	/**
+	 * What an alias of the standard library's stands for, where that is
+	 * built-in types alone: `string`, `number`, and `symbol` for
+	 * `PropertyKey`. A built-in type has one ID in every buffer, so the
+	 * library's list is read as it is.
+	 * @param type The ID of a reference to the alias, resolved.
+	 * @returns The types, or `null` for anything else.
+	 */
+	#libAliasParts(type: number): number[] | null {
+		const buffer = this.#buffer;
+		const symbol =
+			type === TYPE_NONE ? 0 : buffer.typeField(type, TY_SYMBOL);
+
+		if (
+			symbol === 0 ||
+			(buffer.typeField(type, TY_SHAPE) & TYS_REFERENCE) === 0 ||
+			buffer.typeField(type, TY_DATA0) !== 0 ||
+			buffer.symbolField(symbol - 1, SY_ORIGIN) !== TYO_LIB
+		) {
+			return null;
+		}
+
+		const library = libTypes();
+		const reader = library.reader;
+		const entry = library.exportOf(
+			buffer.string(buffer.symbolField(symbol - 1, SY_NAME)),
+		);
+		const declared =
+			entry === -1 ? TYPE_NONE : reader.exportField(entry, EX_TYPE);
+
+		if (
+			declared === TYPE_NONE ||
+			(reader.typeField(declared, TY_FLAGS) & TYF_UNION) === 0
+		) {
+			return null;
+		}
+
+		const parts = reader.listItems(reader.typeField(declared, TY_DATA0));
+
+		for (let i = 0; i < parts.length; i++) {
+			if (parts[i] >= TYPE_INTRINSIC_COUNT) {
+				return null;
+			}
+		}
+
+		return parts;
 	}
 
 	/**
