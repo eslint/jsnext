@@ -311,10 +311,13 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           `{ ...o, a: 1 }`, where that is an object type whose own
           structure is known and no class's instance, and a member
           under a computed key whose type is one string literal, or a
-          number written as its own name. A union of object types
-          lists the names every constituent has; a private or protected
-          one only where each has it from the one declaration, as a
-          class and its subclass do. A member declared under a
+          number written as its own name. A union lists the names the
+          checker finds in every constituent, by any route it has:
+          `toString` and `valueOf` for `A | string`, the members of
+          `A` for `A | { [key: string]: string }`, and none for
+          `A | undefined`; a private or protected one only where each
+          has it from the one declaration, as a class and its subclass
+          do. A member declared under a
           well-known symbol is listed as it is written,
           `[Symbol.iterator]`, for a type of this file and for one of
           the library's, `Map` among them. It is a name only:
@@ -326,10 +329,11 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           symbol, and from that too in a file that writes `Symbol` as
           anything but the global; for a spread of a class's instance, of a union, or
           of a type with an index signature; for a type with a call
-          signature; for a union with a constituent that is no object
-          type written as a type, that has an index signature, or
-          that names a member as `Object` does, `toString`, since the
-          checker finds those in every constituent; and for an
+          signature; for a union whose list turns on which
+          constituent the checker reads first, as `A | Named` does
+          where `Named` declares `toString`, and for one with a
+          constituent that is an intersection, a type parameter, an
+          enum, or a tuple; and for an
           intersection and a function. An array answers with the
           members of the library's `Array`, or of `ReadonlyArray`, an
           array literal only where nothing around it gives it a type; a

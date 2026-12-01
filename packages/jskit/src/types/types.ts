@@ -27,6 +27,7 @@ import {
 	N_TSAbstractAccessorProperty,
 	N_TSAbstractMethodDefinition,
 	N_TSAbstractPropertyDefinition,
+	N_TSFunctionType,
 	N_TSParameterProperty,
 	NODE_A,
 	NODE_B,
@@ -104,6 +105,8 @@ import {
 	TYF_ANY,
 	TYF_BIGINT_LIKE,
 	TYF_BIGINT_LITERAL,
+	TYF_BIGINT,
+	TYF_BOOLEAN,
 	TYF_BOOLEAN_LIKE,
 	TYF_BOOLEAN_LITERAL,
 	TYF_ENUM,
@@ -118,6 +121,7 @@ import {
 	TYF_NUMBER_LITERAL,
 	TYF_OBJECT,
 	TYF_STRING,
+	TYF_SYMBOL,
 	TYF_STRING_LIKE,
 	TYF_STRING_LITERAL,
 	TYF_SYMBOL_LIKE,
@@ -290,6 +294,47 @@ interface LibMembers {
 	/** The `TMF_INDEX_*` flags of the index signatures it declares. */
 	indexes: number;
 }
+
+/** What a constituent of a union brings to the union's properties. */
+interface UnionPart {
+	/** The names of the members it declares or inherits. */
+	names: string[];
+
+	/** The `TMF_INDEX_*` flags of its index signatures. */
+	indexes: number;
+
+	/** The names it has besides from the library's `Function`. */
+	inherited: string[];
+
+	/** Whether it is an object literal, given any member it lacks. */
+	open: boolean;
+
+	/**
+	 * Where the checker reads it among the union's constituents, for a
+	 * built-in primitive, which it reads first; `-1` for any other.
+	 */
+	rank: number;
+}
+
+/**
+ * The flags of the built-in primitives, in the order a `ts.TypeChecker`
+ * makes them, which is the order it reads them in as a union's
+ * constituents: before any type a program declares.
+ */
+const UNION_RANKS: readonly number[] = [
+	TYF_STRING,
+	TYF_NUMBER,
+	TYF_BIGINT,
+	TYF_BOOLEAN_LITERAL,
+	TYF_BOOLEAN,
+	TYF_SYMBOL,
+];
+
+/**
+ * A symbol-keyed index signature among a union part's: no `TMF_*` flag
+ * of the buffer's, and no bit either of them uses.
+ */
+const TMF_INDEX_SYMBOL = 1 << 30;
 
 /** What a declaration writes that its record leaves out. */
 interface Unrecorded {
@@ -3347,7 +3392,10 @@ export class Types<TNode extends number = number> {
 	 * An object literal lists what it spreads in, `{ ...o, a: 1 }`, where
 	 * that is an object whose own structure is known, and a member under
 	 * a computed key whose type is one string or number literal. A union
-	 * of object types lists the names every constituent has.
+	 * lists the names the checker finds in every constituent, by any
+	 * route it has: `toString` and `valueOf` for `A | string`, and
+	 * nothing for `A | undefined`. It answers `null` where that list
+	 * turns on which constituent the checker reads first.
 	 *
 	 * A member declared under a well-known symbol is listed under the
 	 * name it is written by, `[Symbol.iterator]`. No record holds one,
@@ -3433,53 +3481,133 @@ export class Types<TNode extends number = number> {
 	 *
 	 * The checker finds a name in a constituent in more ways than its
 	 * list of members: through an index signature, among the members
-	 * every object has, and, for an object literal, as a member it lacks
-	 * and is given. So each constituent has to be an object type written
-	 * as a type, with no index signature, and no member named as one of
-	 * `Object`'s is. A private or protected member is the union's only
-	 * where every constituent has it from the one declaration, as a
-	 * class and its subclass do.
+	 * every object has and every function has, and, for an object
+	 * literal, as a member it lacks and is given. Each is followed here.
+	 * A union with `undefined`, `null`, or `void` in it has no
+	 * properties at all.
+	 *
+	 * The checker lists the names of its first constituent that has no
+	 * index signature. It reads the built-in primitives first, `string`
+	 * before `number`, and after them which is first is its own affair.
+	 * So where no primitive settles it, a list is given only if it comes
+	 * out the same whichever is first: where every name the constituents
+	 * share is one each such constituent declares.
+	 *
+	 * A private or protected member is the union's only where every
+	 * constituent has it from the one declaration, as a class and its
+	 * subclass do.
 	 * @param union The union's type ID, resolved.
-	 * @returns The names, in the order the first constituent declares
-	 *      them, or `null` when a constituent is not such a type.
+	 * @returns The names, or `null` when a constituent is nothing this
+	 *      reads, and when the list turns on the constituents' order.
 	 */
 	#unionNames(union: number): string[] | null {
 		const buffer = this.#buffer;
 		const parts: number[] = [];
-		let shared: string[] = [];
+		const found: UnionPart[] = [];
 
 		if (!this.#flatten(union, parts, LOOKUP_DEPTH)) {
 			return null;
 		}
 
 		for (let i = 0; i < parts.length; i++) {
-			const structure = this.#structure(parts[i]);
-			const handle = buffer.typeField(this.#resolved(parts[i]), TY_NODE);
+			const flags = buffer.typeField(this.#resolved(parts[i]), TY_FLAGS);
 
+			// Nothing is a property of `undefined`, so of the union.
 			if (
-				structure === null ||
-				(handle !== 0 &&
-					this.#reader.kind(
-						typeNodeAtHandle(this.#reader, handle),
-					) === N_ObjectExpression) ||
-				structure.libIndexes !== 0 ||
-				this.#indexesOf(structure).length !== 0
+				flags !== 0 &&
+				(flags & ~(TYF_UNDEFINED | TYF_NULL | TYF_VOID)) === 0
 			) {
+				return [];
+			}
+		}
+
+		// Filled by the same pass over the program that finds what is apart.
+		this.#isDeclaredApart(TYPE_NONE);
+
+		// What every object has, and every function, is the library's.
+		if (
+			this.#declaredNames.has("Object") ||
+			this.#declaredNames.has("Function")
+		) {
+			return null;
+		}
+
+		for (let i = 0; i < parts.length; i++) {
+			const part = this.#unionPart(parts[i]);
+
+			if (part === null) {
 				return null;
 			}
 
-			const names = this.#namesOf(structure, 0);
+			found.push(part);
+		}
 
-			for (let j = 0; j < names.length; j++) {
-				if (OBJECT_MEMBER_NAMES.has(names[j])) {
+		/*
+		 * The checker reads its constituents in the order it made them,
+		 * up to the first with no index signature. The built-in
+		 * primitives it made first of all, in one order always.
+		 */
+		const first = found
+			.filter(part => part.rank !== -1)
+			.sort((a, b) => a.rank - b.rank);
+		const rest = found.filter(part => part.rank === -1);
+		const candidates: string[] = [];
+		let settled = false;
+
+		for (let i = 0; i < first.length && !settled; i++) {
+			for (let j = 0; j < first[i].names.length; j++) {
+				candidates.push(first[i].names[j]);
+			}
+
+			settled = first[i].indexes === 0;
+		}
+
+		const known = candidates.length;
+
+		for (let i = 0; i < rest.length && !settled; i++) {
+			for (let j = 0; j < rest[i].names.length; j++) {
+				candidates.push(rest[i].names[j]);
+			}
+		}
+
+		const shared: string[] = [];
+		const early: string[] = [];
+
+		for (let i = 0; i < candidates.length; i++) {
+			const name = candidates[i];
+			let every = shared.indexOf(name) === -1;
+
+			for (let k = 0; k < found.length && every; k++) {
+				every = this.#unionPartHas(found[k], name);
+			}
+
+			if (every) {
+				shared.push(name);
+
+				if (i < known) {
+					early.push(name);
+				}
+			}
+		}
+
+		/*
+		 * Past the primitives, any constituent with no index signature
+		 * may be where the checker stops. The list is the same wherever
+		 * that is only when each such constituent declares every name.
+		 */
+		for (let i = 0; i < rest.length && !settled; i++) {
+			if (rest[i].indexes !== 0) {
+				continue;
+			}
+
+			for (let j = 0; j < shared.length; j++) {
+				if (
+					early.indexOf(shared[j]) === -1 &&
+					rest[i].names.indexOf(shared[j]) === -1
+				) {
 					return null;
 				}
 			}
-
-			shared =
-				i === 0
-					? names
-					: shared.filter(name => names.indexOf(name) !== -1);
 		}
 
 		return shared.filter(name => {
@@ -3501,6 +3629,119 @@ export class Types<TNode extends number = number> {
 
 			return one || !hidden;
 		});
+	}
+
+	/**
+	 * What a constituent of a union brings to the union's properties.
+	 * @param type The constituent's type ID.
+	 * @returns What it declares and what else a name is found by, or
+	 *      `null` for a type this cannot say that of: an intersection, a
+	 *      type parameter, an enum, a tuple, a function that is not
+	 *      written as a function type, an object literal that spreads,
+	 *      and any type whose structure is not all known.
+	 */
+	#unionPart(type: number): UnionPart | null {
+		const buffer = this.#buffer;
+		const resolved = this.#resolved(type);
+		const handle = buffer.typeField(resolved, TY_NODE);
+		const kind =
+			handle === 0
+				? 0
+				: this.#reader.kind(typeNodeAtHandle(this.#reader, handle));
+
+		/*
+		 * A function written as a type declares nothing, and has what
+		 * the library's `Function` has. One written as a value may have
+		 * had properties assigned to it.
+		 */
+		if (this.#isSignature(resolved)) {
+			const callable = this.#libArrayMembers("Function");
+
+			return kind === N_TSFunctionType && callable !== null
+				? {
+						names: [],
+						indexes: 0,
+						inherited: callable.names,
+						open: false,
+						rank: -1,
+					}
+				: null;
+		}
+
+		const structure = this.#structure(type);
+
+		if (structure === null) {
+			return null;
+		}
+
+		const signatures = this.#indexesOf(structure);
+		let indexes = structure.libIndexes;
+		let open = false;
+
+		for (let i = 0; i < signatures.length; i++) {
+			const key = signatures[i].keyTypeId;
+
+			if (key === TYPE_STRING) {
+				indexes |= TMF_INDEX_STRING;
+			} else if (key === TYPE_NUMBER) {
+				indexes |= TMF_INDEX_NUMBER;
+			} else if (key === TYPE_SYMBOL) {
+				// A symbol is no name, but the type has an index signature.
+				indexes |= TMF_INDEX_SYMBOL;
+			} else {
+				// A pattern, which a name would have to be matched against.
+				return null;
+			}
+		}
+
+		// An object literal is given, as `undefined`, any member it lacks.
+		if (kind === N_ObjectExpression) {
+			const unrecorded = this.#unrecorded.get(resolved);
+
+			if (unrecorded !== undefined && unrecorded !== null) {
+				if (unrecorded.spreads.length !== 0) {
+					return null;
+				}
+			}
+
+			open = true;
+		}
+
+		return {
+			names: this.#namesOf(structure, 0),
+			indexes,
+			inherited: [],
+			open,
+			rank: UNION_RANKS.indexOf(buffer.typeField(resolved, TY_FLAGS)),
+		};
+	}
+
+	/**
+	 * Whether the checker finds a name in a constituent of a union.
+	 * @param part The constituent.
+	 * @param name The name.
+	 * @returns `true` when it is declared there or found another way.
+	 */
+	#unionPartHas(part: UnionPart, name: string): boolean {
+		if (
+			part.open ||
+			part.names.indexOf(name) !== -1 ||
+			part.inherited.indexOf(name) !== -1 ||
+			OBJECT_MEMBER_NAMES.has(name)
+		) {
+			return true;
+		}
+
+		// A member under a symbol is read through no index signature.
+		if (name.startsWith("[Symbol.")) {
+			return false;
+		}
+
+		return (
+			(part.indexes & TMF_INDEX_STRING) !== 0 ||
+			((part.indexes & TMF_INDEX_NUMBER) !== 0 &&
+				String(Number(name)) === name)
+		);
 	}
 
 	/**
@@ -5054,8 +5295,9 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
-	 * The names of the members of an array, which are those of the
-	 * standard library's `Array` or `ReadonlyArray`.
+	 * The names of the members of an interface of the standard library
+	 * asked for by name: `Array` or `ReadonlyArray` for an array,
+	 * `Function` for a function.
 	 * @param name The interface's name.
 	 * @returns The names, or `null` in a file that declares more of the
 	 *      interface.
