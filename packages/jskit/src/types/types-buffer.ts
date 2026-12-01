@@ -246,18 +246,36 @@ export const TMF_DEPRECATED = 4096;
  * a script — a file with no `import` or `export` — makes every name it
  * declares at its top level global, and lists those. Either way a name is
  * listed once, in source order. A name exported from another file is
- * listed when the walk was given that file's buffer, and not otherwise:
- * what it names is that file's to say. The type a namespace's name
- * declares is the record of the types the namespace exports.
+ * listed either way, with the type words the walk was given that file's
+ * buffer for, and without them otherwise: what it names is that file's to
+ * say. The type a namespace's name declares is the record of the types
+ * the namespace exports.
+ *
+ * A name that comes from another file says which: `EX_SOURCE` is the
+ * module specifier as the program writes it, and `EX_SOURCE_NAME` the
+ * name that module exports it under — `default` for a default import,
+ * and `*` for the module as a whole, `export * as ns`. Both are `0` for
+ * a name the file declares itself. That is what lets a reader with every
+ * file's buffer follow a name to the file that declares it.
+ *
+ * `export * from "./a"` exports names this file does not write. Where the
+ * walk has that file's buffer it lists each of them. Where it has not, or
+ * where that buffer in turn has names it could not list, it adds one
+ * record named `*`, which no export is, with the specifier as its source.
  */
 
 /** Words per export record. */
-export const EXPORT_WORDS = 5;
+export const EXPORT_WORDS = 7;
 export const EX_NAME = 0; // string ID of the name exported under
 export const EX_VALUE = 1; // type ID of the value, TYPE_NONE for none
 export const EX_TYPE = 2; // type ID the name declares, TYPE_NONE for none
 export const EX_PARAMETERS = 3; // pool handle: a generic alias's type parameters
 export const EX_FLAGS = 4; // EXF_* bitfield
+export const EX_SOURCE = 5; // string ID + 1 of the module it comes from, 0 for none
+export const EX_SOURCE_NAME = 6; // string ID + 1 of its name there, 0 for none
+
+/** The name of the record that stands for an `export * from`. */
+export const EXPORT_STAR = "*";
 
 /** Every declaration of the exported name is marked `@deprecated`. */
 export const EXF_DEPRECATED = 1;
@@ -267,8 +285,10 @@ export const EXF_DEPRECATED = 1;
  * value whose type the walk does not know has no value type, as a name
  * that is no value has none. A name the file declares carries one bit or
  * both. One it imported from a file no buffer was given for, and exports
- * again, carries neither — "not known" — and so does a namespace on its
- * own, which is a value only when something in it is.
+ * again, carries neither — "not known". A name one declaration makes a
+ * value and another a type carries what its exported declarations make
+ * it: `export const X = 1` beside `type X = string` exports the value
+ * alone.
  */
 
 /** The name can stand where a value is expected. */
@@ -276,6 +296,14 @@ export const EXF_VALUE = 2;
 
 /** The name can stand where a type is expected. */
 export const EXF_TYPE = 4;
+
+/**
+ * The name is a namespace, `N.a`, and the two bits beside this one are
+ * both settled: a namespace is a value exactly when something in it is,
+ * so one that holds only types carries this bit and neither of those,
+ * which says "neither" where no bit at all says "not known".
+ */
+export const EXF_NAMESPACE = 8;
 
 /*
  * A generic type's parameters are type records of their own, and nothing

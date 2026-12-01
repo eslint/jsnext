@@ -21,6 +21,9 @@ import {
 	EXF_TYPE,
 	EXF_VALUE,
 	EX_FLAGS,
+	EX_SOURCE,
+	EX_SOURCE_NAME,
+	EXF_NAMESPACE,
 	EX_TYPE,
 	EX_VALUE,
 	NT_NODE,
@@ -304,9 +307,39 @@ export interface TypeTreeExport {
 
 	/**
 	 * What the name means: `"value"`, `"type"`, both, or neither for a
-	 * name whose meaning is not known.
+	 * name whose meaning is not known; and `"namespace"` for a namespace,
+	 * of which the other two are then both settled.
 	 */
 	meaning: string[];
+
+	/**
+	 * The module the name comes from, as the program writes it, and the
+	 * name that module exports it under; `null` for a name the file
+	 * declares.
+	 */
+	from: { specifier: string; name: string | null } | null;
+}
+
+/**
+ * Where an exported name comes from.
+ * @param buffer The reader.
+ * @param index The export's position.
+ * @returns The module and the name there, or `null` for a name the
+ *      file declares.
+ */
+function exportSource(
+	buffer: TypesBufferReader,
+	index: number,
+): { specifier: string; name: string | null } | null {
+	const source = buffer.exportField(index, EX_SOURCE);
+	const name = buffer.exportField(index, EX_SOURCE_NAME);
+
+	return source === 0
+		? null
+		: {
+				specifier: buffer.string(source - 1),
+				name: name === 0 ? null : buffer.string(name - 1),
+			};
 }
 
 export interface TypeTree {
@@ -514,7 +547,9 @@ export function toTypeTree(
 			meaning: namesOf(buffer.exportField(i, EX_FLAGS), [
 				[EXF_VALUE, "value"],
 				[EXF_TYPE, "type"],
+				[EXF_NAMESPACE, "namespace"],
 			]),
+			from: exportSource(buffer, i),
 		});
 	}
 

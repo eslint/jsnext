@@ -1782,7 +1782,8 @@ for (const file of [...fixtures.keys(), ...files]) {
 		);
 
 		for (const entry of queries.getExports()) {
-			if (!entry.isValue && !entry.isType) {
+			// Neither, with nothing saying it is settled, is "not known".
+			if (!entry.isValue && !entry.isType && !entry.isNamespace) {
 				continue;
 			}
 

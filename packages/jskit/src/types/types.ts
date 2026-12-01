@@ -162,6 +162,10 @@ import {
 	TYS_UNRESOLVED,
 	TMF_PRIVATE,
 	TMF_PROTECTED,
+	EXF_NAMESPACE,
+	EXPORT_STAR,
+	EX_SOURCE,
+	EX_SOURCE_NAME,
 } from "./types-buffer.js";
 
 /** How deep queries follow references and heritage before giving up. */
@@ -322,16 +326,79 @@ export interface TypeExport {
 	/**
 	 * Whether the name can stand where a value is expected. With
 	 * `isType` it says what the name means: both `false` is "not
-	 * known", never "neither".
+	 * known", never "neither", unless `isNamespace` is `true`.
 	 */
 	isValue: boolean;
 
 	/** Whether the name can stand where a type is expected. */
 	isType: boolean;
 
+	/**
+	 * Whether the name is a namespace, whose members are reached through
+	 * it: `N.a`. It also says that `isValue` and `isType` are both
+	 * settled, so a namespace of types alone, which is neither a value
+	 * nor a type, reads `false`, `false`, `true`.
+	 */
+	isNamespace: boolean;
+
 	/** Whether every declaration of the name is marked `@deprecated`. */
 	isDeprecated: boolean;
+
+	/**
+	 * Where the name comes from, for one the file exports from another:
+	 * `export { a } from "./a.js"`, or an import exported again. `null`
+	 * for a name the file declares. It is there whether or not the walk
+	 * was given the other file's buffer; without it, the two type IDs
+	 * are `TYPE_NONE` and nothing is known of the name's meaning, and
+	 * `resolveTypeExport()` follows the name to the file that says.
+	 */
+	source: TypeExportSource | null;
 }
+
+/** Where a name a file exports comes from. */
+export interface TypeExportSource {
+	/** The module specifier, exactly as the program writes it. */
+	specifier: string;
+
+	/**
+	 * The name that module exports it under: `default` for a default
+	 * import, and `*` for the module as a whole, `export * as ns`.
+	 */
+	name: string;
+}
+
+/** One file's type buffer, as a host hands it to `resolveTypeExport()`. */
+export interface TypeExportFile<Id> {
+	/**
+	 * What the host knows the file by: a path, a URL, any value that is
+	 * the same for the same file. It is handed back as the importer when
+	 * a specifier that file writes is to be resolved.
+	 */
+	id: Id;
+
+	/** The file's type buffer, as `inferTypes()` returned it. */
+	types: ArrayBufferLike;
+}
+
+/** Where `resolveTypeExport()` followed a name to. */
+export interface ResolvedTypeExport<Id> {
+	/** The file the name was followed to, as the host identifies it. */
+	id: Id;
+
+	/** The name that file exports it under. */
+	name: string;
+
+	/**
+	 * What that file's buffer lists for the name. Its `source` is `null`
+	 * when the file declares the name. Otherwise the chain stopped short
+	 * of the declaration: the next file has no buffer, or the name is a
+	 * module as a whole.
+	 */
+	export: TypeExport;
+}
+
+/** How many files `resolveTypeExport()` follows a name through. */
+const RESOLVE_DEPTH = 32;
 
 /**
  * Lists what a file exports, from its type buffer alone: the names a
@@ -357,6 +424,135 @@ export function typeExportsOf(types: ArrayBufferLike): TypeExport[] {
 }
 
 /**
+ * Lists the modules a file exports everything of, `export * from`,
+ * whose names its type buffer does not list: those the walk was given no
+ * buffer for, and those whose own buffer has such modules in turn. The
+ * names they add are not in `typeExportsOf()`, which lists only what the
+ * buffer knows.
+ * @param types A type buffer returned by `inferTypes()`.
+ * @returns The module specifiers, as the program writes them: those
+ *      the walk had no buffer for, in source order, then the others.
+ * @throws {TypeError} When the buffer is not a type buffer.
+ */
+export function typeStarExportsOf(types: ArrayBufferLike): string[] {
+	const buffer = new TypesBufferReader(types);
+	const specifiers: string[] = [];
+
+	for (let i = 0; i < buffer.exportCount; i++) {
+		if (buffer.string(buffer.exportField(i, EX_NAME)) === EXPORT_STAR) {
+			specifiers.push(
+				buffer.string(buffer.exportField(i, EX_SOURCE) - 1),
+			);
+		}
+	}
+
+	return specifiers;
+}
+
+/**
+ * Follows a name a module exports to the file that declares it, through
+ * every `export { a } from`, import exported again, and `export * from`
+ * between: what a `ts.TypeChecker`'s `getAliasedSymbol()` is asked for.
+ *
+ * One type buffer knows one file. Which file a specifier means is the
+ * host's to say, so the host supplies `load`, which is called with a
+ * specifier and the `id` of the file that writes it — `importer` for the
+ * first — and answers with that file's buffer and its own `id`, or
+ * `null` for a file it has no buffer for. A rule that holds
+ * `import { a } from "./a.js"` asks for `"./a.js"` and `"a"`.
+ *
+ * The answer names the file the chain ended in and what that file's
+ * buffer lists for the name: whether it is a value, a type, or both,
+ * whether it is deprecated, and its type IDs, which are that buffer's
+ * own. The chain ends at the file that declares the name. It also ends,
+ * short of that, at a file whose next file has no buffer, and at a name
+ * that stands for a module as a whole; the export's `source` then says
+ * where it would have gone.
+ * @param load Hands back a file's buffer for a specifier and the file
+ *      that wrote it.
+ * @param specifier The module specifier to start from.
+ * @param name The name that module exports.
+ * @param importer The `id` of the file that writes the specifier,
+ *      handed to `load` as it is.
+ * @returns The file and its export, or `null` when the first file has
+ *      no buffer or no file on the way exports the name.
+ * @throws {TypeError} When a buffer `load` hands back is not a type
+ *      buffer.
+ */
+export function resolveTypeExport<Id>(
+	load: (specifier: string, importer: Id | null) => TypeExportFile<Id> | null,
+	specifier: string,
+	name: string,
+	importer: Id | null = null,
+): ResolvedTypeExport<Id> | null {
+	const seen = new Map<Id, Set<string>>();
+
+	/**
+	 * Looks for a name among what one file exports.
+	 * @param file The file.
+	 * @param wanted The name.
+	 * @param depth How many files remain to follow it through.
+	 * @returns Where it led, or `null` when the file does not export it.
+	 */
+	const find = (
+		file: TypeExportFile<Id>,
+		wanted: string,
+		depth: number,
+	): ResolvedTypeExport<Id> | null => {
+		const visited = seen.get(file.id) ?? new Set<string>();
+
+		// A cycle of re-exports names nothing.
+		if (depth === 0 || visited.has(wanted)) {
+			return null;
+		}
+
+		visited.add(wanted);
+		seen.set(file.id, visited);
+
+		const buffer = new TypesBufferReader(file.types);
+		const listed = listExports(buffer);
+
+		for (let i = 0; i < listed.length; i++) {
+			if (listed[i].name !== wanted) {
+				continue;
+			}
+
+			const here = { id: file.id, name: wanted, export: listed[i] };
+			const source = listed[i].source;
+
+			if (source === null || source.name === EXPORT_STAR) {
+				return here;
+			}
+
+			const next = load(source.specifier, file.id);
+
+			return (
+				(next === null ? null : find(next, source.name, depth - 1)) ??
+				here
+			);
+		}
+
+		// No name of its own: one of the modules it exports everything of.
+		const stars = wanted === "default" ? [] : typeStarExportsOf(file.types);
+
+		for (let i = 0; i < stars.length; i++) {
+			const next = load(stars[i], file.id);
+			const found = next === null ? null : find(next, wanted, depth - 1);
+
+			if (found !== null) {
+				return found;
+			}
+		}
+
+		return null;
+	};
+
+	const first = load(specifier, importer);
+
+	return first === null ? null : find(first, name, RESOLVE_DEPTH);
+}
+
+/**
  * Lists the exports a reader's buffer holds.
  * @param buffer The reader over the type buffer.
  * @returns The exports, in the order the buffer lists them.
@@ -366,14 +562,31 @@ function listExports(buffer: TypesBufferReader): TypeExport[] {
 
 	for (let i = 0; i < buffer.exportCount; i++) {
 		const flags = buffer.exportField(i, EX_FLAGS);
+		const name = buffer.string(buffer.exportField(i, EX_NAME));
+		const source = buffer.exportField(i, EX_SOURCE);
+
+		// The record of an `export * from` is no name.
+		if (name === EXPORT_STAR) {
+			continue;
+		}
 
 		exported.push({
-			name: buffer.string(buffer.exportField(i, EX_NAME)),
+			name,
 			valueTypeId: buffer.exportField(i, EX_VALUE),
 			typeId: buffer.exportField(i, EX_TYPE),
 			isValue: (flags & EXF_VALUE) !== 0,
 			isType: (flags & EXF_TYPE) !== 0,
+			isNamespace: (flags & EXF_NAMESPACE) !== 0,
 			isDeprecated: (flags & EXF_DEPRECATED) !== 0,
+			source:
+				source === 0
+					? null
+					: {
+							specifier: buffer.string(source - 1),
+							name: buffer.string(
+								buffer.exportField(i, EX_SOURCE_NAME) - 1,
+							),
+						},
 		});
 	}
 
@@ -2629,6 +2842,38 @@ export class Types<TNode extends number = number> {
 	 */
 	propertyTypeIdById(type: number, name: string): number {
 		return this.#propertyType(type, name, LOOKUP_DEPTH);
+	}
+
+	/**
+	 * What a property of a node's value is known by: a number two reads
+	 * of one property share.
+	 * @param node The node index or reference.
+	 * @param name The property's name.
+	 * @returns The property's ID, `-1` when the property is unknown.
+	 */
+	getPropertyId(node: TNode | NodeRef, name: string): number {
+		return this.propertyIdById(this.getTypeId(node), name);
+	}
+
+	/**
+	 * What a property of a type is known by, where a `ts.TypeChecker`
+	 * hands back a symbol: a number that is the same for every read of
+	 * the one property, and different for any other. `point.x` and
+	 * `other.x` share it where both are a `Point`, and so does a read
+	 * through a class that inherits `x` from it, since the property is
+	 * the one `Point` declares.
+	 *
+	 * The ID means something to this `Types` object and to nothing
+	 * else. It is the property's position among the buffer's members —
+	 * or past them, for a member of a primitive, which the buffer does
+	 * not hold — and says nothing beyond "the same one".
+	 * @param type The type ID.
+	 * @param name The property's name.
+	 * @returns The property's ID, `-1` on the terms
+	 *      `propertyTypeIdById()` answers `TYPE_NONE` on.
+	 */
+	propertyIdById(type: number, name: string): number {
+		return this.#findMember(this.resolveTypeId(type), name, LOOKUP_DEPTH);
 	}
 
 	/**

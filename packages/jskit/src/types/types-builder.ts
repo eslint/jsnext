@@ -74,6 +74,8 @@ import {
 	EX_NAME,
 	EX_PARAMETERS,
 	EX_FLAGS,
+	EX_SOURCE,
+	EX_SOURCE_NAME,
 	EX_TYPE,
 	EX_VALUE,
 	TYPES_H_EXPORTS_BASE,
@@ -706,7 +708,12 @@ export class TypesBuilder {
 	 * @param type The type ID it declares, `TYPE_NONE` for none.
 	 * @param parameters The pool handle of a generic alias's type
 	 *      parameters, `0` for none.
-	 * @returns Nothing.
+	 * @param flags The `EXF_*` bits.
+	 * @param source The string ID, plus one, of the module the name comes
+	 *      from, `0` for a name the file declares.
+	 * @param sourceName The string ID, plus one, of the name that module
+	 *      exports it under, `0` for none.
+	 * @returns The export's position.
 	 */
 	addExport(
 		name: number,
@@ -714,7 +721,9 @@ export class TypesBuilder {
 		type: number,
 		parameters: number,
 		flags: number,
-	): void {
+		source: number,
+		sourceName: number,
+	): number {
 		const base = this.#exports.reserve(EXPORT_WORDS);
 		const data = this.#exports.data;
 
@@ -723,6 +732,31 @@ export class TypesBuilder {
 		data[base + EX_TYPE] = type;
 		data[base + EX_PARAMETERS] = parameters;
 		data[base + EX_FLAGS] = flags;
+		data[base + EX_SOURCE] = source;
+		data[base + EX_SOURCE_NAME] = sourceName;
+
+		return base / EXPORT_WORDS;
+	}
+
+	/**
+	 * Reads one field of an export listed so far.
+	 * @param index The export's position.
+	 * @param field The `EX_*` field index.
+	 * @returns The word.
+	 */
+	exportField(index: number, field: number): number {
+		return this.#exports.data[index * EXPORT_WORDS + field];
+	}
+
+	/**
+	 * Overwrites one field of an export listed so far.
+	 * @param index The export's position.
+	 * @param field The `EX_*` field index.
+	 * @param value The new word.
+	 * @returns Nothing.
+	 */
+	patchExport(index: number, field: number, value: number): void {
+		this.#exports.data[index * EXPORT_WORDS + field] = value;
 	}
 
 	/**

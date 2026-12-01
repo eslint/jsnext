@@ -348,9 +348,41 @@ impl TypesBuilder {
     /// Lists a name the file exports: the string ID of the name, the type
     /// of its value, the type it declares, and the pool handle of a
     /// generic alias's type parameters.
-    pub fn add_export(&mut self, name: u32, value: u32, type_id: u32, parameters: u32, flags: u32) {
-        self.exports
-            .extend_from_slice(&[name, value, type_id, parameters, flags]);
+    /// `source` and `source_name` are the string IDs, plus one, of the
+    /// module the name comes from and of its name there, `0` for a name
+    /// the file declares. Returns the export's position.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_export(
+        &mut self,
+        name: u32,
+        value: u32,
+        type_id: u32,
+        parameters: u32,
+        flags: u32,
+        source: u32,
+        source_name: u32,
+    ) -> u32 {
+        self.exports.extend_from_slice(&[
+            name,
+            value,
+            type_id,
+            parameters,
+            flags,
+            source,
+            source_name,
+        ]);
+
+        (self.exports.len() / EXPORT_WORDS - 1) as u32
+    }
+
+    /// Reads one field of an export listed so far.
+    pub fn export_field(&self, index: u32, field: usize) -> u32 {
+        self.exports[index as usize * EXPORT_WORDS + field]
+    }
+
+    /// Overwrites one field of an export listed so far.
+    pub fn patch_export(&mut self, index: u32, field: usize, value: u32) {
+        self.exports[index as usize * EXPORT_WORDS + field] = value;
     }
 
     /// Notes an identifier that names something marked `@deprecated`, by

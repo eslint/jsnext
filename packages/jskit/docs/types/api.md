@@ -194,6 +194,13 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       member, a parameter property, an object literal's property, an
       enum's member. `null` for an unknown member and for one declared in
       another file or the standard library, a primitive's among them;
+      `getPropertyId(node, name)` — what the member is known by, where
+      a checker hands back a symbol: a number that is the same for every
+      read of the one member and different for any other, so that
+      `point.x` and `other.x` share it where both are a `Point`, and
+      so does a read through a class that inherits `x`. It means
+      something to the one `Types` object that answered, and `-1` is
+      an unknown member;
       `getPropertyFlags(node, name)` — the member's `TMF_*` flags:
       optional, readonly, method, getter, setter, and for a class member
       `TMF_PRIVATE` or `TMF_PROTECTED` and `TMF_STATIC`, and
@@ -493,22 +500,68 @@ mixin(Base)`, answers with the instance type of the class
 
 - **`typeExportsOf(types)`** — what a file exports, from its type buffer
   alone: for each name, `{ name, valueTypeId, typeId, isValue, isType,
-isDeprecated }`, in source order. A module lists what its `export`
-  declarations name, a default export under `default`; a script lists
-  the names it declares at its top level. `Types` has the same list for
-  its own file as `getExports()`.
+isNamespace, isDeprecated, source }`, in source order. A module lists
+  what its `export` declarations name, a default export under
+  `default`; a script lists the names it declares at its top level.
+  `Types` has the same list for its own file as `getExports()`.
 
     It is how a name is followed from one file into another. A rule
     holding `import { a } from "./a.js"` looks `a` up in the list of that
-    file's buffer — the one handed to `inferTypes()` as
-    `imports["./a.js"]` — and reads whether it is a value, a type, or
-    both, and whether it is deprecated. `isValue` and `isType` both
-    `false` is "not known", never "neither": a name imported from a file
-    no buffer was given for and exported again, a namespace on its own, a
-    name one declaration makes a value and another a type. The type IDs
-    are the listed buffer's own, to be asked of a `Types` over that file;
-    the type the importing file recorded for its binding is its own
-    `Types`' to answer.
+    file's buffer and reads whether it is a value, a type, or both, and
+    whether it is deprecated. The type IDs are the listed buffer's own,
+    to be asked of a `Types` over that file; the type the importing file
+    recorded for its binding is its own `Types`' to answer.
+
+    `isValue` and `isType` both `false` is "not known", never
+    "neither" — unless `isNamespace` is `true`. A name one declaration
+    makes a value and another a type means what its exported
+    declarations make it: `export const X = 1` beside `type X = string`
+    exports the value alone, and `export { X }` exports both. A namespace
+    is a value exactly when something in it is, so
+    `export namespace N { export const a = 1 }` reads as a value and a
+    namespace, and one that holds only types as a namespace and neither
+    of the other two. `export default Shape` for a name no scope of the
+    file declares is read off the standard library, a type for
+    `PromiseLike` and both for `Promise`. What is left "not known": a
+    name that comes from a file no buffer was given for, a default
+    export of a name nothing declares, and a namespace that exports
+    names by a list, `export { a }`, which may name anything.
+
+    `source` is where a name comes from, for one the file exports from
+    another — `export { a } from "./a.js"`, or an import exported
+    again: `{ specifier, name }`, the specifier as written and the name
+    that module exports it under, `default` for a default import and
+    `*` for a module taken whole. It is `null` for a name the file
+    declares. It is listed whether or not `inferTypes()` was given the
+    other file's buffer; with it, the record holds what that buffer
+    says of the name as well.
+
+- **`typeStarExportsOf(types)`** — the modules a file exports everything
+  of, `export * from "./a.js"`, whose names the buffer does not list:
+  those `inferTypes()` was given no buffer for, and those whose own
+  buffer has such modules in turn. `typeExportsOf()` lists only names
+  the buffer knows, so a file with one of these may export more.
+
+- **`resolveTypeExport(load, specifier, name, importer?)`** — follows a
+  name a module exports to the file that declares it, through every
+  `export { a } from`, import exported again, and `export * from`
+  between. It is what a `ts.TypeChecker`'s `getAliasedSymbol()` is
+  asked for, answered from type buffers alone. Each buffer knows one
+  file, and which file a specifier means is the host's to say, so the
+  host supplies `load(specifier, importer)`: it answers
+  `{ id, types }` — the file's buffer, and whatever the host knows the
+  file by — or `null` for a file it has no buffer for, and is handed
+  that `id` back as the importer of whatever the file writes.
+
+    The answer is `{ id, name, export }`: the file the chain ended in,
+    the name it exports there, and that buffer's `TypeExport` for it.
+    No buffer needs to have been built with any other in hand: the
+    chain is followed at the time of asking. It ends at the declaring
+    file, where `export.source` is `null`. It ends short of that at a
+    name that stands for a module as a whole, and at a file whose next
+    file has no buffer, and `export.source` then says where it would
+    have gone. `null` when the first file has no buffer or nothing on
+    the way exports the name.
 
 - **`TypesBufferReader`** — direct queries against the words: counts,
   `(id, field)` record reads, pooled lists, the sorted node-type index, the
