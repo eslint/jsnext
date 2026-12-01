@@ -139,7 +139,6 @@ import {
 	TYF_TYPE_PARAMETER,
 	TYF_UNDEFINED,
 	TYF_UNION,
-	TYF_VOID_LIKE,
 	TYF_UNIQUE_SYMBOL,
 	TYF_UNKNOWN,
 	TYF_VOID,
@@ -277,6 +276,29 @@ function buildObjectMemberNames(): Set<string> {
 
 /** The names every object has a member under. */
 const OBJECT_MEMBER_NAMES = /* @__PURE__ */ buildObjectMemberNames();
+
+/**
+ * The number a number literal type's text spells, where it is written
+ * plainly: decimal digits, with a fraction or an exponent, or digits in
+ * another radix, with a sign before either.
+ * @param text The literal's text.
+ * @returns The number, or `null` for a bigint, a legacy octal, a
+ *      separator, or anything else `Number()` may read another way.
+ */
+function numberWritten(text: string): number | null {
+	const negative = text.startsWith("-");
+	const digits = negative ? text.slice(1) : text;
+
+	if (
+		!/^(?:0[xX][\da-fA-F]+|0[oO][0-7]+|0[bB][01]+|(?:0|[1-9]\d*)(?:\.\d*)?(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)$/u.test(
+			digits,
+		)
+	) {
+		return null;
+	}
+
+	return negative ? -Number(digits) : Number(digits);
+}
 
 /** What `Types` finds of a type's structure. */
 interface Structure {
@@ -853,6 +875,12 @@ export class Types<TNode extends number = number> {
 	 * first question that needs it.
 	 */
 	#outerParameters: Map<number, number[] | null> | null = null;
+
+	/**
+	 * Every call and `new` of the file by where it starts, built on the
+	 * first question about one the buffer has no signature for.
+	 */
+	#callsByStart: Map<number, number[]> | null = null;
 
 	/**
 	 * The handles of the array literals nothing around gives a type to,
@@ -6235,10 +6263,13 @@ export class Types<TNode extends number = number> {
 	 *
 	 * A call through a union of functions, `f("a")` for `f` typed
 	 * `((x: string) => void) | ((x: string) => number)`, goes through
-	 * one signature made of theirs, as the checker makes one: their
-	 * parameters, returning the union of what each returns. It is made
-	 * where each constituent has one signature, none of them generic,
-	 * and all take the same parameters; `TYPE_NONE` otherwise.
+	 * one signature made of theirs, as the checker makes one: the
+	 * parameters every one takes, returning the union of what each
+	 * returns, reduced by subtype. A `new` through a union of construct
+	 * signatures does too. It is made where each constituent has one
+	 * signature, none of them generic, all taking as many parameters, and
+	 * where `#unionSignature()` can say what the parameters and the
+	 * return type come to; `TYPE_NONE` otherwise.
 	 * @param node The node index or reference of a `CallExpression` or
 	 *      a `NewExpression`.
 	 * @returns The signature's type ID, `TYPE_NONE` when it is not known.
@@ -6280,41 +6311,73 @@ export class Types<TNode extends number = number> {
 			}
 		}
 
-		// A call through a union has no entry, and has a type.
-		const handle = this.#handleAt(node);
+		/*
+		 * A call through a union has no entry, and a `new` through one
+		 * may have no type either, so the node is found by where it is.
+		 */
+		let calls = this.#callsByStart;
 
-		return handle === 0
-			? TYPE_NONE
-			: this.#unionSignature(typeNodeAtHandle(this.#reader, handle));
+		if (calls === null) {
+			const reader = this.#reader;
+
+			calls = new Map();
+
+			for (let at = 1; at < reader.nodeCount; at++) {
+				const kind = reader.kind(at);
+
+				if (kind === N_CallExpression || kind === N_NewExpression) {
+					const found = calls.get(reader.start(at)) ?? [];
+
+					found.push(at);
+					calls.set(reader.start(at), found);
+				}
+			}
+
+			this.#callsByStart = calls;
+		}
+
+		const found = calls.get(node.start) ?? [];
+
+		for (let i = 0; i < found.length; i++) {
+			if (
+				NODE_KIND_NAMES[this.#reader.kind(found[i])] === node.type &&
+				(node.end === undefined ||
+					this.#reader.end(found[i]) === node.end)
+			) {
+				return this.#unionSignature(found[i]);
+			}
+		}
+
+		return TYPE_NONE;
 	}
 
 	/**
-	 * The one signature a call through a union of functions goes
-	 * through: the parameters every constituent's signature takes,
-	 * returning the union of what each returns.
+	 * The one signature a call or a `new` through a union goes through:
+	 * the parameters every constituent's signature takes, returning the
+	 * union of what each returns.
 	 *
 	 * The checker makes one such signature wherever the constituents'
-	 * signatures line up, and reduces the union of their return types by
-	 * subtype. This makes one only where both are certain. Each
-	 * constituent has to have exactly one signature, with no type
-	 * parameters, no `this` parameter, and no type predicate, and every
-	 * one has to take the same parameters in the same way — the same
-	 * type at each position, optional or rest alike. Where the return
-	 * types differ they have to be primitives and literals, which reduce
-	 * by subtype as a union of them reduces anyway: an object type may
-	 * be a subtype of another, `undefined` is one of `void`, and a name
-	 * declared in another file may stand for either.
-	 * @param call The node index of the call.
+	 * signatures line up. Where they take different types at a position
+	 * the parameter is the intersection of them, and the union of the
+	 * return types is reduced by subtype. This makes one only where both
+	 * are certain. Each constituent has to have exactly one signature,
+	 * with no type parameters and no `this` parameter, and every one has
+	 * to take as many parameters in the same way, optional or rest alike.
+	 * Two types at one position have to be one type, or primitives and
+	 * literals, whose intersection is the narrower of the two or `never`.
+	 * What `#joinedReturns()` makes of the return types says the rest.
+	 * @param call The node index of the call or the `new`.
 	 * @returns The signature's type ID: the first constituent's where
-	 *      all return one type, one made here where they do not, and
+	 *      all are alike, one made here where they are not, and
 	 *      `TYPE_NONE` where the callee is no such union.
 	 */
 	#unionSignature(call: number): number {
 		const buffer = this.#buffer;
 		const reader = this.#reader;
+		const kind = reader.kind(call);
 
 		if (
-			reader.kind(call) !== N_CallExpression ||
+			(kind !== N_CallExpression && kind !== N_NewExpression) ||
 			this.#mayStopShort(call)
 		) {
 			return TYPE_NONE;
@@ -6335,7 +6398,7 @@ export class Types<TNode extends number = number> {
 			return TYPE_NONE;
 		}
 
-		const first = this.#joinableSignature(parts[0]);
+		const first = this.#joinableSignature(parts[0], kind);
 
 		if (first === TYPE_NONE) {
 			return TYPE_NONE;
@@ -6346,7 +6409,7 @@ export class Types<TNode extends number = number> {
 		let same = true;
 
 		for (let i = 1; i < parts.length; i++) {
-			const signature = this.#joinableSignature(parts[i]);
+			const signature = this.#joinableSignature(parts[i], kind);
 			const taken = buffer.typeField(signature, TY_DATA0);
 
 			if (
@@ -6357,16 +6420,21 @@ export class Types<TNode extends number = number> {
 			}
 
 			for (let j = 0; j < parameters.length; j++) {
-				if (
-					this.#parameterMarker(signature, j) !==
-						this.#parameterMarker(first, j) ||
-					!this.#isSameStated(
-						parameters[j],
-						buffer.listItem(taken, j),
-					)
-				) {
+				const both =
+					this.#parameterMarker(signature, j) ===
+					this.#parameterMarker(first, j)
+						? this.#intersected(
+								parameters[j],
+								buffer.listItem(taken, j),
+							)
+						: UNSUBSTITUTED;
+
+				if (both === UNSUBSTITUTED) {
 					return TYPE_NONE;
 				}
+
+				same &&= both === parameters[j];
+				parameters[j] = both;
 			}
 
 			const returned = buffer.typeField(signature, TY_DATA1);
@@ -6379,59 +6447,290 @@ export class Types<TNode extends number = number> {
 			return first;
 		}
 
-		// What subtype reduction may do to the union that this does not.
+		const joined = this.#joinedReturns(returns);
+
+		return joined === TYPE_NONE
+			? TYPE_NONE
+			: buffer.derived(first, parameters, joined);
+	}
+
+	/**
+	 * What a call through a union of functions returns: the union of
+	 * what each constituent returns, reduced by subtype as the checker
+	 * reduces it.
+	 *
+	 * Which type is a subtype of which is the checker's to say, so this
+	 * answers for the three cases where it is plain. Return types that
+	 * are all one type are that type. Primitives and literals reduce as
+	 * a union of them reduces anyway, with `undefined` giving way to
+	 * `void`. Classes of this file reduce by what they extend: the
+	 * checker keeps two classes apart unless one is derived from the
+	 * other, however alike they are, and `#isPlainlyDerived()` says when
+	 * a derived class is certain to be a subtype.
+	 * @param returns Each constituent's return type ID.
+	 * @returns The type ID, or `TYPE_NONE` for return types that are
+	 *      anything else: an interface or an object type beside another,
+	 *      a type parameter, an intersection, a type predicate, a name
+	 *      from another file, or a class beside a primitive.
+	 */
+	#joinedReturns(returns: readonly number[]): number {
+		const buffer = this.#buffer;
 		const flat: number[] = [];
+		const kept: number[] = [];
 		let mixed = 0;
+		let classes = 0;
 		let known = true;
 
 		for (let i = 0; i < returns.length; i++) {
-			known &&= this.#flatten(returns[i], flat, LOOKUP_DEPTH);
+			const returned = returns[i];
+
+			// A predicate is no type, and each says its own thing.
+			known &&=
+				returned !== TYPE_NONE &&
+				(buffer.typeField(returned, TY_SHAPE) & TYS_PREDICATE) === 0 &&
+				this.#flatten(returned, flat, LOOKUP_DEPTH);
 		}
 
-		for (let i = 0; i < flat.length; i++) {
+		for (let i = 0; i < flat.length && known; i++) {
 			const resolved = this.resolveTypeId(flat[i]);
+			const shape = buffer.typeField(resolved, TY_SHAPE);
+			const flags = buffer.typeField(resolved, TY_FLAGS);
 
 			// A name declared in another file may stand for anything.
-			known &&=
-				(buffer.typeField(resolved, TY_SHAPE) & TYS_REFERENCE) === 0;
-			mixed |= buffer.typeField(resolved, TY_FLAGS);
+			known = (shape & TYS_REFERENCE) === 0;
+
+			if (
+				flags === TYF_OBJECT &&
+				(shape & ~TYS_INEXACT) === TYS_CLASS &&
+				buffer.typeParameters(resolved) === 0 &&
+				!this.#isDeclaredApart(resolved)
+			) {
+				classes++;
+
+				// Written once, however many constituents return it.
+				if (kept.indexOf(resolved) === -1) {
+					kept.push(resolved);
+				}
+			} else {
+				mixed |= flags;
+			}
 		}
 
-		const union =
-			!known ||
-			(mixed & (TYF_OBJECT | TYF_TYPE_PARAMETER | TYF_INTERSECTION)) !==
-				0 ||
-			(mixed & TYF_VOID_LIKE) === TYF_VOID_LIKE
-				? TYPE_NONE
-				: this.#unionOf(returns, false);
+		if (!known) {
+			return TYPE_NONE;
+		}
 
-		return union === TYPE_NONE
-			? TYPE_NONE
-			: buffer.derived(first, parameters, union);
+		if (classes === 0) {
+			if (
+				(mixed &
+					(TYF_OBJECT | TYF_TYPE_PARAMETER | TYF_INTERSECTION)) !==
+				0
+			) {
+				return TYPE_NONE;
+			}
+
+			// `undefined` is a subtype of `void`, and gives way to it.
+			return this.#unionOf(
+				(mixed & TYF_VOID) !== 0
+					? flat.filter(
+							type => this.resolveTypeId(type) !== TYPE_UNDEFINED,
+						)
+					: flat,
+				false,
+			);
+		}
+
+		if (mixed !== 0) {
+			return TYPE_NONE;
+		}
+
+		const left: number[] = [];
+
+		for (let i = 0; i < kept.length; i++) {
+			let derived = false;
+
+			for (let j = 0; j < kept.length && !derived; j++) {
+				const relation =
+					i === j ? 0 : this.#derivation(kept[i], kept[j]);
+
+				// Derived, and no one can say whether it is a subtype.
+				if (relation === -1) {
+					return TYPE_NONE;
+				}
+
+				derived = relation === 1;
+			}
+
+			if (!derived) {
+				left.push(kept[i]);
+			}
+		}
+
+		return left.length === 1 ? left[0] : buffer.union(left);
+	}
+
+	/**
+	 * Whether one class of this file is derived from another, and is
+	 * plainly a subtype of it for that: every class on the way from one
+	 * to the other declares only members the other does not have, so the
+	 * derived class has each of the other's members exactly as it is
+	 * declared there.
+	 * @param derived The class's instance type ID.
+	 * @param base The other's.
+	 * @returns `1` when it is so derived; `0` when it is not derived
+	 *      from the other at all; `-1` when it is or may be derived and
+	 *      a member is declared again on the way, or what a class on the
+	 *      way extends is not known.
+	 */
+	#derivation(derived: number, base: number): number {
+		const buffer = this.#buffer;
+		const structure = this.#structure(base);
+		const inherited =
+			structure === null ? null : this.#namesOf(structure, 0);
+		let at = derived;
+		let plain = inherited !== null;
+
+		for (let depth = 0; depth < LOOKUP_DEPTH; depth++) {
+			const bases = this.#basesOf(at);
+			const first = buffer.typeField(at, TY_MEMBER_FIRST);
+			const count = buffer.typeField(at, TY_MEMBER_COUNT);
+
+			// A base that is an expression may be anything, the other too.
+			if (bases === null || this.#isDeclaredApart(at)) {
+				return -1;
+			}
+
+			for (let member = first; member < first + count; member++) {
+				plain &&=
+					(inherited as string[]).indexOf(
+						buffer.string(buffer.memberField(member, TM_NAME)),
+					) === -1;
+			}
+
+			plain &&= (buffer.typeField(at, TY_SHAPE) & TYS_INEXACT) === 0;
+
+			if (bases.length === 0) {
+				return 0;
+			}
+
+			at = this.resolveTypeId(bases[0]);
+
+			if (at === base) {
+				return plain ? 1 : -1;
+			}
+
+			// A base of the library's, or of another file: not the other.
+			if ((buffer.typeField(at, TY_SHAPE) & TYS_CLASS) === 0) {
+				return 0;
+			}
+		}
+
+		return -1;
+	}
+
+	/**
+	 * The intersection of two parameter types, which is what a call
+	 * through a union of functions has to hand over where two of them
+	 * take different types.
+	 * @param first One type's ID.
+	 * @param second The other's.
+	 * @returns The one type they both are, `TYPE_NONE` where neither
+	 *      states one; for two primitives or literals, the narrower of
+	 *      the two, or `never` where no value is both; `UNSUBSTITUTED`
+	 *      for anything else, which is an intersection nothing here
+	 *      makes.
+	 */
+	#intersected(first: number, second: number): number {
+		if (this.#isSameStated(first, second)) {
+			return first;
+		}
+
+		if (first === TYPE_NONE || second === TYPE_NONE) {
+			return UNSUBSTITUTED;
+		}
+
+		const buffer = this.#buffer;
+		const ours = this.resolveTypeId(first);
+		const theirs = this.resolveTypeId(second);
+		const plain =
+			TYF_STRING |
+			TYF_NUMBER |
+			TYF_BIGINT |
+			TYF_BOOLEAN |
+			TYF_SYMBOL |
+			TYF_NULL |
+			TYF_UNDEFINED |
+			TYF_LITERAL;
+		const flags = buffer.typeField(ours, TY_FLAGS);
+		const other = buffer.typeField(theirs, TY_FLAGS);
+
+		// One flag each, of a primitive or of a literal of one.
+		if (
+			flags === 0 ||
+			other === 0 ||
+			(flags & ~plain) !== 0 ||
+			(other & ~plain) !== 0 ||
+			(flags & (flags - 1)) !== 0 ||
+			(other & (other - 1)) !== 0
+		) {
+			return UNSUBSTITUTED;
+		}
+
+		// A literal beside its own primitive is the literal.
+		if ((flags & TYF_LITERAL) !== 0 && this.#literalBase(ours) === theirs) {
+			return first;
+		}
+
+		if ((other & TYF_LITERAL) !== 0 && this.#literalBase(theirs) === ours) {
+			return second;
+		}
+
+		if ((flags & other & (TYF_NUMBER_LITERAL | TYF_BIGINT_LITERAL)) === 0) {
+			return TYPE_NEVER;
+		}
+
+		/*
+		 * Two numbers written differently may be one number, `16` and
+		 * `0x10`. Each is read where it is written plainly enough to be.
+		 */
+		const one = numberWritten(
+			buffer.string(buffer.typeField(ours, TY_DATA0)),
+		);
+		const two = numberWritten(
+			buffer.string(buffer.typeField(theirs, TY_DATA0)),
+		);
+
+		if (one === null || two === null) {
+			return UNSUBSTITUTED;
+		}
+
+		return one === two ? first : TYPE_NEVER;
 	}
 
 	/**
 	 * The one signature of a type that a union's signature can be made
 	 * from.
 	 * @param type The ID of one constituent of the callee's type.
+	 * @param kind The kind of the node it is asked for: a call's, or a
+	 *      `new`'s, which goes through a construct signature.
 	 * @returns The signature's type ID; `TYPE_NONE` for a type with no
 	 *      signature or several, and for a signature that is generic,
-	 *      declares a `this` parameter, states no return type, or
-	 *      returns a type predicate.
+	 *      declares a `this` parameter, or states no return type.
 	 */
-	#joinableSignature(type: number): number {
+	#joinableSignature(type: number, kind: number): number {
 		const buffer = this.#buffer;
-		const signatures = this.callSignaturesById(type);
+		const signatures =
+			kind === N_NewExpression
+				? this.constructSignaturesById(type)
+				: this.callSignaturesById(type);
 
 		if (signatures.length !== 1) {
 			return TYPE_NONE;
 		}
 
 		const signature = signatures[0];
-		const returns = buffer.typeField(signature, TY_DATA1);
 
-		return returns === TYPE_NONE ||
-			(buffer.typeField(returns, TY_SHAPE) & TYS_PREDICATE) !== 0 ||
+		return buffer.typeField(signature, TY_DATA1) === TYPE_NONE ||
 			buffer.typeParameters(signature) !== 0 ||
 			this.#hasThisParameter(signature)
 			? TYPE_NONE

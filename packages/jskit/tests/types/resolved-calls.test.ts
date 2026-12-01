@@ -188,13 +188,18 @@ over(...list);`;
 	it("answers TYPE_NONE for what is called through no one signature", () => {
 		const code = `declare const anything: any;
 declare const union: ((a: string) => void) | ((a: number) => void);
+declare const uneven: ((a: string) => void) | ((a: string, b: string) => void);
 anything(1);
 union("a");
+uneven("a");
 missing(1);`;
 
 		expect(signaturesOf(code)).toEqual([
 			["anything(1)", null],
-			['union("a")', null],
+
+			// One made of the two: what is a string and a number is nothing.
+			['union("a")', "(never) => void"],
+			['uneven("a")', null],
 			["missing(1)", null],
 		]);
 	});
