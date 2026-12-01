@@ -28,6 +28,7 @@ import {
 	SY_SPECIFIER,
 	TM_FLAGS,
 	TM_NAME,
+	TM_NODE,
 	TM_TYPE,
 	TYF_OBJECT,
 	TYF_STRING_LITERAL,
@@ -241,6 +242,9 @@ export class TypesOverlay extends TypesBufferReader {
 		const pool = this.#pool;
 		const base = this.words.length;
 
+		// Past the buffer's members and any made here before this.
+		const members = this.memberCount + this.#members.length / MEMBER_WORDS;
+
 		/**
 		 * The ID here of a type of the mounted buffer.
 		 * @param type The type's ID there.
@@ -294,8 +298,7 @@ export class TypesOverlay extends TypesBufferReader {
 				literal ? 0 : moved(source.typeField(type, TY_DATA1)),
 				count === 0
 					? 0
-					: source.typeField(type, TY_MEMBER_FIRST) +
-							this.memberCount,
+					: source.typeField(type, TY_MEMBER_FIRST) + members,
 				count,
 				0,
 			);
@@ -392,6 +395,51 @@ export class TypesOverlay extends TypesBufferReader {
 			this.#markers.set(type, markers);
 		}
 
+		this.#derived.set(key, type);
+
+		return type;
+	}
+
+	/**
+	 * An object type of the buffer's with other types for its members,
+	 * made the first time it is asked for: `{ value: string }` for
+	 * `{ value: T }`. The copy is what the record it is made from is,
+	 * with members of the same names and flags in the same order.
+	 * @param source The ID of the object type copied.
+	 * @param types The type of each of its members in the copy.
+	 * @returns The copy's type ID, the same for the same two.
+	 */
+	derivedObject(source: number, types: readonly number[]): number {
+		const key = `${source}{${types.join(",")}`;
+		const known = this.#derived.get(key);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		const first = this.typeField(source, TY_MEMBER_FIRST);
+		const run = this.memberCount + this.#members.length / MEMBER_WORDS;
+		const type = this.typeCount + this.#records.length / TYPE_WORDS;
+
+		for (let i = 0; i < types.length; i++) {
+			this.#members.push(
+				this.memberField(first + i, TM_NAME),
+				types[i],
+				this.memberField(first + i, TM_FLAGS),
+				this.memberField(first + i, TM_NODE),
+			);
+		}
+
+		this.#records.push(
+			this.typeField(source, TY_FLAGS),
+			this.typeField(source, TY_SHAPE),
+			this.typeField(source, TY_SYMBOL),
+			this.typeField(source, TY_DATA0),
+			this.typeField(source, TY_DATA1),
+			run,
+			types.length,
+			this.typeField(source, TY_NODE),
+		);
 		this.#derived.set(key, type);
 
 		return type;

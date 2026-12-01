@@ -2171,13 +2171,19 @@ a reference, an array, or a tuple is entered argument by argument, so
 `T[]` beside `string[]` and `Map<K, V>` beside `Map<string, number>`
 each give up their parameters. A `new` of a generic class reads them off
 the instance made, `Box<number>`, against the class's own type parameters
-in the type index. Then each parameter's type is written out with those
-replaced: a type parameter itself, and one inside a reference, an array, a
-tuple, a union, or a callback that has no type parameters of its own.
+in the type index. An object type written out is entered member by
+member, where the two list the same members. Then each parameter's type
+is written out with those replaced: a type parameter itself, and one
+inside a reference, an array, a tuple, a union, a callback that has no
+type parameters of its own, or an object type's member.
 `TypesOverlay.derived()` makes each such type as a copy of the record it
 came from — the same flags, shape, symbol, node, and parameter markers —
 with other types in its list, and the signature the same way, returning
-the call's type. A copy has no entry in the type index, so the made
+the call's type. An object type is copied by `TypesOverlay.derivedObject()`,
+which gives the copy members of its own: the same names and flags, with
+the replaced types. That copy holds members and nothing else, so an
+object type with a call signature, or one whose record leaves a member
+out, is not written out. A copy has no entry in the type index, so the made
 signature has no type parameters, which is what it should have.
 
 The return type does not always say. `log<T>(x: T): void` returns
@@ -2221,8 +2227,8 @@ reading cannot be trusted or cannot be written:
 - a type parameter neither the return type nor an argument gives up as
   above: one behind a union, `opt<T>(x?: T): T | undefined`, a rest
   parameter, a callback's parameter, or an argument that is a literal;
-- a parameter whose type mentions a type parameter inside an object type,
-  an intersection, a template literal type, an overloaded or generic
+- a parameter whose type mentions a type parameter inside an
+  intersection, a template literal type, an object type that is called, an overloaded or generic
   callback, or a type the walk reads past — a conditional, mapped, or
   indexed type, `keyof`, `typeof` — which may mention one unseen;
 - a `new` through a generic construct signature, which the walk types as

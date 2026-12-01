@@ -1217,14 +1217,46 @@ const CLOSERS = { "(": ")", "[": "]", "{": "}", "<": ">" };
 /**
  * A type's spelling with everything two printers may do differently for
  * one type made the same: parameter and tuple element names taken out,
- * the members of each union in one order, and no `;` after an object
- * type's last member.
+ * the members of each union in one order, no `;` after an object
+ * type's last member, and no `undefined` in an optional member's type.
  * @param text The type as either side prints it.
  * @returns The spelling to compare.
  */
 function canonical(text) {
 	const source = unnamed(text).replace(/; \}/gu, " }");
 	let at = 0;
+
+	/**
+	 * One union's members in one order, after the name of the member it
+	 * is the type of. An optional member's type is printed with
+	 * `undefined` by the checker and without by the analysis, and is one
+	 * type either way.
+	 * @param parts The union's members, the first after what it is the
+	 *      type of.
+	 * @returns The union's text.
+	 */
+	const joined = parts => {
+		const trimmed = parts.map(part => part.trim());
+		const named = /^(?:readonly )?(?:[\w$"'#-]+|\[[^\]]*\])\??: /u.exec(
+			trimmed[0],
+		);
+
+		if (named === null) {
+			return trimmed.sort().join(" | ");
+		}
+
+		const types = [trimmed[0].slice(named[0].length), ...trimmed.slice(1)];
+
+		return (
+			named[0] +
+			types
+				.filter(
+					part => part !== "undefined" || !named[0].endsWith("?: "),
+				)
+				.sort()
+				.join(" | ")
+		);
+	};
 
 	/**
 	 * Reads up to a closing bracket, sorting each union on the way.
@@ -1250,7 +1282,7 @@ function canonical(text) {
 				parts.push("");
 				at += 3;
 			} else if (ch === "," || ch === ";") {
-				done += parts.sort().join(" | ") + ch;
+				done += joined(parts) + ch;
 				parts = [""];
 				at++;
 			} else {
@@ -1259,7 +1291,7 @@ function canonical(text) {
 			}
 		}
 
-		return done + parts.sort().join(" | ");
+		return done + joined(parts);
 	};
 
 	return level("");
@@ -1327,7 +1359,24 @@ function gradeMadeSignature(parameters, returns, call, checker) {
 		 * element it has as `unknown` and the checker as `any`. That is
 		 * no difference in what the call made of the type parameters.
 		 */
-		if (ours.replace(/\bunknown\b/gu, "any") !== expected) {
+		if (ours.replace(/\bunknown\b/gu, "any") === expected) {
+			grade = "skip";
+			continue;
+		}
+
+		/*
+		 * An argument the checker could not type at all — a name from a
+		 * file this run did not give it — is `any` to it, and what it
+		 * inferred from that says nothing of what the call makes of
+		 * its type parameters in a program that has the file.
+		 */
+		if (
+			!(call.arguments ?? []).some(
+				argument =>
+					checker.getTypeAtLocation(argument).intrinsicName ===
+					"error",
+			)
+		) {
 			return "disagree";
 		}
 

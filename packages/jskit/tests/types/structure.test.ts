@@ -1470,14 +1470,13 @@ declare const bare: Map;
 declare const extra: Map<string, number, boolean>;
 box; shaped; many; uneven; bare; extra;`;
 
-		for (const name of [
-			"box",
-			"shaped",
-			"many",
-			"uneven",
-			"bare",
-			"extra",
-		]) {
+		// A default that is an object type is written out.
+		expect(argumentsAt(code, "shaped;")).toEqual([
+			"number",
+			"{ a: number }",
+		]);
+
+		for (const name of ["box", "many", "uneven", "bare", "extra"]) {
 			expect(argumentsAt(code, `${name};`)).toBeNull();
 		}
 	});

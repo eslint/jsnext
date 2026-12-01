@@ -441,6 +441,52 @@ o?.f("a");`;
 		]);
 	});
 
+	it("writes a type argument into an object type", () => {
+		const code = `declare function pick<T>(o: { value: T }): T;
+declare function wrap<T>(x: T): { value: T; list: T[] };
+declare function deep<T>(o: { a: { b: T }; c?: T }): T;
+declare function keyed<T>(o: { [key: string]: T }): T;
+declare function sink<T>(o: { value: T; f(x: T): void }): void;
+declare function called<T>(o: { (x: T): void; tag: T }, x: T): T;
+declare function both<T>(o: { value: T } & { other: T }, x: T): T;
+declare const s: string; declare const sv: { value: string };
+declare const idx: { [key: string]: number };
+declare const nested: { a: { b: number }; c?: number };
+pick({ value: 1 });
+pick(sv);
+wrap(s);
+deep(nested);
+keyed(idx);
+sink(sv as { value: string; f(x: string): void });
+called(null!, s);
+both(null!, s);`;
+
+		expect(
+			signaturesOf(
+				code,
+				"pick({ value: 1 })",
+				"pick(sv)",
+				"wrap(s)",
+				"deep(nested)",
+				"keyed(idx)",
+				"sink(sv as { value: string; f(x: string): void })",
+				"called(null!, s)",
+				"both(null!, s)",
+			),
+		).toEqual([
+			"({ value: number }) => number",
+			"({ value: string }) => string",
+			"(string) => { value: string; list: string[] }",
+			"({ a: { b: number }; c?: number }) => number",
+			"({ [key: string]: number }) => number",
+
+			// A method's parameter, a call signature, and an intersection.
+			"({ value: T; f: (T) => void }) => void",
+			"({ tag: T }, T) => T",
+			"({ value: T } & { other: T }, T) => T",
+		]);
+	});
+
 	it("answers as declared where a parameter cannot be written out", () => {
 		const code = `declare function member<T>(o: { value: T }): T;
 declare function key<T>(k: keyof T): T;
@@ -478,7 +524,8 @@ const j: string = query(s, Thing);`;
 				"query(s, Thing)",
 			),
 		).toEqual([
-			"({ value: T }) => T",
+			// An object type is written out, and the rest is not.
+			"({ value: string }) => string",
 			"(keyof T) => T",
 			"(T & { a: 1 }) => T",
 			"((V) => T) => T",
@@ -558,7 +605,7 @@ const g: string = gen<string>(a);`;
 			"(string) => ?",
 			"(string) => [string | undefined, string]",
 			"(T, T | E | undefined) => T",
-			"(W<T>) => T",
+			"(W<string>) => string",
 			"((V, T) => void) => T",
 		]);
 	});

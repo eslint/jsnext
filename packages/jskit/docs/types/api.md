@@ -251,8 +251,8 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       type parameter a parameter mentions is still not known — one
       behind a union, a rest parameter, or a callback, or handed a
       literal — and where a parameter's type mentions one inside an
-      object type, an intersection, a conditional or mapped type, or a
-      generic callback, the answer is the signature as declared, which
+      intersection, a conditional or mapped type, a generic callback,
+      or an object type that is called, the answer is the signature as declared, which
       still mentions its type parameters. So is the answer for a
       signature that returns a type predicate about a type parameter,
       and for a `new` through a generic

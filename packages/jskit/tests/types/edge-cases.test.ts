@@ -506,7 +506,7 @@ describe("query boundaries", () => {
 				type: "Identifier",
 				start: code.lastIndexOf("o;"),
 			}),
-		).toBe("{ a: string; [index]: unknown }");
+		).toBe("{ a: string; [key: string]: unknown }");
 	});
 
 	it("resolves self-referential aliases without looping", () => {
