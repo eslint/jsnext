@@ -30,6 +30,17 @@ function propertiesAt(code: string, snippet: string): string[] | null {
 }
 
 describe("the properties of a type", () => {
+	it("names a member written with a numeric key by the number", () => {
+		const code = `const o = { 0x10: 1, 1e3: 2, 1_000: 3, 0.50: 4, 7: 5 };
+o;
+interface I { 0b11: string; 1e21: number }
+declare const i: I;
+i;`;
+
+		expect(propertiesAt(code, "o;")).toEqual(["16", "1000", "0.5", "7"]);
+		expect(propertiesAt(code, "i;")).toEqual(["3", "1e+21"]);
+	});
+
 	it("lists what an interface declares, in order", () => {
 		const code = `interface Point { x: number; y?: number; move(): void }
 declare const point: Point;
