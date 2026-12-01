@@ -293,13 +293,32 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           `getPropertyDeclaration()`. It answers for a class, an
           interface, a type literal, and an object literal, through an
           alias and through a type parameter's constraint. An index
-          signature and a static member are not listed. `null` for a
-          type that extends one declared in another file or the
-          standard library, for a class whose `extends` is not a plain
-          name, for a class and an interface of one name, for an object
-          written with a spread or a computed key, for a type with a
-          call signature, and for anything that is not one object type:
-          a union, an intersection, a function, an array. A `number`
+          signature and a static member are not listed. A base may be
+          a class or an interface of the standard library — `code`,
+          `name`, `message`, `stack`, `cause` for
+          `class MyError extends Error { code = 1 }` — and what the
+          expression after `extends` constructs, `extends mixin(Base)`,
+          where the walk typed it as a class. A class and an interface
+          of one name in one scope are listed as the one type they
+          are. An object literal lists what it spreads in,
+          `{ ...o, a: 1 }`, where that is an object type whose own
+          structure is known and no class's instance, and a member
+          under a computed key whose type is one string literal, or a
+          number written as its own name. A union of object types
+          lists the names every constituent has, leaving out a private
+          or protected one. `null` for a type that extends one
+          declared in a file no buffer was given for, or a type of the
+          library that has a member under a symbol, as `Map` and
+          `Array` do; for a class whose `extends` the walk has no
+          class for; for a name declared in more than one scope; for a
+          key computed from a symbol or from anything wider than one
+          literal; for a spread of a class's instance, of a union, or
+          of a type with an index signature; for a type with a call
+          signature; for a union with a constituent that is no object
+          type written as a type, that has an index signature, or
+          that names a member as `Object` does, `toString`, since the
+          checker finds those in every constituent; and for an
+          intersection, a function, and an array. A `number`
           and a `boolean` answer with the members of `Number` and of
           `Boolean`. A `string`, a `bigint`, and a `symbol` answer
           `null`: `String`, `BigInt`, and `Symbol` each declare a
@@ -312,23 +331,35 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           file or a reference — `Base<string>`, the library's `Error`,
           an imported name — to read with `typeNameById()` and
           `typeOriginById()`, so "is this an `Error`" is a walk up the
-          chain: ask again of each base. An empty list is "extends
-          nothing". `null` for a type that is neither, for a class
-          whose `extends` the walk could not follow
-          (`extends mixin(Base)`, a name it cannot resolve), for an
-          interface that extends a qualified name or an alias of
-          something that is no object type, and for a name another
-          declaration may add heritage to.
+          chain: ask again of each base. The chain ends at a type of
+          the standard library that extends nothing, as `Error` does,
+          which answers with an empty list. An interface follows a
+          base named through a namespace, `extends NS.Base`, and a
+          class whose `extends` is an expression, `extends
+mixin(Base)`, answers with the instance type of the class
+          the walk typed the expression as. A class and an interface
+          of one name in one scope answer together, the class's base
+          first. An empty list is "extends nothing". `null` for a
+          type that is neither, for a class whose `extends` the walk
+          has no class for (a call it could not type, a name it
+          cannot resolve), for an interface that extends an alias of
+          something that is no object type, for a name declared in
+          more than one scope, and for a type of the standard library
+          that does extend another — `TypeError` — whose base has no
+          ID in this buffer.
         - `getIndexSignatures(node)` — the type's index signatures,
           each `{ keyTypeId, typeId, readonly }` with a key of
-          `TYPE_STRING` or `TYPE_NUMBER`: those the type declares and
+          `TYPE_STRING`, `TYPE_NUMBER`, `TYPE_SYMBOL`, or the
+          template literal type of a pattern such as
+          `data-${string}`: those the type declares and
           those of each type it extends, a nearer one hiding a farther
           one for the same key. An array is read by number, so
           `readonly string[]` answers with one readonly signature from
           `number` to `string`. An empty list is "declares none".
           `null` on the terms `getPropertyNames()` keeps, and for a
-          type that declares a signature keyed by a symbol or a
-          template pattern, which is not recorded, and for a tuple.
+          type that declares a signature keyed any other way — a
+          union, `[key: string | number]`, or a type by another
+          name — and for a tuple.
         - `getTypeArgumentIds(node)` — the type arguments of a
           reference: the `string` and `number` of a
           `Map<string, number>`, the element of an array, the elements
