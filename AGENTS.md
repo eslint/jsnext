@@ -82,6 +82,10 @@ buffer built ahead of time** from TypeScript's own `lib.*.d.ts` files:
 what the walk writes for a declaration file makes it stale —
 `src/types/lib-types.spec.ts` fails when it is, and
 `npm run build:lib-types --workspace=@eslint/jskit` regenerates both copies.
+The same command then regenerates `src/types/boxed-buffer.ts`, the walk's
+record of every member of a primitive — `toUpperCase` on a `string` —
+which the `Types` queries read and `src/types/boxed-types.spec.ts` holds
+to the walk the same way. It is TypeScript's alone: the queries are.
 
 `scope` has **two entry points over one walk**: `analyze()` reads the binary
 buffers and `analyzeTree()` reads an ordinary ESTree tree. Neither is a

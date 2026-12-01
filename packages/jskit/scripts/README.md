@@ -131,6 +131,15 @@ for a declaration file, as well as when the TypeScript dependency moves;
 `src/types/lib-types.spec.ts` fails when the committed copy is stale. `npm
 run build:lib-types` builds the package, runs it, and builds again.
 
+`types/generate-boxed.mjs` produces the second buffer that command writes:
+the members of the primitives, which the `Types` queries read. It runs a
+program that reads every member of `String`, `Number`, `Boolean`,
+`BigInt`, and `Symbol` — written by `types/boxed-source.mjs` from the
+library's buffer — through the walk, and commits the result as
+`src/types/boxed-buffer.ts`. It needs a build that holds the library
+buffer just generated, which is why the command builds between the two.
+`src/types/boxed-types.spec.ts` fails when the committed copy is stale.
+
 `parse/generate-unicode-properties.mjs` is the other generator.
 `src/parse/unicode-properties.ts` holds
 every name `\p{…}` may use, and those names are a fact about the Unicode
