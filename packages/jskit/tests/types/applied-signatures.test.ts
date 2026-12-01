@@ -1,0 +1,451 @@
+/**
+ * @fileoverview The signature of a generic call with what the call made
+ * of its type parameters in their place: `(string) => string` for
+ * `id(s)` through `function id<T>(x: T): T`. The query makes it beside
+ * the buffer, from the signature the walk recorded and the type the walk
+ * recorded for the call, and answers the signature as declared wherever
+ * that is not enough to write every parameter out. The conformance run
+ * grades each one made against the checker's `getResolvedSignature()`.
+ */
+
+import { describe, expect, it } from "vitest";
+import { NODE_KIND_NAMES, TYPE_NONE, TYPE_STRING } from "../../src/index.js";
+import { typesOf, type TypesFixture } from "./helpers.js";
+
+/**
+ * The node index of the call or `new` whose text is given.
+ * @param fixture The fixture holding the program.
+ * @param code The source text.
+ * @param text The call's text.
+ * @returns The node index.
+ */
+function callAt(fixture: TypesFixture, code: string, text: string): number {
+	const start = code.lastIndexOf(text);
+
+	for (let node = 1; node < fixture.ast.nodeCount; node++) {
+		const kind = NODE_KIND_NAMES[fixture.ast.kind(node)];
+
+		if (
+			(kind === "CallExpression" || kind === "NewExpression") &&
+			fixture.ast.start(node) === start &&
+			fixture.ast.end(node) === start + text.length
+		) {
+			return node;
+		}
+	}
+
+	throw new Error(`No call ${text}`);
+}
+
+/**
+ * The signature each of some calls goes through, rendered.
+ * @param code The source text.
+ * @param calls The text of each call, the last of that text.
+ * @returns The rendered signatures, in the order asked.
+ */
+function signaturesOf(code: string, ...calls: string[]): string[] {
+	const fixture = typesOf(code);
+
+	return calls.map(text => {
+		const node = callAt(fixture, code, text);
+		const signature = fixture.queries.getResolvedSignature(node);
+
+		// By position it answers as it does by index.
+		expect(
+			fixture.queries.getResolvedSignature({
+				type: NODE_KIND_NAMES[fixture.ast.kind(node)],
+				start: fixture.ast.start(node),
+				end: fixture.ast.end(node),
+			}),
+		).toBe(signature);
+
+		return fixture.queries.typeToStringById(signature);
+	});
+}
+
+describe("a generic call's signature, with its type arguments applied", () => {
+	it("replaces a type parameter with what the call inferred", () => {
+		const code = `function id<T>(x: T): T { return x; }
+declare const s: string;
+id(s);
+id("a");
+id<number>(1);`;
+
+		expect(signaturesOf(code, "id(s)", 'id("a")', "id<number>(1)")).toEqual(
+			["(string) => string", '("a") => "a"', "(number) => number"],
+		);
+	});
+
+	it("reads a parameter off an array, a tuple, and a type argument", () => {
+		const code = `function wrap<T>(x: T): T[] { return [x]; }
+function pair<A, B>(a: A, b: B): [A, B] { return [a, b]; }
+function first<T>(xs: T[]): T { return xs[0]; }
+declare function boxed<T>(x: T): Promise<T>;
+declare function twice<T>(x: T, y: T): [T, T];
+declare const s: string; declare const ns: number[];
+wrap(s);
+pair(s, ns);
+first(ns);
+boxed(s);
+twice(s, s);`;
+
+		expect(
+			signaturesOf(
+				code,
+				"wrap(s)",
+				"pair(s, ns)",
+				"first(ns)",
+				"boxed(s)",
+				"twice(s, s)",
+			),
+		).toEqual([
+			"(string) => string[]",
+			"(string, number[]) => [string, number[]]",
+			"(number[]) => number",
+			"(string) => Promise<string>",
+			"(string, string) => [string, string]",
+		]);
+	});
+
+	it("writes out a callback, a union, and a generic alias", () => {
+		const code = `type Pair<A> = [A, A];
+declare function each<T, U>(xs: T[], f: (x: T, i?: number) => U): U[];
+declare function maybe<T>(x: T | undefined, d?: T): T[];
+declare function both<T>(p: Pair<T>, q: Promise<T> | null): T;
+declare const ss: string[]; declare const s: string; declare const p: Pair<number>;
+declare const arr: string[];
+const lengths = arr.map(v => v.length);
+maybe(s);
+both(p, null);`;
+
+		expect(
+			signaturesOf(
+				code,
+				"arr.map(v => v.length)",
+				"maybe(s)",
+				"both(p, null)",
+			),
+		).toEqual([
+			"((string, number, string[]) => number, any) => number[]",
+			"(string | undefined, string | undefined) => string[]",
+			"(Pair<number>, Promise<number> | null) => number",
+		]);
+	});
+
+	it("follows a generic alias to what its arguments make of it", () => {
+		const code = `type Pair<A> = [A, A];
+declare function both<T>(p: Pair<T>): T;
+declare const p: Pair<number>;
+both(p);`;
+		const fixture = typesOf(code);
+		const queries = fixture.queries;
+		const signature = queries.getResolvedSignature(
+			callAt(fixture, code, "both(p)"),
+		);
+		const [parameter] = queries.parameterTypeIdsById(signature);
+
+		expect(queries.typeToStringById(parameter)).toBe("Pair<number>");
+		expect(queries.isTupleById(queries.resolveTypeId(parameter))).toBe(
+			true,
+		);
+		expect(queries.typeToStringById(queries.resolveTypeId(parameter))).toBe(
+			"[number, number]",
+		);
+	});
+
+	it("applies a generic class's type arguments to its constructor", () => {
+		const code = `class Box<T> { constructor(public value: T, other?: T[]) {} }
+class Two<A, B> { constructor(a: A, b: B) {} }
+declare const s: string;
+new Box(s);
+new Box<number>(1);
+new Two(s, true);`;
+
+		expect(
+			signaturesOf(
+				code,
+				"new Box(s)",
+				"new Box<number>(1)",
+				"new Two(s, true)",
+			),
+		).toEqual([
+			"new (string, string[] | undefined) => Box<string>",
+			"new (number, number[] | undefined) => Box<number>",
+			"new (string, boolean) => Two<string, boolean>",
+		]);
+	});
+
+	it("keeps a type parameter of the function the call is written in", () => {
+		const code = `function id<T>(x: T): T { return x; }
+function outer<V>(v: V) { return id(v); }`;
+
+		expect(signaturesOf(code, "id(v)")).toEqual(["(V) => V"]);
+	});
+
+	it("is a signature like any other", () => {
+		const code = `function f<T>(this: Window, x: T, y?: number, ...rest: T[]): T { return x; }
+declare const s: string;
+f.call(window, s);
+declare const w: { f: typeof f } & Window;
+function id<T>(x: T): T { return x; }
+id(s);
+id(s);`;
+		const fixture = typesOf(code);
+		const queries = fixture.queries;
+		const first = queries.getResolvedSignature(
+			callAt(fixture, code, "id(s)"),
+		);
+		const again = queries.getResolvedSignature({
+			type: "CallExpression",
+			start: code.indexOf("id(s)"),
+		});
+
+		// One signature for the same types, however often it is made.
+		expect(again).toBe(first);
+		expect(first).toBeGreaterThanOrEqual(fixture.reader.typeCount);
+		expect(queries.parameterTypeIdsById(first)).toEqual([TYPE_STRING]);
+		expect(queries.returnTypeIdById(first)).toBe(TYPE_STRING);
+		expect(queries.thisParameterTypeIdById(first)).toBe(TYPE_NONE);
+		expect(queries.callSignaturesById(first)).toEqual([first]);
+		expect(queries.isTypeOfById(first, "function")).toBe(true);
+	});
+
+	it("keeps how the signature takes its arguments", () => {
+		const code = `declare function f<T>(this: Window, x: T, ...rest: T[]): T;
+declare const o: { f: typeof f };
+declare const s: string;
+function call(this: Window) { return f.call(this, s); }
+declare function g<T>(this: string, x: T): T;
+declare const host: { g<T>(this: { g: unknown }, x: T): T };
+host.g(s);`;
+		const fixture = typesOf(code);
+		const queries = fixture.queries;
+		const signature = queries.getResolvedSignature(
+			callAt(fixture, code, "host.g(s)"),
+		);
+
+		expect(queries.typeToStringById(signature)).toBe(
+			"({ g: unknown }, string) => string",
+		);
+		expect(queries.parameterTypeIdsById(signature)).toEqual([TYPE_STRING]);
+		expect(
+			queries.typeToStringById(
+				queries.thisParameterTypeIdById(signature),
+			),
+		).toBe("{ g: unknown }");
+	});
+
+	it("answers as declared where the return type does not say", () => {
+		const code = `declare function log<T>(x: T): void;
+declare function cb<T, U>(x: T, f: (v: T) => U): U;
+declare function opt<T>(x?: T): T | undefined;
+declare function is<T>(x: unknown, y: T): x is T;
+declare function plain(x: string): string;
+declare const s: string;
+log(s);
+cb(s, v => v.length);
+opt(s);
+is(s, s);
+plain(s);`;
+
+		expect(
+			signaturesOf(
+				code,
+				"log(s)",
+				"cb(s, v => v.length)",
+				"opt(s)",
+				"is(s, s)",
+				"plain(s)",
+			),
+		).toEqual([
+			"(T) => void",
+			"(T, (T) => U) => U",
+			"(T | undefined) => T | undefined",
+			"(unknown, T) => x is T",
+			"(string) => string",
+		]);
+	});
+
+	it("answers as declared where a ?. may stop the call short", () => {
+		const code = `declare const o: { f<T>(x: T): T; g: { h<T>(x: T): T } } | undefined;
+declare const s: string;
+o?.f(s);
+o?.g.h(s);
+o!.f(s);`;
+
+		expect(signaturesOf(code, "o?.f(s)", "o?.g.h(s)", "o!.f(s)")).toEqual([
+			"(T) => T",
+			"(T) => T",
+			"(string) => string",
+		]);
+	});
+
+	it("answers as declared where a parameter cannot be written out", () => {
+		const code = `declare function member<T>(o: { value: T }): T;
+declare function key<T>(k: keyof T): T;
+declare function both<T>(x: T & { a: 1 }): T;
+declare function made<T>(f: <V>(v: V) => T): T;
+declare function over<T>(f: { (x: T): void; (x: T, y: T): void }): T;
+declare function test<T>(f: (x: unknown) => x is T): T;
+declare function text<T extends string>(t: \`a\${T}\`): T;
+declare function deep<T>(x: T[][][][][][][][][]): T;
+class Thing {}
+declare function query<T>(x: T, c: typeof Thing): T;
+declare const s: string;
+declare const v: { value: string };
+const a: string = member(v);
+const b: string = key<string>("length");
+const c: string = both<string>(null!);
+const d: string = made<string>(null!);
+const e: string = over<string>(null!);
+const g: string = test<string>(null!);
+const h: string = text<string>(null!);
+const i: string = deep<string>(null!);
+const j: string = query(s, Thing);`;
+
+		expect(
+			signaturesOf(
+				code,
+				"member(v)",
+				'key<string>("length")',
+				"both<string>(null!)",
+				"made<string>(null!)",
+				"over<string>(null!)",
+				"test<string>(null!)",
+				"text<string>(null!)",
+				"deep<string>(null!)",
+				"query(s, Thing)",
+			),
+		).toEqual([
+			"({ value: T }) => T",
+			"(keyof T) => T",
+			"(T & { a: 1 }) => T",
+			"((V) => T) => T",
+			"({}) => T",
+			"((unknown) => x is T) => T",
+			"(`a${T}`) => T",
+			"(T[][][][][][][][][]) => T",
+			"(T, typeof Thing) => T",
+		]);
+	});
+
+	it("leaves a parameter that mentions no type parameter as it is", () => {
+		const code = `interface Named { name: string }
+declare function f<T>(
+	x: T,
+	o: { a: string; go(): void },
+	n: Named,
+	g: (v: string) => v is "a",
+	t: \`a\${string}\`,
+	i: Named & { b: 1 },
+	h: { (x: string): void; (x: number): void },
+	k: [string, ...number[]],
+): T;
+declare const s: string; declare const a: any;
+f(s, a, a, a, a, a, a, a);`;
+		const [signature] = signaturesOf(code, "f(s, a, a, a, a, a, a, a)");
+
+		expect(signature).toBe(
+			'(string, { a: string; go: () => void }, Named, (string) => v is "a", `a${string}`, Named & { b: 1 }, {}, [string, ...number[]]) => string',
+		);
+	});
+
+	it("writes out a callback whose result alone changes", () => {
+		const code = `class Thing {}
+declare function lazy<T>(f: () => T): T;
+function dflt<T>(x: T, y = new Thing()): T { return x; }
+declare function same<T>(x: T): [T[], T[]];
+declare const s: string;
+lazy(() => s);
+dflt(s);
+same(s);`;
+
+		expect(
+			signaturesOf(code, "lazy(() => s)", "dflt(s)", "same(s)"),
+		).toEqual([
+			"(() => string) => string",
+			"(string, Thing) => string",
+			"(string) => [string[], string[]]",
+		]);
+	});
+
+	it("answers as declared where the walk did not type the call", () => {
+		const code = `enum E { A, B }
+type W<A> = { value: A };
+declare function noReturn<T>(x: T);
+declare function part<T>(x: T): [T | undefined, T];
+declare function en<T>(y: T, x?: T | E): T;
+declare function wrapped<T>(p: W<T>): T;
+declare function gen<T>(f: <V>(v: V, t: T) => void): T;
+declare const s: string; declare const n: number; declare const a: any;
+noReturn(s);
+part(s);
+en(n);
+const w: string = wrapped<string>(a);
+const g: string = gen<string>(a);`;
+
+		expect(
+			signaturesOf(
+				code,
+				"noReturn(s)",
+				"part(s)",
+				"en(n)",
+				"wrapped<string>(a)",
+				"gen<string>(a)",
+			),
+		).toEqual([
+			"(T) => ?",
+			"(T) => [T | undefined, T]",
+			"(T, T | E | undefined) => T",
+			"(W<T>) => T",
+			"((V, T) => void) => T",
+		]);
+	});
+
+	it("answers by position for a call before one with a signature", () => {
+		const code = `declare const unknownThing: unknown;
+declare function id<T>(x: T): T;
+(unknownThing as any)(1);
+id("a");`;
+		const fixture = typesOf(code);
+
+		expect(
+			fixture.queries.getResolvedSignature({
+				type: "CallExpression",
+				start: code.indexOf("(unknownThing"),
+			}),
+		).toBe(TYPE_NONE);
+	});
+
+	it("answers as declared where a new made no known instance", () => {
+		const code = `class Box<T> { constructor(value?: T) {} }
+interface Box<T> { extra: T }
+class Plain { constructor(x: string) {} }
+declare const Ctor: new <T>(x: T) => Map<string, T>;
+declare const s: string;
+new Box();
+new Plain("a");
+new Ctor(s);`;
+
+		expect(
+			signaturesOf(code, "new Box()", 'new Plain("a")', "new Ctor(s)"),
+		).toEqual([
+			"new (T | undefined) => Box",
+			"new (string) => Plain",
+			"new (T) => Map<string, T>",
+		]);
+	});
+
+	it("has unknown for a class's type parameter nothing bears on", () => {
+		const code = `class Box<T> { constructor(value?: T) {} }
+class P<A, B> { constructor(a: A) {} }
+declare const s: string;
+new Box();
+new P(s);`;
+
+		expect(signaturesOf(code, "new Box()", "new P(s)")).toEqual([
+			"new (unknown) => Box<unknown>",
+			"new (string) => P<string, unknown>",
+		]);
+	});
+});

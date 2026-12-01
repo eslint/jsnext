@@ -143,14 +143,14 @@ impl.run(2);`;
 		]);
 	});
 
-	it("is the signature as declared, with its type parameters in it", () => {
+	it("has what the call made of its type parameters in their place", () => {
 		const code = `declare function identity<T>(value: T): T;
 identity("a");
 identity<number>(1);`;
 
 		expect(signaturesOf(code)).toEqual([
-			['identity("a")', "(T) => T"],
-			["identity<number>(1)", "(T) => T"],
+			['identity("a")', '("a") => "a"'],
+			["identity<number>(1)", "(number) => number"],
 		]);
 	});
 
@@ -304,8 +304,11 @@ new Local(true);`;
 		expect(constructionsOf(code)).toEqual([
 			["new Point(1)", "new (number, number | undefined) => Point"],
 			["new Point(1, 2)", "new (number, number | undefined) => Point"],
-			['new Box("a")', "new (T, string[]) => Box"],
-			['new Box<number>(1, "x")', "new (T, string[]) => Box"],
+			['new Box("a")', "new (string, string[]) => Box<string>"],
+			[
+				'new Box<number>(1, "x")',
+				"new (number, string[]) => Box<number>",
+			],
 			["new Derived()", "new () => Derived"],
 			["new Local(true)", "new (boolean) => "],
 		]);

@@ -40,6 +40,7 @@ import {
 	TY_FLAGS,
 	TY_MEMBER_COUNT,
 	TY_MEMBER_FIRST,
+	TY_NODE,
 	TY_SHAPE,
 	TY_SYMBOL,
 } from "./types-buffer.js";
@@ -57,13 +58,16 @@ export class TypesOverlay extends TypesBufferReader {
 	/** The made unions by their constituents, so that one list is one type. */
 	readonly #unions = new Map<string, number>();
 
+	/** The copies made of a record, by what each was made of. */
+	readonly #derived = new Map<string, number>();
+
 	/** The mounted members' records, `MEMBER_WORDS` words each. */
 	readonly #members: number[] = [];
 
 	/** The mounted symbols' records, `TYPE_SYMBOL_WORDS` words each. */
 	readonly #symbols: number[] = [];
 
-	/** Mounted function to the pool handle of its parameters' markers. */
+	/** Mounted or made function to the pool handle of its parameters' markers. */
 	readonly #markers = new Map<number, number>();
 
 	/** Mounted overloaded function to the pool handle of its call order. */
@@ -302,6 +306,67 @@ export class TypesOverlay extends TypesBufferReader {
 		}
 
 		return offset;
+	}
+
+	/**
+	 * A record of the buffer's with other types in its list, made the
+	 * first time it is asked for: a signature with its type parameters
+	 * replaced, `(x: string) => string` for `(x: T) => T`, and the
+	 * `string[]` or `Box<string>` such a signature takes or returns.
+	 *
+	 * The copy is what the record it is made from is — the same flags,
+	 * shape, symbol, and node, and for a function the same markers — and
+	 * it has no type parameters of its own: the type index names none for
+	 * an ID past the buffer's.
+	 * @param source The ID of the record copied: a function, a reference,
+	 *      an array, or a tuple.
+	 * @param items What its list holds in the copy: the parameters' types,
+	 *      the type arguments, or the elements.
+	 * @param second Its second data word in the copy: a function's return
+	 *      type, what a generic alias's arguments make of it, or a
+	 *      tuple's markers.
+	 * @returns The copy's type ID, the same for the same three.
+	 */
+	derived(source: number, items: readonly number[], second: number): number {
+		const key = `${source}:${items.join(",")}:${second}`;
+		const known = this.#derived.get(key);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		let list = 0;
+
+		if (items.length > 0) {
+			list = this.words.length + this.#pool.length;
+			this.#pool.push(items.length);
+
+			for (let i = 0; i < items.length; i++) {
+				this.#pool.push(items[i]);
+			}
+		}
+
+		const type = this.typeCount + this.#records.length / TYPE_WORDS;
+		const markers = this.parameterMarkers(source);
+
+		this.#records.push(
+			this.typeField(source, TY_FLAGS),
+			this.typeField(source, TY_SHAPE),
+			this.typeField(source, TY_SYMBOL),
+			list,
+			second,
+			0,
+			0,
+			this.typeField(source, TY_NODE),
+		);
+
+		if (markers !== 0) {
+			this.#markers.set(type, markers);
+		}
+
+		this.#derived.set(key, type);
+
+		return type;
 	}
 
 	/**

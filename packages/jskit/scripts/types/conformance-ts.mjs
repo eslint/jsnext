@@ -1072,6 +1072,167 @@ function gradeSignature(span, parameters, call, checker, sourceFile) {
 }
 
 /**
+ * A type's spelling with the names of a signature's parameters taken out,
+ * which the analysis does not print: `(x: string) => void` and
+ * `(string) => void` are one spelling.
+ * @param text The type as either side prints it.
+ * @returns The spelling to compare.
+ */
+function unnamed(text) {
+	return text.replace(/(?<=[([,] ?)(?:\.\.\.)?[\w$]+\??: /gu, "");
+}
+
+/** What closes each bracket a type's spelling opens. */
+const CLOSERS = { "(": ")", "[": "]", "{": "}", "<": ">" };
+
+/**
+ * A type's spelling with everything two printers may do differently for
+ * one type made the same: parameter and tuple element names taken out,
+ * the members of each union in one order, and no `;` after an object
+ * type's last member.
+ * @param text The type as either side prints it.
+ * @returns The spelling to compare.
+ */
+function canonical(text) {
+	const source = unnamed(text).replace(/; \}/gu, " }");
+	let at = 0;
+
+	/**
+	 * Reads up to a closing bracket, sorting each union on the way.
+	 * @param closer The bracket that ends this level, `""` for the end.
+	 * @returns The level's text.
+	 */
+	const level = closer => {
+		let done = "";
+		let parts = [""];
+
+		while (at < source.length && source[at] !== closer) {
+			const ch = source[at];
+
+			if (source.startsWith("=>", at)) {
+				parts[parts.length - 1] += "=>";
+				at += 2;
+			} else if (ch in CLOSERS) {
+				at++;
+				parts[parts.length - 1] +=
+					ch + level(CLOSERS[ch]) + CLOSERS[ch];
+				at++;
+			} else if (source.startsWith(" | ", at)) {
+				parts.push("");
+				at += 3;
+			} else if (ch === "," || ch === ";") {
+				done += parts.sort().join(" | ") + ch;
+				parts = [""];
+				at++;
+			} else {
+				parts[parts.length - 1] += ch;
+				at++;
+			}
+		}
+
+		return done + parts.sort().join(" | ");
+	};
+
+	return level("");
+}
+
+/**
+ * Grades a signature the queries made for a call — one with the call's
+ * type arguments in place, or one for a call through a union — against
+ * `getResolvedSignature()`: as many parameters, each of the same type,
+ * and the same return type, by their spelling.
+ *
+ * The signature is made from the type the analysis recorded for the
+ * call, and is as exact as that type is. Where the checker has another
+ * type for the call — a literal where the analysis kept `number` — the
+ * two signatures do not compare.
+ * @param parameters The parameters' types as the analysis prints them,
+ *      `null` for one the analysis left as the signature declares it.
+ * @param returns The return type as the analysis prints it.
+ * @param call The checker's call expression.
+ * @param checker The type checker.
+ * @returns `"agree"`, `"disagree"`, or `"skip"`.
+ */
+function gradeMadeSignature(parameters, returns, call, checker) {
+	const resolved = checker.getResolvedSignature(call);
+
+	if (resolved === undefined) {
+		return "disagree";
+	}
+
+	const theirs = madeSignatureOf(resolved, call, checker);
+
+	if (canonical(theirs.at(-1)) !== canonical(returns)) {
+		return canonical(
+			checker.typeToString(
+				checker.getTypeAtLocation(call),
+				undefined,
+				ts.TypeFormatFlags.NoTruncation,
+			),
+		) === canonical(returns)
+			? "disagree"
+			: "skip";
+	}
+
+	if (theirs.length !== parameters.length + 1) {
+		return "disagree";
+	}
+
+	let grade = "agree";
+
+	for (let i = 0; i < parameters.length; i++) {
+		if (parameters[i] === null) {
+			continue;
+		}
+
+		const ours = canonical(parameters[i]);
+		const expected = canonical(theirs[i]);
+
+		if (ours === expected) {
+			continue;
+		}
+
+		/*
+		 * The signature the call went through was itself read off a
+		 * receiver the analysis knows less of than the checker does: an
+		 * element it has as `unknown` and the checker as `any`. That is
+		 * no difference in what the call made of the type parameters.
+		 */
+		if (ours.replace(/\bunknown\b/gu, "any") !== expected) {
+			return "disagree";
+		}
+
+		grade = "skip";
+	}
+
+	return grade;
+}
+
+/**
+ * The types of a checker's signature at a call, printed.
+ * @param resolved The signature.
+ * @param call The checker's call expression.
+ * @param checker The type checker.
+ * @returns Each parameter's type, then the return type.
+ */
+function madeSignatureOf(resolved, call, checker) {
+	return [
+		...resolved.parameters.map(parameter =>
+			checker.typeToString(
+				checker.getTypeOfSymbolAtLocation(parameter, call),
+				undefined,
+				ts.TypeFormatFlags.NoTruncation,
+			),
+		),
+		checker.typeToString(
+			checker.getReturnTypeOfSignature(resolved),
+			undefined,
+			ts.TypeFormatFlags.NoTruncation,
+		),
+	];
+}
+
+/**
  * Grades a claim about what an exported name means — a value, a type, or
  * both — against the flags of the checker's symbol for it, an alias
  * followed to what it names.
@@ -1514,6 +1675,61 @@ for (const file of [...fixtures.keys(), ...files]) {
 				`DIFF ${file}:${start}-${end} ${ts.SyntaxKind[tsNode.kind]} claim=signature ` +
 				`jskit=${queries.typeToStringById(signature)} ` +
 				`at=${declared === 0 ? "elsewhere" : `${ast.start(at)}-${ast.end(at)}`}`,
+		);
+	}
+
+	// Every signature the queries made for a call, beside the buffer.
+	for (let node = 1; node < ast.nodeCount; node++) {
+		const kind = NODE_KIND_NAMES[ast.kind(node)];
+
+		if (kind !== "CallExpression" && kind !== "NewExpression") {
+			continue;
+		}
+
+		const made = queries.getResolvedSignature(node);
+
+		if (made < buffer.typeCount) {
+			continue;
+		}
+
+		const start = ast.start(node);
+		const end = ast.end(node);
+
+		spans ??= spansOf(sourceFile);
+
+		const tsNode = spans.get(`${start}:${end}`);
+
+		if (
+			tsNode === undefined ||
+			!(ts.isCallExpression(tsNode) || ts.isNewExpression(tsNode))
+		) {
+			tally.unmatched++;
+			continue;
+		}
+
+		// The signature the walk recorded, which the made one was made from.
+		const declared = queries.parameterTypeIdsById(
+			buffer.resolvedSignature(
+				(node * ast.nodeWords + ast.nodesBase) * 4,
+			),
+		);
+		const parameters = queries
+			.parameterTypeIdsById(made)
+			.map((parameter, i) =>
+				parameter === declared[i]
+					? null
+					: queries.typeToStringById(parameter),
+			);
+		const returns = queries.typeToStringById(
+			queries.returnTypeIdById(made),
+		);
+
+		record(
+			gradeMadeSignature(parameters, returns, tsNode, checker),
+			() =>
+				`DIFF ${file}:${start}-${end} ${kind} claim=made-signature ` +
+				`jskit=(${parameters.map(text => text ?? "…").join(", ")}) => ${returns} ` +
+				`ts=${(resolved => (resolved === undefined ? "none" : madeSignatureOf(resolved, tsNode, checker).join(" ; ")))(checker.getResolvedSignature(tsNode))}`,
 		);
 	}
 

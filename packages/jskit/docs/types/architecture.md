@@ -1621,7 +1621,9 @@ a call with no entry is one the walk could not settle, which is the "no
 idea" answer. The signature is the function type as declared. Where the
 call infers type arguments, they are in the type recorded for the call
 and not in the signature, whose parameters still mention its type
-parameters. A `new` has an entry too. Through an interface, a type
+parameters; the query writes them in, as
+[The signature a query makes](#the-signature-a-query-makes) describes.
+A `new` has an entry too. Through an interface, a type
 literal, or a constructor type it is the construct signature declared.
 A class's constructor type is recorded as what it constructs and not as
 a signature with parameters, so the first `new` of a class that declares
@@ -1905,6 +1907,54 @@ literals, and object types that are not generic, tuples, or predicates.
 way, as it fails when the committed buffer is not the one the walk writes
 today. `npm run build:lib-types` regenerates it after the library's.
 
+### The signature a query makes
+
+The checker's `getResolvedSignature()` answers a generic call with the
+signature instantiated: `(x: string) => string` for `id(s)`. The buffer
+records the signature as declared, `(x: T) => T`, and beside it the type
+of the call, `string` — which is the declared return type with every type
+parameter replaced, because that is how the walk computed it. What the walk
+inferred for `T` is not recorded anywhere else, and inferring it again
+would be the walk's seven hundred lines of inference run a second time.
+
+`Types.getResolvedSignature()` reads it back instead. It holds the
+declared return type against the call's type, one beside the other: a type
+parameter on the declared side stands for whatever is across from it, and
+a reference, an array, or a tuple is entered argument by argument, so
+`T[]` beside `string[]` and `Map<K, V>` beside `Map<string, number>`
+each give up their parameters. A `new` of a generic class reads them off
+the instance made, `Box<number>`, against the class's own type parameters
+in the type index. Then each parameter's type is written out with those
+replaced: a type parameter itself, and one inside a reference, an array, a
+tuple, a union, or a callback that has no type parameters of its own.
+`TypesOverlay.derived()` makes each such type as a copy of the record it
+came from — the same flags, shape, symbol, node, and parameter markers —
+with other types in its list, and the signature the same way, returning
+the call's type. A copy has no entry in the type index, so the made
+signature has no type parameters, which is what it should have.
+
+Everything else is answered as declared, and each case is a place the
+reading cannot be trusted or cannot be written:
+
+- a type parameter the return type does not mention, `log<T>(x: T): void`,
+  or mentions only inside a union, a type predicate, or an object type's
+  member: nothing across from it says what it is;
+- a parameter whose type mentions a type parameter inside an object type,
+  an intersection, a template literal type, an overloaded or generic
+  callback, or a type the walk reads past — a conditional, mapped, or
+  indexed type, `keyof`, `typeof` — which may mention one unseen;
+- a call a `?.` may stop short, whose recorded type has `undefined` added
+  and is no longer the return type instantiated;
+- a `new` through a generic construct signature, whose instance is not a
+  class of the file to read type parameters from.
+
+The made signature is as exact as the type the walk recorded for the
+call, and no more. Where the walk widened — `number` for `id(-1)`, where
+the checker has `-1` — the signature says `(number) => number`. The
+conformance run grades every signature made against the checker's, the
+parameters the query wrote and the return type, wherever the two agree on
+the type of the call itself.
+
 ## Deliberate silence
 
 Everything here is a _refusal to claim_, not an approximation. Anything the
@@ -2109,6 +2159,19 @@ A resolved call is graded against `getResolvedSignature()`: the
 declaration the checker resolved to has to hold the node the analysis
 recorded for the signature, and a signature read from the standard
 library, which has no node in the file, has to take as many parameters.
+
+A signature the queries make for a call — a generic one with the call's
+type arguments in place — is graded against the same signature's own
+types: as many parameters, each one the query wrote spelled as the
+checker spells it, and the same return type. The two printers differ in
+ways that are not differences — parameter names, the order of a union's
+members, the `;` that ends an object type — and those are taken out
+first. The signature is made from the type the analysis holds for the
+call, so one is compared only where the checker has that same type for
+the call: `id(-1)` is `number` to the analysis and `-1` to the checker,
+and its signature is skipped. So is one whose callback takes an element
+the analysis has as `unknown` and the checker as `any`, a difference in
+what is known of the receiver and not in what the call made of it.
 
 A type the analysis derives from another is graded where it names one:
 
