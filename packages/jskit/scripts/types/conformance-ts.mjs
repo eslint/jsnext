@@ -571,6 +571,48 @@ function heritageMergedElsewhere(type, checker, sourceFile, depth) {
 		);
 }
 
+/** The flags of a primitive, whose members are a library interface's. */
+const BOXED =
+	ts.TypeFlags.StringLike |
+	ts.TypeFlags.NumberLike |
+	ts.TypeFlags.BooleanLike |
+	ts.TypeFlags.BigIntLike |
+	ts.TypeFlags.ESSymbolLike;
+
+/** A file of the standard library, by its path. */
+const LIBRARY_FILE = /[\\/]lib[\\/]lib\.[^\\/]+\.d\.ts$/u;
+
+/**
+ * Whether the structure the checker reads a type's members from is more
+ * than the analysis has: part of it merged in from another file. A
+ * primitive's members are those of the interface the standard library
+ * boxes it as, and the analysis has the whole library, so what counts
+ * there is a declaration outside both the library and the file.
+ * @param type The checker's type.
+ * @param checker The type checker.
+ * @param sourceFile The file the claim was made about.
+ * @returns `true` when part of the structure is out of the analysis's
+ *      reach.
+ */
+function structureOutOfReach(type, checker, sourceFile) {
+	const apparent = checker.getApparentType(type);
+
+	if ((type.flags & BOXED) === 0) {
+		return heritageMergedElsewhere(apparent, checker, sourceFile, 8);
+	}
+
+	return Boolean(
+		apparent.symbol?.declarations?.some(declaration => {
+			const declaredIn = declaration.getSourceFile();
+
+			return (
+				declaredIn !== sourceFile &&
+				!LIBRARY_FILE.test(declaredIn.fileName)
+			);
+		}),
+	);
+}
+
 /**
  * How two lists of names differ, for a disagreement's report.
  * @param claimed The names the analysis lists.
@@ -613,14 +655,7 @@ function gradeProperties(names, type, checker, sourceFile) {
 	}
 
 	// A type parameter's properties are its constraint's.
-	if (
-		heritageMergedElsewhere(
-			checker.getApparentType(type),
-			checker,
-			sourceFile,
-			8,
-		)
-	) {
+	if (structureOutOfReach(type, checker, sourceFile)) {
 		return "skip";
 	}
 
@@ -732,14 +767,12 @@ function gradeIndexes(keys, type, checker, sourceFile) {
 		return "skip";
 	}
 
-	const apparent = checker.getApparentType(type);
-
-	if (heritageMergedElsewhere(apparent, checker, sourceFile, 8)) {
+	if (structureOutOfReach(type, checker, sourceFile)) {
 		return "skip";
 	}
 
 	const expected = checker
-		.getIndexInfosOfType(apparent)
+		.getIndexInfosOfType(checker.getApparentType(type))
 		.map(
 			info =>
 				`${info.isReadonly ? "readonly " : ""}${checker.typeToString(info.keyType)}`,

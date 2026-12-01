@@ -9,13 +9,40 @@
  * constituents are laid out as the buffer's own are, so every query reads it
  * as it reads any other type.
  *
+ * A type another buffer holds is read the same way. `mount()` copies that
+ * buffer's records in beside this one's, each ID in them moved past this
+ * buffer's own, so that a type of the other buffer has an ID here and
+ * answers every query. That is how a primitive's members are read:
+ * `boxed-types.ts` has them in a buffer of their own.
+ *
  * Nothing here writes to the buffer. A made type's ID means something to the
  * one `Types` instance that made it, and to nothing else that reads the
  * buffer.
  */
 
 import { TypesBufferReader } from "./types-buffer-reader.js";
-import { TYF_UNION, TYPE_WORDS, TY_DATA0, TY_FLAGS } from "./types-buffer.js";
+import {
+	MEMBER_WORDS,
+	SY_NAME,
+	SY_ORIGIN,
+	SY_SPECIFIER,
+	TM_FLAGS,
+	TM_NAME,
+	TM_TYPE,
+	TYF_STRING_LITERAL,
+	TYF_UNION,
+	TYPES_H_STRING_COUNT,
+	TYPE_INTRINSIC_COUNT,
+	TYPE_SYMBOL_WORDS,
+	TYPE_WORDS,
+	TY_DATA0,
+	TY_DATA1,
+	TY_FLAGS,
+	TY_MEMBER_COUNT,
+	TY_MEMBER_FIRST,
+	TY_SHAPE,
+	TY_SYMBOL,
+} from "./types-buffer.js";
 
 /**
  * Reads a type buffer and the types made beside it.
@@ -29,6 +56,35 @@ export class TypesOverlay extends TypesBufferReader {
 
 	/** The made unions by their constituents, so that one list is one type. */
 	readonly #unions = new Map<string, number>();
+
+	/** The mounted members' records, `MEMBER_WORDS` words each. */
+	readonly #members: number[] = [];
+
+	/** The mounted symbols' records, `TYPE_SYMBOL_WORDS` words each. */
+	readonly #symbols: number[] = [];
+
+	/** Mounted function to the pool handle of its parameters' markers. */
+	readonly #markers = new Map<number, number>();
+
+	/** Mounted overloaded function to the pool handle of its call order. */
+	readonly #orders = new Map<number, number>();
+
+	/** The mounted buffer, whose strings are read where they are. */
+	#mounted: TypesBufferReader | null = null;
+
+	/** How many strings the buffer holds: a mounted one's ID is past them. */
+	readonly #stringCount: number;
+
+	/**
+	 * Creates a reader over one buffer, with nothing made beside it yet.
+	 * @param buffer The type buffer.
+	 * @throws {TypeError} When the buffer is not a type buffer this version
+	 *      reads.
+	 */
+	constructor(buffer: ArrayBufferLike) {
+		super(buffer);
+		this.#stringCount = this.words[TYPES_H_STRING_COUNT];
+	}
 
 	/**
 	 * Reads one field of a type record, the buffer's or a made one.
@@ -63,6 +119,189 @@ export class TypesOverlay extends TypesBufferReader {
 		return handle < this.words.length
 			? super.listItem(handle, index)
 			: this.#pool[handle - this.words.length + 1 + index];
+	}
+
+	/**
+	 * Reads one field of a member record, the buffer's or a mounted one.
+	 * @param member The member's ID.
+	 * @param field The `TM_*` field index.
+	 * @returns The word.
+	 */
+	override memberField(member: number, field: number): number {
+		return member < this.memberCount
+			? super.memberField(member, field)
+			: this.#members[(member - this.memberCount) * MEMBER_WORDS + field];
+	}
+
+	/**
+	 * Reads one field of a symbol record, the buffer's or a mounted one.
+	 * @param symbol The symbol's ID.
+	 * @param field The `SY_*` field index.
+	 * @returns The word.
+	 */
+	override symbolField(symbol: number, field: number): number {
+		return symbol < this.symbolCount
+			? super.symbolField(symbol, field)
+			: this.#symbols[
+					(symbol - this.symbolCount) * TYPE_SYMBOL_WORDS + field
+				];
+	}
+
+	/**
+	 * The string with an ID, the buffer's or the mounted buffer's.
+	 * @param id The string ID.
+	 * @returns The string.
+	 */
+	override string(id: number): string {
+		return id < this.#stringCount
+			? super.string(id)
+			: (this.#mounted as TypesBufferReader).string(
+					id - this.#stringCount,
+				);
+	}
+
+	/**
+	 * How a function takes its arguments, the buffer's or a mounted one.
+	 * @param type The function's type ID.
+	 * @returns The pool handle of the markers, or `0` for a function
+	 *      whose every parameter is required.
+	 */
+	override parameterMarkers(type: number): number {
+		return type < this.typeCount
+			? super.parameterMarkers(type)
+			: (this.#markers.get(type) ?? 0);
+	}
+
+	/**
+	 * The order a call tries an overloaded function's signatures in, the
+	 * buffer's or a mounted one's.
+	 * @param type The overloaded function's type ID.
+	 * @returns The pool handle of the signatures in that order, or `0`
+	 *      when it is the order the record lists them in.
+	 */
+	override callOrder(type: number): number {
+		return type < this.typeCount
+			? super.callOrder(type)
+			: (this.#orders.get(type) ?? 0);
+	}
+
+	/**
+	 * Copies another buffer's types in beside this one's, so that each has
+	 * an ID here. One buffer can be mounted, once.
+	 *
+	 * What is copied is what the walk writes for a type it brought in from
+	 * the standard library, which is all the mounted buffer may hold of a
+	 * type that is read here: unions, string literals, and object types —
+	 * functions, references, object literals — none of them generic, a
+	 * tuple, or a type predicate. A record's node is left behind with the
+	 * program it belongs to, and a symbol names its type and nothing in
+	 * this program's scopes.
+	 * @param source The buffer to mount.
+	 * @returns What to add to the ID a type has in `source` for its ID
+	 *      here. An intrinsic type's ID is the same in both.
+	 */
+	mount(source: TypesBufferReader): number {
+		const offset =
+			this.typeCount +
+			this.#records.length / TYPE_WORDS -
+			TYPE_INTRINSIC_COUNT;
+		const strings = this.#stringCount;
+		const pool = this.#pool;
+		const base = this.words.length;
+
+		/**
+		 * The ID here of a type of the mounted buffer.
+		 * @param type The type's ID there.
+		 * @returns Its ID here.
+		 */
+		const moved = (type: number): number =>
+			type < TYPE_INTRINSIC_COUNT ? type : type + offset;
+
+		/**
+		 * Copies a list of the mounted buffer into the made pool.
+		 * @param handle The list's pool handle there.
+		 * @param typed Whether its items are type IDs.
+		 * @returns The copy's pool handle here, `0` for the empty list.
+		 */
+		const copied = (handle: number, typed: boolean): number => {
+			if (handle === 0) {
+				return 0;
+			}
+
+			const count = source.listCount(handle);
+			const made = base + pool.length;
+
+			pool.push(count);
+
+			for (let i = 0; i < count; i++) {
+				const item = source.listItem(handle, i);
+
+				pool.push(typed ? moved(item) : item);
+			}
+
+			return made;
+		};
+
+		this.#mounted = source;
+
+		for (let type = TYPE_INTRINSIC_COUNT; type < source.typeCount; type++) {
+			const flags = source.typeField(type, TY_FLAGS);
+			const symbol = source.typeField(type, TY_SYMBOL);
+			const count = source.typeField(type, TY_MEMBER_COUNT);
+
+			// A literal's value is a string; anything else lists types.
+			const literal = flags === TYF_STRING_LITERAL;
+
+			this.#records.push(
+				flags,
+				source.typeField(type, TY_SHAPE),
+				symbol === 0 ? 0 : symbol + this.symbolCount,
+				literal
+					? source.typeField(type, TY_DATA0) + strings
+					: copied(source.typeField(type, TY_DATA0), true),
+				literal ? 0 : moved(source.typeField(type, TY_DATA1)),
+				count === 0
+					? 0
+					: source.typeField(type, TY_MEMBER_FIRST) +
+							this.memberCount,
+				count,
+				0,
+			);
+
+			const markers = source.parameterMarkers(type);
+			const order = source.callOrder(type);
+
+			if (markers !== 0) {
+				this.#markers.set(type + offset, copied(markers, false));
+			}
+
+			if (order !== 0) {
+				this.#orders.set(type + offset, copied(order, true));
+			}
+		}
+
+		for (let member = 0; member < source.memberCount; member++) {
+			this.#members.push(
+				source.memberField(member, TM_NAME) + strings,
+				moved(source.memberField(member, TM_TYPE)),
+				source.memberField(member, TM_FLAGS),
+				0,
+			);
+		}
+
+		for (let symbol = 0; symbol < source.symbolCount; symbol++) {
+			const specifier = source.symbolField(symbol, SY_SPECIFIER);
+
+			this.#symbols.push(
+				source.symbolField(symbol, SY_NAME) + strings,
+				source.symbolField(symbol, SY_ORIGIN),
+				specifier === 0 ? 0 : specifier + strings,
+				0,
+				0,
+			);
+		}
+
+		return offset;
 	}
 
 	/**

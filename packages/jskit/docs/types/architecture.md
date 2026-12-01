@@ -86,8 +86,10 @@ well-known.ts          the standard-library global names, shared with Rust
 foreign-types.ts       another buffer, indexed by export and member name
 lib-types.ts           the standard library's buffer, decoded on first use
 lib-buffer.ts          that buffer, base64-encoded; generated
+boxed-types.ts         the primitives' members, as a buffer the queries read
+boxed-buffer.ts        that buffer, base64-encoded; generated
 types-buffer-reader.ts word-level reads: records, lists, the node index
-types-overlay.ts       that reader, plus the unions a query makes beside it
+types-overlay.ts       that reader, plus the types a query keeps beside it
 types.ts               the classification queries, keyed by node or NodeRef
 to-type-tree.ts        the JSON debugging view
 handles.ts             the handle arithmetic, in both directions
@@ -1858,6 +1860,51 @@ program without it, which is how the library itself has to be read.
 What the library's buffer does not give is listed under
 [Deliberate silence](#deliberate-silence).
 
+### The primitives' members, for the queries
+
+The walk brings a member of `String` into a file's buffer when the program
+reads it. A query asked what `toUpperCase` is on a `string` may be asked
+of a program that never read it, and has no walk to bring it in: `Types`
+reads a finished buffer, and the bringing-in — a reference to `RegExp`
+kept as a name, an optional parameter's markers, an overload's call order —
+is a thousand lines of the walk that write through its builder.
+
+So the walk is run for it, ahead of time. `scripts/types/boxed-source.mjs`
+writes a program that reads every member of the five boxing interfaces,
+
+```ts
+declare const value0: string;
+export const string = {
+	toString: value0.toString,
+	charAt: value0.charAt /* … */,
+};
+```
+
+and `scripts/types/generate-boxed.mjs` commits what `inferTypes()` writes
+for it as `src/types/boxed-buffer.ts`: under an export named for each
+primitive, an object type whose members are the interface's, each typed
+exactly as the walk types it in any file. Two words of each are written
+over afterwards, because an object literal cannot say them: a member's
+flags are the ones the library declares it with — a method, readonly,
+deprecated — and the object is marked `TYS_INEXACT` where the library's
+interface is, which it is for a member under a computed key. `String`,
+`BigInt`, and `Symbol` each have one, `[Symbol.iterator]` and its kin,
+so a list of their members answers `null`.
+
+Only the queries read this buffer, and they are TypeScript alone, so it has
+no copy beside the Rust walk. `TypesOverlay.mount()` copies its records in
+beside the file's the first time a primitive is asked about, every ID in
+them moved past the file's own: a type by the file's type count, a member,
+a symbol, and a string likewise, and each list copied into the made pool.
+A mounted record has no node, and a mounted symbol names its type and
+nothing in the program's scopes — which is what the walk writes for a type
+it brought in from the library, so every query reads one as it reads the
+other. `mount()` copies what that buffer holds and no more: unions, string
+literals, and object types that are not generic, tuples, or predicates.
+`src/types/boxed-types.spec.ts` fails when a member is typed any other
+way, as it fails when the committed buffer is not the one the walk writes
+today. `npm run build:lib-types` regenerates it after the library's.
+
 ## Deliberate silence
 
 Everything here is a _refusal to claim_, not an approximation. Anything the
@@ -2161,11 +2208,14 @@ Things that will break subtly if violated:
 8. **The library's buffer is written by the walk it is read by.** A change
    to what the walk writes for a declaration file makes the committed
    buffer stale; `npm run build:lib-types` regenerates both copies, and
-   they must be the same bytes.
+   they must be the same bytes. The buffer of the primitives' members is
+   written by the walk reading the library's, so it is stale whenever
+   that one is, and the same command regenerates it.
 9. **Only `types-builder.ts` and `types-buffer-reader.ts` know the layout**
    (`builder.rs` in Rust). Everything else reads through the constants, so
    a section can move by editing two files and the format module.
    `types-overlay.ts` lays its made records and lists out as the buffer's
    are, by the same constants, and tells its own from the buffer's by
    position alone: a type ID at or past the type count, a list handle at
-   or past the length of the buffer.
+   or past the length of the buffer, and for what it mounts, a member, a
+   symbol, or a string at or past the count of the buffer's own.

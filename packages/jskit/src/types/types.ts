@@ -34,6 +34,7 @@ import {
 import { type NodeRef } from "../scope/index.js";
 import { typeNodeAtHandle, typeNodeHandle } from "./handles.js";
 import { TypesBufferReader } from "./types-buffer-reader.js";
+import { boxedTypes } from "./boxed-types.js";
 import { TypesOverlay } from "./types-overlay.js";
 import {
 	EXF_DEPRECATED,
@@ -77,9 +78,11 @@ import {
 	TYF_NON_PRIMITIVE,
 	TYF_NULL,
 	TYF_NULLISH,
+	TYF_NUMBER,
 	TYF_NUMBER_LIKE,
 	TYF_NUMBER_LITERAL,
 	TYF_OBJECT,
+	TYF_STRING,
 	TYF_STRING_LIKE,
 	TYF_STRING_LITERAL,
 	TYF_SYMBOL_LIKE,
@@ -170,6 +173,29 @@ function buildLibTypeParameters(): Map<string, number> {
 		["WeakRef", 1],
 	]);
 }
+
+/**
+ * The interface the standard library boxes each primitive as, in the order
+ * the buffer of their members exports them.
+ */
+const BOX_INTERFACES: readonly string[] = [
+	"String",
+	"Number",
+	"Boolean",
+	"BigInt",
+	"Symbol",
+];
+
+/** The flags of every type that has the members of a boxing interface. */
+const TYF_BOXED =
+	TYF_STRING |
+	TYF_STRING_LITERAL |
+	TYF_TEMPLATE_LITERAL |
+	TYF_NUMBER |
+	TYF_NUMBER_LITERAL |
+	TYF_BOOLEAN_LIKE |
+	TYF_BIGINT_LIKE |
+	TYF_SYMBOL_LIKE;
 
 /** Type parameter counts of the standard library's generic types. */
 const LIB_TYPE_PARAMETERS = /* @__PURE__ */ buildLibTypeParameters();
@@ -380,6 +406,15 @@ export class Types<TNode extends number = number> {
 	 * members to, built on the first question about a type's structure.
 	 */
 	#declaredApart: Set<string> | null = null;
+
+	/** Every name the file declares a class or an interface under. */
+	readonly #declaredNames = new Set<string>();
+
+	/**
+	 * What to add to a type's ID in the buffer of the primitives' members
+	 * for its ID here, `-1` until that buffer is mounted.
+	 */
+	#boxOffset = -1;
 
 	/**
 	 * The handles of the classes and interfaces declared inside a
@@ -2467,6 +2502,19 @@ export class Types<TNode extends number = number> {
 	 * parameter any deeper, `T[]`, is answered as the declaration
 	 * writes it: a query reads the buffer and cannot write the type the
 	 * arguments would make of it.
+	 *
+	 * A primitive has the members of the interface the standard library
+	 * boxes it as: `toUpperCase` on a `string`, a string literal, or a
+	 * template literal type is `String`'s, and `number`, `boolean`,
+	 * `bigint`, and `symbol` are read as `Number`, `Boolean`,
+	 * `BigInt`, and `Symbol`. The answer is the type the walk records
+	 * for a program that reads the member, whether or not this one does.
+	 * It is no type of the buffer: its ID is one this object keeps, as it
+	 * keeps a union it makes, and every query of this object reads it.
+	 * `TYPE_NONE` for an enum or a member of one, which the walk reads by
+	 * its members' values, for a union or an intersection, and for every
+	 * primitive of a file that declares an interface or a class under the
+	 * boxing interface's name.
 	 * @param type The type ID.
 	 * @param name The property's name.
 	 * @returns The property's type ID, `TYPE_NONE` when unknown.
@@ -2496,7 +2544,8 @@ export class Types<TNode extends number = number> {
 	 *
 	 * The member is looked up as `propertyTypeIdById()` looks it up,
 	 * through `extends` bases. One read from another file's buffer or
-	 * the standard library's has no node in this program.
+	 * the standard library's has no node in this program, and neither
+	 * has a member of a primitive.
 	 * @param type The type ID.
 	 * @param name The property's name.
 	 * @returns The declaring node's index, or `null` when the property is
@@ -2533,7 +2582,9 @@ export class Types<TNode extends number = number> {
 	 * and for a class member, `TMF_PRIVATE` or `TMF_PROTECTED` and
 	 * `TMF_STATIC`. A static member is a property of the class's
 	 * constructor type, the type of the class's own name, and never of an
-	 * instance.
+	 * instance. A member of a primitive answers as the standard library
+	 * declares it: `TMF_METHOD` for `toUpperCase`, `TMF_READONLY` for
+	 * `length`, `TMF_DEPRECATED` for `substr`.
 	 *
 	 * A member that declares nothing special answers `0`, as an unknown
 	 * one does; `propertyTypeIdById()` tells the two apart.
@@ -2588,6 +2639,8 @@ export class Types<TNode extends number = number> {
 			type = next;
 		}
 
+		type = this.#memberHolder(type);
+
 		const first = buffer.typeField(type, TY_MEMBER_FIRST);
 		const count = buffer.typeField(type, TY_MEMBER_COUNT);
 		let found = TYPE_NONE;
@@ -2621,6 +2674,65 @@ export class Types<TNode extends number = number> {
 		}
 
 		return args === 0 ? found : this.#argumentFor(type, args, found);
+	}
+
+	/**
+	 * The record that holds a type's members: the type's own, or for a
+	 * primitive, the members of the interface the standard library boxes
+	 * it as — `String` for a `string`, a string literal, and a template
+	 * literal type, `Number`, `Boolean`, `BigInt`, and `Symbol` for
+	 * theirs. Those are read from a buffer built ahead of time, mounted
+	 * beside this one the first time a primitive is asked about.
+	 *
+	 * An enum and its members are left as they are: which interface boxes
+	 * one depends on its members' values. So is every primitive of a file
+	 * that declares an interface or a class under the boxing interface's
+	 * name, which may add members to it.
+	 * @param type The type ID, resolved.
+	 * @returns The ID of the record to read members from: the type itself
+	 *      when it is no primitive that is read this way.
+	 */
+	#memberHolder(type: number): number {
+		const flags = this.#buffer.typeField(type, TY_FLAGS);
+		let box: number;
+
+		if (
+			(flags & (TYF_UNION | TYF_INTERSECTION | TYF_ENUM_LIKE)) !== 0 ||
+			(flags & TYF_BOXED) === 0
+		) {
+			return type;
+		}
+
+		if (
+			(flags &
+				(TYF_STRING | TYF_STRING_LITERAL | TYF_TEMPLATE_LITERAL)) !==
+			0
+		) {
+			box = 0;
+		} else if ((flags & (TYF_NUMBER | TYF_NUMBER_LITERAL)) !== 0) {
+			box = 1;
+		} else if ((flags & TYF_BOOLEAN_LIKE) !== 0) {
+			box = 2;
+		} else if ((flags & TYF_BIGINT_LIKE) !== 0) {
+			box = 3;
+		} else {
+			box = 4;
+		}
+
+		// Filled by the same pass over the program that finds what is apart.
+		this.#isDeclaredApart(type);
+
+		if (this.#declaredNames.has(BOX_INTERFACES[box])) {
+			return type;
+		}
+
+		const boxed = boxedTypes();
+
+		if (this.#boxOffset === -1) {
+			this.#boxOffset = this.#buffer.mount(boxed);
+		}
+
+		return boxed.exportField(box, EX_VALUE) + this.#boxOffset;
 	}
 
 	/**
@@ -2705,7 +2817,7 @@ export class Types<TNode extends number = number> {
 			return -1;
 		}
 
-		type = this.#resolved(type);
+		type = this.#memberHolder(this.#resolved(type));
 
 		const first = this.#buffer.typeField(type, TY_MEMBER_FIRST);
 		const count = this.#buffer.typeField(type, TY_MEMBER_COUNT);
@@ -2841,9 +2953,17 @@ export class Types<TNode extends number = number> {
 	 * whose whole structure is in this buffer: a class, an interface, a
 	 * type literal, or an object literal, with every base it extends. A
 	 * type that extends one declared in another file or in the standard
-	 * library answers `null`, as does a primitive, a union, an
-	 * intersection, a function, an array, and an object written with a
-	 * spread or a computed key.
+	 * library answers `null`, as does a union, an intersection, a
+	 * function, an array, and an object written with a spread or a
+	 * computed key.
+	 *
+	 * A primitive's members are those of the interface the standard
+	 * library boxes it as, on the terms `propertyTypeIdById()` keeps. A
+	 * `number` and a `boolean` answer with the members of `Number`
+	 * and of `Boolean`. A `string`, a `bigint`, and a `symbol`
+	 * answer `null`: `String`, `BigInt`, and `Symbol` each declare
+	 * a member under a symbol, `[Symbol.iterator]`, which no buffer
+	 * records, so the list would be short of it.
 	 * @param type The type ID.
 	 * @returns The names, in the order declared, or `null` when the
 	 *      type's members are not all known.
@@ -3333,7 +3453,7 @@ export class Types<TNode extends number = number> {
 
 		const buffer = this.#buffer;
 
-		type = this.#resolved(type);
+		type = this.#memberHolder(this.#resolved(type));
 
 		const shape = buffer.typeField(type, TY_SHAPE);
 
@@ -3426,6 +3546,8 @@ export class Types<TNode extends number = number> {
 					typeNodeHandle(reader, node),
 				);
 				const seen = records.get(name);
+
+				this.#declaredNames.add(name);
 
 				if (seen === undefined) {
 					records.set(name, record);

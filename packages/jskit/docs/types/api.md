@@ -178,18 +178,30 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       for it: `value` on a `Box<string>` is `string`. A parameter given
       no argument answers with its default, or with nothing. A type that
       holds a parameter any deeper, `T[]`, is answered as declared, since
-      a query cannot write a new type;
+      a query cannot write a new type. A primitive has the members of the
+      interface the standard library boxes it as: `toUpperCase` on a
+      `string`, a string literal, or a template literal type answers
+      `() => string`, and `number`, `boolean`, `bigint`, and `symbol`
+      are read as `Number`, `Boolean`, `BigInt`, and `Symbol`. That
+      answer is no type of the buffer — the program may never have read
+      the member — so its ID is one the `Types` object keeps beside the
+      buffer, as it keeps a union it makes: every query of that object
+      reads it, and nothing else knows it. Nothing for an enum, a union,
+      or an intersection, and nothing in a file that declares an
+      interface or a class under the boxing interface's name;
       `getPropertyDeclaration(node, name)` — the node that declares the
       member, as a node index: a property or method signature, a class
       member, a parameter property, an object literal's property, an
       enum's member. `null` for an unknown member and for one declared in
-      another file or the standard library;
+      another file or the standard library, a primitive's among them;
       `getPropertyFlags(node, name)` — the member's `TMF_*` flags:
       optional, readonly, method, getter, setter, and for a class member
       `TMF_PRIVATE` or `TMF_PROTECTED` and `TMF_STATIC`, and
       `TMF_DEPRECATED` for a member marked `@deprecated`. A static member
       is a property of the class's own name, never of an instance, and
-      `#x` is not `private`: it is told by its name;
+      `#x` is not `private`: it is told by its name. A primitive's
+      member answers as the library declares it: `TMF_METHOD` for
+      `toUpperCase`, `TMF_READONLY` for `length`;
       `getElementTypeId(node)`;
       `getTypePredicate(node)` — for a function whose signature is
       written `x is T`, `this is T`, or `asserts x`: the position of the
@@ -262,7 +274,12 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           name, for a class and an interface of one name, for an object
           written with a spread or a computed key, for a type with a
           call signature, and for anything that is not one object type:
-          a primitive, a union, an intersection, a function, an array.
+          a union, an intersection, a function, an array. A `number`
+          and a `boolean` answer with the members of `Number` and of
+          `Boolean`. A `string`, a `bigint`, and a `symbol` answer
+          `null`: `String`, `BigInt`, and `Symbol` each declare a
+          member under a symbol, `[Symbol.iterator]`, which no buffer
+          records, so the list would be short of it.
         - `getBaseTypeIds(node)` — the types a class or an interface
           extends: the one class a class extends, each interface an
           interface extends, in the order written, and not what a
