@@ -76,12 +76,24 @@ pub const PARAMETER_REST: u32 = 2;
 pub const PARAMETER_THIS: u32 = 3;
 
 /// Words per export record. Exports are in source order.
-pub const EXPORT_WORDS: usize = 5;
+pub const EXPORT_WORDS: usize = 7;
 pub const EX_NAME: usize = 0;
 pub const EX_VALUE: usize = 1;
 pub const EX_TYPE: usize = 2;
 pub const EX_PARAMETERS: usize = 3;
 pub const EX_FLAGS: usize = 4;
+
+/// String ID, plus one, of the module specifier an exported name comes
+/// from, as the program writes it; `0` for a name the file declares.
+pub const EX_SOURCE: usize = 5;
+
+/// String ID, plus one, of the name that module exports it under:
+/// `default` for a default import, `*` for the module as a whole.
+pub const EX_SOURCE_NAME: usize = 6;
+
+/// The name of the record that stands for an `export * from` whose names
+/// the buffer does not list.
+pub const EXPORT_STAR: &str = "*";
 
 /// Every declaration of the exported name is marked `@deprecated`.
 pub const EXF_DEPRECATED: u32 = 1;
@@ -92,6 +104,11 @@ pub const EXF_VALUE: u32 = 2;
 
 /// The exported name can stand where a type is expected.
 pub const EXF_TYPE: u32 = 4;
+
+/// The exported name is a namespace, and the two bits beside this one are
+/// both settled: one that holds only types carries this bit and neither
+/// of those, which says "neither" where no bit at all says "not known".
+pub const EXF_NAMESPACE: u32 = 8;
 
 /// Words per type record.
 pub const TYPE_WORDS: usize = 8;

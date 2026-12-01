@@ -274,6 +274,8 @@ import { typeNodeAtHandle, typeNodeHandle } from "./handles.js";
 import { TypesBuilder } from "./types-builder.js";
 import {
 	EX_NAME,
+	EXF_NAMESPACE,
+	EXPORT_STAR,
 	EX_PARAMETERS,
 	EXF_DEPRECATED,
 	EXF_TYPE,
@@ -512,6 +514,12 @@ const DEFINES_BOTH = (1 << 3) | (1 << 8);
 
 /** The declaration of a namespace. */
 const DEFINES_NAMESPACE = 1 << 9;
+
+/**
+ * What an export exports of its name, where it is not one declaration:
+ * everything the name means, as `export { name }` does.
+ */
+const PART_WHOLE = -1;
 
 /** The tag that marks a declaration deprecated. */
 const DEPRECATED_TAG = "@deprecated";
@@ -1748,6 +1756,15 @@ export class TypesWalker {
 	readonly #exported = new Set<string>();
 
 	/**
+	 * Each name the file exports from a symbol of its own, to where its
+	 * export is listed and to that symbol.
+	 */
+	readonly #exportedAt = new Map<string, [number, number]>();
+
+	/** The scope symbols `import * as name` declares. */
+	readonly #namespaceImports = new Set<number>();
+
+	/**
 	 * The types of the values the function being typed returns, one for
 	 * each `return` with a value in its own body, or `null` for a function
 	 * whose return type is not being worked out.
@@ -2225,6 +2242,9 @@ export class TypesWalker {
 		// Each `export * from` with a buffer, to list after the named exports.
 		const stars: ForeignSource[] = [];
 
+		// The specifier each of them names, as a string ID plus one.
+		const starSpecifiers: number[] = [];
+
 		for (let i = 0; i < size; i++) {
 			const statement = reader.listItem(list, i);
 
@@ -2236,20 +2256,38 @@ export class TypesWalker {
 			const declaration = reader.field(statement, NODE_A);
 
 			if (reader.kind(statement) === N_ExportAllDeclaration) {
-				const source = this.#sourceNamed(
-					reader.field(statement, NODE_B),
-				);
+				const from = reader.field(statement, NODE_B);
+				const source = this.#sourceNamed(from);
+				const specifier =
+					this.#builder.intern(this.#ast.literalString(from)) + 1;
 
-				if (source !== null && declaration === 0) {
-					stars.push(source);
-				} else if (source !== null) {
-					// `export * as ns` exports one name: the other file, whole.
-					this.#exportNamespace(
-						reader.kind(declaration) === N_Identifier
-							? this.#ast.name(declaration)
-							: this.#ast.literalString(declaration),
-						source,
+				if (declaration === 0) {
+					if (source === null) {
+						// Names only the other file's buffer could list.
+						this.#exportStar(specifier);
+					} else {
+						stars.push(source);
+						starSpecifiers.push(specifier);
+					}
+
+					continue;
+				}
+
+				// `export * as ns` exports one name: the other file, whole.
+				const name =
+					reader.kind(declaration) === N_Identifier
+						? this.#ast.name(declaration)
+						: this.#ast.literalString(declaration);
+
+				if (source === null) {
+					this.#exportForeign(
+						name,
+						specifier,
+						this.#builder.intern(EXPORT_STAR) + 1,
+						EXF_VALUE | EXF_NAMESPACE,
 					);
+				} else {
+					this.#exportNamespace(name, source, specifier);
 				}
 
 				continue;
@@ -2259,8 +2297,15 @@ export class TypesWalker {
 				const kind = reader.kind(declaration);
 				let symbol = -1;
 
+				let part = PART_WHOLE;
+
 				if (kind === N_Identifier) {
 					symbol = this.#resolvedSymbol(declaration, RF_VALUE);
+
+					// A name that is no value may be a type's.
+					if (symbol === -1) {
+						symbol = this.#resolvedSymbol(declaration, RF_TYPE);
+					}
 				} else if (
 					(kind === N_FunctionDeclaration ||
 						kind === N_TSDeclareFunction ||
@@ -2270,13 +2315,17 @@ export class TypesWalker {
 					symbol = this.#declaredSymbol(
 						reader.field(declaration, NODE_A),
 					);
+					part =
+						kind === N_ClassDeclaration
+							? EXF_VALUE | EXF_TYPE
+							: EXF_VALUE;
 				}
 
 				if (symbol !== -1) {
-					this.#export("default", symbol);
+					this.#export("default", symbol, part);
 				} else if (!this.#exported.has("default")) {
 					this.#exported.add("default");
-					// A name that resolved to nothing may be a type's.
+
 					let meaning = EXF_VALUE;
 
 					if (kind === N_ClassDeclaration) {
@@ -2284,7 +2333,8 @@ export class TypesWalker {
 					} else if (kind === N_TSInterfaceDeclaration) {
 						meaning = EXF_TYPE;
 					} else if (kind === N_Identifier) {
-						meaning = 0;
+						// A name no scope declares is a global, or nothing.
+						meaning = this.#libMeaning(this.#ast.name(declaration));
 					}
 
 					this.#builder.addExport(
@@ -2293,6 +2343,8 @@ export class TypesWalker {
 						TYPE_NONE,
 						0,
 						meaning,
+						0,
+						0,
 					);
 				}
 			} else if (reader.kind(statement) !== N_ExportNamedDeclaration) {
@@ -2321,50 +2373,131 @@ export class TypesWalker {
 								? this.#ast.name(exported)
 								: this.#ast.literalString(exported),
 							symbol,
+							PART_WHOLE,
 						);
 					}
 				}
 			} else {
-				const source = this.#sourceNamed(
-					reader.field(statement, NODE_C),
-				);
+				const from = reader.field(statement, NODE_C);
+				const source = this.#sourceNamed(from);
+				const module =
+					this.#builder.intern(this.#ast.literalString(from)) + 1;
 				const specifiers = reader.field(statement, NODE_B);
-				const count = source === null ? 0 : reader.listSize(specifiers);
+				const count = reader.listSize(specifiers);
 
 				for (let j = 0; j < count; j++) {
 					const specifier = reader.listItem(specifiers, j);
 					const local = reader.field(specifier, NODE_A);
 					const exported = reader.field(specifier, NODE_B);
-					const entry = (source as ForeignSource).types.exportOf(
+					const there =
 						reader.kind(local) === N_Identifier
 							? this.#ast.name(local)
-							: this.#ast.literalString(local),
-					);
+							: this.#ast.literalString(local);
+					const here =
+						reader.kind(exported) === N_Identifier
+							? this.#ast.name(exported)
+							: this.#ast.literalString(exported);
+					const entry =
+						source === null ? -1 : source.types.exportOf(there);
+					const name = this.#builder.intern(there) + 1;
 
-					if (entry !== -1) {
-						this.#reexport(
-							reader.kind(exported) === N_Identifier
-								? this.#ast.name(exported)
-								: this.#ast.literalString(exported),
-							source as ForeignSource,
-							entry,
-						);
+					if (source !== null && entry !== -1) {
+						this.#reexport(here, source, entry, module, name);
+					} else {
+						// The other file's to describe, and not described.
+						this.#exportForeign(here, module, name, 0);
 					}
 				}
 			}
 		}
 
-		this.#exportStars(stars);
+		this.#exportStars(stars, starSpecifiers);
+	}
+
+	/**
+	 * Lists a name another file exports and no buffer here describes:
+	 * the name, where it comes from, and what is certain of it all the
+	 * same.
+	 * @param name The name it is exported under here.
+	 * @param source The string ID, plus one, of the module's specifier.
+	 * @param sourceName The string ID, plus one, of its name there.
+	 * @param flags The `EXF_*` bits that hold whatever the module is.
+	 * @returns Nothing.
+	 */
+	#exportForeign(
+		name: string,
+		source: number,
+		sourceName: number,
+		flags: number,
+	): void {
+		if (this.#exported.has(name)) {
+			return;
+		}
+
+		this.#exported.add(name);
+		this.#builder.addExport(
+			this.#builder.intern(name),
+			TYPE_NONE,
+			TYPE_NONE,
+			0,
+			flags,
+			source,
+			sourceName,
+		);
+	}
+
+	/**
+	 * Lists an `export * from` whose names this buffer does not hold:
+	 * a record no export is named as, with the module as its source.
+	 * @param source The string ID, plus one, of the module's specifier.
+	 * @returns Nothing.
+	 */
+	#exportStar(source: number): void {
+		this.#builder.addExport(
+			this.#builder.intern(EXPORT_STAR),
+			TYPE_NONE,
+			TYPE_NONE,
+			0,
+			0,
+			source,
+			0,
+		);
+	}
+
+	/**
+	 * What a name no scope of the file declares means, where the
+	 * standard library declares it: `Promise` is a value and a type,
+	 * `PromiseLike` a type.
+	 * @param name The name.
+	 * @returns The `EXF_*` bits the library's buffer lists for it, `0`
+	 *      for a name it does not declare.
+	 */
+	#libMeaning(name: string): number {
+		const library = this.#library;
+
+		if (library === null) {
+			return 0;
+		}
+
+		const entry = library.types.exportOf(name);
+
+		return entry === -1
+			? 0
+			: library.types.reader.exportField(entry, EX_FLAGS) &
+					(EXF_VALUE | EXF_TYPE | EXF_NAMESPACE);
 	}
 
 	/**
 	 * Lists what `export * from` exports: every name of the other file
 	 * but `default`, unless this file exports the name itself. A name two
-	 * of them would export is exported by neither.
+	 * of them would export is exported by neither. A file that has names
+	 * of its own it could not list — an `export * from` with no buffer —
+	 * passes that on: this file lists it the same way.
 	 * @param stars The buffer of each such declaration, in source order.
+	 * @param specifiers The specifier each names, as a string ID plus one.
 	 * @returns Nothing.
 	 */
-	#exportStars(stars: ForeignSource[]): void {
+	#exportStars(stars: ForeignSource[], specifiers: number[]): void {
 		const times = new Map<string, number>();
 
 		for (let i = 0; i < stars.length; i++) {
@@ -2379,19 +2512,33 @@ export class TypesWalker {
 
 		for (let i = 0; i < stars.length; i++) {
 			const foreign = stars[i].types.reader;
+			let open = false;
 
 			for (let j = 0; j < foreign.exportCount; j++) {
 				const name = foreign.string(foreign.exportField(j, EX_NAME));
 
-				if (name !== "default" && times.get(name) === 1) {
-					this.#reexport(name, stars[i], j);
+				if (name === EXPORT_STAR) {
+					open = true;
+				} else if (name !== "default" && times.get(name) === 1) {
+					this.#reexport(
+						name,
+						stars[i],
+						j,
+						specifiers[i],
+						this.#builder.intern(name) + 1,
+					);
 				}
+			}
+
+			if (open) {
+				this.#exportStar(specifiers[i]);
 			}
 		}
 	}
 
 	/**
-	 * Lists the names a declaration declares.
+	 * Lists the names a declaration declares, each as what the
+	 * declaration makes it: a value, a type, or both.
 	 * @param node The declaration's node index.
 	 * @returns Nothing.
 	 */
@@ -2406,6 +2553,7 @@ export class TypesWalker {
 				for (let i = 0; i < size; i++) {
 					this.#exportName(
 						reader.field(reader.listItem(list, i), NODE_A),
+						EXF_VALUE,
 					);
 				}
 
@@ -2414,12 +2562,24 @@ export class TypesWalker {
 
 			case N_FunctionDeclaration:
 			case N_TSDeclareFunction:
+				this.#exportName(reader.field(node, NODE_A), EXF_VALUE);
+				break;
+
 			case N_ClassDeclaration:
+			case N_TSEnumDeclaration:
+				this.#exportName(
+					reader.field(node, NODE_A),
+					EXF_VALUE | EXF_TYPE,
+				);
+				break;
+
 			case N_TSInterfaceDeclaration:
 			case N_TSTypeAliasDeclaration:
-			case N_TSEnumDeclaration:
+				this.#exportName(reader.field(node, NODE_A), EXF_TYPE);
+				break;
+
 			case N_TSModuleDeclaration:
-				this.#exportName(reader.field(node, NODE_A));
+				this.#exportName(reader.field(node, NODE_A), 0);
 				break;
 
 			default:
@@ -2687,9 +2847,11 @@ export class TypesWalker {
 	 * Lists the name an identifier declares. A pattern declares several
 	 * and is passed over, and so is a module named by a string.
 	 * @param id The declaring node's index, `0` for none.
+	 * @param part What its declaration makes the name: `EXF_VALUE`,
+	 *      `EXF_TYPE`, both, or `0` for a namespace.
 	 * @returns Nothing.
 	 */
-	#exportName(id: number): void {
+	#exportName(id: number, part: number): void {
 		if (id === 0 || this.#reader.kind(id) !== N_Identifier) {
 			return;
 		}
@@ -2697,88 +2859,300 @@ export class TypesWalker {
 		const symbol = this.#declaredSymbol(id);
 
 		if (symbol !== -1) {
-			this.#export(this.#ast.name(id), symbol);
+			this.#export(this.#ast.name(id), symbol, part);
 		}
 	}
 
 	/**
 	 * Lists one export: a name, and what the symbol behind it holds and
-	 * declares. A name is listed once, by its first export.
+	 * declares. A name is listed once, by its first export; a later one
+	 * of the same symbol adds what its declaration makes the name.
 	 * @param name The name it is exported under.
 	 * @param symbol The scope symbol ID.
+	 * @param part What this export exports of the name: `PART_WHOLE`, or
+	 *      what one declaration makes it.
 	 * @returns Nothing.
 	 */
-	#export(name: string, symbol: number): void {
+	#export(name: string, symbol: number, part: number): void {
+		const builder = this.#builder;
+
 		if (this.#exported.has(name)) {
+			const listed = this.#exportedAt.get(name);
+
+			if (listed !== undefined && listed[1] === symbol) {
+				this.#exportMore(listed[0], symbol, part);
+			}
+
 			return;
 		}
 
+		let source = 0;
+		let sourceName = 0;
+		let meaning: number;
+
 		// A name imported and exported again is the other file's to describe.
-		const entry = this.#importedEntries.get(symbol);
-		const source =
-			entry === undefined
-				? null
-				: this.#sourceOf(this.#symbolFor(symbol));
+		if (this.#isImported(symbol)) {
+			const named = this.#symbolFor(symbol);
+			const entry = this.#importedEntries.get(symbol);
+			const from = this.#sourceOf(named);
+			const whole = this.#namespaceImports.has(symbol);
 
-		if (entry !== undefined && source !== null) {
-			this.#reexport(name, source, entry);
+			source = builder.symbolField(named, SY_SPECIFIER);
 
-			return;
+			if (source !== 0) {
+				sourceName =
+					(whole
+						? builder.intern(EXPORT_STAR)
+						: builder.symbolField(named, SY_NAME)) + 1;
+			}
+
+			if (entry !== undefined && from !== null) {
+				this.#reexport(name, from, entry, source, sourceName);
+
+				return;
+			}
+
+			// The module as a whole is an object, whatever is in it.
+			meaning = whole ? EXF_VALUE | EXF_NAMESPACE : 0;
+		} else {
+			meaning = this.#meaningOf(symbol, part);
 		}
 
 		this.#exported.add(name);
 
-		const builder = this.#builder;
-		const parameters = this.#aliasParameters(symbol);
-		const declared = builder.declaredType(symbol);
+		const apart = this.#isDeclaredApart(symbol);
+		const typed = !apart || (meaning & EXF_TYPE) !== 0;
+		const parameters = typed ? this.#aliasParameters(symbol) : [];
+		let declared = TYPE_NONE;
 
 		// A namespace's name declares the types the namespace exports.
-		builder.addExport(
-			builder.intern(name),
-			builder.symbolType(symbol),
-			declared !== TYPE_NONE
-				? declared
-				: (this.#namespaceTypes.get(symbol) ?? TYPE_NONE),
-			parameters.length === 0 ? 0 : builder.poolList(parameters),
-			(this.#isDeprecatedSymbol(symbol) ? EXF_DEPRECATED : 0) |
-				this.#meaningOf(symbol),
+		if (typed) {
+			declared =
+				builder.declaredType(symbol) !== TYPE_NONE
+					? builder.declaredType(symbol)
+					: (this.#namespaceTypes.get(symbol) ?? TYPE_NONE);
+		}
+
+		this.#exportedAt.set(name, [
+			builder.addExport(
+				builder.intern(name),
+				// A namespace of types alone holds nothing.
+				(apart || (meaning & EXF_NAMESPACE) !== 0) &&
+					(meaning & EXF_VALUE) === 0
+					? TYPE_NONE
+					: builder.symbolType(symbol),
+				declared,
+				parameters.length === 0 ? 0 : builder.poolList(parameters),
+				(this.#isDeprecatedSymbol(symbol) ? EXF_DEPRECATED : 0) |
+					meaning,
+				source,
+				sourceName,
+			),
+			symbol,
+		]);
+	}
+
+	/**
+	 * Adds to an export what another declaration of its name makes the
+	 * name, where the name's declarations are a value's and a type's.
+	 * @param index The export's position.
+	 * @param symbol The scope symbol ID.
+	 * @param part What this export exports of the name.
+	 * @returns Nothing.
+	 */
+	#exportMore(index: number, symbol: number, part: number): void {
+		const builder = this.#builder;
+		const flags = builder.exportField(index, EX_FLAGS);
+		const more =
+			(part === PART_WHOLE ? EXF_VALUE | EXF_TYPE : part) & ~flags;
+
+		if (more === 0 || !this.#isDeclaredApart(symbol)) {
+			return;
+		}
+
+		builder.patchExport(index, EX_FLAGS, flags | more);
+
+		if ((more & EXF_VALUE) !== 0) {
+			builder.patchExport(index, EX_VALUE, builder.symbolType(symbol));
+		}
+
+		if ((more & EXF_TYPE) !== 0) {
+			const parameters = this.#aliasParameters(symbol);
+
+			builder.patchExport(index, EX_TYPE, builder.declaredType(symbol));
+			builder.patchExport(
+				index,
+				EX_PARAMETERS,
+				parameters.length === 0 ? 0 : builder.poolList(parameters),
+			);
+		}
+	}
+
+	/**
+	 * Whether a scope symbol is an import's binding.
+	 * @param symbol The scope symbol ID.
+	 * @returns `true` when its first declaration is an import specifier.
+	 */
+	#isImported(symbol: number): boolean {
+		const scope = this.#scope;
+		const defs = scope.listItems(scope.symbolField(symbol, V_DEFINITIONS));
+
+		return (
+			defs.length > 0 &&
+			scope.definitionField(defs[0], D_TYPE) === this.#importCode
+		);
+	}
+
+	/**
+	 * Whether a name is a value by one declaration and a type by
+	 * another, so that what is exported turns on which of them is.
+	 * @param symbol The scope symbol ID.
+	 * @returns `true` for such a name; `false` for a class or an enum,
+	 *      which is both by itself, and for a namespace.
+	 */
+	#isDeclaredApart(symbol: number): boolean {
+		const kinds =
+			this.#scope.symbolField(symbol, V_FLAGS) >>> VF_DEFINITION_SHIFT;
+
+		return (
+			(kinds & DEFINES_VALUE) !== 0 &&
+			(kinds & DEFINES_TYPE) !== 0 &&
+			(kinds & (DEFINES_BOTH | DEFINES_NAMESPACE)) === 0
 		);
 	}
 
 	/**
 	 * What a name the file declares means: a value, a type, or both, read
-	 * off the kinds of its declarations.
+	 * off the kinds of its declarations. An import binding says nothing,
+	 * being whatever the other file exports. A class or an enum is both
+	 * by itself.
 	 *
-	 * A namespace is a value only when something in it is, which its name
-	 * does not say. So a name that is a namespace and not a value by any
-	 * other declaration — `namespace N {}`, or an interface and a
-	 * namespace of one name — has no meaning claimed for it at all: saying
-	 * "a type" of it would say "not a value". An import binding says
-	 * nothing either, being whatever the other file exports.
-	 *
-	 * Nor is anything claimed for a name one declaration makes a value
-	 * and another a type: `type Shape = …` beside
+	 * A name one declaration makes a value and another a type means what
+	 * its exported declarations make it: `type Shape = …` beside
 	 * `export const Shape = …` exports the value alone, and
-	 * `export { Shape }` exports both. Which it is turns on how each
-	 * declaration is exported. A class or an enum is both by itself.
+	 * `export { Shape }` exports both.
+	 *
+	 * A namespace is a value exactly when something in it is, which its
+	 * declarations say. Where they do, the name is marked a namespace
+	 * and the other two bits are settled — neither, for a namespace of
+	 * types alone. Where they do not, nothing is claimed at all.
 	 * @param symbol The scope symbol ID.
-	 * @returns `EXF_VALUE`, `EXF_TYPE`, both, or `0` for "not known".
+	 * @param part What the export exports of the name: `PART_WHOLE`, or
+	 *      what one declaration makes it.
+	 * @returns The `EXF_*` bits, `0` for "not known".
 	 */
-	#meaningOf(symbol: number): number {
+	#meaningOf(symbol: number, part: number): number {
 		const kinds =
 			this.#scope.symbolField(symbol, V_FLAGS) >>> VF_DEFINITION_SHIFT;
-		const value = (kinds & DEFINES_VALUE) !== 0;
 		const type = (kinds & DEFINES_TYPE) !== 0;
+		let value = (kinds & DEFINES_VALUE) !== 0;
+
+		if ((kinds & DEFINES_NAMESPACE) !== 0) {
+			const state = value ? 1 : this.#namespaceState(symbol);
+
+			if (state === -1) {
+				return 0;
+			}
+
+			value = state === 1;
+
+			return (
+				(value ? EXF_VALUE : 0) | (type ? EXF_TYPE : 0) | EXF_NAMESPACE
+			);
+		}
 
 		if ((kinds & DEFINES_BOTH) !== 0) {
 			return EXF_VALUE | EXF_TYPE;
 		}
 
-		if (value === type || (!value && (kinds & DEFINES_NAMESPACE) !== 0)) {
+		if (value && type) {
+			return part === PART_WHOLE ? EXF_VALUE | EXF_TYPE : part;
+		}
+
+		if (!value && !type) {
 			return 0;
 		}
 
 		return value ? EXF_VALUE : EXF_TYPE;
+	}
+
+	/**
+	 * Whether anything in a namespace is a value, over every declaration
+	 * of it.
+	 * @param symbol The namespace's scope symbol ID.
+	 * @returns `1` when something is, `0` when nothing is, and `-1` when
+	 *      its declarations do not say.
+	 */
+	#namespaceState(symbol: number): number {
+		const namespaces = this.#namespaces;
+		let state = 0;
+
+		for (let i = 0; i < namespaces.length && state !== 1; i++) {
+			if (namespaces[i].symbol === symbol) {
+				const next = this.#moduleState(namespaces[i].node);
+
+				state = next === 0 ? state : next;
+			}
+		}
+
+		return state;
+	}
+
+	/**
+	 * Whether anything one namespace declaration holds is a value, as
+	 * the checker decides whether the namespace is one: an interface, a
+	 * type alias, an import, and a namespace of only those are not, and
+	 * every other statement is.
+	 * @param node The `TSModuleDeclaration` node's index.
+	 * @returns `1`, `0`, or `-1` for a declaration that does not say: one
+	 *      with no block, or one that exports names by a list, which may
+	 *      name anything.
+	 */
+	#moduleState(node: number): number {
+		const reader = this.#reader;
+		const body = reader.field(node, NODE_B);
+
+		if (body === 0 || reader.kind(body) !== N_TSModuleBlock) {
+			return -1;
+		}
+
+		const list = reader.field(body, NODE_A);
+		const size = reader.listSize(list);
+		let state = 0;
+
+		for (let i = 0; i < size && state !== 1; i++) {
+			let statement = reader.listItem(list, i);
+			let exported = false;
+			let next = 1;
+
+			if (reader.kind(statement) === N_ExportNamedDeclaration) {
+				statement = reader.field(statement, NODE_A);
+				exported = true;
+			}
+
+			switch (statement === 0 ? 0 : reader.kind(statement)) {
+				case 0:
+					next = -1;
+					break;
+				case N_TSInterfaceDeclaration:
+				case N_TSTypeAliasDeclaration:
+				case N_ImportDeclaration:
+					next = 0;
+					break;
+				case N_TSImportEqualsDeclaration:
+					next = exported ? 1 : 0;
+					break;
+				case N_TSModuleDeclaration:
+					next = this.#moduleState(statement);
+					break;
+				default:
+					break;
+			}
+
+			state = next === 0 ? state : next;
+		}
+
+		return state;
 	}
 
 	//-------------------------------------------------------------------------
@@ -13174,6 +13548,10 @@ export class TypesWalker {
 				continue;
 			}
 
+			if (reader.kind(specifier) === N_ImportNamespaceSpecifier) {
+				this.#namespaceImports.add(symbol);
+			}
+
 			const named = this.#symbolFor(symbol);
 			const type = builder.internType(
 				0,
@@ -15578,9 +15956,18 @@ export class TypesWalker {
 	 * @param name The name it is exported under here.
 	 * @param source The buffer of the file that exports it.
 	 * @param entry The position of its export record in that buffer.
+	 * @param module The string ID, plus one, of the specifier the file is
+	 *      named by here.
+	 * @param sourceName The string ID, plus one, of its name there.
 	 * @returns Nothing.
 	 */
-	#reexport(name: string, source: ForeignSource, entry: number): void {
+	#reexport(
+		name: string,
+		source: ForeignSource,
+		entry: number,
+		module: number,
+		sourceName: number,
+	): void {
 		if (this.#exported.has(name)) {
 			return;
 		}
@@ -15624,6 +16011,8 @@ export class TypesWalker {
 			type,
 			parameters.length === 0 ? 0 : builder.poolList(parameters),
 			foreign.exportField(entry, EX_FLAGS),
+			module,
+			sourceName,
 		);
 	}
 
@@ -15632,9 +16021,15 @@ export class TypesWalker {
 	 * member for every value the other file exports.
 	 * @param name The name it is exported under.
 	 * @param source The buffer of the other file.
+	 * @param module The string ID, plus one, of the specifier the file is
+	 *      named by here.
 	 * @returns Nothing.
 	 */
-	#exportNamespace(name: string, source: ForeignSource): void {
+	#exportNamespace(
+		name: string,
+		source: ForeignSource,
+		module: number,
+	): void {
 		if (this.#exported.has(name)) {
 			return;
 		}
@@ -15697,7 +16092,9 @@ export class TypesWalker {
 			TYPE_NONE,
 			0,
 			// The other file, whole: an object, and a value.
-			EXF_VALUE,
+			EXF_VALUE | EXF_NAMESPACE,
+			module,
+			builder.intern(EXPORT_STAR) + 1,
 		);
 	}
 

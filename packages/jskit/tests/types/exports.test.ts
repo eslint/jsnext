@@ -112,7 +112,7 @@ export { "string" as named };`),
 		]);
 	});
 
-	it("lists a name once, by its first export, and nothing another file is to describe", () => {
+	it("lists a name once, by its first export, and a name another file is to describe without a type", () => {
 		expect(
 			exportsOf(`export const a = 1;
 export { a };
@@ -120,7 +120,13 @@ export { b } from "b";
 export * from "c";
 export * as ns from "d";
 export default 1;`),
-		).toEqual(["a: 1 / -", "default: 1 / -"]);
+		).toEqual([
+			"a: 1 / -",
+			"b: - / -",
+			"*: - / -",
+			"ns: - / -",
+			"default: 1 / -",
+		]);
 	});
 
 	it("lists a generic alias's type parameters", () => {

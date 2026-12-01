@@ -86,6 +86,10 @@ const DEFINES_BOTH: u32 = (1 << 3) | (1 << 8);
 /// The declaration of a namespace.
 const DEFINES_NAMESPACE: u32 = 1 << 9;
 
+/// What an export exports of its name, where it is not one declaration:
+/// everything the name means, as `export { name }` does.
+const PART_WHOLE: u32 = u32::MAX;
+
 /// The tag that marks a declaration deprecated, as UTF-16 code units.
 const DEPRECATED_TAG: [u16; 11] = [
     0x40, 0x64, 0x65, 0x70, 0x72, 0x65, 0x63, 0x61, 0x74, 0x65, 0x64,
@@ -1186,6 +1190,13 @@ pub struct TypesWalker<'a, 'b> {
     /// The names already listed as exports.
     exported: HashSet<Vec<u16>>,
 
+    /// Each name the file exports from a symbol of its own, to where its
+    /// export is listed and to that symbol.
+    exported_at: HashMap<Vec<u16>, (u32, u32)>,
+
+    /// The scope symbols `import * as name` declares.
+    namespace_imports: HashSet<u32>,
+
     /// The types of the values the function being typed returns, one for
     /// each `return` with a value in its own body, or `None` for a
     /// function whose return type is not being worked out.
@@ -1395,6 +1406,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             hidden_declared: HashMap::new(),
             imported_aliases: HashMap::new(),
             imported_entries: HashMap::new(),
+            exported_at: HashMap::new(),
+            namespace_imports: HashSet::new(),
             copying: false,
             namespaces: Vec::new(),
             row_literals: HashMap::new(),
@@ -1607,6 +1620,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // Each `export * from` with a buffer, to list after the named exports.
         let mut stars: Vec<usize> = Vec::new();
 
+        // The specifier each of them names, as a string ID plus one.
+        let mut star_specifiers: Vec<u32> = Vec::new();
+
         for i in 0..size {
             let statement = ast.raw_list_item(list, i);
 
@@ -1618,19 +1634,37 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let declaration = ast.field(statement, NODE_A);
 
             if ast.kind(statement) == N_EXPORT_ALL_DECLARATION {
-                if let Some(source) = self.source_named(ast.field(statement, NODE_B)) {
-                    if declaration == 0 {
-                        stars.push(source);
-                    } else {
-                        // `export * as ns` exports one name: the other file, whole.
-                        let name: Vec<u16> = if ast.kind(declaration) == N_IDENTIFIER {
-                            ast.name(declaration).to_vec()
-                        } else {
-                            ast.literal_string(declaration).to_vec()
-                        };
+                let from = ast.field(statement, NODE_B);
+                let source = self.source_named(from);
+                let specifier = self.builder.intern(&ast.literal_string(from)) + 1;
 
-                        self.export_namespace(name, source);
+                if declaration == 0 {
+                    match source {
+                        // Names only the other file's buffer could list.
+                        None => self.export_star(specifier),
+                        Some(source) => {
+                            stars.push(source);
+                            star_specifiers.push(specifier);
+                        }
                     }
+
+                    continue;
+                }
+
+                // `export * as ns` exports one name: the other file, whole.
+                let name: Vec<u16> = if ast.kind(declaration) == N_IDENTIFIER {
+                    ast.name(declaration).to_vec()
+                } else {
+                    ast.literal_string(declaration).to_vec()
+                };
+
+                match source {
+                    None => {
+                        let whole = self.builder.intern(&star_name()) + 1;
+
+                        self.export_foreign(name, specifier, whole, EXF_VALUE | EXF_NAMESPACE);
+                    }
+                    Some(source) => self.export_namespace(name, source, specifier),
                 }
 
                 continue;
@@ -1639,38 +1673,49 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             if ast.kind(statement) == N_EXPORT_DEFAULT_DECLARATION {
                 let kind = ast.kind(declaration);
                 let mut symbol: i64 = -1;
+                let mut part = PART_WHOLE;
 
                 if kind == N_IDENTIFIER {
                     symbol = self.resolved_symbol(declaration, RF_VALUE);
+
+                    // A name that is no value may be a type's.
+                    if symbol == -1 {
+                        symbol = self.resolved_symbol(declaration, RF_TYPE);
+                    }
                 } else if (kind == N_FUNCTION_DECLARATION
                     || kind == N_TS_DECLARE_FUNCTION
                     || kind == N_CLASS_DECLARATION)
                     && ast.field(declaration, NODE_A) != 0
                 {
                     symbol = self.declared_symbol(ast.field(declaration, NODE_A));
+                    part = if kind == N_CLASS_DECLARATION {
+                        EXF_VALUE | EXF_TYPE
+                    } else {
+                        EXF_VALUE
+                    };
                 }
 
                 let name: Vec<u16> = "default".encode_utf16().collect();
 
                 if symbol != -1 {
-                    self.export(name, symbol as u32);
+                    self.export(name, symbol as u32, part);
                 } else if !self.exported.contains(&name) {
                     let id = self.builder.intern(&name);
 
-                    // A name that resolved to nothing may be a type's.
                     let meaning = if kind == N_CLASS_DECLARATION {
                         EXF_VALUE | EXF_TYPE
                     } else if kind == N_TS_INTERFACE_DECLARATION {
                         EXF_TYPE
                     } else if kind == N_IDENTIFIER {
-                        0
+                        // A name no scope declares is a global, or nothing.
+                        self.lib_meaning(&ast.name(declaration))
                     } else {
                         EXF_VALUE
                     };
 
                     self.exported.insert(name);
                     self.builder
-                        .add_export(id, self.default_export, TYPE_NONE, 0, meaning);
+                        .add_export(id, self.default_export, TYPE_NONE, 0, meaning, 0, 0);
                 }
             } else if ast.kind(statement) != N_EXPORT_NAMED_DECLARATION {
                 continue;
@@ -1699,10 +1744,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                             ast.literal_string(exported).to_vec()
                         };
 
-                        self.export(name, symbol as u32);
+                        self.export(name, symbol as u32, PART_WHOLE);
                     }
                 }
-            } else if let Some(source) = self.source_named(ast.field(statement, NODE_C)) {
+            } else {
+                let from = ast.field(statement, NODE_C);
+                let source = self.source_named(from);
+                let module = self.builder.intern(&ast.literal_string(from)) + 1;
                 let specifiers = ast.field(statement, NODE_B);
                 let count = ast.raw_list_size(specifiers);
 
@@ -1710,33 +1758,82 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     let specifier = ast.raw_list_item(specifiers, j);
                     let local = ast.field(specifier, NODE_A);
                     let exported = ast.field(specifier, NODE_B);
-                    let imported: Vec<u16> = if ast.kind(local) == N_IDENTIFIER {
+                    let there: Vec<u16> = if ast.kind(local) == N_IDENTIFIER {
                         ast.name(local).to_vec()
                     } else {
                         ast.literal_string(local).to_vec()
                     };
-                    let found = self.sources[source].types.export_of(&imported);
+                    let here: Vec<u16> = if ast.kind(exported) == N_IDENTIFIER {
+                        ast.name(exported).to_vec()
+                    } else {
+                        ast.literal_string(exported).to_vec()
+                    };
+                    let found = match source {
+                        Some(source) => self.sources[source].types.export_of(&there),
+                        None => None,
+                    };
+                    let name = self.builder.intern(&there) + 1;
 
-                    if let Some(entry) = found {
-                        let name: Vec<u16> = if ast.kind(exported) == N_IDENTIFIER {
-                            ast.name(exported).to_vec()
-                        } else {
-                            ast.literal_string(exported).to_vec()
-                        };
-
-                        self.reexport(name, source, entry);
+                    match (source, found) {
+                        (Some(source), Some(entry)) => {
+                            self.reexport(here, source, entry, module, name);
+                        }
+                        // The other file's to describe, and not described.
+                        _ => self.export_foreign(here, module, name, 0),
                     }
                 }
             }
         }
 
-        self.export_stars(&stars);
+        self.export_stars(&stars, &star_specifiers);
+    }
+
+    /// Lists a name another file exports and no buffer here describes: the
+    /// name, where it comes from, and what is certain of it all the same.
+    fn export_foreign(&mut self, name: Vec<u16>, source: u32, source_name: u32, flags: u32) {
+        if self.exported.contains(&name) {
+            return;
+        }
+
+        let id = self.builder.intern(&name);
+
+        self.exported.insert(name);
+        self.builder
+            .add_export(id, TYPE_NONE, TYPE_NONE, 0, flags, source, source_name);
+    }
+
+    /// Lists an `export * from` whose names this buffer does not hold: a
+    /// record no export is named as, with the module as its source.
+    fn export_star(&mut self, source: u32) {
+        let id = self.builder.intern(&star_name());
+
+        self.builder
+            .add_export(id, TYPE_NONE, TYPE_NONE, 0, 0, source, 0);
+    }
+
+    /// What a name no scope of the file declares means, where the standard
+    /// library declares it: the bits the library's buffer lists for it,
+    /// `0` for a name it does not declare.
+    fn lib_meaning(&self, name: &[u16]) -> u32 {
+        let Some(source) = self.library else {
+            return 0;
+        };
+        let types = self.sources[source].types;
+
+        match types.export_of(name) {
+            Some(entry) => {
+                types.export_field(entry, EX_FLAGS) & (EXF_VALUE | EXF_TYPE | EXF_NAMESPACE)
+            }
+            None => 0,
+        }
     }
 
     /// Lists what `export * from` exports: every name of the other file
     /// but `default`, unless this file exports the name itself. A name two
-    /// of them would export is exported by neither.
-    fn export_stars(&mut self, stars: &[usize]) {
+    /// of them would export is exported by neither. A file that has names
+    /// of its own it could not list passes that on: this file lists it the
+    /// same way.
+    fn export_stars(&mut self, stars: &[usize], specifiers: &[u32]) {
         let mut times: HashMap<&[u16], u32> = HashMap::new();
 
         for &source in stars {
@@ -1749,20 +1846,30 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
-        for &source in stars {
+        for (i, &source) in stars.iter().enumerate() {
             let types = self.sources[source].types;
+            let mut open = false;
 
             for j in 0..types.export_count() {
                 let name = types.string(types.export_field(j, EX_NAME));
 
-                if !is_ascii_name(name, "default") && times.get(name) == Some(&1) {
-                    self.reexport(name.to_vec(), source, j);
+                if is_ascii_name(name, EXPORT_STAR) {
+                    open = true;
+                } else if !is_ascii_name(name, "default") && times.get(name) == Some(&1) {
+                    let source_name = self.builder.intern(name) + 1;
+
+                    self.reexport(name.to_vec(), source, j, specifiers[i], source_name);
                 }
+            }
+
+            if open {
+                self.export_star(specifiers[i]);
             }
         }
     }
 
-    /// Lists the names a declaration declares.
+    /// Lists the names a declaration declares, each as what the
+    /// declaration makes it: a value, a type, or both.
     fn export_declared(&mut self, node: u32) {
         let ast = self.ast;
 
@@ -1772,25 +1879,33 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let size = ast.raw_list_size(list);
 
                 for i in 0..size {
-                    self.export_name(ast.field(ast.raw_list_item(list, i), NODE_A));
+                    self.export_name(ast.field(ast.raw_list_item(list, i), NODE_A), EXF_VALUE);
                 }
             }
 
-            N_FUNCTION_DECLARATION
-            | N_TS_DECLARE_FUNCTION
-            | N_CLASS_DECLARATION
-            | N_TS_INTERFACE_DECLARATION
-            | N_TS_TYPE_ALIAS_DECLARATION
-            | N_TS_ENUM_DECLARATION
-            | N_TS_MODULE_DECLARATION => self.export_name(ast.field(node, NODE_A)),
+            N_FUNCTION_DECLARATION | N_TS_DECLARE_FUNCTION => {
+                self.export_name(ast.field(node, NODE_A), EXF_VALUE);
+            }
+
+            N_CLASS_DECLARATION | N_TS_ENUM_DECLARATION => {
+                self.export_name(ast.field(node, NODE_A), EXF_VALUE | EXF_TYPE);
+            }
+
+            N_TS_INTERFACE_DECLARATION | N_TS_TYPE_ALIAS_DECLARATION => {
+                self.export_name(ast.field(node, NODE_A), EXF_TYPE);
+            }
+
+            N_TS_MODULE_DECLARATION => self.export_name(ast.field(node, NODE_A), 0),
 
             _ => {}
         }
     }
 
-    /// Lists the name an identifier declares. A pattern declares several
-    /// and is passed over, and so is a module named by a string.
-    fn export_name(&mut self, id: u32) {
+    /// Lists the name an identifier declares, as what its declaration
+    /// makes the name: `EXF_VALUE`, `EXF_TYPE`, both, or `0` for a
+    /// namespace. A pattern declares several and is passed over, and so is
+    /// a module named by a string.
+    fn export_name(&mut self, id: u32, part: u32) {
         if id == 0 || self.ast.kind(id) != N_IDENTIFIER {
             return;
         }
@@ -1800,7 +1915,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         if symbol != -1 {
             let name = self.ast.name(id).to_vec();
 
-            self.export(name, symbol as u32);
+            self.export(name, symbol as u32, part);
         }
     }
 
@@ -2032,35 +2147,80 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     }
 
     /// Lists one export: a name, and what the symbol behind it holds and
-    /// declares. A name is listed once, by its first export.
-    fn export(&mut self, name: Vec<u16>, symbol: u32) {
+    /// declares. A name is listed once, by its first export; a later one of
+    /// the same symbol adds what its declaration makes the name. `part` is
+    /// what this export exports of the name: `PART_WHOLE`, or what one
+    /// declaration makes it.
+    fn export(&mut self, name: Vec<u16>, symbol: u32, part: u32) {
         if self.exported.contains(&name) {
+            if let Some(&(index, listed)) = self.exported_at.get(&name) {
+                if listed == symbol {
+                    self.export_more(index, symbol, part);
+                }
+            }
+
             return;
         }
 
-        // A name imported and exported again is the other file's to describe.
-        if let Some(&entry) = self.imported_entries.get(&symbol) {
-            let named = self.symbol_for(symbol);
+        let mut source = 0u32;
+        let mut source_name = 0u32;
+        let meaning;
 
-            if let Some(source) = self.source_of(named) {
-                self.reexport(name, source, entry);
+        // A name imported and exported again is the other file's to describe.
+        if self.is_imported(symbol) {
+            let named = self.symbol_for(symbol);
+            let entry = self.imported_entries.get(&symbol).copied();
+            let from = self.source_of(named);
+            let whole = self.namespace_imports.contains(&symbol);
+
+            source = self.builder.symbol_field(named, SY_SPECIFIER);
+
+            if source != 0 {
+                source_name = if whole {
+                    self.builder.intern(&star_name())
+                } else {
+                    self.builder.symbol_field(named, SY_NAME)
+                } + 1;
+            }
+
+            if let (Some(entry), Some(from)) = (entry, from) {
+                self.reexport(name, from, entry, source, source_name);
 
                 return;
             }
+
+            // The module as a whole is an object, whatever is in it.
+            meaning = if whole { EXF_VALUE | EXF_NAMESPACE } else { 0 };
+        } else {
+            meaning = self.meaning_of(symbol, part);
         }
 
-        let parameters = self.alias_parameters(symbol);
-        let id = self.builder.intern(&name);
-        let value = self.builder.symbol_type(symbol);
+        let apart = self.is_declared_apart(symbol);
+        let typed = !apart || meaning & EXF_TYPE != 0;
+        let parameters = if typed {
+            self.alias_parameters(symbol)
+        } else {
+            Vec::new()
+        };
 
         // A namespace's name declares the types the namespace exports.
-        let declared = if self.builder.declared_type(symbol) != TYPE_NONE {
+        let declared = if !typed {
+            TYPE_NONE
+        } else if self.builder.declared_type(symbol) != TYPE_NONE {
             self.builder.declared_type(symbol)
         } else {
             self.namespace_types
                 .get(&symbol)
                 .copied()
                 .unwrap_or(TYPE_NONE)
+        };
+        let id = self.builder.intern(&name);
+
+        // A namespace of types alone holds nothing.
+        let value = if (apart || meaning & EXF_NAMESPACE != 0) && meaning & EXF_VALUE == 0 {
+            TYPE_NONE
+        } else {
+            self.builder.symbol_type(symbol)
         };
         let pool = if parameters.is_empty() {
             0
@@ -2072,34 +2232,192 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             EXF_DEPRECATED
         } else {
             0
-        } | self.meaning_of(symbol);
+        } | meaning;
+        let index = self
+            .builder
+            .add_export(id, value, declared, pool, flags, source, source_name);
 
+        self.exported_at.insert(name.clone(), (index, symbol));
         self.exported.insert(name);
-        self.builder.add_export(id, value, declared, pool, flags);
+    }
+
+    /// Adds to an export what another declaration of its name makes the
+    /// name, where the name's declarations are a value's and a type's.
+    fn export_more(&mut self, index: u32, symbol: u32, part: u32) {
+        let flags = self.builder.export_field(index, EX_FLAGS);
+        let whole = if part == PART_WHOLE {
+            EXF_VALUE | EXF_TYPE
+        } else {
+            part
+        };
+        let more = whole & !flags;
+
+        if more == 0 || !self.is_declared_apart(symbol) {
+            return;
+        }
+
+        self.builder.patch_export(index, EX_FLAGS, flags | more);
+
+        if more & EXF_VALUE != 0 {
+            let value = self.builder.symbol_type(symbol);
+
+            self.builder.patch_export(index, EX_VALUE, value);
+        }
+
+        if more & EXF_TYPE != 0 {
+            let parameters = self.alias_parameters(symbol);
+            let declared = self.builder.declared_type(symbol);
+            let pool = if parameters.is_empty() {
+                0
+            } else {
+                self.builder.pool_list(&parameters)
+            };
+
+            self.builder.patch_export(index, EX_TYPE, declared);
+            self.builder.patch_export(index, EX_PARAMETERS, pool);
+        }
+    }
+
+    /// Whether a scope symbol is an import's binding: its first declaration
+    /// is an import specifier.
+    fn is_imported(&self, symbol: u32) -> bool {
+        let defs_pool = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
+
+        scope_list_count(self.scope_words, defs_pool) > 0
+            && scope_definition_field(
+                self.scope_words,
+                scope_list_item(self.scope_words, defs_pool, 0),
+                D_TYPE,
+            ) == DEF_CODE_IMPORT
+    }
+
+    /// Whether a name is a value by one declaration and a type by another,
+    /// so that what is exported turns on which of them is. Not a class or
+    /// an enum, which is both by itself, and not a namespace.
+    fn is_declared_apart(&self, symbol: u32) -> bool {
+        let kinds = scope_symbol_field(self.scope_words, symbol, V_FLAGS) >> VF_DEFINITION_SHIFT;
+
+        kinds & DEFINES_VALUE != 0
+            && kinds & DEFINES_TYPE != 0
+            && kinds & (DEFINES_BOTH | DEFINES_NAMESPACE) == 0
     }
 
     /// What a name the file declares means: a value, a type, or both, read
-    /// off the kinds of its declarations. A name that is a namespace and
-    /// not a value by any other declaration has no meaning claimed for it,
-    /// since a namespace is a value only when something in it is; neither
-    /// has an import binding, which is whatever the other file exports,
-    /// nor a name one declaration makes a value and another a type, where
-    /// what is exported turns on how each declaration is. A class or an
-    /// enum is both by itself.
-    fn meaning_of(&self, symbol: u32) -> u32 {
+    /// off the kinds of its declarations. An import binding says nothing,
+    /// being whatever the other file exports. A class or an enum is both
+    /// by itself. A name one declaration makes a value and another a type
+    /// means what its exported declarations make it, which `part` says. A
+    /// namespace is a value exactly when something in it is: where its
+    /// declarations say, the name is marked a namespace and the other two
+    /// bits are settled, and where they do not, nothing is claimed.
+    fn meaning_of(&self, symbol: u32, part: u32) -> u32 {
         let kinds = scope_symbol_field(self.scope_words, symbol, V_FLAGS) >> VF_DEFINITION_SHIFT;
         let value = kinds & DEFINES_VALUE != 0;
         let type_too = kinds & DEFINES_TYPE != 0;
+
+        if kinds & DEFINES_NAMESPACE != 0 {
+            let state = if value { 1 } else { self.namespace_state(symbol) };
+
+            if state == -1 {
+                return 0;
+            }
+
+            return if state == 1 { EXF_VALUE } else { 0 }
+                | if type_too { EXF_TYPE } else { 0 }
+                | EXF_NAMESPACE;
+        }
 
         if kinds & DEFINES_BOTH != 0 {
             return EXF_VALUE | EXF_TYPE;
         }
 
-        if value == type_too || (!value && kinds & DEFINES_NAMESPACE != 0) {
+        if value && type_too {
+            return if part == PART_WHOLE {
+                EXF_VALUE | EXF_TYPE
+            } else {
+                part
+            };
+        }
+
+        if !value && !type_too {
             return 0;
         }
 
         if value { EXF_VALUE } else { EXF_TYPE }
+    }
+
+    /// Whether anything in a namespace is a value, over every declaration
+    /// of it: `1` when something is, `0` when nothing is, and `-1` when
+    /// its declarations do not say.
+    fn namespace_state(&self, symbol: u32) -> i32 {
+        let mut state = 0;
+
+        for &(declared, _, node, _) in &self.namespaces {
+            if state == 1 {
+                break;
+            }
+
+            if declared == symbol {
+                let next = self.module_state(node);
+
+                if next != 0 {
+                    state = next;
+                }
+            }
+        }
+
+        state
+    }
+
+    /// Whether anything one namespace declaration holds is a value, as the
+    /// checker decides whether the namespace is one: an interface, a type
+    /// alias, an import, and a namespace of only those are not, and every
+    /// other statement is. `-1` for a declaration that does not say: one
+    /// with no block, or one that exports names by a list.
+    fn module_state(&self, node: u32) -> i32 {
+        let ast = self.ast;
+        let body = ast.field(node, NODE_B);
+
+        if body == 0 || ast.kind(body) != N_TS_MODULE_BLOCK {
+            return -1;
+        }
+
+        let list = ast.field(body, NODE_A);
+        let size = ast.raw_list_size(list);
+        let mut state = 0;
+
+        for i in 0..size {
+            if state == 1 {
+                break;
+            }
+
+            let mut statement = ast.raw_list_item(list, i);
+            let mut exported = false;
+
+            if ast.kind(statement) == N_EXPORT_NAMED_DECLARATION {
+                statement = ast.field(statement, NODE_A);
+                exported = true;
+            }
+
+            let next = if statement == 0 {
+                -1
+            } else {
+                match ast.kind(statement) {
+                    N_TS_INTERFACE_DECLARATION
+                    | N_TS_TYPE_ALIAS_DECLARATION
+                    | N_IMPORT_DECLARATION => 0,
+                    N_TS_IMPORT_EQUALS_DECLARATION => i32::from(exported),
+                    N_TS_MODULE_DECLARATION => self.module_state(statement),
+                    _ => 1,
+                }
+            };
+
+            if next != 0 {
+                state = next;
+            }
+        }
+
+        state
     }
 
     //-------------------------------------------------------------------------
@@ -11090,6 +11408,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 continue;
             }
 
+            if ast.kind(specifier) == N_IMPORT_NAMESPACE_SPECIFIER {
+                self.namespace_imports.insert(symbol as u32);
+            }
+
             let named = self.symbol_for(symbol as u32);
             let type_id = self
                 .builder
@@ -13206,7 +13528,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// buffer describes it: the value's type is brought in, and a class or
     /// an interface is copied with its members, so that this buffer says
     /// all a reader of it can ask about the name.
-    fn reexport(&mut self, name: Vec<u16>, source: usize, entry: u32) {
+    /// `module` is the string ID, plus one, of the specifier the file is
+    /// named by here, and `source_name` that of its name there.
+    fn reexport(&mut self, name: Vec<u16>, source: usize, entry: u32, module: u32, source_name: u32) {
         if self.exported.contains(&name) {
             return;
         }
@@ -13250,12 +13574,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             declared,
             pool,
             types.export_field(entry, EX_FLAGS),
+            module,
+            source_name,
         );
     }
 
     /// Lists the name `export * as name from` exports: an object with a
     /// member for every value the other file exports.
-    fn export_namespace(&mut self, name: Vec<u16>, source: usize) {
+    /// `module` is the string ID, plus one, of the specifier the file is
+    /// named by here.
+    fn export_namespace(&mut self, name: Vec<u16>, source: usize, module: u32) {
         if self.exported.contains(&name) {
             return;
         }
@@ -13306,9 +13634,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             0,
         );
 
+        let whole = self.builder.intern(&star_name()) + 1;
+
         self.exported.insert(name);
         // The other file, whole: an object, and a value.
-        self.builder.add_export(id, made, TYPE_NONE, 0, EXF_VALUE);
+        self.builder.add_export(
+            id,
+            made,
+            TYPE_NONE,
+            0,
+            EXF_VALUE | EXF_NAMESPACE,
+            module,
+            whole,
+        );
     }
 
     /// The symbol this file names a class or an interface of another
@@ -22733,6 +23071,11 @@ fn numeric_literal_value(text: &[u16]) -> f64 {
     } else {
         value
     }
+}
+
+/// The name of the record that stands for an `export * from`, as UTF-16.
+fn star_name() -> Vec<u16> {
+    EXPORT_STAR.encode_utf16().collect()
 }
 
 /// Whether UTF-16 code units spell an ASCII name.

@@ -1350,9 +1350,10 @@ symbols         TYPE_SYMBOL_WORDS (5)     name, origin, specifier+1,
 symbol types    1 word per scope symbol   value types
 declared types  1 word per scope symbol   declared types
 node-type index NODE_TYPE_WORDS (2) each  sorted (handle, type ID) pairs
-exports         EXPORT_WORDS (5) each     name, value type, declared type,
+exports         EXPORT_WORDS (7) each     name, value type, declared type,
                                           a generic alias's type parameters,
-                                          EXF_* flags
+                                          EXF_* flags, the module it comes
+                                          from, its name there
 type index      TYPE_PARAMETERS_WORDS (6) sorted by type ID: the type's
                 each                      type parameters, a function's
                                           parameter markers, the order its
@@ -1454,11 +1455,32 @@ reads. Either way a name is listed once, by its first export, in source
 order. A name a destructuring pattern declares is not listed.
 
 A name the file exports **from another file** — `export { x } from "y"`,
-`export * from "y"`, a name imported and then exported — is listed when
-the walk was given that file's buffer, and described in full
-[in this one](#imported-files). Without that buffer the name is not
-listed: what it names is the other file's to say, and nothing here says
-it.
+a name imported and then exported — is listed with where it comes from:
+`EX_SOURCE` is the module specifier as the program writes it and
+`EX_SOURCE_NAME` the name that module exports it under, each a string ID
+plus one, `default` for a default import and `*` for the module taken
+whole. Both are `0` for a name the file declares. When the walk was given
+that file's buffer the name is also described in full
+[in this one](#imported-files); without it the type words are
+`TYPE_NONE` and the flags say nothing, since what it names is the other
+file's to say.
+
+`export * from "y"` exports names this file does not write. With the
+buffer of `y` in hand each of them is listed, with its source. Without
+it, the section gets one record named `*` — which no export can be named
+— with `y` as its source and nothing else. The same record is added when
+the buffer of `y` itself holds one: that file has names it could not
+list, and so, through it, has this one.
+
+That is what makes a name followable **after** the walk, with every
+file's buffer in hand and none of them built with any other.
+`resolveTypeExport()` reads a file's record for the name, and where the
+record has a source asks the host for that module's buffer and looks
+there, and where the file has no record for the name tries each `*`
+record in turn. Which file a specifier means is the host's to say, at
+each step, relative to the file that wrote it. The walk never needed to
+be handed the other buffers for this, which matters to a host that walks
+files in whatever order it finds them.
 
 A **namespace**'s name declares no type of its own, so the type its
 record lists is [the record of the types the namespace
@@ -1474,18 +1496,40 @@ name's declarations in the scope buffer: a variable or a function is a
 value, an interface or a type alias a type, a class or an enum both. A
 name exported from another file's buffer carries what that buffer says.
 
-Neither bit set is "not known", and four cases are left there on purpose:
+**A value by one declaration and a type by another.** `type Shape = …`
+beside `export const Shape = …` exports the value alone, where
+`export { Shape }` exports both: which it is turns on how each
+declaration is exported. So an export of one declaration adds what that
+declaration makes the name, and an export of the name — a specifier,
+`export default Shape` — adds everything. The record is written by the
+first export and patched by a later one of the same symbol, and its two
+type words are filled the same way: a name exported as a value alone
+lists no declared type.
 
-- a name imported from a file no buffer was given for and exported again,
-  which is listed with nothing known of it;
-- a namespace that no other declaration makes a value, since a namespace
-  is a value only when something in it is — and so an interface and a
-  namespace of one name, where saying "a type" would say "not a value";
-- a name one declaration makes a value and another a type, as in
-  `type Shape = …` beside `export const Shape = …`. That exports the
-  value alone, where `export { Shape }` exports both, and which it is
-  turns on how each declaration is exported;
-- a default export of a name the walk cannot resolve.
+**A namespace** is a value exactly when something in it is, which is the
+checker's rule for whether a namespace exists at run time. The walk reads
+it off the namespace's declarations as the checker does: an interface, a
+type alias, an import, an `import =` that is not exported, and a
+namespace of only those add nothing, and any other statement makes it a
+value. A name that is a namespace carries `EXF_NAMESPACE`, and that bit
+says the other two are settled — so a namespace of types alone carries it
+and neither of them, "neither", which no bit at all could not say. An
+interface and a namespace of one name is a type, and a value too when the
+namespace is.
+
+**A default export of a name no scope declares**, `export default Shape`,
+names a global. Where the standard library declares it, the record
+carries what the library's buffer lists: a type for `PromiseLike`, both
+for `Promise`.
+
+Neither bit set, with no `EXF_NAMESPACE`, is "not known", and three
+cases are left there on purpose:
+
+- a name that comes from a file no buffer was given for, which is listed
+  with its source and nothing known of it;
+- a namespace that exports names by a list, `export { a }`, since what
+  the list names may be anything, and one declared with no block;
+- a default export of a name nothing the walk can see declares.
 
 `typeExportsOf()` reads the section from a type buffer alone, which is
 what lets a host keep one buffer for each file and still answer for a name
@@ -2304,7 +2348,8 @@ answer the checker's merely includes is skipped.
 
 What an exported name means is graded against the flags of the checker's
 symbol for it, an alias followed to what it names: a value, a type, or
-both, exactly.
+both, exactly. A namespace of types alone is graded as the claim it is:
+neither.
 
 A type whose declarations are spread over several files is skipped, since
 the standard library's files add to each other's interfaces and one file

@@ -13,9 +13,12 @@ import {
 	analyze,
 	inferTypes,
 	parse,
+	resolveTypeExport,
 	toTypeTree,
+	type TypeExportFile,
 	typeExportsOf,
 	Types,
+	typeStarExportsOf,
 } from "../../src/index.js";
 
 /**
@@ -43,14 +46,15 @@ function buffersOf(
  * What each export of a program means.
  * @param code The source text.
  * @param imports The buffers of the files it imports, by specifier.
- * @returns One `name: meaning` for each export, in the order listed.
+ * @returns One `name: meaning` for each export, in the order listed,
+ *      with `namespace` after the meaning of one that is a namespace.
  */
 function meaningsOf(
 	code: string,
 	imports?: Record<string, ArrayBuffer>,
 ): string[] {
 	return typeExportsOf(buffersOf(code, imports).types).map(entry => {
-		let meaning = "unknown";
+		let meaning = entry.isNamespace ? "neither" : "unknown";
 
 		if (entry.isValue && entry.isType) {
 			meaning = "both";
@@ -60,7 +64,7 @@ function meaningsOf(
 			meaning = "type";
 		}
 
-		return `${entry.name}: ${meaning}`;
+		return `${entry.name}: ${meaning}${entry.isNamespace ? " namespace" : ""}`;
 	});
 }
 
@@ -154,22 +158,84 @@ export { value, Shape as Renamed, Widget, value as "quoted name" };`;
 		]);
 	});
 
+	it("reads a default export of a global name off the standard library", () => {
+		expect(meaningsOf(`export default PromiseLike;`)).toEqual([
+			"default: type",
+		]);
+		expect(meaningsOf(`export default Promise;`)).toEqual([
+			"default: both",
+		]);
+		expect(meaningsOf(`export default Math;`)).toEqual(["default: both"]);
+	});
+
 	it("claims nothing for a default export of a name it cannot resolve", () => {
 		expect(meaningsOf(`export default missing;`)).toEqual([
 			"default: unknown",
 		]);
+
+		// With no library read, a global is a name like any other.
+		const parsed = parse(`export default Promise;`, { source: true });
+		const [only] = typeExportsOf(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" }), {
+				lib: false,
+			}),
+		);
+
+		expect([only.isValue, only.isType]).toEqual([false, false]);
 	});
 
-	it("claims nothing for a namespace on its own", () => {
+	it("claims nothing for an alias of a namespace's member", () => {
+		const code = `namespace Values { export const a = 1; }
+import first = Values.a;
+export { first };`;
+
+		expect(meaningsOf(code)).toEqual(["first: unknown"]);
+	});
+
+	it("says whether anything in a namespace is a value", () => {
 		const code = `export namespace Empty {}
 export namespace Values { export const a = 1; }
-export namespace Types { export interface A {} }`;
+export namespace Types { export interface A {} type B = string; }
+export namespace Hidden { let local = 1; }
+export namespace Outer { export namespace Inner { interface I {} } }
+export namespace Deep { namespace Inner { function f() {} } }
+export namespace Aliased { import first = Values.a; }
+export namespace Reexported { export import first = Values.a; }
+export namespace Constant { const enum Flag { On } }
+export namespace Twice { type A = 1; }
+export namespace Twice { export const b = 2; }`;
 
 		expect(meaningsOf(code)).toEqual([
-			"Empty: unknown",
-			"Values: unknown",
-			"Types: unknown",
+			"Empty: neither namespace",
+			"Values: value namespace",
+			"Types: neither namespace",
+			"Hidden: value namespace",
+			"Outer: neither namespace",
+			"Deep: value namespace",
+			"Aliased: neither namespace",
+			"Reexported: value namespace",
+			"Constant: value namespace",
+			"Twice: value namespace",
 		]);
+	});
+
+	it("has no value type for a namespace of types alone", () => {
+		const listed = typeExportsOf(
+			buffersOf(`export namespace Values { export const a = 1; }
+export namespace Types { export interface A {} }`).types,
+		);
+
+		expect(listed[0].valueTypeId).not.toBe(0);
+		expect(listed[1].valueTypeId).toBe(0);
+		expect(listed[1].typeId).not.toBe(0);
+	});
+
+	it("claims nothing for a namespace whose declarations do not say", () => {
+		const code = `const outside = 1;
+export namespace Listed { export { outside }; }
+export declare namespace Bodiless;`;
+
+		expect(meaningsOf(code)[0]).toBe("Listed: unknown");
 	});
 
 	it("keeps what a declaration says where a namespace joins it", () => {
@@ -183,20 +249,85 @@ export interface Shape {}
 export namespace Shape { export const unit = 1; }`;
 
 		expect(meaningsOf(code)).toEqual([
-			"Widget: both",
-			"helper: value",
-			"Color: both",
-			"Shape: unknown",
+			"Widget: both namespace",
+			"helper: value namespace",
+			"Color: both namespace",
+			"Shape: both namespace",
 		]);
+		expect(
+			meaningsOf(`export interface Shape {}
+export namespace Shape { export type Unit = 1; }`),
+		).toEqual(["Shape: type namespace"]);
 	});
 
-	it("claims nothing where one declaration is a value and another a type", () => {
+	it("means what its exported declarations make it, where one is a value and another a type", () => {
 		const code = `type Local = { a: number };
 export const Local = { a: 1 };
 export interface Both { a: number }
-export const Both = { a: 1 };`;
+export const Both = { a: 1 };
+const Listed = 1;
+type Listed = string;
+export { Listed, Listed as Again };
+export type First = number;
+export const First = 2;
+export const Second = 2;
+export type Second = number;
+function made() {}
+interface made { m: 1 }
+export { made as renamed };
+export interface OnlyType { t: 1 }
+const OnlyType = 1;`;
+		const listed = typeExportsOf(buffersOf(code).types);
 
-		expect(meaningsOf(code)).toEqual(["Local: unknown", "Both: unknown"]);
+		expect(meaningsOf(code)).toEqual([
+			"Local: value",
+			"Both: both",
+			"Listed: both",
+			"Again: both",
+			"First: both",
+			"Second: both",
+			"renamed: both",
+			"OnlyType: type",
+		]);
+
+		// What is not exported has no type here either.
+		expect(listed[0].valueTypeId).not.toBe(0);
+		expect(listed[0].typeId).toBe(0);
+		expect(listed[4].valueTypeId).not.toBe(0);
+		expect(listed[4].typeId).not.toBe(0);
+		expect(listed[5].valueTypeId).not.toBe(0);
+		expect(listed[5].typeId).not.toBe(0);
+		expect(listed[7].valueTypeId).toBe(0);
+		expect(listed[7].typeId).not.toBe(0);
+	});
+
+	it("exports a default function or class as that declaration alone", () => {
+		expect(
+			meaningsOf(`interface main { m: 1 }
+export default function main() {}`),
+		).toEqual(["default: value"]);
+		expect(
+			meaningsOf(`const main = 1;
+type main = string;
+export default main;`),
+		).toEqual(["default: both"]);
+	});
+
+	it("adds nothing to a name that is already whole", () => {
+		const code = `export class Widget {}
+export { Widget };
+export const value = 1;
+export { value, value as other };
+export type Both = string;
+export const Both = 1;
+export { Both };`;
+
+		expect(meaningsOf(code)).toEqual([
+			"Widget: both",
+			"value: value",
+			"other: value",
+			"Both: both",
+		]);
 	});
 
 	it("claims nothing for a name imported with no buffer and exported again", () => {
@@ -278,7 +409,7 @@ export { old };`;
 			"value: value",
 			"Shape: type",
 			"Renamed: both",
-			"everything: value",
+			"everything: value namespace",
 			"old: value",
 		]);
 		expect(
@@ -302,6 +433,284 @@ export { old };`;
 
 	it("refuses a buffer that is no type buffer", () => {
 		expect(() => typeExportsOf(new ArrayBuffer(64))).toThrow(TypeError);
+		expect(() => typeStarExportsOf(new ArrayBuffer(64))).toThrow(TypeError);
+	});
+});
+
+describe("where an exported name comes from", () => {
+	const reexporting = `import { value as local, Shape } from "./other.js";
+import main from "./other.js";
+import * as whole from "./other.js";
+const own = 1;
+export { local as renamed, Shape, main, whole, own };
+export { value as again, "quoted name" as quoted, own as "spaced out" } from "./other.js";
+export * as everything from "./other.js";
+export * as "whole thing" from "./other.js";
+export * from "./other.js";
+export * from "pkg";`;
+
+	/**
+	 * Each export's name and where it comes from.
+	 * @param types The type buffer.
+	 * @returns One `name < specifier#name` for each export with a source,
+	 *      and the bare name for one the file declares.
+	 */
+	function sourcesOf(types: ArrayBuffer): string[] {
+		return typeExportsOf(types).map(entry =>
+			entry.source === null
+				? entry.name
+				: `${entry.name} < ${entry.source.specifier}#${entry.source.name}`,
+		);
+	}
+
+	it("is listed whether or not the other file's buffer is given", () => {
+		const { types } = buffersOf(reexporting);
+
+		expect(sourcesOf(types)).toEqual([
+			"renamed < ./other.js#value",
+			"Shape < ./other.js#Shape",
+			"main < ./other.js#default",
+			"whole < ./other.js#*",
+			"own",
+			"again < ./other.js#value",
+			"quoted < ./other.js#quoted name",
+			"spaced out < ./other.js#own",
+			"everything < ./other.js#*",
+			"whole thing < ./other.js#*",
+		]);
+		expect(typeStarExportsOf(types)).toEqual(["./other.js", "pkg"]);
+		expect(meaningsOf(reexporting)).toEqual([
+			"renamed: unknown",
+			"Shape: unknown",
+			"main: unknown",
+			"whole: value namespace",
+			"own: value",
+			"again: unknown",
+			"quoted: unknown",
+			"spaced out: unknown",
+			"everything: value namespace",
+			"whole thing: value namespace",
+		]);
+	});
+
+	it("keeps the first export of a name another file is asked for too", () => {
+		expect(
+			sourcesOf(
+				buffersOf(`export const a = 1;
+export { a } from "./other.js";
+export * as a from "./other.js";`).types,
+			),
+		).toEqual(["a"]);
+	});
+
+	it("is kept beside what the other file's buffer says of the name", () => {
+		const other = buffersOf(`export const value = "a";
+export interface Shape { area(): number }
+export default function main() {}
+export * from "./deeper.js";`).types;
+		const { types } = buffersOf(reexporting, { "./other.js": other });
+
+		expect(sourcesOf(types)).toEqual([
+			"renamed < ./other.js#value",
+			"Shape < ./other.js#Shape",
+			"main < ./other.js#default",
+			"whole < ./other.js#*",
+			"own",
+			"again < ./other.js#value",
+			"quoted < ./other.js#quoted name",
+			"spaced out < ./other.js#own",
+			"everything < ./other.js#*",
+			"whole thing < ./other.js#*",
+			"value < ./other.js#value",
+		]);
+		expect(meaningsOf(reexporting, { "./other.js": other })).toEqual([
+			"renamed: value",
+			"Shape: type",
+			"main: value",
+			"whole: value namespace",
+			"own: value",
+			"again: value",
+			"quoted: unknown",
+			"spaced out: unknown",
+			"everything: value namespace",
+			"whole thing: value namespace",
+			"value: value",
+		]);
+
+		// The other file has names of its own that it could not list.
+		expect(typeStarExportsOf(types)).toEqual(["pkg", "./other.js"]);
+		expect(typeStarExportsOf(other)).toEqual(["./deeper.js"]);
+	});
+
+	it("lists no star for a file whose every name is listed", () => {
+		const other = buffersOf(`export const value = 1;`).types;
+		const { types } = buffersOf(`export * from "./other.js";`, {
+			"./other.js": other,
+		});
+
+		expect(sourcesOf(types)).toEqual(["value < ./other.js#value"]);
+		expect(typeStarExportsOf(types)).toEqual([]);
+	});
+});
+
+describe("following a name to the file that declares it", () => {
+	const files: Record<string, string> = {
+		"/src/index.ts": `export { value as renamed, Shape } from "./middle.js";
+export * from "./star.js";
+export * as everything from "./leaf.js";
+export { missing } from "./nowhere.js";
+export { looped } from "./loop.js";
+export * from "./gone.js";`,
+		"/src/middle.ts": `import { value, Shape } from "./leaf.js";
+export { value, Shape };`,
+		"/src/star.ts": `export * from "./leaf.js";
+export const own = 1;`,
+		"/src/leaf.ts": `/** @deprecated */
+export const value = "a";
+export interface Shape { area(): number }
+export class Widget {}
+export default function main() {}`,
+		"/src/loop.ts": `export { looped } from "./index.js";`,
+	};
+
+	/** The buffer of each file, each walked with no other file's buffer. */
+	const buffers = new Map(
+		Object.keys(files).map(path => [path, buffersOf(files[path]).types]),
+	);
+
+	/** The specifiers `load` was asked for, with the file that wrote each. */
+	let asked: string[] = [];
+
+	/**
+	 * Finds the file a specifier names, as a host would.
+	 * @param specifier The specifier.
+	 * @param importer The path of the file that writes it.
+	 * @returns The file, or `null` for one with no buffer.
+	 */
+	function load(
+		specifier: string,
+		importer: string | null,
+	): TypeExportFile<string> | null {
+		const id = `/src/${specifier.slice(2).replace(/\.js$/u, ".ts")}`;
+		const types = buffers.get(id);
+
+		asked.push(`${importer} > ${specifier}`);
+
+		return types === undefined ? null : { id, types };
+	}
+
+	/**
+	 * Follows a name the entry file exports.
+	 * @param name The name.
+	 * @returns The file it led to, its name there, and what it means.
+	 */
+	function follow(name: string): string | null {
+		asked = [];
+
+		const found = resolveTypeExport(load, "./index.js", name, "/app.ts");
+
+		if (found === null) {
+			return null;
+		}
+
+		let meaning = "unknown";
+
+		if (found.export.isNamespace) {
+			meaning = "namespace";
+		} else if (found.export.isValue) {
+			meaning = found.export.isType ? "both" : "value";
+		} else if (found.export.isType) {
+			meaning = "type";
+		}
+
+		return `${found.id}#${found.name}: ${meaning}`;
+	}
+
+	it("goes through an import exported again", () => {
+		expect(follow("renamed")).toBe("/src/leaf.ts#value: value");
+		expect(asked).toEqual([
+			"/app.ts > ./index.js",
+			"/src/index.ts > ./middle.js",
+			"/src/middle.ts > ./leaf.js",
+		]);
+		expect(follow("Shape")).toBe("/src/leaf.ts#Shape: type");
+	});
+
+	it("answers with what the declaring file's buffer says", () => {
+		const found = resolveTypeExport(load, "./index.js", "renamed")!;
+		const queries = new Types(
+			buffers.get(found.id)!,
+			buffersOf(files[found.id]).parsed,
+		);
+
+		expect(found.export.isDeprecated).toBe(true);
+		expect(found.export.source).toBeNull();
+		expect(queries.typeToStringById(found.export.valueTypeId)).toBe('"a"');
+	});
+
+	it("goes through export star", () => {
+		expect(follow("Widget")).toBe("/src/leaf.ts#Widget: both");
+		expect(follow("own")).toBe("/src/star.ts#own: value");
+
+		// A default export is not one a star passes on.
+		expect(follow("default")).toBeNull();
+	});
+
+	it("stops at a module taken whole, and at a file with no buffer", () => {
+		expect(follow("everything")).toBe(
+			"/src/index.ts#everything: namespace",
+		);
+		expect(follow("missing")).toBe("/src/index.ts#missing: unknown");
+		expect(
+			resolveTypeExport(load, "./index.js", "missing")!.export.source,
+		).toEqual({ specifier: "./nowhere.js", name: "missing" });
+	});
+
+	it("answers null for a name nothing exports, a cycle, and a file with no buffer", () => {
+		expect(follow("absent")).toBeNull();
+		// As far as the cycle goes before it comes round.
+		expect(follow("looped")).toBe("/src/loop.ts#looped: unknown");
+		expect(resolveTypeExport(load, "./nowhere.js", "value")).toBeNull();
+	});
+});
+
+describe("what a property is known by", () => {
+	it("is one number for every read of one property", () => {
+		const code = `interface Point { x: number; y: number }
+class Base { shared = 1; }
+class Derived extends Base { own = 2; }
+declare const first: Point;
+declare const second: Point;
+declare const derived: Derived;
+declare const base: Base;
+declare const text: string;
+first; second; derived; base; text;`;
+		const { parsed, types } = buffersOf(code);
+		const queries = new Types(types, parsed);
+
+		/**
+		 * The ID of a property of the type a name read at the end has.
+		 * @param name The name.
+		 * @param property The property's name.
+		 * @returns The property's ID.
+		 */
+		const id = (name: string, property: string): number => {
+			const start = code.lastIndexOf(`${name};`);
+
+			return queries.getPropertyId(
+				{ type: "Identifier", start, end: start + name.length },
+				property,
+			);
+		};
+
+		expect(id("first", "x")).toBe(id("second", "x"));
+		expect(id("first", "x")).not.toBe(id("first", "y"));
+		expect(id("derived", "shared")).toBe(id("base", "shared"));
+		expect(id("derived", "own")).not.toBe(id("derived", "shared"));
+		expect(id("first", "x")).toBeGreaterThanOrEqual(0);
+		expect(id("text", "length")).toBeGreaterThanOrEqual(0);
+		expect(id("first", "missing")).toBe(-1);
+		expect(queries.propertyIdById(0, "x")).toBe(-1);
 	});
 });
 
@@ -322,6 +731,26 @@ export { far };`);
 			"Shape: type",
 			"value: value",
 			"far: ",
+		]);
+	});
+
+	it("says where a name comes from, and what a namespace is", () => {
+		const { parsed, scope, types } =
+			buffersOf(`import { far } from "./far.js";
+export { far };
+export namespace Values { export const a = 1; }
+export * from "./all.js";`);
+
+		expect(
+			toTypeTree(types, parsed, scope).exports.map(entry => [
+				entry.name,
+				entry.meaning.join(),
+				entry.from,
+			]),
+		).toEqual([
+			["far", "", { specifier: "./far.js", name: "far" }],
+			["Values", "value,namespace", null],
+			["*", "", { specifier: "./all.js", name: null }],
 		]);
 	});
 });
