@@ -8435,7 +8435,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             0
         };
 
-        if annotation != 0 && ast.kind(ast.field(annotation, NODE_A)) == N_TS_TEMPLATE_LITERAL_TYPE {
+        if annotation != 0 {
             self.annotated(annotation);
         }
     }
@@ -10356,8 +10356,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                             | modifiers,
                         node: self.handle(member),
                     });
-                } else if !is_static {
-                    inexact = true;
+                } else {
+                    // Read as an interface's is, for the queries to name.
+                    self.pattern_key(ast.field(member, NODE_A));
+                    inexact = inexact || !is_static;
                 }
             }
         }

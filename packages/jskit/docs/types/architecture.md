@@ -1976,10 +1976,15 @@ difference from the syntax tree and the library's buffer, and answer
 
 - **An inexact record.** The declaration says why the record is inexact,
   and the query reads it: every declaration of an interface, the one type
-  literal, or the object literal the record was made of. An index signature
-  keyed by `symbol` is listed with `TYPE_SYMBOL` for its key, and one keyed
-  by a template pattern with the pattern's type, which the walk reads for
-  exactly this and records against the key's node. A class's body is
+  literal, or the object literal the record was made of. The record holds
+  an index signature only where its key is written `string` or `number`.
+  For any other the walk reads the key's type all the same and records it
+  against the key's node, and the query makes of it one signature for
+  each key type it stands for: `TYPE_SYMBOL` for `symbol`, the pattern's
+  type for a template pattern, two signatures for `string | number`, and
+  those of what a name stands for, `type Key = string` and the library's
+  `PropertyKey` among them. A key that is anything else — an enum, a
+  name nothing declares — is `null`. A class's body is
   read the same way. Anything else that made the record inexact — a call
   signature, a key computed from a name that is no literal's — is `null`,
   as it was.
