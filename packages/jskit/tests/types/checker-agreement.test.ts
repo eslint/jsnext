@@ -1109,14 +1109,19 @@ describe("an enum's two records", () => {
 				fixture.queries.getPropertyTypeId(use(code, "v;"), "B"),
 			),
 		).toBe("E.B");
+
+		// A value of the enum is a number, with a number's members.
+		expect(
+			fixture.queries.propertyTypeIdById(
+				fixture.queries.getResolvedTypeId(use(code, "x;")),
+				"B",
+			),
+		).toBe(TYPE_NONE);
 		expect(
 			fixture.queries.typeToStringById(
-				fixture.queries.propertyTypeIdById(
-					fixture.queries.getResolvedTypeId(use(code, "x;")),
-					"B",
-				),
+				fixture.queries.getPropertyTypeId(use(code, "x;"), "toFixed"),
 			),
-		).toBe("E.B");
+		).toBe("(number | undefined) => string");
 	});
 });
 

@@ -186,9 +186,14 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       answer is no type of the buffer — the program may never have read
       the member — so its ID is one the `Types` object keeps beside the
       buffer, as it keeps a union it makes: every query of that object
-      reads it, and nothing else knows it. Nothing for an enum, a union,
-      or an intersection, and nothing in a file that declares an
-      interface or a class under the boxing interface's name;
+      reads it, and nothing else knows it. An enum's member is read as
+      the number or the string it is, and an enum as its members are
+      where they are all one kind. Nothing for an enum of both, a
+      union, or an intersection, and nothing in a file that adds to the
+      boxing interface: one that declares an interface or a class under
+      its name at the top of a script or in `declare global`. A
+      module's own `interface String` is another type, and changes
+      nothing;
       `getPropertyDeclaration(node, name)` — the node that declares the
       member, as a node index: a property or method signature, a class
       member, a parameter property, an object literal's property, an

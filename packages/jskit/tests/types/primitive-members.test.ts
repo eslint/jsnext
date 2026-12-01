@@ -167,15 +167,42 @@ describe("the type of a primitive's member", () => {
 		expect(propertyAt(code, "given", "valueOf")).toBe("() => number");
 	});
 
-	it("answers TYPE_NONE for an enum, a union, and an intersection", () => {
+	it("boxes an enum as its members are", () => {
 		const code = `
-			enum Color { Red }
-			declare const color: Color; color;
+			enum Count { One, Two = 2, Size = "ab".length }
+			enum Name { First = "a", Last = "b" }
+			enum Mixed { One = 1, Name = "n" }
+			declare const count: Count; count;
+			const one = Count.One; one;
+			declare const name: Name; name;
+			const last = Name.Last; last;
+			declare const mixed: Mixed; mixed;
+			const part = Mixed.Name; part;
+		`;
+
+		expect(propertyAt(code, "count", "toFixed")).toBe(
+			"(number | undefined) => string",
+		);
+		expect(propertyAt(code, "one", "toFixed")).toBe(
+			"(number | undefined) => string",
+		);
+		expect(propertyAt(code, "name", "trim")).toBe("() => string");
+		expect(propertyAt(code, "last", "trim")).toBe("() => string");
+		expect(propertyAt(code, "count", "trim")).toBe(null);
+		expect(propertyAt(code, "count", "One")).toBe(null);
+
+		// Numbers and strings together are boxed as neither.
+		expect(propertyAt(code, "mixed", "toFixed")).toBe(null);
+		expect(propertyAt(code, "mixed", "valueOf")).toBe(null);
+		expect(propertyAt(code, "part", "trim")).toBe("() => string");
+	});
+
+	it("answers TYPE_NONE for a union and an intersection", () => {
+		const code = `
 			declare const either: string | number; either;
 			declare const branded: string & { brand: true }; branded;
 		`;
 
-		expect(propertyAt(code, "color", "toFixed")).toBe(null);
 		expect(propertyAt(code, "either", "valueOf")).toBe(null);
 		expect(propertyAt(code, "branded", "trim")).toBe(null);
 	});
@@ -322,6 +349,43 @@ describe("the list of a primitive's members", () => {
 
 		expect(
 			fixture.queries.propertyNamesById(typeAt(fixture, code, "n")),
+		).toBe(null);
+	});
+
+	it("reads the library's interface where the file declares another of its name", () => {
+		const local = `
+			export {};
+			interface Number { extra(): void }
+			function scoped() { class String { own = 1; } return new String(); }
+			declare const n: number; n;
+			declare const s: string; s;
+		`;
+		const global = `
+			export {};
+			declare global { interface Number { extra(): void } }
+			declare const n: number; n;
+		`;
+		const fixture = typesOf(local);
+		const augmented = typesOf(global);
+
+		// A module's own `Number` is another type, and adds nothing.
+		expect(
+			fixture.queries.propertyNamesById(typeAt(fixture, local, "n")),
+		).toEqual([
+			"toString",
+			"toFixed",
+			"toExponential",
+			"toPrecision",
+			"valueOf",
+			"toLocaleString",
+		]);
+		expect(
+			fixture.queries.propertyNamesById(typeAt(fixture, local, "s")),
+		).toContain("charAt");
+
+		// One in `declare global` adds to the library's.
+		expect(
+			augmented.queries.propertyNamesById(typeAt(augmented, global, "n")),
 		).toBe(null);
 	});
 });

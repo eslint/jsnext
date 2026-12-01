@@ -745,11 +745,13 @@ interface Array<T> { more: T } declare const list: string[]; list;`,
 			),
 		).toBeNull();
 
+		// An enum's value is a number or a string, as its members are.
+		expect(propertiesAt(code, "color;")).toContain("toFixed");
+
 		for (const name of [
 			"both",
 			"pair",
 			"call",
-			"color",
 			"anything",
 			"K",
 			"open",
