@@ -18,6 +18,7 @@ import {
 	NF_OPTIONAL,
 	NODE_A,
 	NODE_B,
+	NODE_D,
 	NODE_KIND_NAMES,
 	N_ArrayExpression,
 	N_ArrowFunctionExpression,
@@ -26,18 +27,25 @@ import {
 	N_ClassExpression,
 	N_FunctionDeclaration,
 	N_FunctionExpression,
+	N_Identifier,
 	N_MemberExpression,
+	N_MethodDefinition,
+	N_TSAsExpression,
 	N_TSInterfaceDeclaration,
 	N_TSNamedTupleMember,
 	N_TSNonNullExpression,
 	N_TSOptionalType,
 	N_TSRestType,
+	N_TSTypeAssertion,
+	N_TSTypeReference,
+	N_VariableDeclarator,
 	supplySource,
 } from "../parse/index.js";
 import { type NodeRef } from "../scope/index.js";
 import { typeNodeAtHandle, typeNodeHandle } from "./handles.js";
 import { TypesBufferReader } from "./types-buffer-reader.js";
 import { boxedTypes } from "./boxed-types.js";
+import { libTypes } from "./lib-types.js";
 import { TypesOverlay } from "./types-overlay.js";
 import {
 	EXF_DEPRECATED,
@@ -97,7 +105,9 @@ import {
 	TYF_UNIQUE_SYMBOL,
 	TYF_UNKNOWN,
 	TYF_VOID,
+	TYO_FILE,
 	TYO_LIB,
+	TYO_PACKAGE,
 	TYPE_ANY,
 	TYPE_BIGINT,
 	TYPE_BOOLEAN,
@@ -424,10 +434,18 @@ export class Types<TNode extends number = number> {
 	#boxOffset = -1;
 
 	/**
-	 * The handles of the classes and interfaces declared inside a
-	 * function or a class, built on the first question that needs them.
+	 * The handle of each class and interface declared inside a function
+	 * or a class, to the type parameters of what it is declared inside,
+	 * outermost first — `null` where those are not known. Built on the
+	 * first question that needs it.
 	 */
-	#nestedDeclarations: Set<number> | null = null;
+	#outerParameters: Map<number, number[] | null> | null = null;
+
+	/**
+	 * The handles of the array literals nothing around gives a type to,
+	 * built on the first question that needs them.
+	 */
+	#freeLiterals: Set<number> | null = null;
 
 	/**
 	 * Creates the query interface over a program's buffers.
@@ -1653,7 +1671,7 @@ export class Types<TNode extends number = number> {
 		}
 
 		// Anything deeper may mention a parameter the arguments stand for.
-		return this.#typeParameterCount(declaration) === 0 ||
+		return buffer.typeParameters(declaration) === 0 ||
 			(flags !== 0 &&
 				(flags & (TYF_OBJECT | TYF_UNION | TYF_INTERSECTION)) === 0)
 			? promised
@@ -3202,19 +3220,33 @@ export class Types<TNode extends number = number> {
 	 * `type Ids = Set<number>` answers with `number`.
 	 *
 	 * They are the arguments the program wrote, or the walk worked out
-	 * for a call — `TYPE_NONE` in the place of one it could not — and are
-	 * given when there is one for each type parameter of the class or
-	 * interface named. One of this file's is counted off its
-	 * declaration, and one of the standard library's off a short table
-	 * of the generic types rules ask about: the promises, the arrays,
-	 * and the keyed collections.
+	 * for a call — `TYPE_NONE` in the place of one it could not — with
+	 * the default of each type parameter the reference leaves out, so
+	 * that there is one for each type parameter of the class or interface
+	 * named: `Box` for `interface Box<T = string>` answers `string`.
+	 * The type parameters are those of a declaration of this file, of
+	 * a file whose buffer `inferTypes()` was given, or of the standard
+	 * library. A class or an interface declared inside a generic
+	 * function or class takes that one's type parameters first, as it
+	 * does to the checker: `[T, string]` for the `Box<string>` of a
+	 * `class Box<U>` in `function f<T>()`.
+	 *
+	 * A tuple answers with one argument for each element: an optional
+	 * element's type with `undefined` added, and for a rest element the
+	 * type of each of the elements it stands for. An array or a tuple
+	 * the walk made of an array literal answers where nothing around the
+	 * literal gives it a type — the initializer of a variable declared
+	 * with no annotation, or the operand of `as const`.
 	 *
 	 * A class or an interface that takes no type parameters answers with
-	 * an empty list. `null` is "no idea": a reference that writes fewer
-	 * arguments than there are parameters, leaving the rest to their
-	 * defaults; a name declared in another file, which may be an alias
-	 * of anything; a generic alias this file has not settled; a tuple
-	 * with a rest element; and a type that is no reference at all.
+	 * an empty list. `null` is "no idea": a type parameter left out that
+	 * has no default, or one whose default this cannot write out; a name
+	 * declared in a file no buffer was given for, which may be an alias
+	 * of anything; a generic alias this file has not settled; a
+	 * declaration inside a function expression or an arrow function,
+	 * which may take type parameters from what types the function; an
+	 * array literal typed by what is around it, or of elements nothing
+	 * is known of; and a type that is no reference at all.
 	 * @param type The type ID.
 	 * @returns The arguments' type IDs, or `null` when the type is not a
 	 *      reference whose arguments are known.
@@ -3231,41 +3263,38 @@ export class Types<TNode extends number = number> {
 			const shape = buffer.typeField(type, TY_SHAPE);
 
 			if ((shape & TYS_TUPLE) !== 0) {
-				const markers = buffer.typeField(type, TY_DATA1);
-
-				// An optional or a rest element is not the argument as written.
-				return markers === 0 && this.#isWritten(type)
-					? buffer.listItems(buffer.typeField(type, TY_DATA0))
+				return this.#isWritten(type) || this.#isFreeLiteral(type)
+					? this.#tupleArguments(type)
 					: null;
 			}
 
 			if ((shape & TYS_REFERENCE) === 0) {
 				// A class or an interface named with no reference between.
 				return (shape & (TYS_CLASS | TYS_INTERFACE)) !== 0 &&
-					this.#declaredParameterCount(type) === 0
-					? []
+					buffer.typeParameters(type) === 0 &&
+					this.#outerParametersOf(type)?.length === 0
+					? this.#declaredArguments(type, [])
 					: null;
 			}
 
 			const args = buffer.listItems(buffer.typeField(type, TY_DATA0));
 
 			if ((shape & TYS_ARRAY) !== 0) {
-				return args.length === 1 && this.#isWritten(type) ? args : null;
+				// Elements nothing is known of are no claim about the array.
+				return args.length === 1 &&
+					(this.#isWritten(type) ||
+						(args[0] !== TYPE_NONE &&
+							args[0] !== TYPE_UNKNOWN &&
+							this.#isFreeLiteral(type)))
+					? args
+					: null;
 			}
 
 			const next = this.#hop(type);
 
 			if (next === type) {
 				// Nothing this file declares: the standard library's, or unknown.
-				const symbol = buffer.typeField(type, TY_SYMBOL);
-
-				return symbol !== 0 &&
-					buffer.symbolField(symbol - 1, SY_ORIGIN) === TYO_LIB &&
-					LIB_TYPE_PARAMETERS.get(
-						buffer.string(buffer.symbolField(symbol - 1, SY_NAME)),
-					) === args.length
-					? args
-					: null;
+				return this.#libArguments(type, args);
 			}
 
 			const nextShape = buffer.typeField(next, TY_SHAPE);
@@ -3274,9 +3303,7 @@ export class Types<TNode extends number = number> {
 				(nextShape & (TYS_REFERENCE | TYS_TUPLE)) === 0 &&
 				(nextShape & (TYS_CLASS | TYS_INTERFACE)) !== 0
 			) {
-				return this.#declaredParameterCount(next) === args.length
-					? args
-					: null;
+				return this.#declaredArguments(next, args);
 			}
 
 			/*
@@ -3303,7 +3330,8 @@ export class Types<TNode extends number = number> {
 	 * typed by what is around it as much as by what is in it — the
 	 * checker reads `["a", 1]` as an array or as a tuple, of literal
 	 * types or of widened ones, depending on where it is written — so
-	 * what the walk made of one is not a claim about its arguments.
+	 * what the walk made of one is a claim about its arguments only
+	 * where `#isFreeLiteral()` says nothing is around it.
 	 * @param type The array's or tuple's type ID.
 	 * @returns `true` for a type read from a type annotation.
 	 */
@@ -3318,43 +3346,303 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
-	 * How many type arguments a reference to a class or an interface
-	 * takes: one for each type parameter it declares.
-	 *
-	 * That is the whole of it only for a declaration that stands at the
-	 * top of the file or of a namespace. One written inside a generic
-	 * function takes that function's type parameters too — to the
-	 * checker, the `K<string>` of a `class K<U>` in `function f<T>()`
-	 * has the arguments `T` and `string` — so anything declared inside
-	 * a function or a class is left unanswered, as is a record that is
-	 * not the one its name declares, such as what `new` makes of a
-	 * generic class expression.
-	 * @param type The class's or interface's type ID.
-	 * @returns The count, `-1` when it is not known.
+	 * Whether an array or a tuple type was made of an array literal that
+	 * nothing around gives a type to, so that the checker reads it by
+	 * what is in it too: the initializer of a variable declared with no
+	 * annotation, the operand of `as const`, or an element of either.
+	 * @param type The array's or tuple's type ID.
+	 * @returns `true` for a type made of such a literal.
 	 */
-	#declaredParameterCount(type: number): number {
-		const buffer = this.#buffer;
-		const symbol = buffer.typeField(type, TY_SYMBOL);
-		const target =
-			symbol === 0 ? 0 : buffer.symbolField(symbol - 1, SY_TARGET);
-		const handle = buffer.typeField(type, TY_NODE);
+	#isFreeLiteral(type: number): boolean {
+		let free = this.#freeLiterals;
 
-		if (
-			target === 0 ||
-			handle === 0 ||
-			buffer.declaredType(target - 1) !== type ||
-			this.#isDeclaredApart(type)
-		) {
-			return -1;
+		if (free === null) {
+			const reader = this.#reader;
+			const found = new Set<number>();
+
+			/**
+			 * Adds a literal, and every literal that is an element of it.
+			 * @param node The node index, `0` for a hole.
+			 */
+			const add = (node: number): void => {
+				if (node === 0 || reader.kind(node) !== N_ArrayExpression) {
+					return;
+				}
+
+				const elements = reader.field(node, NODE_A);
+				const size = reader.listSize(elements);
+
+				found.add(typeNodeHandle(reader, node));
+
+				for (let i = 0; i < size; i++) {
+					add(reader.listItem(elements, i));
+				}
+			};
+
+			for (let node = 1; node < reader.nodeCount; node++) {
+				const kind = reader.kind(node);
+
+				if (kind === N_VariableDeclarator) {
+					const id = reader.field(node, NODE_A);
+
+					if (
+						reader.kind(id) === N_Identifier &&
+						reader.field(id, NODE_B) === 0
+					) {
+						add(reader.field(node, NODE_B));
+					}
+				} else if (
+					kind === N_TSAsExpression ||
+					kind === N_TSTypeAssertion
+				) {
+					const asserted = kind === N_TSAsExpression;
+					const written = reader.field(
+						node,
+						asserted ? NODE_B : NODE_A,
+					);
+
+					if (
+						reader.kind(written) === N_TSTypeReference &&
+						reader.text(reader.field(written, NODE_A)) === "const"
+					) {
+						add(reader.field(node, asserted ? NODE_A : NODE_B));
+					}
+				}
+			}
+
+			free = found;
+			this.#freeLiterals = found;
 		}
 
-		let nested = this.#nestedDeclarations;
+		return free.has(this.#buffer.typeField(type, TY_NODE));
+	}
 
-		if (nested === null) {
+	/**
+	 * The type arguments of a tuple: one for each element.
+	 * @param type The tuple's type ID.
+	 * @returns The arguments' type IDs, or `null` where an element's is
+	 *      not one this can write: an optional element whose type does
+	 *      not take `undefined` beside it, or a rest element that is no
+	 *      array.
+	 */
+	#tupleArguments(type: number): number[] | null {
+		const buffer = this.#buffer;
+		const items = buffer.listItems(buffer.typeField(type, TY_DATA0));
+		const markers = buffer.typeField(type, TY_DATA1);
+
+		if (markers === 0) {
+			return items;
+		}
+
+		for (let i = 0; i < items.length; i++) {
+			const marker = buffer.listItem(markers, i);
+
+			if (marker === TUPLE_ELEMENT_OPTIONAL) {
+				items[i] = this.#unionOf([items[i], TYPE_UNDEFINED], false);
+			} else if (marker === TUPLE_ELEMENT_REST) {
+				// The elements a rest element stands for, one type for all.
+				const rest = this.resolveTypeId(items[i]);
+				const elements = buffer.typeField(rest, TY_DATA0);
+
+				items[i] =
+					(buffer.typeField(rest, TY_SHAPE) & TYS_ARRAY) !== 0 &&
+					buffer.listCount(elements) === 1
+						? buffer.listItem(elements, 0)
+						: TYPE_NONE;
+			}
+
+			if (items[i] === TYPE_NONE) {
+				return null;
+			}
+		}
+
+		return items;
+	}
+
+	/**
+	 * The type arguments of a reference to a class or an interface of the
+	 * standard library: those written, then the default of each type
+	 * parameter left out.
+	 * @param type The reference's type ID.
+	 * @param args The arguments the reference wrote.
+	 * @returns The arguments' type IDs, or `null` for a name that is not
+	 *      a class or an interface the library's buffer holds, and for a
+	 *      type parameter left out whose default is no intrinsic type.
+	 */
+	#libArguments(type: number, args: number[]): number[] | null {
+		const buffer = this.#buffer;
+		const symbol = buffer.typeField(type, TY_SYMBOL);
+
+		if (
+			symbol === 0 ||
+			buffer.symbolField(symbol - 1, SY_ORIGIN) !== TYO_LIB
+		) {
+			return null;
+		}
+
+		const library = libTypes();
+		const reader = library.reader;
+		const entry = library.exportOf(
+			buffer.string(buffer.symbolField(symbol - 1, SY_NAME)),
+		);
+		const declared =
+			entry === -1 ? TYPE_NONE : reader.exportField(entry, EX_TYPE);
+
+		if (
+			declared === TYPE_NONE ||
+			(reader.typeField(declared, TY_SHAPE) &
+				(TYS_CLASS | TYS_INTERFACE)) ===
+				0
+		) {
+			return null;
+		}
+
+		// How many one declaration has, then each declaration's.
+		const run = reader.typeParameters(declared);
+		const size = reader.listCount(run);
+		const count = size === 0 ? 0 : reader.listItem(run, 0);
+
+		if (args.length > count) {
+			return null;
+		}
+
+		for (let i = args.length; i < count; i++) {
+			let fallback = TYPE_NONE;
+
+			// Any one declaration may be the one that writes the default.
+			for (
+				let at = 1 + i;
+				at < size && fallback === TYPE_NONE;
+				at += count
+			) {
+				fallback = reader.typeField(reader.listItem(run, at), TY_DATA1);
+			}
+
+			// An intrinsic type's ID is the same in every buffer.
+			if (fallback === TYPE_NONE || fallback >= TYPE_INTRINSIC_COUNT) {
+				return null;
+			}
+
+			args.push(fallback);
+		}
+
+		return args;
+	}
+
+	/**
+	 * The type arguments of a reference to a class or an interface whose
+	 * record this buffer holds: the type parameters of what it is
+	 * declared inside, those written, then the default of each type
+	 * parameter left out, with the arguments before it in place.
+	 * @param declaration The class's or interface's type ID.
+	 * @param args The arguments the reference wrote.
+	 * @returns The arguments' type IDs, or `null` where they are not
+	 *      known.
+	 */
+	#declaredArguments(declaration: number, args: number[]): number[] | null {
+		const own = this.#declaredParameters(declaration);
+		const outer = this.#outerParametersOf(declaration);
+
+		if (own === null || outer === null || args.length > own.length) {
+			return null;
+		}
+
+		for (let i = args.length; i < own.length; i++) {
+			const fallback = this.#buffer.typeField(own[i], TY_DATA1);
+			const made =
+				fallback === TYPE_NONE
+					? UNSUBSTITUTED
+					: this.#substituted(
+							fallback,
+							own,
+							own.slice(0, i),
+							args,
+							LOOKUP_DEPTH,
+						);
+
+			if (made === UNSUBSTITUTED) {
+				return null;
+			}
+
+			args.push(made);
+		}
+
+		return outer.length === 0 ? args : outer.concat(args);
+	}
+
+	/**
+	 * The type parameters a class or an interface declares, where its
+	 * record is the one its name stands for: a declaration of this file
+	 * that no other declaration adds to, or one copied from the buffer
+	 * of the file that declares it.
+	 * @param type The class's or interface's type ID.
+	 * @returns The type parameters' type IDs, or `null` when the record
+	 *      is not the one its name declares — such as what `new` makes
+	 *      of a generic class expression — or its declarations disagree.
+	 */
+	#declaredParameters(type: number): number[] | null {
+		const buffer = this.#buffer;
+		const symbol = buffer.typeField(type, TY_SYMBOL);
+
+		if (symbol === 0) {
+			return null;
+		}
+
+		const origin = buffer.symbolField(symbol - 1, SY_ORIGIN);
+
+		if (origin !== TYO_FILE && origin !== TYO_PACKAGE) {
+			const target = buffer.symbolField(symbol - 1, SY_TARGET);
+
+			if (
+				target === 0 ||
+				buffer.typeField(type, TY_NODE) === 0 ||
+				buffer.declaredType(target - 1) !== type ||
+				this.#isDeclaredApart(type)
+			) {
+				return null;
+			}
+		}
+
+		// How many one declaration has, then each declaration's.
+		const run = buffer.typeParameters(type);
+		const size = buffer.listCount(run);
+		const own: number[] = [];
+
+		if (size === 0) {
+			return own;
+		}
+
+		const count = buffer.listItem(run, 0);
+
+		for (let i = 0; i < count; i++) {
+			own.push(buffer.listItem(run, 1 + i));
+		}
+
+		return (size - 1) % count === 0 ? own : null;
+	}
+
+	/**
+	 * The type parameters a class or an interface takes before its own:
+	 * those of every generic function and class it is declared inside,
+	 * outermost first. To the checker, the `K<string>` of a `class K<U>`
+	 * in `function f<T>()` has the arguments `T` and `string`.
+	 *
+	 * A function expression or an arrow function may take type
+	 * parameters from the type it is given, which nothing here reads, so
+	 * a declaration inside one is not answered.
+	 * @param type The class's or interface's type ID.
+	 * @returns The type parameters' type IDs, none for a declaration
+	 *      inside nothing generic, or `null` when they are not known.
+	 */
+	#outerParametersOf(type: number): number[] | null {
+		let outer = this.#outerParameters;
+
+		if (outer === null) {
 			const reader = this.#reader;
+			const buffer = this.#buffer;
 			const nodes: number[] = [];
 
-			nested = new Set();
+			outer = new Map();
 
 			for (let node = 1; node < reader.nodeCount; node++) {
 				const kind = reader.kind(node);
@@ -3365,7 +3653,8 @@ export class Types<TNode extends number = number> {
 					kind === N_TSInterfaceDeclaration ||
 					kind === N_FunctionDeclaration ||
 					kind === N_FunctionExpression ||
-					kind === N_ArrowFunctionExpression
+					kind === N_ArrowFunctionExpression ||
+					kind === N_MethodDefinition
 				) {
 					nodes.push(node);
 				}
@@ -3378,57 +3667,86 @@ export class Types<TNode extends number = number> {
 					reader.end(b) - reader.end(a),
 			);
 
-			const open: number[] = [];
+			// What is open around the node: where each ends, and its own.
+			const ends: number[] = [];
+			const owned: (number[] | null)[] = [];
+			const kinds: number[] = [];
 
 			for (let i = 0; i < nodes.length; i++) {
 				const node = nodes[i];
+				const kind = reader.kind(node);
 
 				while (
-					open.length > 0 &&
-					open[open.length - 1] <= reader.start(node)
+					ends.length > 0 &&
+					ends[ends.length - 1] <= reader.start(node)
 				) {
-					open.pop();
+					ends.pop();
+					owned.pop();
+					kinds.pop();
 				}
 
-				if (open.length > 0) {
-					nested.add(typeNodeHandle(reader, node));
+				if (
+					ends.length > 0 &&
+					kind !== N_FunctionDeclaration &&
+					kind !== N_FunctionExpression &&
+					kind !== N_ArrowFunctionExpression &&
+					kind !== N_MethodDefinition
+				) {
+					let around: number[] | null = [];
+
+					for (let j = 0; j < owned.length && around !== null; j++) {
+						const part: number[] | null = owned[j];
+
+						around = part === null ? null : around.concat(part);
+					}
+
+					outer.set(typeNodeHandle(reader, node), around);
 				}
 
 				// An interface holds no declarations.
-				if (reader.kind(node) !== N_TSInterfaceDeclaration) {
-					open.push(reader.end(node));
+				if (kind === N_TSInterfaceDeclaration) {
+					continue;
 				}
+
+				let own: number[] | null = [];
+
+				if (
+					kind === N_ArrowFunctionExpression ||
+					(kind === N_FunctionExpression &&
+						(kinds[kinds.length - 1] !== N_MethodDefinition ||
+							ends[ends.length - 1] !== reader.end(node)))
+				) {
+					// Not a class's method: what types it may add its own.
+					own = null;
+				} else if (kind !== N_MethodDefinition) {
+					const declared = reader.field(node, NODE_D);
+					const list =
+						declared === 0 ? 0 : reader.field(declared, NODE_A);
+					const size = reader.listSize(list);
+
+					for (let j = 0; j < size; j++) {
+						own.push(
+							buffer.typeOfNode(
+								typeNodeHandle(
+									reader,
+									reader.listItem(list, j),
+								),
+							),
+						);
+					}
+				}
+
+				ends.push(reader.end(node));
+				owned.push(own);
+				kinds.push(kind);
 			}
 
-			this.#nestedDeclarations = nested;
+			this.#outerParameters = outer;
 		}
 
-		return nested.has(handle) ? -1 : this.#typeParameterCount(type);
-	}
+		const around = outer.get(this.#buffer.typeField(type, TY_NODE));
 
-	/**
-	 * How many type parameters a class or an interface declares.
-	 * @param type The class's or interface's type ID.
-	 * @returns The count, `-1` when its declarations disagree.
-	 */
-	#typeParameterCount(type: number): number {
-		const buffer = this.#buffer;
-		const run = buffer.typeParameters(type);
-		const size = buffer.listCount(run);
-		let count = 0;
-
-		// A group for each declaration: how many, then the parameters.
-		for (let at = 0; at < size; at += buffer.listItem(run, at) + 1) {
-			const group = buffer.listItem(run, at);
-
-			if (at !== 0 && group !== count) {
-				return -1;
-			}
-
-			count = group;
-		}
-
-		return count;
+		return around === undefined ? [] : around;
 	}
 
 	/**

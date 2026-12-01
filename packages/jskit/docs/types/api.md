@@ -334,19 +334,39 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           `Map<string, number>`, the element of an array, the elements
           of a tuple, through an alias. They are what the program
           wrote or what the walk worked out for a `new`, with
-          `TYPE_NONE` in the place of one it could not, and are given
-          when there is one for each type parameter: counted off the
-          declaration for a class or an interface of this file, and
-          off a short table for the standard library's promises,
-          arrays, and keyed collections. A type that takes none
-          answers with an empty list. `null` for a reference that
-          leaves an argument to its default, for a name from another
-          file — which may be an alias of anything — and for any other
-          name of the standard library, for a class or an interface
-          declared inside a function or a class, which takes the
-          enclosing type parameters too, for an array or a tuple the
-          walk made of an array literal, for a tuple with an optional
-          or a rest element, and for a type that is no reference.
+          `TYPE_NONE` in the place of one it could not, and then the
+          default of each type parameter the reference leaves out, so
+          that there is one for each: `string` for a `Box` declared
+          `interface Box<T = string>`, and `number`, `any`, `any`
+          for a `Generator<number>`. The type parameters are counted
+          off the declaration: a class or an interface of this file,
+          of a file whose buffer `inferTypes()` was given, or of the
+          standard library. One declared inside a generic function or
+          class takes that one's type parameters before its own, as
+          it does to the checker: `T`, `string` for the
+          `Box<string>` of a `class Box<U>` in `function f<T>()`.
+          A tuple answers one argument for each element — an optional
+          element's type with `undefined` added, and for a rest
+          element the type of each element it stands for, so
+          `string`, `number` for `[string, ...number[]]`. An array
+          or a tuple the walk made of an array literal answers where
+          nothing around the literal gives it a type: the initializer
+          of a variable declared with no annotation, the operand of
+          `as const`, or an element of either. A type that takes none
+          answers with an empty list. `null` for a type parameter
+          left out that has no default, or whose default mentions
+          another type parameter inside an object type or is, in the
+          standard library, no intrinsic type — `Uint8Array`, whose
+          default is `ArrayBufferLike`; for a name from a file no
+          buffer was given for, which may be an alias of anything; for
+          a name of the standard library its buffer does not hold; for
+          a declaration inside a function expression, an arrow
+          function, or an object's method, which may take type
+          parameters from the type the function is given; for an array
+          literal typed by what is around it — an argument, a value
+          returned, a property — or of elements nothing is known of;
+          for a rest element that is no array; and for a type that is
+          no reference.
     - The deriving queries answer with a type made from another. A query
       reads the buffer and cannot add a type to it, so each answers with
       a type the buffer already holds where it can, and with
