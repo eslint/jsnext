@@ -3150,8 +3150,9 @@ export class Types<TNode extends number = number> {
 	 * every object has, and, for an object literal, as a member it lacks
 	 * and is given. So each constituent has to be an object type written
 	 * as a type, with no index signature, and no member named as one of
-	 * `Object`'s is. A private or protected member is one the union does
-	 * not have.
+	 * `Object`'s is. A private or protected member is the union's only
+	 * where every constituent has it from the one declaration, as a
+	 * class and its subclass do.
 	 * @param union The union's type ID, resolved.
 	 * @returns The names, in the order the first constituent declares
 	 *      them, or `null` when a constituent is not such a type.
@@ -3180,7 +3181,7 @@ export class Types<TNode extends number = number> {
 				return null;
 			}
 
-			const names = this.#namesOf(structure, TMF_PRIVATE | TMF_PROTECTED);
+			const names = this.#namesOf(structure, 0);
 
 			for (let j = 0; j < names.length; j++) {
 				if (OBJECT_MEMBER_NAMES.has(names[j])) {
@@ -3194,7 +3195,25 @@ export class Types<TNode extends number = number> {
 					: shared.filter(name => names.indexOf(name) !== -1);
 		}
 
-		return shared;
+		return shared.filter(name => {
+			const first = this.#findMember(parts[0], name, LOOKUP_DEPTH);
+			let hidden = false;
+			let one = true;
+
+			for (let i = 0; i < parts.length; i++) {
+				const member = this.#findMember(parts[i], name, LOOKUP_DEPTH);
+
+				// A member of the library's is no class's private one.
+				hidden ||=
+					member !== -1 &&
+					(buffer.memberField(member, TM_FLAGS) &
+						(TMF_PRIVATE | TMF_PROTECTED)) !==
+						0;
+				one &&= member === first;
+			}
+
+			return one || !hidden;
+		});
 	}
 
 	/**

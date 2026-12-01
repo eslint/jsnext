@@ -310,13 +310,25 @@ declare const apart: A | { other: 1 };
 declare const withLib: A | Error;
 class Mine extends Error {}
 declare const errors: Mine | Error;
-either; three; literal; apart; withLib; errors;`;
+class Base { private secret = 1; protected kept = 2; shown = 3; }
+class Derived extends Base { more = 4; }
+class Alike { private secret = 1; shown = 3; }
+declare const family: Base | Derived;
+declare const strangers: Base | Alike;
+either; three; literal; apart; withLib; errors; family; strangers;`;
 
 		expect(propertiesAt(code, "either;")).toEqual(["both", "maybe"]);
 		expect(propertiesAt(code, "three;")).toEqual(["both"]);
 		expect(propertiesAt(code, "literal;")).toEqual(["both"]);
 		expect(propertiesAt(code, "apart;")).toEqual([]);
 		expect(propertiesAt(code, "withLib;")).toEqual([]);
+		// A private member is the union's where it is one declaration.
+		expect(propertiesAt(code, "family;")).toEqual([
+			"secret",
+			"kept",
+			"shown",
+		]);
+		expect(propertiesAt(code, "strangers;")).toEqual(["shown"]);
 		expect(propertiesAt(code, "errors;")).toEqual([
 			"name",
 			"message",
