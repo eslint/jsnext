@@ -99,6 +99,7 @@ import {
 	TMF_GETTER,
 	TMF_INDEX_NUMBER,
 	TMF_INDEX_STRING,
+	TMF_METHOD,
 	TMF_OPTIONAL,
 	TMF_READONLY,
 	TMF_SETTER,
@@ -330,6 +331,20 @@ const UNION_RANKS: readonly number[] = [
 	TYF_SYMBOL,
 ];
 
+/** The index signatures a computed key makes, by flag. */
+const COMPUTED_INDEXES: readonly number[] = [
+	TMF_INDEX_STRING,
+	TMF_INDEX_NUMBER,
+	1 << 30,
+];
+
+/** The key type of each of `COMPUTED_INDEXES`. */
+const COMPUTED_INDEX_KEYS: readonly number[] = [
+	TYPE_STRING,
+	TYPE_NUMBER,
+	TYPE_SYMBOL,
+];
+
 /**
  * A symbol-keyed index signature among a union part's: no `TMF_*` flag
  * of the buffer's, and no bit either of them uses.
@@ -346,6 +361,24 @@ interface Unrecorded {
 
 	/** The types of the objects an object literal spreads in. */
 	spreads: number[];
+
+	/**
+	 * The `TMF_INDEX_*` flags of the index signatures an object literal
+	 * has from keys computed from no literal, `[text]: 1`.
+	 */
+	computed: number;
+
+	/** How many properties an object literal writes, spreads among them. */
+	size: number;
+}
+
+/** What an object brings to the object literal it is spread into. */
+interface Spread {
+	/** The names of the properties it copies. */
+	names: string[];
+
+	/** Its index signatures, none of them readonly once copied. */
+	indexes: IndexSignature[];
 }
 
 /** Type parameter counts of the standard library's generic types. */
@@ -673,7 +706,12 @@ export interface IndexSignature {
 	 */
 	keyTypeId: number;
 
-	/** The type a read through the signature has. */
+	/**
+	 * The type a read through the signature has. `TYPE_NONE` where that
+	 * is not known: for the signature an object literal has from a key
+	 * computed from no literal, `{ [text]: 1 }`, whose type the checker
+	 * makes of every property's.
+	 */
 	typeId: number;
 
 	/** Whether the signature is written `readonly`. */
@@ -3542,6 +3580,40 @@ export class Types<TNode extends number = number> {
 			found.push(part);
 		}
 
+		const shared = this.#sharedNames(found);
+
+		if (shared === null) {
+			return null;
+		}
+
+		return shared.filter(name => {
+			const first = this.#findMember(parts[0], name, LOOKUP_DEPTH);
+			let hidden = false;
+			let one = true;
+
+			for (let i = 0; i < parts.length; i++) {
+				const member = this.#findMember(parts[i], name, LOOKUP_DEPTH);
+
+				// A member of the library's is no class's private one.
+				hidden ||=
+					member !== -1 &&
+					(buffer.memberField(member, TM_FLAGS) &
+						(TMF_PRIVATE | TMF_PROTECTED)) !==
+						0;
+				one &&= member === first;
+			}
+
+			return one || !hidden;
+		});
+	}
+
+	/**
+	 * The names the checker lists for a union of constituents.
+	 * @param found What each constituent brings.
+	 * @returns The names, or `null` when the list turns on the
+	 *      constituents' order.
+	 */
+	#sharedNames(found: UnionPart[]): string[] | null {
 		/*
 		 * The checker reads its constituents in the order it made them,
 		 * up to the first with no index signature. The built-in
@@ -3610,25 +3682,7 @@ export class Types<TNode extends number = number> {
 			}
 		}
 
-		return shared.filter(name => {
-			const first = this.#findMember(parts[0], name, LOOKUP_DEPTH);
-			let hidden = false;
-			let one = true;
-
-			for (let i = 0; i < parts.length; i++) {
-				const member = this.#findMember(parts[i], name, LOOKUP_DEPTH);
-
-				// A member of the library's is no class's private one.
-				hidden ||=
-					member !== -1 &&
-					(buffer.memberField(member, TM_FLAGS) &
-						(TMF_PRIVATE | TMF_PROTECTED)) !==
-						0;
-				one &&= member === first;
-			}
-
-			return one || !hidden;
-		});
+		return shared;
 	}
 
 	/**
@@ -4278,7 +4332,17 @@ export class Types<TNode extends number = number> {
 						reader.kind(id) === N_Identifier &&
 						reader.field(id, NODE_B) === 0
 					) {
-						add(reader.field(node, NODE_B));
+						const value = reader.field(node, NODE_B);
+
+						add(value);
+
+						// An object literal too, itself and no deeper.
+						if (
+							value !== 0 &&
+							reader.kind(value) === N_ObjectExpression
+						) {
+							found.add(typeNodeHandle(reader, value));
+						}
 					}
 				} else if (
 					kind === N_TSAsExpression ||
@@ -4838,49 +4902,305 @@ export class Types<TNode extends number = number> {
 			structure.indexes.push(unrecorded.indexes[i]);
 		}
 
-		for (let i = 0; i < unrecorded.spreads.length; i++) {
-			const spread: Structure = {
-				records: [],
-				names: [],
-				indexes: [],
-				libIndexes: 0,
-			};
+		return unrecorded.spreads.length === 0 && unrecorded.computed === 0
+			? true
+			: this.#collectSpreads(unrecorded, structure, depth);
+	}
 
-			/*
-			 * A spread copies an object's own properties, which is every
-			 * member of an object type but a class's methods, and it
-			 * carries an index signature over as one that is not readonly.
-			 */
+	/**
+	 * Adds to an object literal's structure what it spreads in and the
+	 * index signatures it ends up with, as the checker makes them.
+	 *
+	 * A spread copies an object's own enumerable properties: every member
+	 * of an object type but those a class declares as methods and
+	 * accessors, and those it declares private or protected. A spread of
+	 * a union of objects makes the literal a union, whose properties are
+	 * those of each constituent's spread; one of an object or
+	 * `undefined` copies the object's, each made optional. An index
+	 * signature is carried over, never readonly, only by a literal that
+	 * is one spread and nothing else.
+	 * @param unrecorded What the literal's declaration writes.
+	 * @param structure What is found so far, added to.
+	 * @param depth How many bases remain to follow.
+	 * @returns `false` when a spread is of something this cannot read.
+	 */
+	#collectSpreads(
+		unrecorded: Unrecorded,
+		structure: Structure,
+		depth: number,
+	): boolean {
+		const buffer = this.#buffer;
+		const hidden: string[] = [];
+		let carried: IndexSignature[] = [];
+		let indexed = 0;
+		let either: Spread[] | null = null;
+
+		for (let i = 0; i < unrecorded.spreads.length; i++) {
+			const parts: number[] = [];
+			const found: Spread[] = [];
+			let nullish = false;
+
 			if (
-				!this.#collectStructure(
-					unrecorded.spreads[i],
-					spread,
-					depth - 1,
-				) ||
-				spread.libIndexes !== 0 ||
-				this.#indexesOf(spread).length !== 0
+				!this.#flatten(unrecorded.spreads[i], parts, LOOKUP_DEPTH) ||
+				parts.length === 0
 			) {
 				return false;
 			}
 
-			for (let j = 0; j < spread.records.length; j++) {
-				if (
-					(buffer.typeField(spread.records[j], TY_SHAPE) &
-						TYS_CLASS) !==
-					0
-				) {
+			for (let j = 0; j < parts.length; j++) {
+				const flags = buffer.typeField(
+					this.#resolved(parts[j]),
+					TY_FLAGS,
+				);
+
+				// A spread of `undefined` or `null` copies nothing.
+				if (flags === TYF_UNDEFINED || flags === TYF_NULL) {
+					nullish = true;
+					continue;
+				}
+
+				const spread = this.#spreadOf(parts[j], depth, hidden);
+
+				if (spread === null) {
 					return false;
 				}
 
-				structure.records.push(spread.records[j]);
+				found.push(spread);
 			}
 
-			for (let j = 0; j < spread.names.length; j++) {
-				structure.names.push(spread.names[j]);
+			if (found.length === 0) {
+				continue;
+			}
+
+			if (found.length === 1) {
+				for (let j = 0; j < found[0].names.length; j++) {
+					structure.names.push(found[0].names[j]);
+				}
+
+				// Made optional beside `undefined`, its index signatures go.
+				if (!nullish && found[0].indexes.length !== 0) {
+					indexed++;
+					carried = found[0].indexes;
+				}
+
+				continue;
+			}
+
+			// The literal is a union: one such spread is followed.
+			if (either !== null) {
+				return false;
+			}
+
+			for (let j = 0; j < found.length; j++) {
+				if (found[j].indexes.length !== 0) {
+					return false;
+				}
+			}
+
+			if (nullish) {
+				found.push({ names: [], indexes: [] });
+			}
+
+			either = found;
+		}
+
+		/*
+		 * An index signature survives a spread only where both sides of
+		 * it have one for the key, which a literal with a property of its
+		 * own does not: `{ ...indexed, a: 1 }` has none.
+		 */
+		if (indexed > 1 || (indexed !== 0 && unrecorded.computed !== 0)) {
+			return false;
+		}
+
+		if (indexed === 1 && unrecorded.size === 1) {
+			for (let i = 0; i < carried.length; i++) {
+				structure.indexes.push(carried[i]);
 			}
 		}
 
+		for (let key = 0; key < COMPUTED_INDEXES.length; key++) {
+			if ((unrecorded.computed & COMPUTED_INDEXES[key]) !== 0) {
+				structure.indexes.push({
+					keyTypeId: COMPUTED_INDEX_KEYS[key],
+					typeId: TYPE_NONE,
+					readonly: false,
+				});
+			}
+		}
+
+		const names = this.#namesOf(structure, 0);
+
+		// A private member takes the literal's own of its name with it.
+		for (let i = 0; i < hidden.length; i++) {
+			if (names.indexOf(hidden[i]) !== -1) {
+				return false;
+			}
+		}
+
+		if (either === null) {
+			return true;
+		}
+
+		const constituents: UnionPart[] = [];
+
+		for (let i = 0; i < either.length; i++) {
+			constituents.push({
+				names: names.concat(either[i].names),
+				indexes: unrecorded.computed,
+				inherited: [],
+				open: false,
+				rank: -1,
+			});
+		}
+
+		const shared = this.#sharedNames(constituents);
+
+		if (shared === null) {
+			return false;
+		}
+
+		for (let i = 0; i < shared.length; i++) {
+			structure.names.push(shared[i]);
+		}
+
 		return true;
+	}
+
+	/**
+	 * What an object brings to the object literal it is spread into.
+	 * @param type The object's type ID.
+	 * @param depth How many bases remain to follow.
+	 * @param hidden The names of the private and protected members the
+	 *      spread leaves behind, added to.
+	 * @returns What it copies, or `null` for anything but an object type
+	 *      whose whole structure is known.
+	 */
+	#spreadOf(type: number, depth: number, hidden: string[]): Spread | null {
+		const buffer = this.#buffer;
+		const resolved = this.#resolved(type);
+		const spread: Structure = {
+			records: [],
+			names: [],
+			indexes: [],
+			libIndexes: 0,
+		};
+
+		if (
+			buffer.typeField(resolved, TY_FLAGS) !== TYF_OBJECT ||
+			(buffer.typeField(resolved, TY_SHAPE) &
+				(TYS_CLASS | TYS_INTERFACE | TYS_ANONYMOUS)) ===
+				0 ||
+			!this.#collectStructure(resolved, spread, depth - 1) ||
+			spread.libIndexes !== 0
+		) {
+			return null;
+		}
+
+		const names: string[] = [];
+		const decided: string[] = [];
+
+		for (let i = 0; i < spread.records.length; i++) {
+			const record = spread.records[i];
+			const shape = buffer.typeField(record, TY_SHAPE);
+			const first = buffer.typeField(record, TY_MEMBER_FIRST);
+			const count = buffer.typeField(record, TY_MEMBER_COUNT);
+			const isClass = (shape & TYS_CLASS) !== 0;
+
+			// A class's member under a symbol may be a method or a field.
+			if (isClass && (shape & TYS_INEXACT) !== 0) {
+				return null;
+			}
+
+			for (let member = first; member < first + count; member++) {
+				const flags = buffer.memberField(member, TM_FLAGS);
+				const name = buffer.string(buffer.memberField(member, TM_NAME));
+
+				// The nearest declaration of a name is the member.
+				if (
+					(flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !== 0 ||
+					decided.indexOf(name) !== -1
+				) {
+					continue;
+				}
+
+				decided.push(name);
+
+				if ((flags & (TMF_PRIVATE | TMF_PROTECTED)) !== 0) {
+					hidden.push(name);
+				} else if (
+					!isClass ||
+					((flags & (TMF_METHOD | TMF_GETTER | TMF_SETTER)) === 0 &&
+						!name.startsWith("#"))
+				) {
+					names.push(name);
+				}
+			}
+		}
+
+		for (let i = 0; i < spread.names.length; i++) {
+			if (decided.indexOf(spread.names[i]) === -1) {
+				names.push(spread.names[i]);
+			}
+		}
+
+		return {
+			names,
+			indexes: this.#indexesOf(spread).map(index => ({
+				keyTypeId: index.keyTypeId,
+				typeId: index.typeId,
+				readonly: false,
+			})),
+		};
+	}
+
+	/**
+	 * Which index signature a key computed from no one literal makes:
+	 * `[text]: 1` for a `text` that is a `string`.
+	 * @param type The type ID of the key's expression.
+	 * @returns One `TMF_INDEX_*` flag, or `0` for a key whose type does
+	 *      not say: one that is `any`, an enum, a unique symbol, a type
+	 *      parameter, or a mix of strings and numbers.
+	 */
+	#computedIndex(type: number): number {
+		const buffer = this.#buffer;
+		const parts: number[] = [];
+		let index = -1;
+
+		if (
+			type === TYPE_NONE ||
+			!this.#flatten(this.#resolved(type), parts, LOOKUP_DEPTH)
+		) {
+			return 0;
+		}
+
+		for (let i = 0; i < parts.length; i++) {
+			const flags = buffer.typeField(this.#resolved(parts[i]), TY_FLAGS);
+			let part = 0;
+
+			if (
+				flags === TYF_STRING ||
+				flags === TYF_TEMPLATE_LITERAL ||
+				(flags === TYF_STRING_LITERAL && parts.length > 1)
+			) {
+				part = TMF_INDEX_STRING;
+			} else if (
+				flags === TYF_NUMBER ||
+				(flags === TYF_NUMBER_LITERAL && parts.length > 1)
+			) {
+				part = TMF_INDEX_NUMBER;
+			} else if (flags === TYF_SYMBOL) {
+				part = TMF_INDEX_SYMBOL;
+			}
+
+			if (part === 0 || (index !== -1 && index !== part)) {
+				return 0;
+			}
+
+			index = part;
+		}
+
+		return index === -1 ? 0 : index;
 	}
 
 	/**
@@ -4899,7 +5219,13 @@ export class Types<TNode extends number = number> {
 		const buffer = this.#buffer;
 		const reader = this.#reader;
 		const handle = buffer.typeField(type, TY_NODE);
-		const unrecorded: Unrecorded = { names: [], indexes: [], spreads: [] };
+		const unrecorded: Unrecorded = {
+			names: [],
+			indexes: [],
+			spreads: [],
+			computed: 0,
+			size: 0,
+		};
 
 		if (handle === 0) {
 			return null;
@@ -4917,34 +5243,40 @@ export class Types<TNode extends number = number> {
 				const first = reader.field(property, NODE_A);
 
 				if (reader.kind(property) === N_SpreadElement) {
-					const spread = this.#resolved(
-						buffer.typeOfNode(typeNodeHandle(reader, first)),
-					);
-
-					if (
-						buffer.typeField(spread, TY_FLAGS) !== TYF_OBJECT ||
-						(buffer.typeField(spread, TY_SHAPE) &
-							(TYS_INTERFACE | TYS_ANONYMOUS)) ===
-							0
-					) {
-						return null;
-					}
-
-					unrecorded.spreads.push(spread);
-				} else if ((reader.flags(property) & NF_COMPUTED) !== 0) {
-					const name =
-						this.#symbolKey(first) ??
-						this.#literalKey(
+					unrecorded.spreads.push(
+						this.#resolved(
 							buffer.typeOfNode(typeNodeHandle(reader, first)),
-						);
+						),
+					);
+				} else if ((reader.flags(property) & NF_COMPUTED) !== 0) {
+					const key = buffer.typeOfNode(
+						typeNodeHandle(reader, first),
+					);
+					const name =
+						this.#symbolKey(first) ?? this.#literalKey(key);
 
-					if (name === null) {
+					if (name !== null) {
+						unrecorded.names.push(name);
+						continue;
+					}
+
+					/*
+					 * A key that is no one name makes an index signature.
+					 * It is readonly in a literal read as constant, which
+					 * only a literal nothing around gives a type to is
+					 * known not to be.
+					 */
+					const index = this.#computedIndex(key);
+
+					if (index === 0 || !this.#isFreeLiteral(type)) {
 						return null;
 					}
 
-					unrecorded.names.push(name);
+					unrecorded.computed |= index;
 				}
 			}
+
+			unrecorded.size = size;
 
 			return unrecorded;
 		}

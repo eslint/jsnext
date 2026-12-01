@@ -365,6 +365,121 @@ spread; twice; computed; again;`;
 		]);
 	});
 
+	it("lists an object literal with a key that is no one name", () => {
+		const code = `declare const text: string;
+declare const count: number;
+declare const sym: symbol;
+declare const ab: "a" | "b";
+declare const anything: any;
+const byString = { [text]: 1, a: "s" };
+const byNumber = { [count]: 1, a: "s", 5: true };
+const bySymbol = { [sym]: 1, a: "s" };
+const byUnion = { [ab]: 1, c: 2 };
+const byBoth = { [text]: 1, [count]: "x" };
+const byAny = { [anything]: 1, c: 2 };
+const constant = { [text]: 1 } as const;
+declare function take(value: object): void;
+take({ [text]: 1 });
+byString; byNumber; bySymbol; byUnion; byBoth; byAny; constant;`;
+		expect(propertiesAt(code, "byString;")).toEqual(["a"]);
+		expect(propertiesAt(code, "byNumber;")).toEqual(["a", "5"]);
+		expect(propertiesAt(code, "bySymbol;")).toEqual(["a"]);
+		expect(propertiesAt(code, "byUnion;")).toEqual(["c"]);
+		expect(propertiesAt(code, "byBoth;")).toEqual([]);
+
+		// The type of such a signature is the checker's to make.
+		expect(indexesAt(code, "byString;")).toEqual(["[string]: unknown"]);
+		expect(indexesAt(code, "byNumber;")).toEqual(["[number]: unknown"]);
+		expect(indexesAt(code, "bySymbol;")).toEqual(["[symbol]: unknown"]);
+		expect(indexesAt(code, "byUnion;")).toEqual(["[string]: unknown"]);
+		expect(indexesAt(code, "byBoth;")).toEqual([
+			"[string]: unknown",
+			"[number]: unknown",
+		]);
+
+		// `any` may be a number, and a constant's signature is readonly.
+		expect(propertiesAt(code, "byAny;")).toBeNull();
+		expect(propertiesAt(code, "constant;")).toBeNull();
+	});
+
+	it("lists what an object literal spreads in of a class's instance", () => {
+		const code = `class Point { x = 1; private hidden = 3; #secret = 4; protected kept = 5; move() {} get size() { return 1; } static origin = 0; constructor(public given: string) {} }
+class Point3 extends Point { z = 3; }
+interface Shape extends Point { area(): number }
+declare const shape: Shape;
+class Keyed { [Symbol.iterator]() {} a = 1; }
+const point = { ...new Point("g") };
+const deeper = { ...new Point3("g"), w: 1, x: "over" };
+const shaped = { ...shape };
+const clash = { hidden: 1, ...new Point("g") };
+const keyed = { ...new Keyed() };
+point; deeper; shaped; clash; keyed;`;
+
+		// Fields, and no method, accessor, or private member.
+		expect(propertiesAt(code, "point;")).toEqual(["x", "given"]);
+		expect(propertiesAt(code, "deeper;")).toEqual(["w", "x", "z", "given"]);
+
+		// An interface's method is a property like any other.
+		expect(propertiesAt(code, "shaped;")).toEqual(["area", "x", "given"]);
+
+		// A private member takes the literal's own of its name with it.
+		expect(propertiesAt(code, "clash;")).toBeNull();
+		expect(propertiesAt(code, "keyed;")).toBeNull();
+	});
+
+	it("lists what an object literal spreads in of a union", () => {
+		const code = `interface A { a: 1; am(): void }
+interface B { b: 2; a: 3 }
+interface Named { toString(): string }
+declare const either: A | B;
+declare const maybe: A | undefined;
+declare const three: A | B | null;
+declare const named: A | Named;
+declare const nothing: undefined;
+const ofEither = { ...either, c: 1 };
+const ofMaybe = { ...maybe, c: 1 };
+const ofThree = { ...three };
+const ofNamed = { ...named };
+const ofNothing = { ...nothing, c: 1 };
+const twice = { ...either, ...either };
+ofEither; ofMaybe; ofThree; ofNamed; ofNothing; twice;`;
+
+		// A union of what each constituent makes: the names all have.
+		expect(propertiesAt(code, "ofEither;")).toEqual(["c", "a"]);
+
+		// One object or nothing: its members, each optional.
+		expect(propertiesAt(code, "ofMaybe;")).toEqual(["c", "a", "am"]);
+		expect(propertiesAt(code, "ofThree;")).toEqual([]);
+		expect(propertiesAt(code, "ofNothing;")).toEqual(["c"]);
+
+		// Which is read first decides, and two unions multiply.
+		expect(propertiesAt(code, "ofNamed;")).toBeNull();
+		expect(propertiesAt(code, "twice;")).toBeNull();
+	});
+
+	it("carries an index signature over only by a lone spread", () => {
+		const code = `declare const indexed: { readonly [key: string]: number; fixed: 1 };
+declare const byNumber: { [key: number]: boolean };
+declare const maybe: { [key: string]: number } | undefined;
+declare const text: string;
+const alone = { ...indexed };
+const beside = { ...indexed, a: 1 };
+const optional = { ...maybe };
+const both = { ...byNumber, ...indexed };
+const mixed = { [text]: 1, ...indexed };
+alone; beside; optional; both; mixed;`;
+
+		expect(indexesAt(code, "alone;")).toEqual(["[string]: number"]);
+		expect(propertiesAt(code, "alone;")).toEqual(["fixed"]);
+		expect(indexesAt(code, "beside;")).toEqual([]);
+		expect(propertiesAt(code, "beside;")).toEqual(["a", "fixed"]);
+		expect(indexesAt(code, "optional;")).toEqual([]);
+
+		// Both sides of a spread may have a signature for one key.
+		expect(indexesAt(code, "both;")).toBeNull();
+		expect(indexesAt(code, "mixed;")).toBeNull();
+	});
+
 	it("answers null for a type whose members are not all written down", () => {
 		const code = `declare const key: unique symbol;
 declare const text: string;
@@ -403,14 +518,9 @@ computed; quoted; method; named; bySymbol; byString; byFloat; ofClass; ofIndexed
 			"method",
 			"named",
 			"bySymbol",
-			"byString",
 			"byFloat",
-			"ofClass",
-			"ofIndexed",
-			"ofUnion",
 			"ofList",
 			"ofUnknown",
-			"ofInterface",
 			"withComputed",
 			"callable",
 		]) {
@@ -419,6 +529,13 @@ computed; quoted; method; named; bySymbol; byString; byFloat; ofClass; ofIndexed
 
 		// Indexed by number, which is no property.
 		expect(propertiesAt(code, "like;")).toEqual(["length"]);
+
+		// What a spread copies, and a key that makes an index signature.
+		expect(propertiesAt(code, "byString;")).toEqual([]);
+		expect(propertiesAt(code, "ofClass;")).toEqual(["field"]);
+		expect(propertiesAt(code, "ofIndexed;")).toEqual([]);
+		expect(propertiesAt(code, "ofUnion;")).toEqual([]);
+		expect(propertiesAt(code, "ofInterface;")).toEqual(["field"]);
 	});
 
 	it("lists the names every constituent of a union has", () => {
