@@ -4410,6 +4410,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let item = self.builder.pool_item(pool, i);
                 let awaited = self.awaited(item, node);
 
+                // One constituent awaited through a `then` leaves no answer.
+                if awaited == TYPE_NONE {
+                    return TYPE_NONE;
+                }
+
                 changed |= awaited != item;
                 parts.push(awaited);
             }
@@ -4430,6 +4435,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             } else {
                 TYPE_UNKNOWN
             };
+        }
+
+        // An object with a `then`, its own or one it inherits — a class
+        // that extends `Promise` — is awaited through it, which is the
+        // checker's to read.
+        if (flags & TYF_OBJECT) != 0 {
+            let then: Vec<u16> = "then".encode_utf16().collect();
+
+            if self.member_type(type_id, &then, MEMBER_LOOKUP_DEPTH) != TYPE_NONE {
+                return TYPE_NONE;
+            }
         }
 
         type_id

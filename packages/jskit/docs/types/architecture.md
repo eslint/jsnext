@@ -470,7 +470,10 @@ The rules are fixed and conservative. The ones worth knowing:
   `string` where the checker has `""`.
 - **`await`** unwraps a library `Promise`/`PromiseLike` reference to its
   first type argument, distributes over unions, passes `any`/`unknown` and
-  non-thenables through.
+  non-thenables through. An object type on which a `then` is found — its
+  own, or one inherited, as by a class that extends `Promise` — is given
+  no type: what it awaits to is read off that `then`, and
+  `getAwaitedTypeId()` answers it where it can.
 - **Optional chaining** is followed along the chain. A link written `?.`
   whose object may be `null` or `undefined` — or is of unknown type —
   marks the chain as one that may stop short, and from there every link

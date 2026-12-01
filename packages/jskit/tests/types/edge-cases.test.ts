@@ -126,6 +126,39 @@ describe("awaiting", () => {
 		).toBe("Box");
 	});
 
+	it("records nothing for await of a type with a then", () => {
+		const code = [
+			`interface Thenable { then(done: (value: string) => void): void }`,
+			`class Task<T> extends Promise<T> {}`,
+			`class Plain { size = 1; }`,
+			`declare const thenable: Thenable;`,
+			`declare const task: Task<number>;`,
+			`declare const plain: Plain;`,
+			`declare const either: Plain | Thenable;`,
+			`async function f() {`,
+			`	(await thenable); (await task); (await plain); (await either);`,
+			`}`,
+		].join("\n");
+		const fixture = typesOf(code);
+
+		/**
+		 * The type recorded for the nth `await`.
+		 * @param nth Which `AwaitExpression`.
+		 * @returns The type ID.
+		 */
+		function awaitAt(nth: number): number {
+			return fixture.queries.getTypeId(
+				nodeOf(fixture, "AwaitExpression", nth),
+			);
+		}
+
+		// Awaited through the `then`, which the walk does not read.
+		expect(awaitAt(0)).toBe(TYPE_NONE);
+		expect(awaitAt(1)).toBe(TYPE_NONE);
+		expect(fixture.queries.typeToStringById(awaitAt(2))).toBe("Plain");
+		expect(awaitAt(3)).toBe(TYPE_NONE);
+	});
+
 	it("does not call a union with a non-thenable side awaitable", () => {
 		const code = `let x: Promise<string> | number; x;`;
 		const fixture = typesOf(code);

@@ -5376,6 +5376,11 @@ export class TypesWalker {
 				const part = builder.poolItem(pool, i);
 				const awaited = this.#awaited(part, node);
 
+				// One constituent awaited through a `then` leaves no answer.
+				if (awaited === TYPE_NONE) {
+					return TYPE_NONE;
+				}
+
 				changed ||= awaited !== part;
 				parts.push(awaited);
 			}
@@ -5390,6 +5395,18 @@ export class TypesWalker {
 			return builder.poolCount(pool) > 0
 				? builder.poolItem(pool, 0)
 				: TYPE_UNKNOWN;
+		}
+
+		/*
+		 * An object with a `then`, its own or one it inherits — a class
+		 * that extends `Promise` — is awaited through it, which is the
+		 * checker's to read.
+		 */
+		if (
+			(flags & TYF_OBJECT) !== 0 &&
+			this.#memberType(type, "then", MEMBER_LOOKUP_DEPTH) !== TYPE_NONE
+		) {
+			return TYPE_NONE;
 		}
 
 		return type;
