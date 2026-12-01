@@ -43,6 +43,8 @@ import {
 	EX_TYPE,
 	EX_VALUE,
 	NT_NODE,
+	PARAMETER_REQUIRED,
+	PARAMETER_REST,
 	PARAMETER_THIS,
 	RC_NODE,
 	RC_SIGNATURE,
@@ -117,6 +119,7 @@ import {
 	TYS_DEFERRED,
 	TYS_FOREIGN,
 	TYS_FUNCTION,
+	TYS_INEXACT,
 	TYS_INTERFACE,
 	TYS_OVERLOADED,
 	TYS_PREDICATE,
@@ -1300,9 +1303,19 @@ export class Types<TNode extends number = number> {
 	 * `Promise<string> | Promise<number>` — `string | number`, which may
 	 * be nowhere in the buffer — is not answered.
 	 *
-	 * `TYPE_NONE` is "no idea": a type parameter, a name declared in
-	 * another file, an object with a `then` of its own, and a type whose
-	 * structure is not all known, any of which may be a thenable.
+	 * An object with a `then` of its own is awaited through it: what
+	 * the callback `then` takes is handed, `string` for
+	 * `{ then(done: (value: string) => void): void }`. A class or an
+	 * interface that extends `Promise` is awaited as its base is, with
+	 * the type arguments written for it applied, and a type parameter
+	 * whose constraint admits no thenable, `T extends string`, awaits to
+	 * itself.
+	 *
+	 * `TYPE_NONE` is "no idea": any other type parameter, for which the
+	 * checker answers `Awaited<T>`, a name declared in another file
+	 * whose buffer was not given, a `then` that is overloaded or takes
+	 * no one callback, and a type whose structure is not all known, any
+	 * of which may be a thenable.
 	 * @param type The type ID.
 	 * @returns The awaited type's ID, `TYPE_NONE` when it is not known.
 	 */
@@ -1325,8 +1338,22 @@ export class Types<TNode extends number = number> {
 		const resolved = this.resolveTypeId(type);
 		const flags = buffer.typeField(resolved, TY_FLAGS);
 
-		if ((flags & (TYF_TYPE_PARAMETER | TYF_INTERSECTION)) !== 0) {
+		if ((flags & TYF_INTERSECTION) !== 0) {
 			return TYPE_NONE;
+		}
+
+		/*
+		 * A type parameter awaits to itself where its constraint admits no
+		 * thenable, `T extends string`. Any other may be given a promise,
+		 * and the checker answers `Awaited<T>`, which no record holds.
+		 */
+		if ((flags & TYF_TYPE_PARAMETER) !== 0) {
+			const constraint = this.constrainedTypeIdById(resolved);
+
+			return constraint !== resolved &&
+				this.#admitsNoThenable(constraint, depth - 1)
+				? type
+				: TYPE_NONE;
 		}
 
 		if ((flags & TYF_UNION) !== 0) {
@@ -1402,6 +1429,13 @@ export class Types<TNode extends number = number> {
 			return type;
 		}
 
+		// A class that extends `Promise` is awaited as its base is.
+		const promised = this.#promisedThroughBase(type, depth - 1);
+
+		if (promised !== TYPE_NONE) {
+			return this.#awaited(promised, depth - 1);
+		}
+
 		const records = this.#structure(resolved);
 
 		if (records === null) {
@@ -1409,12 +1443,265 @@ export class Types<TNode extends number = number> {
 		}
 
 		for (let i = 0; i < records.length; i++) {
-			if (this.#findMember(records[i], "then", 1) !== -1) {
-				return TYPE_NONE;
+			const then = this.#findMember(records[i], "then", 1);
+
+			if (then !== -1) {
+				// Its own `then`: what the callback it takes is handed.
+				return this.#awaited(
+					this.#fulfilledWith(type, then),
+					depth - 1,
+				);
 			}
 		}
 
 		return type;
+	}
+
+	/**
+	 * Whether no value of a type parameter's constraint can be a
+	 * thenable: a primitive, a literal, an enum, or a union of those.
+	 * An object type is left out, the empty `{}` among them, which the
+	 * checker treats as admitting anything.
+	 * @param type The constraint's type ID.
+	 * @param depth How many unions remain to enter.
+	 * @returns `true` when awaiting a value of it changes nothing.
+	 */
+	#admitsNoThenable(type: number, depth: number): boolean {
+		if (type === TYPE_NONE || depth <= 0) {
+			return false;
+		}
+
+		const buffer = this.#buffer;
+		const resolved = this.resolveTypeId(type);
+		const flags = buffer.typeField(resolved, TY_FLAGS);
+
+		if ((flags & TYF_UNION) !== 0) {
+			const parts = this.#recordedParts(resolved);
+
+			for (let i = 0; i < parts.length; i++) {
+				if (!this.#admitsNoThenable(parts[i], depth - 1)) {
+					return false;
+				}
+			}
+
+			return parts.length > 0;
+		}
+
+		return (
+			flags !== 0 &&
+			(flags &
+				(TYF_OBJECT |
+					TYF_ANY |
+					TYF_UNKNOWN |
+					TYF_TYPE_PARAMETER |
+					TYF_INTERSECTION)) ===
+				0 &&
+			(buffer.typeField(resolved, TY_SHAPE) &
+				(TYS_REFERENCE |
+					TYS_DEFERRED |
+					TYS_UNRESOLVED |
+					TYS_FOREIGN)) ===
+				0
+		);
+	}
+
+	/**
+	 * A reference followed to the class or interface it names, keeping
+	 * the type arguments written on the reference that names it.
+	 * @param type The type ID.
+	 * @returns The declaration's type ID, and the pool handle of the
+	 *      arguments, `0` for none.
+	 */
+	#declarationOf(type: number): [declaration: number, args: number] {
+		const buffer = this.#buffer;
+		let args = 0;
+
+		for (let hop = 0; hop < LOOKUP_DEPTH; hop++) {
+			const next = this.#hop(type);
+
+			if (next === type) {
+				break;
+			}
+
+			args =
+				buffer.typeField(type, TY_DATA1) === TYPE_NONE
+					? buffer.typeField(type, TY_DATA0)
+					: 0;
+			type = next;
+		}
+
+		return [type, args];
+	}
+
+	/**
+	 * What a class or an interface that extends `Promise` or
+	 * `PromiseLike` is a promise of: the base's type argument, with the
+	 * arguments a reference wrote standing for the declaration's own
+	 * type parameters. `Task<string>`, for
+	 * `class Task<T> extends Promise<T>`, is a promise of `string`.
+	 *
+	 * Answered only where the base's argument is plainly known: a type
+	 * parameter of the declaration, anything at all when the declaration
+	 * has no type parameters, and otherwise a type that can hold none.
+	 * @param type The type ID, as written.
+	 * @param depth How many bases remain to follow.
+	 * @returns The promised type's ID, not yet awaited; `TYPE_NONE` when
+	 *      the type is no such class or the answer is not known.
+	 */
+	#promisedThroughBase(type: number, depth: number): number {
+		if (type === TYPE_NONE || depth <= 0) {
+			return TYPE_NONE;
+		}
+
+		const buffer = this.#buffer;
+		const [declaration, args] = this.#declarationOf(type);
+		const shape = buffer.typeField(declaration, TY_SHAPE);
+
+		if (
+			buffer.typeField(declaration, TY_FLAGS) !== TYF_OBJECT ||
+			(shape & (TYS_CLASS | TYS_INTERFACE)) === 0 ||
+			(shape & (TYS_REFERENCE | TYS_INEXACT)) !== 0 ||
+			this.#isDeclaredApart(declaration)
+		) {
+			return TYPE_NONE;
+		}
+
+		const bases = buffer.typeField(declaration, TY_DATA0);
+
+		// One base, and a `then` of its own would be the one awaited.
+		if (
+			buffer.listCount(bases) !== 1 ||
+			this.#ownMember(declaration, "then") !== -1
+		) {
+			return TYPE_NONE;
+		}
+
+		const base = buffer.listItem(bases, 0);
+		let promised: number;
+
+		if (this.#isLibReference(base, "Promise", "PromiseLike")) {
+			const baseArgs = buffer.typeField(base, TY_DATA0);
+
+			if (buffer.listCount(baseArgs) !== 1) {
+				return TYPE_NONE;
+			}
+
+			promised = buffer.listItem(baseArgs, 0);
+		} else {
+			promised = this.#promisedThroughBase(base, depth - 1);
+		}
+
+		if (promised === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		const flags = buffer.typeField(promised, TY_FLAGS);
+
+		if (flags === TYF_TYPE_PARAMETER) {
+			return args === 0
+				? promised
+				: this.#argumentFor(declaration, args, promised);
+		}
+
+		// Anything deeper may mention a parameter the arguments stand for.
+		return this.#typeParameterCount(declaration) === 0 ||
+			(flags !== 0 &&
+				(flags & (TYF_OBJECT | TYF_UNION | TYF_INTERSECTION)) === 0)
+			? promised
+			: TYPE_NONE;
+	}
+
+	/**
+	 * Finds a named member a record declares itself, heritage aside.
+	 * @param type The record's type ID.
+	 * @param name The member's name.
+	 * @returns The member's ID, or `-1`.
+	 */
+	#ownMember(type: number, name: string): number {
+		const buffer = this.#buffer;
+		const first = buffer.typeField(type, TY_MEMBER_FIRST);
+		const count = buffer.typeField(type, TY_MEMBER_COUNT);
+
+		for (let i = 0; i < count; i++) {
+			if (
+				(buffer.memberField(first + i, TM_FLAGS) &
+					(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) ===
+					0 &&
+				buffer.string(buffer.memberField(first + i, TM_NAME)) === name
+			) {
+				return first + i;
+			}
+		}
+
+		return -1;
+	}
+
+	/**
+	 * What an object's own `then` fulfills with, as the checker reads
+	 * it: the type of the first parameter of the callback `then` takes
+	 * first. For `{ then(done: (value: string) => void): void }` that is
+	 * `string`.
+	 *
+	 * Answered for a `then` that is one signature taking one callback
+	 * type, `null` and `undefined` aside, whose first parameter is
+	 * required. An overloaded `then`, one with a `this` parameter, and a
+	 * callback that is a union of functions are left alone.
+	 * @param type The object's type ID, as written.
+	 * @param then The member's ID.
+	 * @returns The type ID, not yet awaited; `TYPE_NONE` when not known.
+	 */
+	#fulfilledWith(type: number, then: number): number {
+		const buffer = this.#buffer;
+		const method = this.resolveTypeId(buffer.memberField(then, TM_TYPE));
+
+		if (!this.#isSignature(method) || this.#hasThisParameter(method)) {
+			return TYPE_NONE;
+		}
+
+		const parameters = buffer.typeField(method, TY_DATA0);
+
+		if (
+			buffer.listCount(parameters) === 0 ||
+			this.#parameterMarker(method, 0) === PARAMETER_REST
+		) {
+			return TYPE_NONE;
+		}
+
+		const callback = this.resolveTypeId(
+			this.nonNullableTypeIdById(buffer.listItem(parameters, 0)),
+		);
+
+		if (!this.#isSignature(callback) || this.#hasThisParameter(callback)) {
+			return TYPE_NONE;
+		}
+
+		const taken = buffer.typeField(callback, TY_DATA0);
+
+		if (
+			buffer.listCount(taken) === 0 ||
+			this.#parameterMarker(callback, 0) !== PARAMETER_REQUIRED
+		) {
+			return TYPE_NONE;
+		}
+
+		const [declaration, args] = this.#declarationOf(type);
+		const value = buffer.listItem(taken, 0);
+
+		return args === 0 ? value : this.#argumentFor(declaration, args, value);
+	}
+
+	/**
+	 * How a signature's parameter is marked.
+	 * @param signature The signature's type ID.
+	 * @param index The parameter's position.
+	 * @returns One of `PARAMETER_*`: required where nothing is recorded.
+	 */
+	#parameterMarker(signature: number, index: number): number {
+		const markers = this.#buffer.parameterMarkers(signature);
+
+		return markers !== 0 && index < this.#buffer.listCount(markers)
+			? this.#buffer.listItem(markers, index)
+			: PARAMETER_REQUIRED;
 	}
 
 	/**

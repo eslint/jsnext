@@ -310,10 +310,22 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           its constituents or makes one type of them all:
           `string | Promise<string>` is `string`, and
           `Promise<string> | Promise<number>` is `TYPE_NONE`, since
-          `string | number` may be nowhere in the buffer. `TYPE_NONE`
-          too for a type parameter, a `Promise<T>` of one, a name
-          declared in another file, an object with a `then` of its
-          own, and a class that extends `Promise`.
+          `string | number` may be nowhere in the buffer. An object
+          with a `then` of its own is awaited through it — `string`
+          for `{ then(done: (value: string) => void): void }` — and a
+          class or an interface that extends `Promise` or
+          `PromiseLike` as its base is, with the type arguments
+          written for it applied: `Task<string>`, for
+          `class Task<T> extends Promise<T>`, is `string`. A type
+          parameter whose constraint admits no thenable,
+          `T extends string`, awaits to itself, and a name from
+          another file is answered where that file's buffer was
+          given. `TYPE_NONE` for any other type parameter — the
+          checker answers `Awaited<T>` — for a `Promise<T>` of one,
+          for a `then` that is overloaded or takes no one callback,
+          for a class whose base holds a type parameter any deeper,
+          `extends Promise<T[]>`, and for a class read from another
+          file, which is copied without what it extends.
         - `getNonNullableTypeId(node)` — the type without `null` and
           `undefined`: the `string` of a `string | null`, `never` for
           `null` alone, and the type itself when it admits neither. A
