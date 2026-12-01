@@ -76,6 +76,32 @@ id<number>(1);`;
 		);
 	});
 
+	it("keeps the literal a signed number is", () => {
+		const code = `function id<T>(x: T): T { return x; }
+id(-1);
+id(+2);
+id(- 3);
+id(-4n);
+id(-(5));`;
+
+		expect(
+			signaturesOf(
+				code,
+				"id(-1)",
+				"id(+2)",
+				"id(- 3)",
+				"id(-4n)",
+				"id(-(5))",
+			),
+		).toEqual([
+			"(-1) => -1",
+			"(2) => 2",
+			"(-3) => -3",
+			"(-4n) => -4n",
+			"(number) => number",
+		]);
+	});
+
 	it("reads a parameter off an array, a tuple, and a type argument", () => {
 		const code = `function wrap<T>(x: T): T[] { return [x]; }
 function pair<A, B>(a: A, b: B): [A, B] { return [a, b]; }
