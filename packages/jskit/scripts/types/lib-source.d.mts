@@ -16,3 +16,11 @@ export function libSource(): string;
  * @returns The same buffer with an empty node-type index.
  */
 export function withoutNodeTypes(types: ArrayBuffer): ArrayBuffer;
+
+/**
+ * The members the standard library declares under a well-known symbol,
+ * which the library's type buffer does not record.
+ * @param program The library's syntax tree, as `toAST()` decodes it.
+ * @returns The members' names, by the name of the type that has them.
+ */
+export function libSymbolMembers(program: object): Record<string, string[]>;

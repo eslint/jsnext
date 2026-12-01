@@ -335,5 +335,9 @@
   "const main = 1;\ntype main = string;\nexport default main;\nexport namespace Listed { const q = 1; export { q }; }\n",
   "export default PromiseLike;\n",
   "export default Promise;\n",
-  "const o = { 0x10: 1, 1e3: 2, 1_000_000: 3, 0.5: 4, 0b11: 5, 7: 6 };\no;\no[16];\ninterface I { 0x1F: string; 1e21: number; 1.50: boolean }\ndeclare const i: I;\ni;\nclass C { 0o17 = 1; 2e-7 = 2; }\nconst c = new C();\nc;\n"
+  "const o = { 0x10: 1, 1e3: 2, 1_000_000: 3, 0.5: 4, 0b11: 5, 7: 6 };\no;\no[16];\ninterface I { 0x1F: string; 1e21: number; 1.50: boolean }\ndeclare const i: I;\ni;\nclass C { 0o17 = 1; 2e-7 = 2; }\nconst c = new C();\nc;\n",
+  "declare const s: string;\ns;\ndeclare const b: bigint;\nb;\ndeclare const y: symbol;\ny;\ndeclare const m: Map<string, number>;\nm;\ndeclare const st: Set<number>;\nst;\ndeclare const d: Date;\nd;\ndeclare const r: RegExp;\nr;\ndeclare const p: Promise<number>;\np;\ndeclare const g: Generator<number>;\ng;\ndeclare const u8: Uint8Array;\nu8;\ndeclare const ws: WeakSet<object>;\nws;\nclass MyMap extends Map<string, number> { extra = 1; }\ndeclare const mm: MyMap;\nmm;\n",
+  "class It { [Symbol.iterator]() { return [1].values(); } a = 1; static [Symbol.hasInstance]() { return true; } }\ndeclare const it: It;\nit;\ninterface Tagged { readonly [Symbol.toStringTag]: string; [Symbol.asyncIterator](): AsyncIterator<number>; x: 1 }\ndeclare const tg: Tagged;\ntg;\nconst o = { [Symbol.iterator]: 1, a: 1 };\no;\nclass WithIx { [k: symbol]: number; q = 1 }\ndeclare const wi: WithIx;\nwi;\nconst made = Symbol(\"made\");\nclass Sub extends It { get [Symbol.toStringTag]() { return \"s\"; } }\ndeclare const sub: Sub;\nsub;\n",
+  "declare const a: string[];\na;\ndeclare const ro: readonly number[];\nro;\ndeclare const ag: Array<string>;\nag;\ndeclare const tu: [string, number];\ntu;\ninterface FromArray extends Array<string> { own: number }\ndeclare const fa: FromArray;\nfa;\nconst lit = [1, 2];\nlit;\ndeclare const like: ArrayLike<string>;\nlike;\ndeclare const u: string[] | { length: 1 };\nu;\n",
+  "interface Array<T> { extra: T }\ndeclare const a: string[];\na;\na.extra;\n"
 ]

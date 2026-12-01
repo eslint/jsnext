@@ -289,19 +289,28 @@ describe("the list of a primitive's members", () => {
 		).toEqual([]);
 	});
 
-	it("answers null for an interface with a member under a symbol", () => {
+	it("lists the member an interface declares under a symbol", () => {
 		const fixture = typesOf(PRIMITIVES);
 		const queries = fixture.queries;
+		const symbols: Record<string, string> = {
+			s: "[Symbol.iterator]",
+			i: "[Symbol.toStringTag]",
+			y: "[Symbol.toPrimitive]",
+		};
 
-		// `[Symbol.iterator]`, `[Symbol.toStringTag]`, `[Symbol.toPrimitive]`.
 		for (const name of ["s", "i", "y"]) {
 			expect(
 				queries.propertyNamesById(typeAt(fixture, PRIMITIVES, name)),
-			).toBe(null);
-			expect(
-				queries.indexSignaturesById(typeAt(fixture, PRIMITIVES, name)),
-			).toBe(null);
+			).toContain(symbols[name]);
 		}
+
+		// `String` is indexed by number, to a type with no ID here.
+		expect(
+			queries.indexSignaturesById(typeAt(fixture, PRIMITIVES, "s")),
+		).toBe(null);
+		expect(
+			queries.indexSignaturesById(typeAt(fixture, PRIMITIVES, "i")),
+		).toEqual([]);
 	});
 
 	it("answers null where the file declares the interface too", () => {

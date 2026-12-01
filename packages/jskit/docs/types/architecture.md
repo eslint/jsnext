@@ -1942,7 +1942,8 @@ flags are the ones the library declares it with — a method, readonly,
 deprecated — and the object is marked `TYS_INEXACT` where the library's
 interface is, which it is for a member under a computed key. `String`,
 `BigInt`, and `Symbol` each have one, `[Symbol.iterator]` and its kin,
-so a list of their members answers `null`.
+which a list of their members names from
+[the list made beside the library's buffer](#members-under-a-symbol).
 
 Only the queries read this buffer, and they are TypeScript alone, so it has
 no copy beside the Rust walk. `TypesOverlay.mount()` copies its records in
@@ -1997,9 +1998,25 @@ difference from the syntax tree and the library's buffer, and answer
   from the library's buffer, its own and those of what it extends there.
   Only the names: an ID of that buffer means nothing in this one, so the
   types of those members are read as before, through
-  `getPropertyTypeId()`. A library type with an
-  index signature, a call signature, or a member under a symbol —
-  `[Symbol.iterator]` — is `null`, as is one this file declares more of.
+  `getPropertyTypeId()`. A library type with a call signature is
+  `null`, as is one this file declares more of. One with an index
+  signature lists its names and answers `null` for its index signatures,
+  whose types have no ID here.
+- <a id="members-under-a-symbol"></a>**A member under a symbol.** No
+  record holds a member whose key is computed, and a type that declares
+  one is marked `TYS_INEXACT`. Where the key is a well-known symbol,
+  `[Symbol.iterator]`, the queries name the member as it is written and
+  list it. For a class, an interface, a type literal, or an object
+  literal of this file they read the key off the declaration. `Symbol`
+  has to be the global there, and the queries have no scopes to ask, so
+  it is taken to be only in a file where every `Symbol` is written
+  before a `.` or as what is called — where it declares nothing. For a
+  type of the library, `scripts/types/generate-lib.mjs` writes
+  `src/types/lib-symbols.ts` beside the buffer: the symbol members of
+  each class and interface, read off the library's syntax tree, for
+  those whose record leaves out nothing else. `lib-types.spec.ts` holds
+  it to the library as it holds the buffer. The member is a name alone:
+  it has no record, so no type, no flags, and no declaration.
 - **A union.** The names every constituent has. The checker finds a name
   in a constituent in more ways than its list of members: through an index
   signature, among the members of `Object`, and, for an object literal, as
