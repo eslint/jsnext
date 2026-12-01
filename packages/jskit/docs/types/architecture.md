@@ -1979,16 +1979,47 @@ difference from the syntax tree and the library's buffer, and answer
   literal, or the object literal the record was made of. An index signature
   keyed by `symbol` is listed with `TYPE_SYMBOL` for its key, and one keyed
   by a template pattern with the pattern's type, which the walk reads for
-  exactly this and records against the key's node. An object literal's
-  member under a computed key is named where the key's type is one string
-  literal, or a number literal whose text is the name it is read by —
-  `7`, and not `0x7` — and what it spreads in is listed where that is an
-  object type whose structure is itself known. A spread copies own
-  properties, so it is refused for a structure that holds a class's record,
-  whose methods it would leave behind, and for one with an index
-  signature, which it carries over changed. Anything else that made the
-  record inexact — a call signature, a key computed from a symbol — is
-  `null`, as it was.
+  exactly this and records against the key's node. A class's body is
+  read the same way. Anything else that made the record inexact — a call
+  signature, a key computed from a name that is no literal's — is `null`,
+  as it was.
+- **An object literal.** Its record holds the members written under a
+  plain key, and the rest is read off the literal as the checker makes
+  it.
+    - _A computed key._ Where its type is one string literal, or a number
+      literal whose text is the name it is read by — `7`, and not `0x7` —
+      or the key is a well-known symbol, it names a member. Where its
+      type is `string`, `number`, `symbol`, or a union of literals of one
+      of those, it names none and the literal has an index signature for
+      that key instead. The signature's type is a union the checker
+      makes of every property's, which nothing here makes, so it is
+      listed with `TYPE_NONE` for its type. It is readonly in a literal
+      read as constant — `as const`, an argument for a `const` type
+      parameter — and only a literal that initializes a variable with no
+      annotation is known not to be, so only that one answers. A key
+      that is `any`, an enum, or a unique symbol is `null`.
+    - _A spread_ copies an object's own enumerable properties. That is
+      every member of an object type but those a class declares as
+      methods and accessors, which live on its prototype, and those it
+      declares private or protected. A method an interface declares is
+      copied: nothing says where it lives. The nearest declaration of a
+      name decides, so a field a subclass turns into an accessor is left
+      behind. A private member the spread leaves behind takes the
+      literal's own member of that name with it, as the checker has it,
+      and that literal is `null`.
+    - _A spread of a union_ makes the literal a union: one object type
+      for each constituent's spread. Its properties are then a union's,
+      as "A union" below has it, with every other member of the
+      literal in each constituent. Beside `undefined` or `null`, a
+      single object's members are copied and made optional, which
+      changes no name. Two such spreads in one literal multiply, and are
+      `null`.
+    - _An index signature_ survives a spread only where both sides have
+      one for the key, and never readonly. A literal that is one spread
+      and nothing else has the signatures of what it spreads;
+      `{ ...indexed, a: 1 }` has none, since `{ a: 1 }` has none. Two
+      indexed spreads, or one beside a computed key that makes a
+      signature, would have to be compared, and are `null`.
 - **A class and an interface of one name.** Declarations that share a
   scope name one scope symbol, which every record's own symbol points at.
   Where all the declarations of a name do, they are one type, and their

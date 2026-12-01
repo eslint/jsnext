@@ -309,9 +309,15 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           of one name in one scope are listed as the one type they
           are. An object literal lists what it spreads in,
           `{ ...o, a: 1 }`, where that is an object type whose own
-          structure is known and no class's instance, and a member
-          under a computed key whose type is one string literal, or a
-          number written as its own name. A union lists the names the
+          structure is known: every member but the methods, accessors,
+          and private members of a class, so `{ ...new Point() }`
+          lists the fields of `Point`. A spread of a union lists what
+          every constituent's spread has, and one of an object or
+          `undefined` lists the object's. It lists a member under a
+          computed key whose type is one string literal, or a number
+          written as its own name; a key whose type is `string`,
+          `number`, or `symbol` names no member and makes an index
+          signature. A union lists the names the
           checker finds in every constituent, by any route it has:
           `toString` and `valueOf` for `A | string`, the members of
           `A` for `A | { [key: string]: string }`, and none for
@@ -374,11 +380,20 @@ mixin(Base)`, answers with the instance type of the class
           those of each type it extends, a nearer one hiding a farther
           one for the same key. An array is read by number, so
           `readonly string[]` answers with one readonly signature from
-          `number` to `string`. An empty list is "declares none".
-          `null` on the terms `getPropertyNames()` keeps, and for a
-          type that declares a signature keyed any other way — a
-          union, `[key: string | number]`, or a type by another
-          name — and for a tuple.
+          `number` to `string`. An object literal has one for a key
+          computed from no literal, `{ [text]: 1 }`, with `TYPE_NONE`
+          for its `typeId`, since the checker makes that type of every
+          property's; it is listed for a literal that initializes a
+          variable with no annotation, which is known not to be read
+          as constant. A literal that is one spread and nothing else,
+          `{ ...indexed }`, has the signatures of what it spreads,
+          none of them readonly, and one with anything beside the
+          spread has none. An empty list is "declares none". `null` on
+          the terms `getPropertyNames()` keeps; for a type that
+          declares a signature keyed any other way — a union,
+          `[key: string | number]`, or a type by another name; for a
+          type of the library that has one, `string` among them, whose
+          type has no ID here; and for a tuple.
         - `getTypeArgumentIds(node)` — the type arguments of a
           reference: the `string` and `number` of a
           `Map<string, number>`, the element of an array, the elements
