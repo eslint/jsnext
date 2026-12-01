@@ -21,12 +21,15 @@ import {
 	NODE_KIND_NAMES,
 	N_ArrayExpression,
 	N_ArrowFunctionExpression,
+	N_CallExpression,
 	N_ClassDeclaration,
 	N_ClassExpression,
 	N_FunctionDeclaration,
 	N_FunctionExpression,
+	N_MemberExpression,
 	N_TSInterfaceDeclaration,
 	N_TSNamedTupleMember,
+	N_TSNonNullExpression,
 	N_TSOptionalType,
 	N_TSRestType,
 	supplySource,
@@ -138,6 +141,9 @@ import {
 
 /** How deep queries follow references and heritage before giving up. */
 const LOOKUP_DEPTH = 8;
+
+/** What replacing type parameters answers for a type it cannot write out. */
+const UNSUBSTITUTED = -1;
 
 /** How deep `typeToString()` renders nested structure before eliding. */
 const RENDER_DEPTH = 3;
@@ -3726,14 +3732,27 @@ export class Types<TNode extends number = number> {
 	 * The signature a call or a `new` goes through. For a `new` of a
 	 * class of this file it is the one constructor the class declares,
 	 * as a signature that returns the class's instance type.
+	 *
+	 * A generic signature answers with what the call made of its type
+	 * parameters in their place, `(x: string) => string` for `id(s)`
+	 * through `function id<T>(x: T): T`, as a `ts.TypeChecker`'s
+	 * `getResolvedSignature()` does. That signature is no type of the
+	 * buffer: its ID is one this object keeps, as it keeps a union it
+	 * makes, and it returns the type recorded for the call. It is made
+	 * only where the return type says what every type parameter the
+	 * parameters mention stands for; otherwise the answer is the
+	 * signature as declared, which still mentions them.
 	 * @param node The node index or reference of a `CallExpression` or
 	 *      a `NewExpression`.
 	 * @returns The signature's type ID, `TYPE_NONE` when it is not known.
 	 */
 	getResolvedSignature(node: TNode | NodeRef): number {
 		if (typeof node === "number") {
-			return this.#buffer.resolvedSignature(
-				typeNodeHandle(this.#reader, node),
+			return this.#appliedSignature(
+				this.#buffer.resolvedSignature(
+					typeNodeHandle(this.#reader, node),
+				),
+				node,
 			);
 		}
 
@@ -3756,11 +3775,454 @@ export class Types<TNode extends number = number> {
 				NODE_KIND_NAMES[this.#reader.kind(at)] === node.type &&
 				(node.end === undefined || this.#reader.end(at) === node.end)
 			) {
-				return buffer.resolvedCallField(i, RC_SIGNATURE);
+				return this.#appliedSignature(
+					buffer.resolvedCallField(i, RC_SIGNATURE),
+					at,
+				);
 			}
 		}
 
 		return TYPE_NONE;
+	}
+
+	/**
+	 * A call's signature with what the call made of its type parameters
+	 * in their place: `(x: string) => string` for `id(s)` through
+	 * `function id<T>(x: T): T`.
+	 *
+	 * What a type parameter stands for is read off the type the walk
+	 * recorded for the call, which is the signature's return type with the
+	 * parameters replaced: `T` beside `string`, `T[]` beside `string[]`.
+	 * For a `new` of a generic class it is the type arguments of the
+	 * instance made. So a type parameter the return type does not mention
+	 * is not known here, and neither is one behind a union or a type
+	 * predicate; a signature with such a parameter in a parameter's type
+	 * is answered as it is declared, as is one whose call a `?.` may stop
+	 * short, whose type has `undefined` added.
+	 * @param signature The signature's type ID as the walk recorded it.
+	 * @param call The node index of the call or the `new`.
+	 * @returns The ID of a signature made here, or `signature` itself
+	 *      where there is nothing to replace or not all of it is known.
+	 */
+	#appliedSignature(signature: number, call: number): number {
+		const buffer = this.#buffer;
+
+		if (!this.#isSignature(signature) || this.#mayStopShort(call)) {
+			return signature;
+		}
+
+		const returns = buffer.typeField(signature, TY_DATA1);
+		const type = buffer.typeOfNode(typeNodeHandle(this.#reader, call));
+		const from: number[] = [];
+		const to: number[] = [];
+
+		if (returns === TYPE_NONE || type === TYPE_NONE) {
+			return signature;
+		}
+
+		if ((buffer.typeField(signature, TY_SHAPE) & TYS_CONSTRUCTOR) !== 0) {
+			if (!this.#unifyInstance(returns, type, from, to)) {
+				return signature;
+			}
+		} else if (!this.#unify(returns, type, from, to, LOOKUP_DEPTH)) {
+			return signature;
+		}
+
+		if (from.length === 0) {
+			return signature;
+		}
+
+		// The signature's own type parameters: how many, then each.
+		const own = buffer.listItems(buffer.typeParameters(signature)).slice(1);
+		const declared = buffer.listItems(
+			buffer.typeField(signature, TY_DATA0),
+		);
+		const parameters: number[] = [];
+
+		for (let i = 0; i < declared.length; i++) {
+			const next = this.#substituted(
+				declared[i],
+				own,
+				from,
+				to,
+				LOOKUP_DEPTH,
+			);
+
+			if (next === UNSUBSTITUTED) {
+				return signature;
+			}
+
+			parameters.push(next);
+		}
+
+		return buffer.derived(signature, parameters, type);
+	}
+
+	/**
+	 * Whether a `?.` at a call, or before it in its chain, may leave the
+	 * call unevaluated.
+	 * @param node The node index of the call.
+	 * @returns `true` when the call's type has `undefined` added for it.
+	 */
+	#mayStopShort(node: number): boolean {
+		const reader = this.#reader;
+		let at = node;
+
+		for (;;) {
+			const kind = reader.kind(at);
+
+			if (kind === N_MemberExpression || kind === N_CallExpression) {
+				if ((reader.flags(at) & NF_OPTIONAL) !== 0) {
+					return true;
+				}
+			} else if (kind !== N_TSNonNullExpression) {
+				return false;
+			}
+
+			at = reader.field(at, NODE_A);
+		}
+	}
+
+	/**
+	 * Reads what type parameters stand for off a declared type and the
+	 * type a use of it made: `T` is `string` where `T[]` became
+	 * `string[]`.
+	 * @param declared The type as declared, which may mention type
+	 *      parameters.
+	 * @param actual The type it became.
+	 * @param from The type parameters found so far, added to.
+	 * @param to What each stands for, added to in step.
+	 * @param depth How many type arguments deep to read.
+	 * @returns `false` when the two are not one type written twice, as
+	 *      far as this reads: any difference that is not a type parameter
+	 *      on the declared side, directly or as a type argument, an
+	 *      array's element, or a tuple's element.
+	 */
+	#unify(
+		declared: number,
+		actual: number,
+		from: number[],
+		to: number[],
+		depth: number,
+	): boolean {
+		if (declared === actual) {
+			return true;
+		}
+
+		const buffer = this.#buffer;
+		const flags = buffer.typeField(declared, TY_FLAGS);
+
+		if (flags === TYF_TYPE_PARAMETER) {
+			const known = from.indexOf(declared);
+
+			if (known === -1) {
+				from.push(declared);
+				to.push(actual);
+
+				// A parameter the walk left unknown stands for nothing.
+				return actual !== TYPE_NONE;
+			}
+
+			// One parameter replaced twice is one type twice.
+			return to[known] === actual;
+		}
+
+		const shape = buffer.typeField(declared, TY_SHAPE);
+
+		if (
+			depth === 0 ||
+			(shape & (TYS_REFERENCE | TYS_ARRAY | TYS_TUPLE)) === 0 ||
+			shape !== buffer.typeField(actual, TY_SHAPE) ||
+			flags !== buffer.typeField(actual, TY_FLAGS) ||
+			buffer.typeField(declared, TY_SYMBOL) !==
+				buffer.typeField(actual, TY_SYMBOL) ||
+			// A tuple's markers say which element is which.
+			((shape & TYS_TUPLE) !== 0 &&
+				(buffer.typeField(declared, TY_DATA1) !== 0 ||
+					buffer.typeField(actual, TY_DATA1) !== 0)) ||
+			buffer.listCount(buffer.typeField(declared, TY_DATA0)) !==
+				buffer.listCount(buffer.typeField(actual, TY_DATA0))
+		) {
+			return false;
+		}
+
+		const ours = buffer.typeField(declared, TY_DATA0);
+		const theirs = buffer.typeField(actual, TY_DATA0);
+		const count = buffer.listCount(ours);
+
+		for (let i = 0; i < count; i++) {
+			if (
+				!this.#unify(
+					buffer.listItem(ours, i),
+					buffer.listItem(theirs, i),
+					from,
+					to,
+					depth - 1,
+				)
+			) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Reads what a generic class's type parameters stand for off the
+	 * instance a `new` made: `T` is `number` where `new Box(1)` made a
+	 * `Box<number>`.
+	 * @param declared The instance type the constructor's signature
+	 *      returns.
+	 * @param actual The type recorded for the `new`.
+	 * @param from The type parameters found, added to.
+	 * @param to What each stands for, added to in step.
+	 * @returns `false` when `actual` is not the class with a type argument
+	 *      known for each parameter of its one declaration.
+	 */
+	#unifyInstance(
+		declared: number,
+		actual: number,
+		from: number[],
+		to: number[],
+	): boolean {
+		const buffer = this.#buffer;
+		const args = buffer.typeField(actual, TY_DATA0);
+
+		if (
+			(buffer.typeField(actual, TY_SHAPE) & TYS_REFERENCE) === 0 ||
+			buffer.typeField(actual, TY_DATA1) !== TYPE_NONE
+		) {
+			return false;
+		}
+
+		const made = this.#hop(actual);
+
+		if (made === actual || made !== this.resolveTypeId(declared)) {
+			return false;
+		}
+
+		const run = buffer.typeParameters(made);
+		const count = buffer.listCount(args);
+
+		// One declaration's parameters, and an argument for each.
+		if (
+			count === 0 ||
+			buffer.listCount(run) !== count + 1 ||
+			buffer.listItem(run, 0) !== count
+		) {
+			return false;
+		}
+
+		for (let i = 0; i < count; i++) {
+			from.push(buffer.listItem(run, 1 + i));
+			to.push(buffer.listItem(args, i));
+		}
+
+		// An argument the walk could not infer stands for nothing.
+		return to.indexOf(TYPE_NONE) === -1;
+	}
+
+	/**
+	 * A type with what some type parameters stand for in their place.
+	 * A type that mentions none of them is answered as it is; one that
+	 * does is made here, where it is a reference, an array, a tuple, a
+	 * union, or a function that mentions them in those ways.
+	 * @param type The type ID, `TYPE_NONE` for a part that states none.
+	 * @param own The type parameters that must be replaced: those of the
+	 *      signature being applied.
+	 * @param from The type parameters known.
+	 * @param to What each stands for.
+	 * @param depth How deep to read.
+	 * @returns The type's ID; `UNSUBSTITUTED` where the type mentions one
+	 *      of `own` that is not known, mentions a parameter in a way this
+	 *      does not write out — in a member of an object type, an
+	 *      intersection, a template literal type, a predicate, an
+	 *      overload — or is one the walk read past, which may.
+	 */
+	#substituted(
+		type: number,
+		own: readonly number[],
+		from: readonly number[],
+		to: readonly number[],
+		depth: number,
+	): number {
+		if (type < TYPE_INTRINSIC_COUNT) {
+			return type;
+		}
+
+		if (depth === 0) {
+			return UNSUBSTITUTED;
+		}
+
+		const buffer = this.#buffer;
+		const flags = buffer.typeField(type, TY_FLAGS);
+		const shape = buffer.typeField(type, TY_SHAPE);
+
+		if (flags === TYF_TYPE_PARAMETER) {
+			const known = from.indexOf(type);
+
+			if (known !== -1) {
+				return to[known];
+			}
+
+			return own.indexOf(type) === -1 ? type : UNSUBSTITUTED;
+		}
+
+		if ((shape & TYS_DEFERRED) !== 0) {
+			return UNSUBSTITUTED;
+		}
+
+		/**
+		 * Replaces through a list of types.
+		 * @param handle The list's pool handle.
+		 * @returns The list replaced, `null` where an item could not be,
+		 *      and the handle itself where nothing in it changed.
+		 */
+		const through = (handle: number): number[] | number | null => {
+			const items = buffer.listItems(handle);
+			let changed = false;
+
+			for (let i = 0; i < items.length; i++) {
+				const next = this.#substituted(
+					items[i],
+					own,
+					from,
+					to,
+					depth - 1,
+				);
+
+				if (next === UNSUBSTITUTED) {
+					return null;
+				}
+
+				changed ||= next !== items[i];
+				items[i] = next;
+			}
+
+			return changed ? items : handle;
+		};
+
+		/**
+		 * Whether one type is left as it is.
+		 * @param part The type ID.
+		 * @returns `true` when it mentions nothing that is replaced.
+		 */
+		const kept = (part: number): boolean =>
+			this.#substituted(part, own, from, to, depth - 1) === part;
+
+		if ((flags & (TYF_UNION | TYF_INTERSECTION)) !== 0) {
+			const parts = through(buffer.typeField(type, TY_DATA0));
+
+			if (typeof parts === "number") {
+				return type;
+			}
+
+			if (parts === null || (flags & TYF_INTERSECTION) !== 0) {
+				return UNSUBSTITUTED;
+			}
+
+			const union = this.#unionOf(parts, false);
+
+			return union === TYPE_NONE ? UNSUBSTITUTED : union;
+		}
+
+		if ((shape & TYS_PREDICATE) !== 0) {
+			return kept(buffer.typeField(type, TY_DATA1))
+				? type
+				: UNSUBSTITUTED;
+		}
+
+		if ((flags & TYF_TEMPLATE_LITERAL) !== 0) {
+			return typeof through(buffer.typeField(type, TY_DATA1)) === "number"
+				? type
+				: UNSUBSTITUTED;
+		}
+
+		if ((flags & TYF_OBJECT) === 0) {
+			return type;
+		}
+
+		if ((shape & (TYS_REFERENCE | TYS_ARRAY | TYS_TUPLE)) !== 0) {
+			const items = through(buffer.typeField(type, TY_DATA0));
+
+			if (typeof items === "number") {
+				return type;
+			}
+
+			if (items === null) {
+				return UNSUBSTITUTED;
+			}
+
+			let second = buffer.typeField(type, TY_DATA1);
+
+			// What the arguments make of a generic alias follows them.
+			if ((shape & TYS_REFERENCE) !== 0 && second !== TYPE_NONE) {
+				second = this.#substituted(second, own, from, to, depth - 1);
+
+				if (second === UNSUBSTITUTED) {
+					return UNSUBSTITUTED;
+				}
+			}
+
+			return buffer.derived(type, items, second);
+		}
+
+		if ((shape & (TYS_FUNCTION | TYS_CONSTRUCTOR)) !== 0) {
+			if ((shape & TYS_OVERLOADED) !== 0) {
+				return typeof through(buffer.typeField(type, TY_DATA0)) ===
+					"number"
+					? type
+					: UNSUBSTITUTED;
+			}
+
+			const parameters = through(buffer.typeField(type, TY_DATA0));
+			const declared = buffer.typeField(type, TY_DATA1);
+			const returns = this.#substituted(
+				declared,
+				own,
+				from,
+				to,
+				depth - 1,
+			);
+
+			if (parameters === null || returns === UNSUBSTITUTED) {
+				return UNSUBSTITUTED;
+			}
+
+			if (typeof parameters === "number" && returns === declared) {
+				return type;
+			}
+
+			// A callback with type parameters of its own is not written out.
+			return buffer.typeParameters(type) === 0
+				? buffer.derived(
+						type,
+						typeof parameters === "number"
+							? buffer.listItems(parameters)
+							: parameters,
+						returns,
+					)
+				: UNSUBSTITUTED;
+		}
+
+		// A class or an interface mentions its own parameters and no other.
+		if ((shape & TYS_ANONYMOUS) === 0) {
+			return type;
+		}
+
+		const first = buffer.typeField(type, TY_MEMBER_FIRST);
+		const count = buffer.typeField(type, TY_MEMBER_COUNT);
+
+		for (let i = 0; i < count; i++) {
+			if (!kept(buffer.memberField(first + i, TM_TYPE))) {
+				return UNSUBSTITUTED;
+			}
+		}
+
+		return kept(buffer.callSignature(type)) &&
+			kept(buffer.constructSignature(type))
+			? type
+			: UNSUBSTITUTED;
 	}
 
 	/**

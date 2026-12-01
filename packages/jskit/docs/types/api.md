@@ -221,9 +221,25 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       the construct signature an interface, a type literal, or a
       constructor type declares, and for a class of the file the one
       constructor it declares, as a signature that returns the class's
-      instance type. It is the signature as declared, so a
-      generic one still mentions its type parameters; what the call
-      infers for them is in the call's own type. `TYPE_NONE` where the
+      instance type. A generic signature answers with what the call
+      made of its type parameters in their place: `(string) => string`
+      for `id(s)` through `function id<T>(x: T): T`, and
+      `new (number) => Box<number>` for `new Box(1)`. That
+      signature is no type of the buffer, so its ID is one the `Types`
+      object keeps beside it, as it keeps a union it makes; it returns
+      the type recorded for the call, and is as exact as that type is —
+      `number` where the checker kept a literal the walk widened.
+      What a type parameter stands for is read off that type and the
+      return type declared: `T` beside `string`, `T[]` beside
+      `string[]`, `Box<T>` beside `Box<string>`. Where that does
+      not say — a type parameter the return type does not mention, or
+      mentions only in a union, a type predicate, or a member of an
+      object type — and where a parameter's type mentions one inside an
+      object type, an intersection, a conditional or mapped type, or a
+      generic callback, the answer is the signature as declared, which
+      still mentions its type parameters. So is the answer for a call
+      a `?.` may stop short, and for a `new` through a generic
+      construct signature. `TYPE_NONE` where the
       walk did not settle on one — arguments that leave a doubt between
       overloads, a spread argument, a callee that is a union or `any`
       — and for a `new` of a class with no constructor of its own,
