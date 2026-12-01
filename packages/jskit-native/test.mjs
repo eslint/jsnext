@@ -168,6 +168,10 @@ if (binding === null) {
 				"export class Root { static shared = 1; static create(): Root { return new Root(); } }",
 				"export class Leaf<T> extends Root { static of<U>(v: U): Leaf<U> { return null!; } static zero = 0; item!: T; }",
 				"export const ctor = Leaf; export const make: new () => Root = Root;",
+				"declare function mix(): any;",
+				"export class FarError extends RangeError { code = 1; }",
+				"export class FarMap extends Map<string, number> { extra = 1; }",
+				"export class Mixed extends mix() { m = 1; }",
 			].join("\n"),
 		);
 		const exported = jskit.inferTypes(exporting, jskit.analyze(exporting));
@@ -187,6 +191,10 @@ if (binding === null) {
 				'import { Root, Leaf, ctor, make } from "./b";',
 				"Leaf.zero; Leaf.shared; Leaf.create(); Leaf.of<string>('a').item; Root.nothing;",
 				"new ctor(); ctor.zero; new make(); ns.Leaf.zero; new ns.Leaf<number>().item;",
+				'import { FarError, FarMap, Mixed } from "./b";',
+				"declare const fe: FarError; declare const fm: FarMap; declare const mx: Mixed;",
+				"fe.message; fe.code; fm.get('a'); fm.extra; mx.m; mx.other;",
+				"class Sub extends FarError {} new Sub().code; class Sub2 extends Mixed {} new Sub2().m;",
 			].join("\n"),
 		);
 		const scope = jskit.analyze(parsed);

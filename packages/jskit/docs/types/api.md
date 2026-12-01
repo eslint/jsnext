@@ -373,11 +373,15 @@ mixin(Base)`, answers with the instance type of the class
           type that is neither, for a class whose `extends` the walk
           has no class for (a call it could not type, a name it
           cannot resolve), for an interface that extends an alias of
-          something that is no object type, for a name with a
-          declaration whose scope is not known beside another, and for
-          a type of the standard library
-          that does extend another — `TypeError` — whose base has no
-          ID in this buffer.
+          something that is no object type, and for a name with a
+          declaration whose scope is not known beside another. A type
+          of the standard library answers with a reference to each
+          type it extends there — `Error` for `TypeError` — which is
+          made beside the buffer and read as any reference is; `null`
+          where it extends one with type arguments, as `Generator<T>`
+          extends `IteratorObject<T>`. A class another file declares
+          answers with what it extends, where that file's buffer was
+          given: a class of that file, or a type of the library's.
         - `getIndexSignatures(node)` — the type's index signatures,
           each `{ keyTypeId, typeId, readonly }` with a key of
           `TYPE_STRING`, `TYPE_NUMBER`, `TYPE_SYMBOL`, or the

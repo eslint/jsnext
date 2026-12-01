@@ -3833,11 +3833,12 @@ export class Types<TNode extends number = number> {
 	 * are one type: the class's base comes first, then the interface's.
 	 *
 	 * A class or an interface that extends nothing answers with an empty
-	 * list. `null` is "no idea": a type that is neither, a class whose
-	 * `extends` is an expression the walk has no class for, a name with
-	 * a declaration whose scope is not known beside another, and a type of the
-	 * standard library that does extend another, whose base has no ID
-	 * here.
+	 * list. A type of the standard library answers with a reference to
+	 * each type it extends there, `Error` for `TypeError`, made beside
+	 * the buffer. `null` is "no idea": a type that is neither, a class
+	 * whose `extends` is an expression the walk has no class for, a name
+	 * with a declaration whose scope is not known beside another, and a
+	 * type of the standard library that extends one with type arguments.
 	 * @param type The type ID.
 	 * @returns The base types' IDs, or `null` when the type is no class
 	 *      or interface whose heritage is known.
@@ -3854,13 +3855,7 @@ export class Types<TNode extends number = number> {
 		const shape = buffer.typeField(type, TY_SHAPE);
 
 		if ((shape & TYS_REFERENCE) !== 0) {
-			const declared = this.#libRecord(type);
-
-			// A base of the library's own has no ID in this buffer.
-			return declared !== TYPE_NONE &&
-				libTypes().reader.typeField(declared, TY_DATA0) === 0
-				? []
-				: null;
+			return this.#libBases(type);
 		}
 
 		if (
@@ -3908,6 +3903,52 @@ export class Types<TNode extends number = number> {
 			) {
 				return null;
 			}
+		}
+
+		return bases;
+	}
+
+	/**
+	 * The types a class or an interface of the standard library extends.
+	 * A base of the library's own has no ID in the file's buffer, so each
+	 * is a reference made beside it, which names the base and is read as
+	 * any reference to a type of the library's is.
+	 * @param type The ID of a reference to the class or interface.
+	 * @returns The bases' type IDs, or `null` for a name that is not the
+	 *      library's, and for a type that extends one with type
+	 *      arguments, `Iterator<T>`, which nothing here writes out.
+	 */
+	#libBases(type: number): number[] | null {
+		const declared = this.#libRecord(type);
+
+		if (declared === TYPE_NONE) {
+			return null;
+		}
+
+		const library = libTypes();
+		const reader = library.reader;
+		const written = reader.listItems(reader.typeField(declared, TY_DATA0));
+		const bases: number[] = [];
+
+		for (let i = 0; i < written.length; i++) {
+			const symbol = reader.typeField(written[i], TY_SYMBOL);
+			const name =
+				symbol === 0
+					? ""
+					: reader.string(reader.symbolField(symbol - 1, SY_NAME));
+			const entry = library.exportOf(name);
+
+			// The base has to be the one the library declares by that name.
+			if (
+				reader.typeField(written[i], TY_DATA0) !== 0 ||
+				entry === -1 ||
+				reader.exportField(entry, EX_TYPE) !==
+					library.recordOf(symbol - 1)
+			) {
+				return null;
+			}
+
+			bases.push(this.#buffer.libReference(name));
 		}
 
 		return bases;
@@ -5963,9 +6004,12 @@ export class Types<TNode extends number = number> {
 	#hasEveryBase(type: number, count: number): boolean {
 		const handle = this.#buffer.typeField(type, TY_NODE);
 
-		// A class read from another file's buffer has no node to ask.
+		/*
+		 * A class read from another file's buffer has no node to ask.
+		 * The walk marked it inexact where its record leaves a base out.
+		 */
 		if (handle === 0) {
-			return false;
+			return (this.#buffer.typeField(type, TY_SHAPE) & TYS_INEXACT) === 0;
 		}
 
 		return (
