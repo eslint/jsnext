@@ -18818,11 +18818,67 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         type_id
     }
 
+    /// The literal type of a numeric literal with a sign written on it:
+    /// `-1` is the literal `-1`, and `+1` the literal `1`. Only a literal
+    /// the sign is written on directly is one, so `-(1)` is a `number`, and
+    /// so is anything with more than white space between the two.
+    /// `TYPE_NONE` for any other expression.
+    fn signed_literal(&mut self, node: u32, operator: u32, operand: u32) -> u32 {
+        let ast = self.ast;
+        let written = ast.field(node, NODE_A);
+
+        if (operator != T_MINUS && operator != T_PLUS) || ast.kind(written) != N_LITERAL {
+            return TYPE_NONE;
+        }
+
+        let subtype = ast.field(written, NODE_A);
+
+        // `+1n` is an error, and no literal.
+        if subtype != LIT_NUMBER && (subtype != LIT_BIGINT || operator != T_MINUS) {
+            return TYPE_NONE;
+        }
+
+        let gap = (ast.start(written) - ast.start(node)) as usize;
+
+        if self.text(node)[1..gap].iter().any(|&unit| unit > 32) {
+            return TYPE_NONE;
+        }
+
+        if operator == T_PLUS {
+            return operand;
+        }
+
+        let mut text: Vec<u16> = vec![45];
+
+        text.extend_from_slice(self.text(written));
+
+        let name = self.builder.intern(&text);
+
+        self.builder.intern_type(
+            if subtype == LIT_BIGINT {
+                TYF_BIGINT_LITERAL
+            } else {
+                TYF_NUMBER_LITERAL
+            },
+            0,
+            0,
+            name,
+            0,
+        )
+    }
+
     /// Types a unary operator by its fixed result.
     fn express_unary(&mut self, node: u32) -> u32 {
         let ast = self.ast;
         let operand = self.express(ast.field(node, NODE_A));
         let operator = ast.field(node, NODE_B);
+        let signed = self.signed_literal(node, operator, operand);
+
+        if signed != TYPE_NONE {
+            self.record(node, signed);
+
+            return signed;
+        }
 
         let type_id = match operator {
             T_NOT => TYPE_BOOLEAN,

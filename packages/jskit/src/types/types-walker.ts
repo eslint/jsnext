@@ -8588,6 +8588,61 @@ export class TypesWalker {
 	}
 
 	/**
+	 * The literal type of a numeric literal with a sign written on it:
+	 * `-1` is the literal `-1`, and `+1` the literal `1`. Only a
+	 * literal the sign is written on directly is one, so `-(1)` is a
+	 * `number`, and so is anything with more than white space between
+	 * the two.
+	 * @param node The `UnaryExpression` node's index.
+	 * @param operator The operator's token.
+	 * @param operand The type ID the operand was given.
+	 * @returns The literal's type ID, or `TYPE_NONE` for any other
+	 *      expression.
+	 */
+	#signedLiteral(node: number, operator: number, operand: number): number {
+		const reader = this.#reader;
+		const written = reader.field(node, NODE_A);
+
+		if (
+			(operator !== T_MINUS && operator !== T_PLUS) ||
+			reader.kind(written) !== N_Literal
+		) {
+			return TYPE_NONE;
+		}
+
+		const subtype = reader.field(written, NODE_A);
+
+		// `+1n` is an error, and no literal.
+		if (
+			subtype !== LIT_NUMBER &&
+			(subtype !== LIT_BIGINT || operator !== T_MINUS)
+		) {
+			return TYPE_NONE;
+		}
+
+		const text = reader.text(node);
+		const gap = reader.start(written) - reader.start(node);
+
+		for (let i = 1; i < gap; i++) {
+			if (text.charCodeAt(i) > 32) {
+				return TYPE_NONE;
+			}
+		}
+
+		return operator === T_PLUS
+			? operand
+			: this.#builder.internType(
+					subtype === LIT_BIGINT
+						? TYF_BIGINT_LITERAL
+						: TYF_NUMBER_LITERAL,
+					0,
+					0,
+					this.#builder.intern(`-${reader.text(written)}`),
+					0,
+				);
+	}
+
+	/**
 	 * The literal type of a `Literal` node.
 	 * @param literal The node index.
 	 * @returns The type ID.
@@ -22223,7 +22278,14 @@ export class TypesWalker {
 		const reader = this.#reader;
 		const operand = this.#express(reader.field(node, NODE_A));
 		const operator = reader.field(node, NODE_B);
+		const signed = this.#signedLiteral(node, operator, operand);
 		let type: number;
+
+		if (signed !== TYPE_NONE) {
+			this.#record(node, signed);
+
+			return signed;
+		}
 
 		switch (operator) {
 			case T_NOT:

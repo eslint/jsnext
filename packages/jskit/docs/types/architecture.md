@@ -463,7 +463,11 @@ The rules are fixed and conservative. The ones worth knowing:
   clauses — where an identifier names a type, not a value.
 - **Operators**: comparisons, `in`, `instanceof`, `!`, `delete` are
   `boolean`; `typeof` is `string`; `void` is `undefined`; unary `+` is
-  `number` always (a bigint operand throws at runtime). `+` concatenates when
+  `number` always (a bigint operand throws at runtime). A sign written
+  directly on a numeric literal makes a literal, as it does for the
+  checker: `-1` is the literal `-1`, `+1` the literal `1`, and `-1n` the
+  literal `-1n`. White space may stand between the two and nothing else,
+  so `-(1)` is a `number`. `+` concatenates when
   either side is string-like, and claims nothing when either side is unknown
   and neither is string-like. Other arithmetic claims nothing when **both**
   operands are unknown — they could both be bigints. `&&`, `||`, and `??`
