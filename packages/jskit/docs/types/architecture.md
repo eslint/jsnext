@@ -1772,11 +1772,12 @@ the imported name:
   it — `shape.area()`, `box.value` on a `Box<string>` — is found in the
   buffer when it is read, as a library type's is. `new` of an imported
   class is an instance of it;
-- a class's **static members** are read from what the class is as a value
-  in the buffer, its constructor. The binding itself stays the name, which
-  is what `new` and an annotation read, and the constructor is brought in
-  when a member of the class is asked for: `Point.origin()` is a `Point`.
-  It is brought in with the static members of every class the buffer says
+- a class's **value** is what the class is as a value in the buffer, its
+  constructor, and that is the type of the binding wherever it is read as
+  one: `Point` on its own is `typeof Point`, and `Point.origin()` is a
+  `Point`. The name alone would be read as the type the class declares,
+  an instance, which is what an annotation means by it and no value is.
+  The constructor is brought in with the static members of every class the buffer says
   it extends, nearest first, since a static member is inherited and none
   can mention a type parameter of its class. A constructor met any other
   way — `export const ctor = Point`, `ns.Point`, a type written

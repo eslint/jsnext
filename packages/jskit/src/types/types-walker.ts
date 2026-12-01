@@ -13683,15 +13683,14 @@ export class TypesWalker {
 				);
 
 				/*
-				 * A value brought in as nothing known stays the name. So
-				 * does a class: the name is what `new` reads, and its
-				 * static members are found when one is asked for.
+				 * A value brought in as nothing known stays the name. A
+				 * class is its constructor, as it is in the file that
+				 * declares it: the name alone would be read as the type
+				 * it declares, an instance.
 				 */
 				if (
 					imported !== TYPE_NONE &&
-					(builder.typeField(imported, TY_SHAPE) & TYS_DEFERRED) ===
-						0 &&
-					(shape & (TYS_CLASS | TYS_REFERENCE)) !== TYS_CLASS
+					(builder.typeField(imported, TY_SHAPE) & TYS_DEFERRED) === 0
 				) {
 					value = imported;
 				}
