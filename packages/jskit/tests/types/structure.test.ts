@@ -317,18 +317,57 @@ both;`;
 		expect(propertiesAt(code, "both;")).toEqual(["p", "base", "q", "e"]);
 	});
 
-	it("answers null where another declaration may add members from elsewhere", () => {
-		const code = `namespace N { export interface Twice { a: number } }
-namespace N { export interface Twice { b: number } }
+	it("reads the declarations of one scope as the one type they are", () => {
+		const code = `namespace N { export interface Twice { a: number } export class Both { c = 1; } }
+namespace N { export interface Twice { b: number } export interface Both { i: number } }
+namespace M { export namespace Deep { export interface D { x: 1 } } }
+namespace M { export namespace Deep { export interface D { y: 2 } } }
 function scoped() { class Local { x = 1; } let inner!: Local; inner; }
 class Local { y = 2; }
+{ interface Block { p: 1 } var first!: Block; }
+{ interface Block { q: 1 } var second!: Block; }
+switch (1) { default: { interface Block { r: 1 } var third!: Block; } }
+class Held { static { interface Block { s: 1 } var fourth!: Block; fourth; } }
 declare const twice: N.Twice;
+declare const both: N.Both;
+declare const deep: M.Deep.D;
 declare const local: Local;
-twice; local;`;
+twice; both; deep; local; first; second; third;`;
 
-		expect(propertiesAt(code, "twice;")).toBeNull();
-		expect(propertiesAt(code, "local;")).toBeNull();
-		expect(propertiesAt(code, "inner;")).toBeNull();
+		// A namespace written twice is one namespace.
+		expect(propertiesAt(code, "twice;")).toEqual(["a", "b"]);
+		expect(propertiesAt(code, "both;")).toEqual(["c", "i"]);
+		expect(propertiesAt(code, "deep;")).toEqual(["x", "y"]);
+
+		// A function and a block each have a scope of their own.
+		expect(propertiesAt(code, "local;")).toEqual(["y"]);
+		expect(propertiesAt(code, "inner;")).toEqual(["x"]);
+		expect(propertiesAt(code, "first;")).toEqual(["p"]);
+		expect(propertiesAt(code, "second;")).toEqual(["q"]);
+		expect(propertiesAt(code, "third;")).toEqual(["r"]);
+		expect(propertiesAt(code, "fourth;")).toEqual(["s"]);
+	});
+
+	it("answers null where a declaration's scope is not known", () => {
+		const code = `namespace N { interface Kept { a: number } export declare const one: Kept; }
+namespace N { interface Kept { b: number } export declare const two: Kept; }
+declare namespace Ambient { interface X { a: 1 } }
+declare namespace Ambient { interface X { b: 1 } }
+declare module "far" { interface Y { a: 1 } }
+interface Y { b: 1 }
+namespace A.B { export interface Z { a: 1 } }
+namespace A.B { export interface Z { b: 1 } }
+declare const x: Ambient.X;
+declare const y: Y;
+declare const z: A.B.Z;
+const one = N.one;
+one; x; y; z;`;
+
+		// Not exported, which an ambient namespace exports all the same.
+		expect(propertiesAt(code, "one;")).toBeNull();
+		expect(propertiesAt(code, "x;")).toBeNull();
+		expect(propertiesAt(code, "y;")).toBeNull();
+		expect(propertiesAt(code, "z;")).toBeNull();
 	});
 
 	it("lists what an object literal spreads in and what it computes a key for", () => {
@@ -928,9 +967,12 @@ declare const f: Far;
 declare const g: Promise<string>;
 a; b; c; d; e; f; g;`;
 
-		for (const name of ["a", "b", "c", "d", "e", "f"]) {
+		for (const name of ["a", "b", "c", "d", "f"]) {
 			expect(basesAt(code, `${name};`)).toBeNull();
 		}
+
+		// A class of the same name in a function is another class.
+		expect(basesAt(code, "e;")).toEqual([]);
 
 		// The library's `Promise` extends nothing.
 		expect(basesAt(code, "g;")).toEqual([]);

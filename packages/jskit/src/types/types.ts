@@ -18,11 +18,20 @@ import {
 	MKIND_CONSTRUCTOR,
 	MKIND_MASK,
 	MKIND_SHIFT,
+	MODULE_GLOBAL,
+	MODULE_KIND_MASK,
+	MODULE_KIND_SHIFT,
 	NF_OPTIONAL,
 	NF_STATIC,
 	NODE_C,
 	N_AccessorProperty,
 	N_AssignmentPattern,
+	N_BlockStatement,
+	N_ExportNamedDeclaration,
+	N_StaticBlock,
+	N_SwitchStatement,
+	N_TSModuleBlock,
+	N_TSModuleDeclaration,
 	N_PropertyDefinition,
 	N_TSAbstractAccessorProperty,
 	N_TSAbstractMethodDefinition,
@@ -803,20 +812,15 @@ export class Types<TNode extends number = number> {
 	#sourceMissing = false;
 
 	/**
-	 * The names of the classes and interfaces another declaration may add
-	 * members to, built on the first question about a type's structure.
+	 * The record of each class and interface the file declares to the
+	 * records of every declaration that makes the one type with it, the
+	 * class's first — `null` where which those are is not known. Built
+	 * on the first question about a type's structure.
 	 */
-	#declaredApart: Set<string> | null = null;
+	#declarations: Map<number, number[] | null> | null = null;
 
 	/** Every name the file declares a class or an interface under. */
 	readonly #declaredNames = new Set<string>();
-
-	/**
-	 * The name of each class and interface declared apart to the records
-	 * of its declarations, where they are all one type: a class and an
-	 * interface that share one scope. The class's record comes first.
-	 */
-	readonly #mergedRecords = new Map<string, number[]>();
 
 	/** The record of each interface to the nodes that declare it. */
 	readonly #interfaceNodes = new Map<number, number[]>();
@@ -3423,9 +3427,10 @@ export class Types<TNode extends number = number> {
 	 * literal, or an object literal, with every base it extends. A base
 	 * may be a class or an interface of the standard library, whose
 	 * members are read from the library's buffer, and what the expression
-	 * after `extends` constructs, where the walk typed it. A class and
-	 * an interface of one name in one scope are one type, and are listed
-	 * together.
+	 * after `extends` constructs, where the walk typed it. Declarations
+	 * that are one type are listed together: a class and an interface of
+	 * one name in one scope, and what a namespace written twice exports
+	 * under one name.
 	 *
 	 * An object literal lists what it spreads in, `{ ...o, a: 1 }`, where
 	 * that is an object whose own structure is known, and a member under
@@ -3829,8 +3834,8 @@ export class Types<TNode extends number = number> {
 	 *
 	 * A class or an interface that extends nothing answers with an empty
 	 * list. `null` is "no idea": a type that is neither, a class whose
-	 * `extends` is an expression the walk has no class for, a name whose
-	 * declarations are in more than one scope, and a type of the
+	 * `extends` is an expression the walk has no class for, a name with
+	 * a declaration whose scope is not known beside another, and a type of the
 	 * standard library that does extend another, whose base has no ID
 	 * here.
 	 * @param type The type ID.
@@ -3910,30 +3915,15 @@ export class Types<TNode extends number = number> {
 
 	/**
 	 * The records of a class's or an interface's declarations: its one
-	 * record, or those of a class and an interface of one name in one
-	 * scope, which are one type.
+	 * record, or those of every declaration that makes one type with it.
 	 * @param type The class's or interface's type ID.
 	 * @returns The records, the class's first, or `null` when another
 	 *      declaration of the name may add to the type from elsewhere.
 	 */
 	#declarationsOf(type: number): number[] | null {
-		if (!this.#isDeclaredApart(type)) {
-			return [type];
-		}
+		const records = this.#declarationsIn().get(type);
 
-		const buffer = this.#buffer;
-		const merged = this.#mergedRecords.get(
-			buffer.string(
-				buffer.symbolField(
-					buffer.typeField(type, TY_SYMBOL) - 1,
-					SY_NAME,
-				),
-			),
-		);
-
-		return merged !== undefined && merged.indexOf(type) !== -1
-			? merged
-			: null;
+		return records === undefined ? [type] : records;
 	}
 
 	/**
@@ -5743,122 +5733,221 @@ export class Types<TNode extends number = number> {
 
 	/**
 	 * Whether a class or an interface may have members its record lacks
-	 * because another declaration of its name adds them. The record of an
-	 * interface holds every declaration the walk merged: those that share
-	 * one scope. An interface that adds to a class of its name is not
-	 * merged into the class's record, and two declarations in different
-	 * blocks may be one type all the same, as in a namespace written
-	 * twice. Both are judged by name over the whole file — any two
-	 * declarations of a name that the walk did not make one record —
-	 * which errs toward answering nothing.
+	 * because another declaration of its name adds them.
 	 * @param type The class's or interface's type ID.
 	 * @returns `true` when the record may not be the whole type.
 	 */
 	#isDeclaredApart(type: number): boolean {
-		let apart = this.#declaredApart;
+		const records = this.#declarationsIn().get(type);
 
-		if (apart === null) {
-			const reader = this.#reader;
-			const buffer = this.#buffer;
-			const records = new Map<string, number>();
-			const declared = new Map<string, number[]>();
+		return records !== undefined && records?.length !== 1;
+	}
 
-			apart = new Set();
-
-			for (let node = 1; node < reader.nodeCount; node++) {
-				const kind = reader.kind(node);
-
-				if (
-					kind !== N_ClassDeclaration &&
-					kind !== N_TSInterfaceDeclaration
-				) {
-					continue;
-				}
-
-				const id = reader.field(node, NODE_A);
-
-				if (id === 0) {
-					continue;
-				}
-
-				/*
-				 * Declarations the walk merged are typed by one record. A
-				 * class is typed by its constructor, which is no other
-				 * declaration's record.
-				 */
-				const name = reader.text(id);
-				const record = this.#buffer.typeOfNode(
-					typeNodeHandle(reader, node),
-				);
-				const seen = records.get(name);
-
-				this.#declaredNames.add(name);
-
-				if (seen === undefined) {
-					records.set(name, record);
-				} else if (seen !== record || record === TYPE_NONE) {
-					apart.add(name);
-				}
-
-				// What the name's values are: a class's instances.
-				const instance =
-					kind === N_ClassDeclaration
-						? buffer.typeField(record, TY_DATA1)
-						: record;
-				const instances = declared.get(name) ?? [];
-
-				if (kind === N_ClassDeclaration) {
-					instances.unshift(instance);
-				} else if (instances.indexOf(instance) === -1) {
-					instances.push(instance);
-				}
-
-				declared.set(name, instances);
-
-				if (kind === N_TSInterfaceDeclaration) {
-					const nodes = this.#interfaceNodes.get(record) ?? [];
-
-					nodes.push(node);
-					this.#interfaceNodes.set(record, nodes);
-				}
-			}
-
-			/*
-			 * Declarations that share one scope name one symbol of it, and
-			 * are one type: a class and the interface that adds to it.
-			 */
-			for (const name of apart) {
-				const instances = declared.get(name) as number[];
-				let target = -1;
-
-				for (let i = 0; i < instances.length && target !== 0; i++) {
-					const symbol = buffer.typeField(instances[i], TY_SYMBOL);
-					const scoped =
-						instances[i] === TYPE_NONE || symbol === 0
-							? 0
-							: buffer.symbolField(symbol - 1, SY_TARGET);
-
-					target = target === -1 || target === scoped ? scoped : 0;
-				}
-
-				if (target > 0) {
-					this.#mergedRecords.set(name, instances);
-				}
-			}
-
-			this.#declaredApart = apart;
+	/**
+	 * Which declarations of the file make one type. Two declarations of
+	 * a class or an interface do where they are in one scope, and where
+	 * each is exported from a namespace of one name: a namespace written
+	 * twice is one namespace. Two in different blocks or functions are
+	 * two types that share a name.
+	 *
+	 * The queries have no scopes to ask, so the scope is read off the
+	 * syntax tree: the block, the `switch`, or the namespace body a
+	 * declaration is written in, or none for the top of the file. It is
+	 * not known for a declaration in a namespace that is not exported
+	 * from it, which an ambient namespace exports all the same, nor in
+	 * `declare global` or `declare module "name"`. A name with such a
+	 * declaration and any other is `null`.
+	 * @returns The record of each declaration to its type's records.
+	 */
+	#declarationsIn(): Map<number, number[] | null> {
+		if (this.#declarations !== null) {
+			return this.#declarations;
 		}
 
-		const symbol = this.#buffer.typeField(type, TY_SYMBOL);
+		const reader = this.#reader;
+		const buffer = this.#buffer;
+		const nodes: number[] = [];
+		const found = new Map<number, number[] | null>();
 
-		return (
-			symbol !== 0 &&
-			apart.has(
-				this.#buffer.string(
-					this.#buffer.symbolField(symbol - 1, SY_NAME),
-				),
-			)
+		this.#declarations = found;
+
+		for (let node = 1; node < reader.nodeCount; node++) {
+			const kind = reader.kind(node);
+
+			if (
+				kind === N_ClassDeclaration ||
+				kind === N_TSInterfaceDeclaration ||
+				kind === N_BlockStatement ||
+				kind === N_StaticBlock ||
+				kind === N_SwitchStatement ||
+				kind === N_TSModuleDeclaration ||
+				kind === N_TSModuleBlock ||
+				kind === N_ExportNamedDeclaration
+			) {
+				nodes.push(node);
+			}
+		}
+
+		// Outer before inner: by where each starts, the longer first.
+		nodes.sort(
+			(a, b) =>
+				reader.start(a) - reader.start(b) ||
+				reader.end(b) - reader.end(a),
 		);
+
+		// What is open around the node: where each ends, and its scope.
+		const ends: number[] = [];
+		const kinds: number[] = [];
+		const keys: (string | null)[] = [];
+
+		// The declarations of each name in each scope, and the names in doubt.
+		const scoped = new Map<string, Map<string, number[]>>();
+		const doubted = new Set<string>();
+
+		for (let i = 0; i < nodes.length; i++) {
+			const node = nodes[i];
+			const kind = reader.kind(node);
+
+			while (
+				ends.length > 0 &&
+				ends[ends.length - 1] <= reader.start(node)
+			) {
+				ends.pop();
+				kinds.pop();
+				keys.pop();
+			}
+
+			const top = ends.length - 1;
+			const exported =
+				top >= 0 && kinds[top] === N_ExportNamedDeclaration;
+			const around = exported ? top - 1 : top;
+
+			/*
+			 * The scope the node is declared in: none at the top of the
+			 * file, a namespace's by its name where the node is exported
+			 * from it, and any other block's by the block.
+			 */
+			let scope: string | null = "";
+
+			if (around >= 0) {
+				scope =
+					kinds[around] !== N_TSModuleBlock
+						? keys[around]
+						: exported && keys[around] !== null
+							? `${keys[around]}|`
+							: null;
+			}
+
+			let key: string | null = `#${node}`;
+
+			if (kind === N_ExportNamedDeclaration) {
+				key = null;
+			} else if (kind === N_TSModuleBlock) {
+				// The body of the namespace whose declaration is around it.
+				key = top >= 0 ? keys[top] : null;
+			} else if (kind === N_TSModuleDeclaration) {
+				const id = reader.field(node, NODE_A);
+
+				key =
+					scope !== null &&
+					reader.kind(id) === N_Identifier &&
+					(reader.flags(node) & MODULE_KIND_MASK) >>>
+						MODULE_KIND_SHIFT !==
+						MODULE_GLOBAL
+						? `${scope}/${reader.text(id)}`
+						: null;
+			} else if (
+				kind === N_ClassDeclaration ||
+				kind === N_TSInterfaceDeclaration
+			) {
+				const id = reader.field(node, NODE_A);
+
+				if (id !== 0) {
+					const name = reader.text(id);
+					const scopes =
+						scoped.get(name) ?? new Map<string, number[]>();
+					const declared = scopes.get(scope ?? "?") ?? [];
+
+					this.#declaredNames.add(name);
+					declared.push(node);
+					scopes.set(scope ?? "?", declared);
+					scoped.set(name, scopes);
+
+					if (scope === null) {
+						doubted.add(name);
+					}
+				}
+
+				// A class's body holds no declaration; its methods' do.
+				continue;
+			}
+
+			ends.push(reader.end(node));
+			kinds.push(kind);
+			keys.push(key);
+		}
+
+		for (const [name, scopes] of scoped) {
+			// A declaration in doubt may be one type with any other.
+			let count = 0;
+
+			for (const declared of scopes.values()) {
+				count += declared.length;
+			}
+
+			const doubt = doubted.has(name) && count > 1;
+
+			for (const declared of scopes.values()) {
+				const records: number[] = [];
+				let known = !doubt;
+
+				for (let i = 0; i < declared.length; i++) {
+					const node = declared[i];
+					const isClass = reader.kind(node) === N_ClassDeclaration;
+					const typed = buffer.typeOfNode(
+						typeNodeHandle(reader, node),
+					);
+
+					// A class is typed by its constructor, its values by instance.
+					const record =
+						isClass && typed !== TYPE_NONE
+							? buffer.typeField(typed, TY_DATA1)
+							: typed;
+
+					if (record === TYPE_NONE) {
+						known = false;
+						continue;
+					}
+
+					if (!isClass) {
+						const written = this.#interfaceNodes.get(record) ?? [];
+
+						written.push(node);
+						this.#interfaceNodes.set(record, written);
+					}
+
+					if (records.indexOf(record) !== -1) {
+						continue;
+					}
+
+					if (isClass) {
+						records.unshift(record);
+					} else {
+						records.push(record);
+					}
+				}
+
+				for (let i = 0; i < records.length; i++) {
+					// A record two scopes share is one nothing here explains.
+					found.set(
+						records[i],
+						known && !found.has(records[i]) ? records : null,
+					);
+				}
+			}
+		}
+
+		return found;
 	}
 
 	/**
