@@ -15,7 +15,19 @@
 
 import {
 	AstReader,
+	MKIND_CONSTRUCTOR,
+	MKIND_MASK,
+	MKIND_SHIFT,
 	NF_OPTIONAL,
+	NF_STATIC,
+	NODE_C,
+	N_AccessorProperty,
+	N_AssignmentPattern,
+	N_PropertyDefinition,
+	N_TSAbstractAccessorProperty,
+	N_TSAbstractMethodDefinition,
+	N_TSAbstractPropertyDefinition,
+	N_TSParameterProperty,
 	NODE_A,
 	NODE_B,
 	NODE_D,
@@ -57,7 +69,7 @@ import { type NodeRef } from "../scope/index.js";
 import { typeNodeAtHandle, typeNodeHandle } from "./handles.js";
 import { TypesBufferReader } from "./types-buffer-reader.js";
 import { boxedTypes } from "./boxed-types.js";
-import { libTypes } from "./lib-types.js";
+import { libSymbolMembers, libTypes } from "./lib-types.js";
 import { TypesOverlay } from "./types-overlay.js";
 import {
 	EXF_DEPRECATED,
@@ -262,6 +274,21 @@ interface Structure {
 
 	/** The index signatures no record of the buffer holds. */
 	indexes: IndexSignature[];
+
+	/**
+	 * The `TMF_INDEX_*` flags of the index signatures a type of the
+	 * standard library declares, whose types have no ID in the buffer.
+	 */
+	libIndexes: number;
+}
+
+/** What is known of a class or an interface of the standard library. */
+interface LibMembers {
+	/** The names of its members, its own and those it inherits. */
+	names: string[];
+
+	/** The `TMF_INDEX_*` flags of the index signatures it declares. */
+	indexes: number;
 }
 
 /** What a declaration writes that its record leaves out. */
@@ -718,7 +745,13 @@ export class Types<TNode extends number = number> {
 	 * The member names of each class and interface of the standard
 	 * library asked about, `null` where they are not all known.
 	 */
-	readonly #libNames = new Map<string, string[] | null>();
+	readonly #libNames = new Map<string, LibMembers | null>();
+
+	/**
+	 * Whether every `Symbol` the file writes is the global: `null` until
+	 * it is asked.
+	 */
+	#symbolIsGlobal: boolean | null = null;
 
 	/**
 	 * What to add to a type's ID in the buffer of the primitives' members
@@ -3316,19 +3349,27 @@ export class Types<TNode extends number = number> {
 	 * a computed key whose type is one string or number literal. A union
 	 * of object types lists the names every constituent has.
 	 *
-	 * `null` for an intersection, a function, an array, a type that
+	 * A member declared under a well-known symbol is listed under the
+	 * name it is written by, `[Symbol.iterator]`. No record holds one,
+	 * so it is a name only: `propertyTypeIdById()` answers `TYPE_NONE`
+	 * for it. It is read off the declaration for a type of this file,
+	 * where every `Symbol` the file writes is the global, and off a list
+	 * made beside the library's buffer for a type of the library's.
+	 *
+	 * An array's members are those of the library's `Array`, or of
+	 * `ReadonlyArray`. An array literal answers only where nothing
+	 * around it gives it a type, as `typeArgumentIdsById()` has it.
+	 *
+	 * `null` for an intersection, a function, a tuple, a type that
 	 * extends one declared in a file no buffer was given for, and
-	 * anything that has a member this cannot name: a key computed from a
-	 * symbol or from anything wider than a literal, a call signature, a
+	 * anything that has a member this cannot name: a key computed from
+	 * anything but a literal or a well-known symbol, a call signature, a
 	 * spread of a class's instance or of a union.
 	 *
 	 * A primitive's members are those of the interface the standard
-	 * library boxes it as, on the terms `propertyTypeIdById()` keeps. A
-	 * `number` and a `boolean` answer with the members of `Number`
-	 * and of `Boolean`. A `string`, a `bigint`, and a `symbol`
-	 * answer `null`: `String`, `BigInt`, and `Symbol` each declare
-	 * a member under a symbol, `[Symbol.iterator]`, which no buffer
-	 * records, so the list would be short of it.
+	 * library boxes it as, on the terms `propertyTypeIdById()` keeps: a
+	 * `string` answers with the members of `String`, and
+	 * `[Symbol.iterator]` among them.
 	 * @param type The type ID.
 	 * @returns The names, in the order declared, or `null` when the
 	 *      type's members are not all known.
@@ -3421,6 +3462,7 @@ export class Types<TNode extends number = number> {
 					this.#reader.kind(
 						typeNodeAtHandle(this.#reader, handle),
 					) === N_ObjectExpression) ||
+				structure.libIndexes !== 0 ||
 				this.#indexesOf(structure).length !== 0
 			) {
 				return null;
@@ -3748,7 +3790,10 @@ export class Types<TNode extends number = number> {
 
 		const structure = this.#structure(type);
 
-		return structure === null ? null : this.#indexesOf(structure);
+		// An index signature of the library's has a type with no ID here.
+		return structure === null || structure.libIndexes !== 0
+			? null
+			: this.#indexesOf(structure);
 	}
 
 	/**
@@ -4361,7 +4406,12 @@ export class Types<TNode extends number = number> {
 	 *      type whose whole structure is known.
 	 */
 	#structure(type: number): Structure | null {
-		const structure: Structure = { records: [], names: [], indexes: [] };
+		const structure: Structure = {
+			records: [],
+			names: [],
+			indexes: [],
+			libIndexes: 0,
+		};
 
 		return this.#collectStructure(type, structure, LOOKUP_DEPTH)
 			? structure
@@ -4390,17 +4440,47 @@ export class Types<TNode extends number = number> {
 
 		const shape = buffer.typeField(type, TY_SHAPE);
 
-		// A class or an interface of the standard library, by its names.
-		if ((shape & TYS_REFERENCE) !== 0) {
-			const names = this.#libMemberNames(type);
+		// An array, by the names of the library's interface for one.
+		if ((shape & (TYS_ARRAY | TYS_TUPLE)) === TYS_ARRAY) {
+			const members = this.#libArrayMembers(
+				(shape & TYS_READONLY) !== 0 ? "ReadonlyArray" : "Array",
+			);
 
-			if (names === null) {
+			/*
+			 * An array literal may be a tuple by where it is written,
+			 * which has a member for each element besides.
+			 */
+			if (
+				members === null ||
+				(buffer.typeField(type, TY_NODE) !== 0 &&
+					!this.#isWritten(type) &&
+					!this.#isFreeLiteral(type))
+			) {
 				return false;
 			}
 
-			for (let i = 0; i < names.length; i++) {
-				structure.names.push(names[i]);
+			for (let i = 0; i < members.names.length; i++) {
+				structure.names.push(members.names[i]);
 			}
+
+			structure.libIndexes |= members.indexes;
+
+			return true;
+		}
+
+		// A class or an interface of the standard library, by its names.
+		if ((shape & TYS_REFERENCE) !== 0) {
+			const members = this.#libMemberNames(type);
+
+			if (members === null) {
+				return false;
+			}
+
+			for (let i = 0; i < members.names.length; i++) {
+				structure.names.push(members.names[i]);
+			}
+
+			structure.libIndexes |= members.indexes;
 
 			return true;
 		}
@@ -4469,6 +4549,35 @@ export class Types<TNode extends number = number> {
 			return true;
 		}
 
+		// The interface a primitive is boxed as: the library's list says.
+		if (this.#boxOffset !== -1 && type >= this.#boxOffset) {
+			const boxed = boxedTypes();
+
+			for (let box = 0; box < BOX_INTERFACES.length; box++) {
+				if (
+					boxed.exportField(box, EX_VALUE) + this.#boxOffset !==
+					type
+				) {
+					continue;
+				}
+
+				const symbols = libSymbolMembers(BOX_INTERFACES[box]);
+
+				if (symbols === null) {
+					return false;
+				}
+
+				for (let i = 0; i < symbols.length; i++) {
+					structure.names.push(symbols[i]);
+				}
+
+				// `String` is the one that is indexed, by number.
+				structure.libIndexes |= box === 0 ? TMF_INDEX_NUMBER : 0;
+
+				return true;
+			}
+		}
+
 		let unrecorded = this.#unrecorded.get(type);
 
 		if (unrecorded === undefined) {
@@ -4489,7 +4598,12 @@ export class Types<TNode extends number = number> {
 		}
 
 		for (let i = 0; i < unrecorded.spreads.length; i++) {
-			const spread: Structure = { records: [], names: [], indexes: [] };
+			const spread: Structure = {
+				records: [],
+				names: [],
+				indexes: [],
+				libIndexes: 0,
+			};
 
 			/*
 			 * A spread copies an object's own properties, which is every
@@ -4502,6 +4616,7 @@ export class Types<TNode extends number = number> {
 					spread,
 					depth - 1,
 				) ||
+				spread.libIndexes !== 0 ||
 				this.#indexesOf(spread).length !== 0
 			) {
 				return false;
@@ -4528,15 +4643,16 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
-	 * Reads off a declaration what its record leaves out: an index
-	 * signature keyed by a symbol or a template pattern, and for an
-	 * object literal a member under a computed key and what it spreads
-	 * in.
+	 * Reads off a declaration what its record leaves out: a member
+	 * under a well-known symbol, an index signature keyed by a symbol or
+	 * a template pattern, and for an object literal a member under a
+	 * computed key and what it spreads in.
 	 * @param type The ID of a record marked inexact.
 	 * @returns What it leaves out, or `null` where that is more than
 	 *      this can say: a call signature, a key computed from anything
-	 *      but one string or number literal, an index signature keyed by
-	 *      a named type, and any record of a class or of another file.
+	 *      but a well-known symbol or, in an object literal, one string
+	 *      or number literal, an index signature keyed by a named type,
+	 *      and any record of another file.
 	 */
 	#readUnrecorded(type: number): Unrecorded | null {
 		const buffer = this.#buffer;
@@ -4575,9 +4691,11 @@ export class Types<TNode extends number = number> {
 
 					unrecorded.spreads.push(spread);
 				} else if ((reader.flags(property) & NF_COMPUTED) !== 0) {
-					const name = this.#literalKey(
-						buffer.typeOfNode(typeNodeHandle(reader, first)),
-					);
+					const name =
+						this.#symbolKey(first) ??
+						this.#literalKey(
+							buffer.typeOfNode(typeNodeHandle(reader, first)),
+						);
 
 					if (name === null) {
 						return null;
@@ -4588,6 +4706,12 @@ export class Types<TNode extends number = number> {
 			}
 
 			return unrecorded;
+		}
+
+		if (kind === N_ClassDeclaration || kind === N_ClassExpression) {
+			return this.#readUnrecordedClass(node, unrecorded)
+				? unrecorded
+				: null;
 		}
 
 		// Every declaration of an interface, or the one type literal.
@@ -4614,7 +4738,15 @@ export class Types<TNode extends number = number> {
 					memberKind === N_TSMethodSignature
 				) {
 					if ((reader.flags(member) & NF_COMPUTED) !== 0) {
-						return null;
+						const name = this.#symbolKey(
+							reader.field(member, NODE_A),
+						);
+
+						if (name === null) {
+							return null;
+						}
+
+						unrecorded.names.push(name);
 					}
 
 					continue;
@@ -4637,6 +4769,176 @@ export class Types<TNode extends number = number> {
 		}
 
 		return unrecorded;
+	}
+
+	/**
+	 * Reads off a class's body what its instances' record leaves out.
+	 * @param node The class's node index.
+	 * @param unrecorded What is left out, added to.
+	 * @returns `false` where that is more than this can say: a key
+	 *      computed from anything but a well-known symbol, an index
+	 *      signature keyed by anything but a symbol, and a parameter
+	 *      property that is a pattern.
+	 */
+	#readUnrecordedClass(node: number, unrecorded: Unrecorded): boolean {
+		const reader = this.#reader;
+		const members = reader.field(reader.field(node, NODE_C), NODE_A);
+		const size = reader.listSize(members);
+
+		for (let i = 0; i < size; i++) {
+			const member = reader.listItem(members, i);
+			const kind = reader.kind(member);
+			const flags = reader.flags(member);
+
+			if (
+				(kind === N_MethodDefinition ||
+					kind === N_TSAbstractMethodDefinition) &&
+				(flags & MKIND_MASK) >>> MKIND_SHIFT === MKIND_CONSTRUCTOR
+			) {
+				const parameters = reader.field(
+					reader.field(member, NODE_B),
+					NODE_B,
+				);
+
+				for (let j = 0; j < reader.listSize(parameters); j++) {
+					const parameter = reader.listItem(parameters, j);
+					let binding = reader.field(parameter, NODE_A);
+
+					if (reader.kind(parameter) !== N_TSParameterProperty) {
+						continue;
+					}
+
+					if (reader.kind(binding) === N_AssignmentPattern) {
+						binding = reader.field(binding, NODE_A);
+					}
+
+					if (reader.kind(binding) !== N_Identifier) {
+						return false;
+					}
+				}
+
+				continue;
+			}
+
+			// A static member is the constructor's, not an instance's.
+			if ((flags & NF_STATIC) !== 0) {
+				continue;
+			}
+
+			if (kind === N_TSIndexSignature) {
+				const index = this.#indexSignatureAt(member);
+
+				if (
+					index === null ||
+					(index.keyTypeId !== TYPE_NONE &&
+						index.keyTypeId !== TYPE_SYMBOL)
+				) {
+					return false;
+				}
+
+				if (index.keyTypeId !== TYPE_NONE) {
+					unrecorded.indexes.push(index);
+				}
+
+				continue;
+			}
+
+			if (
+				(flags & NF_COMPUTED) === 0 ||
+				(kind !== N_MethodDefinition &&
+					kind !== N_TSAbstractMethodDefinition &&
+					kind !== N_PropertyDefinition &&
+					kind !== N_TSAbstractPropertyDefinition &&
+					kind !== N_AccessorProperty &&
+					kind !== N_TSAbstractAccessorProperty)
+			) {
+				continue;
+			}
+
+			const name = this.#symbolKey(reader.field(member, NODE_A));
+
+			if (name === null) {
+				return false;
+			}
+
+			unrecorded.names.push(name);
+		}
+
+		return true;
+	}
+
+	/**
+	 * The name a member has under a key written as a well-known symbol,
+	 * `Symbol.iterator`: `[Symbol.iterator]`. `Symbol` has to be the
+	 * global, which it is taken to be only in a file that writes the name
+	 * nowhere but before a `.` and as what is called, where it can
+	 * declare nothing.
+	 * @param key The key expression's node index.
+	 * @returns The name, or `null` for any other key.
+	 */
+	#symbolKey(key: number): string | null {
+		const reader = this.#reader;
+
+		if (
+			reader.kind(key) !== N_MemberExpression ||
+			(reader.flags(key) & NF_COMPUTED) !== 0
+		) {
+			return null;
+		}
+
+		const object = reader.field(key, NODE_A);
+		const property = reader.field(key, NODE_B);
+
+		if (
+			reader.kind(object) !== N_Identifier ||
+			reader.kind(property) !== N_Identifier ||
+			reader.text(object) !== "Symbol"
+		) {
+			return null;
+		}
+
+		if (this.#symbolIsGlobal === null) {
+			let written = 0;
+			let read = 0;
+
+			for (let node = 1; node < reader.nodeCount; node++) {
+				const kind = reader.kind(node);
+
+				if (kind === N_Identifier) {
+					if (
+						reader.end(node) - reader.start(node) === 6 &&
+						reader.text(node) === "Symbol"
+					) {
+						written++;
+					}
+
+					continue;
+				}
+
+				if (
+					(kind !== N_MemberExpression ||
+						(reader.flags(node) & NF_COMPUTED) !== 0) &&
+					kind !== N_CallExpression
+				) {
+					continue;
+				}
+
+				const used = reader.field(node, NODE_A);
+
+				if (
+					reader.kind(used) === N_Identifier &&
+					reader.text(used) === "Symbol"
+				) {
+					read++;
+				}
+			}
+
+			this.#symbolIsGlobal = written === read;
+		}
+
+		return this.#symbolIsGlobal
+			? `[Symbol.${reader.text(property)}]`
+			: null;
 	}
 
 	/**
@@ -4671,6 +4973,12 @@ export class Types<TNode extends number = number> {
 				break;
 			case N_TSTemplateLiteralType:
 				keyTypeId = buffer.typeOfNode(typeNodeHandle(reader, key));
+
+				// A pattern the walk did not read, as in a class's body.
+				if (keyTypeId === TYPE_NONE) {
+					return null;
+				}
+
 				break;
 			default:
 				return null;
@@ -4720,12 +5028,12 @@ export class Types<TNode extends number = number> {
 	 * standard library, its own and those of each type it extends, read
 	 * from the library's buffer.
 	 * @param type The ID of a reference to it.
-	 * @returns The names, or `null` for a name that is not the
-	 *      library's, and for a type with a member the library's buffer
-	 *      does not name: one under a symbol, an index signature, a call
-	 *      signature.
+	 * @returns The names and which keys it is indexed by, or `null` for
+	 *      a name that is not the library's, and for a type with a member
+	 *      nothing here names: a call signature, a key computed from
+	 *      anything but a well-known symbol.
 	 */
-	#libMemberNames(type: number): string[] | null {
+	#libMemberNames(type: number): LibMembers | null {
 		const declared = this.#libRecord(type);
 
 		if (declared === TYPE_NONE) {
@@ -4733,9 +5041,47 @@ export class Types<TNode extends number = number> {
 		}
 
 		const buffer = this.#buffer;
-		const name = buffer.string(
-			buffer.symbolField(buffer.typeField(type, TY_SYMBOL) - 1, SY_NAME),
+
+		return this.#libMembersOf(
+			buffer.string(
+				buffer.symbolField(
+					buffer.typeField(type, TY_SYMBOL) - 1,
+					SY_NAME,
+				),
+			),
+			declared,
 		);
+	}
+
+	/**
+	 * The names of the members of an array, which are those of the
+	 * standard library's `Array` or `ReadonlyArray`.
+	 * @param name The interface's name.
+	 * @returns The names, or `null` in a file that declares more of the
+	 *      interface.
+	 */
+	#libArrayMembers(name: string): LibMembers | null {
+		// Filled by the same pass over the program that finds what is apart.
+		this.#isDeclaredApart(TYPE_NONE);
+
+		const library = libTypes();
+		const entry = library.exportOf(name);
+
+		return this.#declaredNames.has(name) || entry === -1
+			? null
+			: this.#libMembersOf(
+					name,
+					library.reader.exportField(entry, EX_TYPE),
+				);
+	}
+
+	/**
+	 * The core of `#libMemberNames()`.
+	 * @param name The class's or interface's name.
+	 * @param declared Its record's type ID in the library's buffer.
+	 * @returns The names and which keys it is indexed by, or `null`.
+	 */
+	#libMembersOf(name: string, declared: number): LibMembers | null {
 		const known = this.#libNames.get(name);
 
 		if (known !== undefined) {
@@ -4745,6 +5091,7 @@ export class Types<TNode extends number = number> {
 		const library = libTypes();
 		const reader = library.reader;
 		const names: string[] = [];
+		let indexes = 0;
 
 		/**
 		 * Adds the names of a record of the library's and of its bases.
@@ -4757,25 +5104,45 @@ export class Types<TNode extends number = number> {
 			const first = reader.typeField(record, TY_MEMBER_FIRST);
 			const count = reader.typeField(record, TY_MEMBER_COUNT);
 			const bases = reader.typeField(record, TY_DATA0);
+			const symbol = reader.typeField(record, TY_SYMBOL);
+
+			// What the record leaves out: members under a symbol, or more.
+			const symbols =
+				(shape & TYS_INEXACT) === 0
+					? []
+					: symbol === 0
+						? null
+						: libSymbolMembers(
+								reader.string(
+									reader.symbolField(symbol - 1, SY_NAME),
+								),
+							);
 
 			if (
 				depth === 0 ||
+				symbols === null ||
 				(shape & (TYS_CLASS | TYS_INTERFACE)) === 0 ||
-				(shape & ~(TYS_CLASS | TYS_INTERFACE)) !== 0
+				(shape & ~(TYS_CLASS | TYS_INTERFACE | TYS_INEXACT)) !== 0
 			) {
 				return false;
 			}
 
 			for (let member = first; member < first + count; member++) {
-				if (
-					(reader.memberField(member, TM_FLAGS) &
-						(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !==
-					0
-				) {
-					return false;
-				}
+				const index =
+					reader.memberField(member, TM_FLAGS) &
+					(TMF_INDEX_STRING | TMF_INDEX_NUMBER);
 
-				names.push(reader.string(reader.memberField(member, TM_NAME)));
+				if (index !== 0) {
+					indexes |= index;
+				} else {
+					names.push(
+						reader.string(reader.memberField(member, TM_NAME)),
+					);
+				}
+			}
+
+			for (let i = 0; i < symbols.length; i++) {
+				names.push(symbols[i]);
 			}
 
 			for (let i = 0; i < reader.listCount(bases); i++) {
@@ -4791,7 +5158,9 @@ export class Types<TNode extends number = number> {
 			return true;
 		};
 
-		const found = collect(declared, LOOKUP_DEPTH) ? names : null;
+		const found = collect(declared, LOOKUP_DEPTH)
+			? { names, indexes }
+			: null;
 
 		this.#libNames.set(name, found);
 

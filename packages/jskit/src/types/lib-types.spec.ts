@@ -5,14 +5,16 @@
 
 import { describe, expect, it } from "vitest";
 import { analyze } from "../scope/index.js";
-import { parse } from "../parse/index.js";
+import { parse, toAST } from "../parse/index.js";
 import {
 	libSource,
+	libSymbolMembers as symbolMembersOf,
 	withoutNodeTypes,
 } from "../../scripts/types/lib-source.mjs";
 import { inferTypes } from "./index.js";
 import { LIB_TYPES } from "./lib-buffer.js";
-import { libTypes } from "./lib-types.js";
+import { LIB_SYMBOL_MEMBERS } from "./lib-symbols.js";
+import { libSymbolMembers, libTypes } from "./lib-types.js";
 import { EX_TYPE, EX_VALUE, TYPE_NONE } from "./types-buffer.js";
 
 describe("libTypes()", () => {
@@ -64,6 +66,23 @@ describe("the committed library buffer", () => {
 		 * `npm run build:lib-types` regenerates the buffer.
 		 */
 		expect(Buffer.from(types).toString("base64") === LIB_TYPES).toBe(true);
+	});
+
+	it("is beside the symbol members the library declares today", () => {
+		const parsed = parse(libSource(), { source: true });
+
+		expect(JSON.stringify(symbolMembersOf(toAST(parsed)))).toBe(
+			LIB_SYMBOL_MEMBERS,
+		);
+	});
+
+	it("names the members a type declares under a symbol", () => {
+		expect(libSymbolMembers("String")).toEqual(["[Symbol.iterator]"]);
+		expect(libSymbolMembers("Map")).toEqual([
+			"[Symbol.iterator]",
+			"[Symbol.toStringTag]",
+		]);
+		expect(libSymbolMembers("Number")).toBeNull();
 	});
 
 	it("holds no node-type index", () => {

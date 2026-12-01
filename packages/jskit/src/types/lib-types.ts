@@ -12,9 +12,31 @@
 
 import { ForeignTypes } from "./foreign-types.js";
 import { LIB_TYPES } from "./lib-buffer.js";
+import { LIB_SYMBOL_MEMBERS } from "./lib-symbols.js";
 
 /** The decoded library, `undefined` until it is asked for. */
 let library: ForeignTypes | undefined;
+
+/** The decoded symbol members, `undefined` until they are asked for. */
+let symbolMembers: Map<string, readonly string[]> | undefined;
+
+/**
+ * The names of the members a class or an interface of the standard
+ * library declares under a well-known symbol — `[Symbol.iterator]` for
+ * `Array` — which the library's buffer does not record.
+ * @param name The class's or interface's name.
+ * @returns The names, or `null` for a type with none, and for one whose
+ *      record leaves out something else as well.
+ */
+export function libSymbolMembers(name: string): readonly string[] | null {
+	symbolMembers ??= new Map(
+		Object.entries(
+			JSON.parse(LIB_SYMBOL_MEMBERS) as Record<string, string[]>,
+		),
+	);
+
+	return symbolMembers.get(name) ?? null;
+}
 
 /**
  * The standard library's types.

@@ -30,6 +30,112 @@ function propertiesAt(code: string, snippet: string): string[] | null {
 }
 
 describe("the properties of a type", () => {
+	it("lists a member under a well-known symbol as it is written", () => {
+		const code = `class It { [Symbol.iterator]() { return [1].values(); } a = 1; static [Symbol.hasInstance]() { return true; } }
+declare const it1: It;
+it1;
+interface Tagged { readonly [Symbol.toStringTag]: string; [Symbol.asyncIterator](): AsyncIterator<number>; x: 1 }
+declare const tagged: Tagged;
+tagged;
+const o = { [Symbol.iterator]: 1, a: 1 };
+o;
+const made = Symbol("made");`;
+
+		expect(propertiesAt(code, "it1;")).toEqual(["a", "[Symbol.iterator]"]);
+		expect(propertiesAt(code, "tagged;")).toEqual([
+			"x",
+			"[Symbol.toStringTag]",
+			"[Symbol.asyncIterator]",
+		]);
+		expect(propertiesAt(code, "o;")).toEqual(["a", "[Symbol.iterator]"]);
+	});
+
+	it("lists the symbol members of a library type and of a primitive", () => {
+		const code = `declare const text: string;
+text;
+declare const big: bigint;
+big;
+class Mine extends Map<string, number> { extra = 1; }
+declare const mine: Mine;
+mine;
+declare const promise: Promise<number>;
+promise;`;
+
+		expect(propertiesAt(code, "text;")).toContain("[Symbol.iterator]");
+		expect(propertiesAt(code, "text;")).toContain("charAt");
+		expect(propertiesAt(code, "big;")).toEqual([
+			"toString",
+			"toLocaleString",
+			"valueOf",
+			"[Symbol.toStringTag]",
+		]);
+		expect(propertiesAt(code, "mine;")).toEqual([
+			"extra",
+			"clear",
+			"delete",
+			"forEach",
+			"get",
+			"has",
+			"set",
+			"size",
+			"entries",
+			"keys",
+			"values",
+			"[Symbol.iterator]",
+			"[Symbol.toStringTag]",
+		]);
+		expect(propertiesAt(code, "promise;")).toEqual([
+			"then",
+			"catch",
+			"finally",
+			"[Symbol.toStringTag]",
+		]);
+	});
+
+	it("lists no symbol member where Symbol may not be the global", () => {
+		const shadowed = `const Symbol = { iterator: "x" } as const;
+class It { [Symbol.iterator]() {} a = 1; }
+declare const it1: It;
+it1;`;
+		const computed = `const key = "k";
+class Keyed { [key] = 1; }
+declare const keyed: Keyed;
+keyed;
+class Patterned { constructor(public [a]: number[]) {} }
+declare const patterned: Patterned;
+patterned;
+class Indexed { [key: \`a\${string}\`]: number; }
+declare const indexed: Indexed;
+indexed;`;
+
+		expect(propertiesAt(shadowed, "it1;")).toBeNull();
+		expect(propertiesAt(computed, "keyed;")).toBeNull();
+		expect(propertiesAt(computed, "patterned;")).toBeNull();
+		expect(propertiesAt(computed, "indexed;")).toBeNull();
+	});
+
+	it("answers no index signatures for a library type that has one", () => {
+		const code = `declare const text: string;
+text;
+declare const bytes: Uint8Array;
+bytes;`;
+		const fixture = typesOf(code);
+		const at = (name: string): number =>
+			code.indexOf(`
+${name};`) + 1;
+
+		for (const name of ["text", "bytes"]) {
+			const node = {
+				type: "Identifier",
+				start: at(name),
+				end: at(name) + name.length,
+			};
+
+			expect(fixture.queries.getPropertyNames(node)).not.toBeNull();
+			expect(fixture.queries.getIndexSignatures(node)).toBeNull();
+		}
+	});
+
 	it("names a member written with a numeric key by the number", () => {
 		const code = `const o = { 0x10: 1, 1e3: 2, 1_000: 3, 0.50: 4, 7: 5 };
 o;
@@ -191,9 +297,13 @@ declare const g: Renamed;
 declare const h: Intl.NumberFormat;
 a; b; c; d; e; f; g; h;`;
 
-		for (const name of ["a", "b", "c", "d", "e", "f", "g", "h"]) {
+		for (const name of ["a", "b", "d", "e", "g", "h"]) {
 			expect(propertiesAt(code, `${name};`)).toBeNull();
 		}
+
+		// A base of the library's is in reach, symbol members and all.
+		expect(propertiesAt(code, "c;")).toContain("[Symbol.iterator]");
+		expect(propertiesAt(code, "f;")).toContain("push");
 	});
 
 	it("lists a class and an interface of one name together", () => {
@@ -302,11 +412,13 @@ computed; quoted; method; named; bySymbol; byString; byFloat; ofClass; ofIndexed
 			"ofUnknown",
 			"ofInterface",
 			"withComputed",
-			"like",
 			"callable",
 		]) {
 			expect(propertiesAt(code, `${name};`)).toBeNull();
 		}
+
+		// Indexed by number, which is no property.
+		expect(propertiesAt(code, "like;")).toEqual(["length"]);
 	});
 
 	it("lists the names every constituent of a union has", () => {
@@ -392,10 +504,22 @@ class K { static s = 1; }
 text; both; list; pair; call; color; anything; K;
 untyped;`;
 
+		// A primitive and an array are read as the library's interface.
+		expect(propertiesAt(code, "text;")).toContain("charAt");
+		expect(propertiesAt(code, "list;")).toContain("push");
+		expect(propertiesAt(`const made = [1, 2]; made;`, "made;")).toContain(
+			"push",
+		);
+		expect(
+			propertiesAt(
+				`declare function take(x: [number, number]): void; take([1, 2]);
+interface Array<T> { more: T } declare const list: string[]; list;`,
+				"list;",
+			),
+		).toBeNull();
+
 		for (const name of [
-			"text",
 			"both",
-			"list",
 			"pair",
 			"call",
 			"color",
@@ -804,9 +928,12 @@ declare const f: { a: 1 } | { b: 2 };
 a; b; c; d; e; f;
 untyped;`;
 
-		for (const name of ["a", "b", "c", "d", "e", "f", "untyped"]) {
+		for (const name of ["b", "c", "d", "e", "f", "untyped"]) {
 			expect(indexesAt(code, `${name};`)).toBeNull();
 		}
+
+		// `Map` declares none, and neither does the class.
+		expect(indexesAt(code, "a;")).toEqual([]);
 	});
 });
 

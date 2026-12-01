@@ -637,6 +637,13 @@ function differenceOf(claimed, expected) {
 function propertyName(symbol) {
 	const mangled = /^__#\d+@(#.+)$/u.exec(symbol.name);
 
+	// A member under a well-known symbol is named `__@iterator@8`.
+	const keyed = /^__@(\w+)@\d+$/u.exec(symbol.name);
+
+	if (keyed !== null) {
+		return `[Symbol.${keyed[1]}]`;
+	}
+
 	return mangled === null ? symbol.name : mangled[1];
 }
 

@@ -314,24 +314,31 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           number written as its own name. A union of object types
           lists the names every constituent has; a private or protected
           one only where each has it from the one declaration, as a
-          class and its subclass do. `null` for a type that extends one
-          declared in a file no buffer was given for, or a type of the
-          library that has a member under a symbol, as `Map` and
-          `Array` do; for a class whose `extends` the walk has no
+          class and its subclass do. A member declared under a
+          well-known symbol is listed as it is written,
+          `[Symbol.iterator]`, for a type of this file and for one of
+          the library's, `Map` among them. It is a name only:
+          `getPropertyTypeId()` answers `TYPE_NONE` for it. `null` for
+          a type that extends one declared in a file no buffer was
+          given for; for a class whose `extends` the walk has no
           class for; for a name declared in more than one scope; for a
-          key computed from a symbol or from anything wider than one
-          literal; for a spread of a class's instance, of a union, or
+          key computed from anything but a literal or a well-known
+          symbol, and from that too in a file that writes `Symbol` as
+          anything but the global; for a spread of a class's instance, of a union, or
           of a type with an index signature; for a type with a call
           signature; for a union with a constituent that is no object
           type written as a type, that has an index signature, or
           that names a member as `Object` does, `toString`, since the
           checker finds those in every constituent; and for an
-          intersection, a function, and an array. A `number`
-          and a `boolean` answer with the members of `Number` and of
-          `Boolean`. A `string`, a `bigint`, and a `symbol` answer
-          `null`: `String`, `BigInt`, and `Symbol` each declare a
-          member under a symbol, `[Symbol.iterator]`, which no buffer
-          records, so the list would be short of it.
+          intersection and a function. An array answers with the
+          members of the library's `Array`, or of `ReadonlyArray`, an
+          array literal only where nothing around it gives it a type; a
+          tuple, which has a member for each element as well, answers
+          `null`. A primitive
+          answers with the members of the interface the library boxes
+          it as: `String` for a `string`, with `[Symbol.iterator]`
+          among them, and `Number`, `Boolean`, `BigInt`, and `Symbol`
+          for theirs.
         - `getBaseTypeIds(node)` — the types a class or an interface
           extends: the one class a class extends, each interface an
           interface extends, in the order written, and not what a

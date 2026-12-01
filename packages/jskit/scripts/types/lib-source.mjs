@@ -110,3 +110,118 @@ export function withoutNodeTypes(types) {
 
 	return out.buffer;
 }
+
+/**
+ * The name a member has under a well-known symbol: `[Symbol.iterator]` for
+ * a key written `Symbol.iterator`.
+ * @param {{type: string, computed?: boolean, object?: any, property?: any}} key
+ *      The key expression.
+ * @returns {string|null} The name, or `null` for any other key.
+ */
+function symbolKeyName(key) {
+	return key.type === "MemberExpression" &&
+		!key.computed &&
+		key.object.type === "Identifier" &&
+		key.object.name === "Symbol" &&
+		key.property.type === "Identifier"
+		? `[Symbol.${key.property.name}]`
+		: null;
+}
+
+/**
+ * The members the standard library declares under a well-known symbol,
+ * which the library's type buffer does not record: for each class and
+ * interface that has one, their names. A type with anything else its
+ * record leaves out — a key computed some other way, an index signature
+ * keyed by neither `string` nor `number` — is not listed, and neither is
+ * a name two scopes of the library declare, which a name alone cannot
+ * tell apart.
+ * @param {{body: any[]}} program The library's syntax tree, as `toAST()`
+ *      decodes it.
+ * @returns {Record<string, string[]>} The names, by the type's name.
+ */
+export function libSymbolMembers(program) {
+	/** @type {Map<string, {scopes: Set<number>, names: string[], known: boolean}>} */
+	const found = new Map();
+	let scopes = 0;
+
+	/**
+	 * Reads the declarations of one scope.
+	 * @param {any[]} statements The scope's statements.
+	 * @returns {void}
+	 */
+	function read(statements) {
+		const scope = scopes++;
+
+		for (let statement of statements) {
+			if (
+				statement.type === "ExportNamedDeclaration" &&
+				statement.declaration
+			) {
+				statement = statement.declaration;
+			}
+
+			if (statement.type === "TSModuleDeclaration") {
+				if (statement.body?.type === "TSModuleBlock") {
+					read(statement.body.body);
+				}
+
+				continue;
+			}
+
+			if (
+				statement.type !== "TSInterfaceDeclaration" &&
+				statement.type !== "ClassDeclaration"
+			) {
+				continue;
+			}
+
+			const entry = found.get(statement.id.name) ?? {
+				scopes: new Set(),
+				names: [],
+				known: true,
+			};
+
+			entry.scopes.add(scope);
+			found.set(statement.id.name, entry);
+
+			for (const member of statement.body.body) {
+				if (member.static) {
+					continue;
+				}
+
+				if (member.type === "TSIndexSignature") {
+					const key =
+						member.parameters[0]?.typeAnnotation?.typeAnnotation
+							.type;
+
+					entry.known &&=
+						key === "TSStringKeyword" || key === "TSNumberKeyword";
+				} else if (member.computed) {
+					const name = symbolKeyName(member.key);
+
+					if (name === null) {
+						entry.known = false;
+					} else if (!entry.names.includes(name)) {
+						entry.names.push(name);
+					}
+				}
+			}
+		}
+	}
+
+	read(program.body);
+
+	/** @type {Record<string, string[]>} */
+	const members = {};
+
+	for (const [name, entry] of [...found].sort(([a], [b]) =>
+		a < b ? -1 : 1,
+	)) {
+		if (entry.known && entry.scopes.size === 1 && entry.names.length > 0) {
+			members[name] = entry.names;
+		}
+	}
+
+	return members;
+}
