@@ -239,9 +239,18 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       generic callback, the answer is the signature as declared, which
       still mentions its type parameters. So is the answer for a call
       a `?.` may stop short, and for a `new` through a generic
-      construct signature. `TYPE_NONE` where the
+      construct signature. A call through a union of functions,
+      `f("a")` for `f` typed
+      `((x: string) => void) | ((x: string) => number)`, goes through
+      one signature made of theirs, `(string) => void | number`: the
+      parameters they all take, returning the union of what each
+      returns. It is made where each constituent has one signature,
+      none generic, all taking the same parameters, and where the
+      return types that differ are primitives and literals.
+      `TYPE_NONE` where the
       walk did not settle on one — arguments that leave a doubt between
-      overloads, a spread argument, a callee that is a union or `any`
+      overloads, a spread argument, a callee that is `any` or a union
+      whose signatures do not line up that way
       — and for a `new` of a class with no constructor of its own,
       with an overloaded one, or declared further down than the `new`
       is reached.

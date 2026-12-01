@@ -93,6 +93,7 @@ import {
 	TYF_TYPE_PARAMETER,
 	TYF_UNDEFINED,
 	TYF_UNION,
+	TYF_VOID_LIKE,
 	TYF_UNIQUE_SYMBOL,
 	TYF_UNKNOWN,
 	TYF_VOID,
@@ -3742,18 +3743,26 @@ export class Types<TNode extends number = number> {
 	 * only where the return type says what every type parameter the
 	 * parameters mention stands for; otherwise the answer is the
 	 * signature as declared, which still mentions them.
+	 *
+	 * A call through a union of functions, `f("a")` for `f` typed
+	 * `((x: string) => void) | ((x: string) => number)`, goes through
+	 * one signature made of theirs, as the checker makes one: their
+	 * parameters, returning the union of what each returns. It is made
+	 * where each constituent has one signature, none of them generic,
+	 * and all take the same parameters; `TYPE_NONE` otherwise.
 	 * @param node The node index or reference of a `CallExpression` or
 	 *      a `NewExpression`.
 	 * @returns The signature's type ID, `TYPE_NONE` when it is not known.
 	 */
 	getResolvedSignature(node: TNode | NodeRef): number {
 		if (typeof node === "number") {
-			return this.#appliedSignature(
-				this.#buffer.resolvedSignature(
-					typeNodeHandle(this.#reader, node),
-				),
-				node,
+			const recorded = this.#buffer.resolvedSignature(
+				typeNodeHandle(this.#reader, node),
 			);
+
+			return recorded === TYPE_NONE
+				? this.#unionSignature(node)
+				: this.#appliedSignature(recorded, node);
 		}
 
 		// A call may have no type recorded and still have a signature.
@@ -3782,7 +3791,215 @@ export class Types<TNode extends number = number> {
 			}
 		}
 
-		return TYPE_NONE;
+		// A call through a union has no entry, and has a type.
+		const handle = this.#handleAt(node);
+
+		return handle === 0
+			? TYPE_NONE
+			: this.#unionSignature(typeNodeAtHandle(this.#reader, handle));
+	}
+
+	/**
+	 * The one signature a call through a union of functions goes
+	 * through: the parameters every constituent's signature takes,
+	 * returning the union of what each returns.
+	 *
+	 * The checker makes one such signature wherever the constituents'
+	 * signatures line up, and reduces the union of their return types by
+	 * subtype. This makes one only where both are certain. Each
+	 * constituent has to have exactly one signature, with no type
+	 * parameters, no `this` parameter, and no type predicate, and every
+	 * one has to take the same parameters in the same way — the same
+	 * type at each position, optional or rest alike. Where the return
+	 * types differ they have to be primitives and literals, which reduce
+	 * by subtype as a union of them reduces anyway: an object type may
+	 * be a subtype of another, `undefined` is one of `void`, and a name
+	 * declared in another file may stand for either.
+	 * @param call The node index of the call.
+	 * @returns The signature's type ID: the first constituent's where
+	 *      all return one type, one made here where they do not, and
+	 *      `TYPE_NONE` where the callee is no such union.
+	 */
+	#unionSignature(call: number): number {
+		const buffer = this.#buffer;
+		const reader = this.#reader;
+
+		if (
+			reader.kind(call) !== N_CallExpression ||
+			this.#mayStopShort(call)
+		) {
+			return TYPE_NONE;
+		}
+
+		const parts: number[] = [];
+
+		if (
+			!this.#flatten(
+				buffer.typeOfNode(
+					typeNodeHandle(reader, reader.field(call, NODE_A)),
+				),
+				parts,
+				LOOKUP_DEPTH,
+			) ||
+			parts.length < 2
+		) {
+			return TYPE_NONE;
+		}
+
+		const first = this.#joinableSignature(parts[0]);
+
+		if (first === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		const parameters = buffer.listItems(buffer.typeField(first, TY_DATA0));
+		const returns = [buffer.typeField(first, TY_DATA1)];
+		let same = true;
+
+		for (let i = 1; i < parts.length; i++) {
+			const signature = this.#joinableSignature(parts[i]);
+			const taken = buffer.typeField(signature, TY_DATA0);
+
+			if (
+				signature === TYPE_NONE ||
+				buffer.listCount(taken) !== parameters.length
+			) {
+				return TYPE_NONE;
+			}
+
+			for (let j = 0; j < parameters.length; j++) {
+				if (
+					this.#parameterMarker(signature, j) !==
+						this.#parameterMarker(first, j) ||
+					!this.#isSameStated(
+						parameters[j],
+						buffer.listItem(taken, j),
+					)
+				) {
+					return TYPE_NONE;
+				}
+			}
+
+			const returned = buffer.typeField(signature, TY_DATA1);
+
+			same &&= this.#isSameStated(returns[0], returned);
+			returns.push(returned);
+		}
+
+		if (same) {
+			return first;
+		}
+
+		// What subtype reduction may do to the union that this does not.
+		const flat: number[] = [];
+		let mixed = 0;
+		let known = true;
+
+		for (let i = 0; i < returns.length; i++) {
+			known &&= this.#flatten(returns[i], flat, LOOKUP_DEPTH);
+		}
+
+		for (let i = 0; i < flat.length; i++) {
+			const resolved = this.resolveTypeId(flat[i]);
+
+			// A name declared in another file may stand for anything.
+			known &&=
+				(buffer.typeField(resolved, TY_SHAPE) & TYS_REFERENCE) === 0;
+			mixed |= buffer.typeField(resolved, TY_FLAGS);
+		}
+
+		const union =
+			!known ||
+			(mixed & (TYF_OBJECT | TYF_TYPE_PARAMETER | TYF_INTERSECTION)) !==
+				0 ||
+			(mixed & TYF_VOID_LIKE) === TYF_VOID_LIKE
+				? TYPE_NONE
+				: this.#unionOf(returns, false);
+
+		return union === TYPE_NONE
+			? TYPE_NONE
+			: buffer.derived(first, parameters, union);
+	}
+
+	/**
+	 * The one signature of a type that a union's signature can be made
+	 * from.
+	 * @param type The ID of one constituent of the callee's type.
+	 * @returns The signature's type ID; `TYPE_NONE` for a type with no
+	 *      signature or several, and for a signature that is generic,
+	 *      declares a `this` parameter, states no return type, or
+	 *      returns a type predicate.
+	 */
+	#joinableSignature(type: number): number {
+		const buffer = this.#buffer;
+		const signatures = this.callSignaturesById(type);
+
+		if (signatures.length !== 1) {
+			return TYPE_NONE;
+		}
+
+		const signature = signatures[0];
+		const returns = buffer.typeField(signature, TY_DATA1);
+
+		return returns === TYPE_NONE ||
+			(buffer.typeField(returns, TY_SHAPE) & TYS_PREDICATE) !== 0 ||
+			buffer.typeParameters(signature) !== 0 ||
+			this.#hasThisParameter(signature)
+			? TYPE_NONE
+			: signature;
+	}
+
+	/**
+	 * Whether two types written in two places are one type, as far as
+	 * `#isSameType()` tells: one record, or the same name with the same
+	 * type arguments. A union is one where it lists the same types in
+	 * the same order, which is how `y?: number` written twice comes out.
+	 * @param first One type's ID, `TYPE_NONE` for a part that states none.
+	 * @param second The other's.
+	 * @returns `true` when they are one type, or both state none.
+	 */
+	#isSameStated(first: number, second: number): boolean {
+		if (first === second) {
+			return true;
+		}
+
+		if (first === TYPE_NONE || second === TYPE_NONE) {
+			return false;
+		}
+
+		const buffer = this.#buffer;
+		const ours = this.#statedType(first);
+		const theirs = this.#statedType(second);
+
+		if (this.#isSameType(ours, theirs, LOOKUP_DEPTH)) {
+			return true;
+		}
+
+		const list = buffer.typeField(ours, TY_DATA0);
+		const other = buffer.typeField(theirs, TY_DATA0);
+		const count = buffer.listCount(list);
+
+		if (
+			(buffer.typeField(ours, TY_FLAGS) & TYF_UNION) === 0 ||
+			(buffer.typeField(theirs, TY_FLAGS) & TYF_UNION) === 0 ||
+			count !== buffer.listCount(other)
+		) {
+			return false;
+		}
+
+		// No union holds a union, so this goes one level down and no further.
+		for (let i = 0; i < count; i++) {
+			if (
+				!this.#isSameStated(
+					buffer.listItem(list, i),
+					buffer.listItem(other, i),
+				)
+			) {
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	/**
