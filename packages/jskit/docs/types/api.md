@@ -198,14 +198,20 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       same way, for an interface, a type literal, and a constructor type
       written out; a class's own constructor is not listed.
       `getResolvedSignature(call)` — the one signature a
-      `CallExpression` goes through: the function's own, or the
-      overload the arguments select, read off what the walk settled
-      while typing the call. It is the signature as declared, so a
+      `CallExpression` or a `NewExpression` goes through: the
+      function's own, or the overload the arguments select, read off
+      what the walk settled while typing the call. For a `new` it is
+      the construct signature an interface, a type literal, or a
+      constructor type declares, and for a class of the file the one
+      constructor it declares, as a signature that returns the class's
+      instance type. It is the signature as declared, so a
       generic one still mentions its type parameters; what the call
       infers for them is in the call's own type. `TYPE_NONE` where the
       walk did not settle on one — arguments that leave a doubt between
       overloads, a spread argument, a callee that is a union or `any`
-      — and for a `new`.
+      — and for a `new` of a class with no constructor of its own,
+      with an overloaded one, or declared further down than the `new`
+      is reached.
       `parameterTypeIdsById(signature)` and `returnTypeIdById(signature)`
       read one signature, and `thisParameterTypeIdById(signature)` the
       type of its `this` parameter, which is not among the parameters.

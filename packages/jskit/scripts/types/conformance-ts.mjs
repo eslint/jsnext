@@ -1360,7 +1360,10 @@ for (const file of [...fixtures.keys(), ...files]) {
 
 		const tsNode = spans.get(`${start}:${end}`);
 
-		if (tsNode === undefined || !ts.isCallExpression(tsNode)) {
+		if (
+			tsNode === undefined ||
+			!(ts.isCallExpression(tsNode) || ts.isNewExpression(tsNode))
+		) {
 			tally.unmatched++;
 			continue;
 		}
@@ -1377,7 +1380,7 @@ for (const file of [...fixtures.keys(), ...files]) {
 				sourceFile,
 			),
 			() =>
-				`DIFF ${file}:${start}-${end} CallExpression claim=signature ` +
+				`DIFF ${file}:${start}-${end} ${ts.SyntaxKind[tsNode.kind]} claim=signature ` +
 				`jskit=${queries.typeToStringById(signature)} ` +
 				`at=${declared === 0 ? "elsewhere" : `${ast.start(at)}-${ast.end(at)}`}`,
 		);
