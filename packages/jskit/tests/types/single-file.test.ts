@@ -2225,10 +2225,10 @@ class K { readonly [k: string]: number; static readonly [k: string]: string }
 declare const d: K; d.x; K.y;`);
 
 		expect(types).toEqual({
-			a: "{ readonly [index]: number }",
+			a: "{ readonly [key: string]: number }",
 			"a.x": "number",
 			'a["y"]': "number",
-			b: "{ readonly [index]: string; [index]: unknown }",
+			b: "{ readonly [key: number]: string; [key: string]: unknown }",
 			"b[0]": "string",
 			"b.x": "unknown",
 			"c.x": "boolean",

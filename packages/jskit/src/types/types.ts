@@ -6794,7 +6794,8 @@ export class Types<TNode extends number = number> {
 	 * @returns `false` when the two are not one type written twice, as
 	 *      far as this reads: any difference that is not a type parameter
 	 *      on the declared side, directly or as a type argument, an
-	 *      array's element, or a tuple's element.
+	 *      array's element, a tuple's element, or the member of an object
+	 *      type written out.
 	 */
 	#unify(
 		declared: number,
@@ -6826,6 +6827,47 @@ export class Types<TNode extends number = number> {
 		}
 
 		const shape = buffer.typeField(declared, TY_SHAPE);
+
+		// An object type written out, member beside member.
+		if (
+			depth !== 0 &&
+			flags === TYF_OBJECT &&
+			shape === TYS_ANONYMOUS &&
+			buffer.typeField(actual, TY_FLAGS) === TYF_OBJECT &&
+			buffer.typeField(actual, TY_SHAPE) === TYS_ANONYMOUS
+		) {
+			const first = buffer.typeField(declared, TY_MEMBER_FIRST);
+			const other = buffer.typeField(actual, TY_MEMBER_FIRST);
+			const count = buffer.typeField(declared, TY_MEMBER_COUNT);
+
+			if (
+				count !== buffer.typeField(actual, TY_MEMBER_COUNT) ||
+				buffer.callSignature(declared) !== TYPE_NONE ||
+				buffer.constructSignature(declared) !== TYPE_NONE
+			) {
+				return false;
+			}
+
+			for (let i = 0; i < count; i++) {
+				if (
+					buffer.string(buffer.memberField(first + i, TM_NAME)) !==
+						buffer.string(buffer.memberField(other + i, TM_NAME)) ||
+					buffer.memberField(first + i, TM_FLAGS) !==
+						buffer.memberField(other + i, TM_FLAGS) ||
+					!this.#unify(
+						buffer.memberField(first + i, TM_TYPE),
+						buffer.memberField(other + i, TM_TYPE),
+						from,
+						to,
+						depth - 1,
+					)
+				) {
+					return false;
+				}
+			}
+
+			return true;
+		}
 
 		if (
 			depth === 0 ||
@@ -6924,7 +6966,8 @@ export class Types<TNode extends number = number> {
 	 * A type with what some type parameters stand for in their place.
 	 * A type that mentions none of them is answered as it is; one that
 	 * does is made here, where it is a reference, an array, a tuple, a
-	 * union, or a function that mentions them in those ways.
+	 * union, an object type written out, or a function that mentions them
+	 * in those ways.
 	 * @param type The type ID, `TYPE_NONE` for a part that states none.
 	 * @param own The type parameters that must be replaced: those of the
 	 *      signature being applied.
@@ -6933,9 +6976,10 @@ export class Types<TNode extends number = number> {
 	 * @param depth How deep to read.
 	 * @returns The type's ID; `UNSUBSTITUTED` where the type mentions one
 	 *      of `own` that is not known, mentions a parameter in a way this
-	 *      does not write out — in a member of an object type, an
-	 *      intersection, a template literal type, a predicate, an
-	 *      overload — or is one the walk read past, which may.
+	 *      does not write out — in an intersection, a template literal
+	 *      type, a predicate, an overload, an object type that is called
+	 *      or is not all in its record — or is one the walk read past,
+	 *      which may.
 	 */
 	#substituted(
 		type: number,
@@ -7110,17 +7154,42 @@ export class Types<TNode extends number = number> {
 
 		const first = buffer.typeField(type, TY_MEMBER_FIRST);
 		const count = buffer.typeField(type, TY_MEMBER_COUNT);
+		const members: number[] = [];
+		let changed = false;
 
 		for (let i = 0; i < count; i++) {
-			if (!kept(buffer.memberField(first + i, TM_TYPE))) {
+			const member = buffer.memberField(first + i, TM_TYPE);
+			const next = this.#substituted(member, own, from, to, depth - 1);
+
+			if (next === UNSUBSTITUTED) {
 				return UNSUBSTITUTED;
 			}
+
+			changed ||= next !== member;
+			members.push(next);
 		}
 
-		return kept(buffer.callSignature(type)) &&
-			kept(buffer.constructSignature(type))
-			? type
-			: UNSUBSTITUTED;
+		const called = buffer.callSignature(type);
+		const constructed = buffer.constructSignature(type);
+
+		if (!kept(called) || !kept(constructed)) {
+			return UNSUBSTITUTED;
+		}
+
+		if (!changed) {
+			return type;
+		}
+
+		/*
+		 * The copy holds the members and nothing else, so an object type
+		 * that is called, or that its record does not hold all of, is
+		 * not written out.
+		 */
+		return called !== TYPE_NONE ||
+			constructed !== TYPE_NONE ||
+			(shape & TYS_INEXACT) !== 0
+			? UNSUBSTITUTED
+			: buffer.derivedObject(type, members);
 	}
 
 	/**
@@ -7577,7 +7646,9 @@ export class Types<TNode extends number = number> {
 			const flags = buffer.memberField(first + i, TM_FLAGS);
 			const name =
 				(flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !== 0
-					? "[index]"
+					? (flags & TMF_INDEX_STRING) !== 0
+						? "[key: string]"
+						: "[key: number]"
 					: buffer.string(nameId);
 
 			let shown = first + i;
