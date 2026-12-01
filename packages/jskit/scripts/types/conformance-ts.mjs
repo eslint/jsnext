@@ -660,6 +660,14 @@ function gradeProperties(names, type, checker, sourceFile) {
 		return "skip";
 	}
 
+	// A union has what every constituent has, wherever each is declared.
+	if (
+		type.isUnion() &&
+		type.types.some(part => structureOutOfReach(part, checker, sourceFile))
+	) {
+		return "skip";
+	}
+
 	const expected = checker.getPropertiesOfType(type).map(propertyName);
 
 	return expected.length === names.length &&
@@ -1557,6 +1565,14 @@ for (const file of [...fixtures.keys(), ...files]) {
 			tsNamed.startsWith("__") ||
 			named === tsNamed;
 
+		/*
+		 * Nor do they compare where the analysis holds a union and the
+		 * checker has narrowed it, to one constituent or to fewer.
+		 */
+		const parts = queries.constituentTypeIds(typeId).length;
+		const sameUnion =
+			parts < 2 || (tsType.isUnion() && tsType.types.length === parts);
+
 		if (bases !== null && sameNamed) {
 			const names = bases.map(base => queries.typeNameById(base));
 
@@ -1649,7 +1665,7 @@ for (const file of [...fixtures.keys(), ...files]) {
 			}
 		}
 
-		if (properties !== null && sameNamed) {
+		if (properties !== null && sameNamed && sameUnion) {
 			record(
 				gradeProperties(properties, tsType, checker, sourceFile),
 				detail(

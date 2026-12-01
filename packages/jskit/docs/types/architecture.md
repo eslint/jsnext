@@ -1955,7 +1955,9 @@ difference from the syntax tree and the library's buffer, and answer
   signature, among the members of `Object`, and, for an object literal, as
   a member it lacks and is given. So each constituent has to be an object
   type written as a type with no index signature, and none may name a
-  member as `Object` does.
+  member as `Object` does. A private or protected member is the union's
+  only where every constituent has it from one declaration — a class and
+  its subclass — which is asked of the member's ID.
 
 ### The type arguments a query fills in
 
@@ -2244,7 +2246,12 @@ A list is graded as one claim. `Types` lists what a type holds only where
 it holds all of it, so each list it gives is compared whole with the
 checker's:
 
-- the property names with `getPropertiesOfType()`, as a set;
+- the property names with `getPropertiesOfType()`, as a set. Where the
+  analysis holds a union and the checker has fewer constituents at the
+  node — it narrowed the union, or reduced it to the one type the others
+  are subtypes of — the two lists are of different types and are not
+  compared; nor is a union with a constituent declared in part in
+  another file;
 - the base types with `getBaseTypes()`: as many, under the same names.
   With nothing resolved, a base imported from another file is an error
   to the checker and missing from its list, so a list that differs only

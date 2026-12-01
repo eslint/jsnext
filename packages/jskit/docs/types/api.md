@@ -305,8 +305,9 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           structure is known and no class's instance, and a member
           under a computed key whose type is one string literal, or a
           number written as its own name. A union of object types
-          lists the names every constituent has, leaving out a private
-          or protected one. `null` for a type that extends one
+          lists the names every constituent has; a private or protected
+          one only where each has it from the one declaration, as a
+          class and its subclass do. `null` for a type that extends one
           declared in a file no buffer was given for, or a type of the
           library that has a member under a symbol, as `Map` and
           `Array` do; for a class whose `extends` the walk has no
