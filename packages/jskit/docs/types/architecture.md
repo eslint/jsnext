@@ -1314,6 +1314,12 @@ The Rust walk must write the same bytes, so every ordering is pinned:
 - literal values are stored as text — the cooked text for strings, the raw
   source slice for numbers and bigints — so no numeric formatting exists to
   diverge between languages;
+- a member written with a numeric key is named by the number's own
+  spelling, as the language names it: `0x10` is the member `16` and
+  `1e3` the member `1000`. A key of plain decimal digits spells itself,
+  and any other is read to a number and written back by the one routine
+  each implementation has for it, the same that folds a number into a
+  template literal;
 - the node-type index is sorted by `(handle, type ID)` with exact duplicates
   dropped, a total order, so the sort algorithm cannot matter;
 - the deprecated uses are sorted by handle, each once;

@@ -1238,6 +1238,32 @@ function numberFold(value: number): EnumFold {
 }
 
 /**
+ * The name a member written with a numeric key goes by: the number's own
+ * spelling, so that `0x10` and `16` are one member and `1e3` is `1000`.
+ * @param text The key's source text, a numeric literal token.
+ * @returns The name.
+ */
+function numericKeyName(text: string): string {
+	let plain =
+		text.length < 16 && (text.length === 1 || text.charCodeAt(0) !== 48);
+
+	for (let i = 0; plain && i < text.length; i++) {
+		const unit = text.charCodeAt(i);
+
+		plain = unit >= 48 && unit <= 57;
+	}
+
+	// Plain decimal digits, few enough to be exact, spell themselves.
+	if (plain) {
+		return text;
+	}
+
+	const value = numericLiteralValue(text);
+
+	return Number.isNaN(value) ? text : String(value);
+}
+
+/**
  * The text a folded value adds to a string it is joined into: a number is
  * spelled the way the language spells one.
  * @param value The folded value.
@@ -10116,7 +10142,9 @@ export class TypesWalker {
 			return this.#builder.intern(
 				subtype === LIT_STRING
 					? this.#ast.literalString(key)
-					: reader.text(key),
+					: subtype === LIT_NUMBER
+						? numericKeyName(reader.text(key))
+						: reader.text(key),
 			);
 		}
 
@@ -26675,9 +26703,13 @@ export class TypesWalker {
 		const reader = this.#reader;
 
 		if (reader.kind(key) === N_Literal) {
-			return reader.field(key, NODE_A) === LIT_STRING
+			const subtype = reader.field(key, NODE_A);
+
+			return subtype === LIT_STRING
 				? this.#ast.literalString(key)
-				: reader.text(key);
+				: subtype === LIT_NUMBER
+					? numericKeyName(reader.text(key))
+					: reader.text(key);
 		}
 
 		return this.#ast.name(key);

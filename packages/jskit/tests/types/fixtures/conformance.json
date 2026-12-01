@@ -334,5 +334,6 @@
   "interface main { m: 1 }\nexport default function main() {}\nexport const value = 1;\nexport { value as other };\n",
   "const main = 1;\ntype main = string;\nexport default main;\nexport namespace Listed { const q = 1; export { q }; }\n",
   "export default PromiseLike;\n",
-  "export default Promise;\n"
+  "export default Promise;\n",
+  "const o = { 0x10: 1, 1e3: 2, 1_000_000: 3, 0.5: 4, 0b11: 5, 7: 6 };\no;\no[16];\ninterface I { 0x1F: string; 1e21: number; 1.50: boolean }\ndeclare const i: I;\ni;\nclass C { 0o17 = 1; 2e-7 = 2; }\nconst c = new C();\nc;\n"
 ]

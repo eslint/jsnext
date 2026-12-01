@@ -664,6 +664,27 @@ fn fold_text(value: FoldValue) -> Option<Vec<u16>> {
     }
 }
 
+/// The name a member written with a numeric key goes by: the number's own
+/// spelling, so that `0x10` and `16` are one member and `1e3` is `1000`.
+fn numeric_key_name(text: &[u16]) -> Vec<u16> {
+    let plain = text.len() < 16
+        && (text.len() == 1 || text.first() != Some(&48))
+        && text.iter().all(|unit| (48..=57).contains(unit));
+
+    // Plain decimal digits, few enough to be exact, spell themselves.
+    if plain {
+        return text.to_vec();
+    }
+
+    let value = numeric_literal_value(text);
+
+    if value.is_nan() {
+        text.to_vec()
+    } else {
+        number_text(value).encode_utf16().collect()
+    }
+}
+
 /// A number as the language's `Number::toString` spells it: the shortest
 /// digits that read back as the same number, laid out plainly between
 /// `1e-7` and `1e21` and with an exponent outside them.
@@ -8499,6 +8520,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let subtype = self.ast.field(key, NODE_A);
             let units = if subtype == LIT_STRING {
                 self.ast.literal_string(key)
+            } else if subtype == LIT_NUMBER {
+                numeric_key_name(self.text(key))
             } else {
                 self.text(key).to_vec()
             };
@@ -22821,8 +22844,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// The name a property key spells.
     fn key_name(&self, key: u32) -> Vec<u16> {
         if self.ast.kind(key) == N_LITERAL {
-            return if self.ast.field(key, NODE_A) == LIT_STRING {
+            let subtype = self.ast.field(key, NODE_A);
+
+            return if subtype == LIT_STRING {
                 self.ast.literal_string(key)
+            } else if subtype == LIT_NUMBER {
+                numeric_key_name(self.text(key))
             } else {
                 self.text(key).to_vec()
             };
