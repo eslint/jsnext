@@ -39,6 +39,18 @@ import {
 	N_TSTypeAssertion,
 	N_TSTypeReference,
 	N_VariableDeclarator,
+	NF_COMPUTED,
+	NF_READONLY,
+	N_ObjectExpression,
+	N_SpreadElement,
+	N_TSIndexSignature,
+	N_TSMethodSignature,
+	N_TSNumberKeyword,
+	N_TSPropertySignature,
+	N_TSStringKeyword,
+	N_TSSymbolKeyword,
+	N_TSTemplateLiteralType,
+	N_TSTypeLiteral,
 	supplySource,
 } from "../parse/index.js";
 import { type NodeRef } from "../scope/index.js";
@@ -148,6 +160,8 @@ import {
 	TYS_REFERENCE,
 	TYS_TUPLE,
 	TYS_UNRESOLVED,
+	TMF_PRIVATE,
+	TMF_PROTECTED,
 } from "./types-buffer.js";
 
 /** How deep queries follow references and heritage before giving up. */
@@ -213,6 +227,50 @@ const TYF_BOXED =
 	TYF_BOOLEAN_LIKE |
 	TYF_BIGINT_LIKE |
 	TYF_SYMBOL_LIKE;
+
+/**
+ * Builds the set of the names every object has a member under, which the
+ * standard library's `Object` declares.
+ * @returns The names.
+ */
+function buildObjectMemberNames(): Set<string> {
+	return new Set([
+		"constructor",
+		"toString",
+		"toLocaleString",
+		"valueOf",
+		"hasOwnProperty",
+		"isPrototypeOf",
+		"propertyIsEnumerable",
+	]);
+}
+
+/** The names every object has a member under. */
+const OBJECT_MEMBER_NAMES = /* @__PURE__ */ buildObjectMemberNames();
+
+/** What `Types` finds of a type's structure. */
+interface Structure {
+	/** The records that hold members: the type's own, then each base's. */
+	records: number[];
+
+	/** The names of the members no record of the buffer holds. */
+	names: string[];
+
+	/** The index signatures no record of the buffer holds. */
+	indexes: IndexSignature[];
+}
+
+/** What a declaration writes that its record leaves out. */
+interface Unrecorded {
+	/** The names of the members written under a computed key. */
+	names: string[];
+
+	/** The index signatures keyed by a symbol or a pattern. */
+	indexes: IndexSignature[];
+
+	/** The types of the objects an object literal spreads in. */
+	spreads: number[];
+}
 
 /** Type parameter counts of the standard library's generic types. */
 const LIB_TYPE_PARAMETERS = /* @__PURE__ */ buildLibTypeParameters();
@@ -324,7 +382,10 @@ function listExports(buffer: TypesBufferReader): TypeExport[] {
 
 /** One index signature of a type: `[key: string]: T`. */
 export interface IndexSignature {
-	/** The key's type: `TYPE_STRING` or `TYPE_NUMBER`. */
+	/**
+	 * The key's type: `TYPE_STRING`, `TYPE_NUMBER`, `TYPE_SYMBOL`, or
+	 * the template literal type of a pattern, `data-${string}`.
+	 */
 	keyTypeId: number;
 
 	/** The type a read through the signature has. */
@@ -426,6 +487,25 @@ export class Types<TNode extends number = number> {
 
 	/** Every name the file declares a class or an interface under. */
 	readonly #declaredNames = new Set<string>();
+
+	/**
+	 * The name of each class and interface declared apart to the records
+	 * of its declarations, where they are all one type: a class and an
+	 * interface that share one scope. The class's record comes first.
+	 */
+	readonly #mergedRecords = new Map<string, number[]>();
+
+	/** The record of each interface to the nodes that declare it. */
+	readonly #interfaceNodes = new Map<number, number[]>();
+
+	/** What each record leaves out, `null` where that is not known. */
+	readonly #unrecorded = new Map<number, Unrecorded | null>();
+
+	/**
+	 * The member names of each class and interface of the standard
+	 * library asked about, `null` where they are not all known.
+	 */
+	readonly #libNames = new Map<string, string[] | null>();
 
 	/**
 	 * What to add to a type's ID in the buffer of the primitives' members
@@ -1503,11 +1583,14 @@ export class Types<TNode extends number = number> {
 			return this.#awaited(promised, depth - 1);
 		}
 
-		const records = this.#structure(resolved);
+		const structure = this.#structure(resolved);
 
-		if (records === null) {
+		// A `then` no record holds is one nothing here can read.
+		if (structure === null || structure.names.indexOf("then") !== -1) {
 			return TYPE_NONE;
 		}
+
+		const records = structure.records;
 
 		for (let i = 0; i < records.length; i++) {
 			const then = this.#findMember(records[i], "then", 1);
@@ -2975,12 +3058,24 @@ export class Types<TNode extends number = number> {
 	 * constructor.
 	 *
 	 * A list is a claim to be complete, so it is given only for a type
-	 * whose whole structure is in this buffer: a class, an interface, a
-	 * type literal, or an object literal, with every base it extends. A
-	 * type that extends one declared in another file or in the standard
-	 * library answers `null`, as does a union, an intersection, a
-	 * function, an array, and an object written with a spread or a
-	 * computed key.
+	 * whose whole structure is known: a class, an interface, a type
+	 * literal, or an object literal, with every base it extends. A base
+	 * may be a class or an interface of the standard library, whose
+	 * members are read from the library's buffer, and what the expression
+	 * after `extends` constructs, where the walk typed it. A class and
+	 * an interface of one name in one scope are one type, and are listed
+	 * together.
+	 *
+	 * An object literal lists what it spreads in, `{ ...o, a: 1 }`, where
+	 * that is an object whose own structure is known, and a member under
+	 * a computed key whose type is one string or number literal. A union
+	 * of object types lists the names every constituent has.
+	 *
+	 * `null` for an intersection, a function, an array, a type that
+	 * extends one declared in a file no buffer was given for, and
+	 * anything that has a member this cannot name: a key computed from a
+	 * symbol or from anything wider than a literal, a call signature, a
+	 * spread of a class's instance or of a union.
 	 *
 	 * A primitive's members are those of the interface the standard
 	 * library boxes it as, on the terms `propertyTypeIdById()` keeps. A
@@ -2994,13 +3089,26 @@ export class Types<TNode extends number = number> {
 	 *      type's members are not all known.
 	 */
 	propertyNamesById(type: number): string[] | null {
-		const records = this.#structure(type);
+		const resolved = this.#resolved(type);
 
-		if (records === null) {
-			return null;
+		if ((this.#buffer.typeField(resolved, TY_FLAGS) & TYF_UNION) !== 0) {
+			return this.#unionNames(resolved);
 		}
 
+		const structure = this.#structure(type);
+
+		return structure === null ? null : this.#namesOf(structure, 0);
+	}
+
+	/**
+	 * The names of the members a structure holds, a name once.
+	 * @param structure The structure.
+	 * @param hidden The `TMF_*` flags of the members to leave out.
+	 * @returns The names, in the order declared.
+	 */
+	#namesOf(structure: Structure, hidden: number): string[] {
 		const buffer = this.#buffer;
+		const records = structure.records;
 		const names: string[] = [];
 
 		for (let i = 0; i < records.length; i++) {
@@ -3010,7 +3118,7 @@ export class Types<TNode extends number = number> {
 			for (let member = first; member < first + count; member++) {
 				if (
 					(buffer.memberField(member, TM_FLAGS) &
-						(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !==
+						(TMF_INDEX_STRING | TMF_INDEX_NUMBER | hidden)) !==
 					0
 				) {
 					continue;
@@ -3025,7 +3133,68 @@ export class Types<TNode extends number = number> {
 			}
 		}
 
+		for (let i = 0; i < structure.names.length; i++) {
+			if (names.indexOf(structure.names[i]) === -1) {
+				names.push(structure.names[i]);
+			}
+		}
+
 		return names;
+	}
+
+	/**
+	 * The names of a union's properties: those every constituent has.
+	 *
+	 * The checker finds a name in a constituent in more ways than its
+	 * list of members: through an index signature, among the members
+	 * every object has, and, for an object literal, as a member it lacks
+	 * and is given. So each constituent has to be an object type written
+	 * as a type, with no index signature, and no member named as one of
+	 * `Object`'s is. A private or protected member is one the union does
+	 * not have.
+	 * @param union The union's type ID, resolved.
+	 * @returns The names, in the order the first constituent declares
+	 *      them, or `null` when a constituent is not such a type.
+	 */
+	#unionNames(union: number): string[] | null {
+		const buffer = this.#buffer;
+		const parts: number[] = [];
+		let shared: string[] = [];
+
+		if (!this.#flatten(union, parts, LOOKUP_DEPTH)) {
+			return null;
+		}
+
+		for (let i = 0; i < parts.length; i++) {
+			const structure = this.#structure(parts[i]);
+			const handle = buffer.typeField(this.#resolved(parts[i]), TY_NODE);
+
+			if (
+				structure === null ||
+				(handle !== 0 &&
+					this.#reader.kind(
+						typeNodeAtHandle(this.#reader, handle),
+					) === N_ObjectExpression) ||
+				this.#indexesOf(structure).length !== 0
+			) {
+				return null;
+			}
+
+			const names = this.#namesOf(structure, TMF_PRIVATE | TMF_PROTECTED);
+
+			for (let j = 0; j < names.length; j++) {
+				if (OBJECT_MEMBER_NAMES.has(names[j])) {
+					return null;
+				}
+			}
+
+			shared =
+				i === 0
+					? names
+					: shared.filter(name => names.indexOf(name) !== -1);
+		}
+
+		return shared;
 	}
 
 	/**
@@ -3048,13 +3217,21 @@ export class Types<TNode extends number = number> {
 	 * file, or a reference — `Base<string>`, the standard library's
 	 * `Error`, a name imported from another file — which
 	 * `typeNameById()`, `typeOriginById()`, and `typeArgumentIdsById()`
-	 * read. Asking again of a base walks up the chain.
+	 * read. Asking again of a base walks up the chain, and ends at a
+	 * class or an interface of the standard library that extends nothing,
+	 * as `Error` does.
+	 *
+	 * A class whose `extends` is an expression, `extends mixin(Base)`,
+	 * answers with the instance type of the class the walk typed the
+	 * expression as. A class and an interface of one name in one scope
+	 * are one type: the class's base comes first, then the interface's.
 	 *
 	 * A class or an interface that extends nothing answers with an empty
 	 * list. `null` is "no idea": a type that is neither, a class whose
-	 * `extends` is not a name the walk could follow, such as
-	 * `extends mixin(Base)`, and a name another declaration may add
-	 * heritage to.
+	 * `extends` is an expression the walk has no class for, a name whose
+	 * declarations are in more than one scope, and a type of the
+	 * standard library that does extend another, whose base has no ID
+	 * here.
 	 * @param type The type ID.
 	 * @returns The base types' IDs, or `null` when the type is no class
 	 *      or interface whose heritage is known.
@@ -3070,22 +3247,41 @@ export class Types<TNode extends number = number> {
 
 		const shape = buffer.typeField(type, TY_SHAPE);
 
+		if ((shape & TYS_REFERENCE) !== 0) {
+			const declared = this.#libRecord(type);
+
+			// A base of the library's own has no ID in this buffer.
+			return declared !== TYPE_NONE &&
+				libTypes().reader.typeField(declared, TY_DATA0) === 0
+				? []
+				: null;
+		}
+
 		if (
 			buffer.typeField(type, TY_FLAGS) !== TYF_OBJECT ||
-			(shape & (TYS_CLASS | TYS_INTERFACE)) === 0 ||
-			(shape & TYS_REFERENCE) !== 0 ||
-			this.#isDeclaredApart(type)
+			(shape & (TYS_CLASS | TYS_INTERFACE)) === 0
 		) {
 			return null;
 		}
 
-		const bases = buffer.listItems(buffer.typeField(type, TY_DATA0));
+		const parts = this.#declarationsOf(type);
 
-		if (
-			(shape & TYS_CLASS) !== 0 &&
-			!this.#hasEveryBase(type, bases.length)
-		) {
+		if (parts === null) {
 			return null;
+		}
+
+		const bases: number[] = [];
+
+		for (let i = 0; i < parts.length; i++) {
+			const own = this.#basesOf(parts[i]);
+
+			if (own === null) {
+				return null;
+			}
+
+			for (let j = 0; j < own.length; j++) {
+				bases.push(own[j]);
+			}
 		}
 
 		/*
@@ -3109,6 +3305,128 @@ export class Types<TNode extends number = number> {
 		}
 
 		return bases;
+	}
+
+	/**
+	 * The records of a class's or an interface's declarations: its one
+	 * record, or those of a class and an interface of one name in one
+	 * scope, which are one type.
+	 * @param type The class's or interface's type ID.
+	 * @returns The records, the class's first, or `null` when another
+	 *      declaration of the name may add to the type from elsewhere.
+	 */
+	#declarationsOf(type: number): number[] | null {
+		if (!this.#isDeclaredApart(type)) {
+			return [type];
+		}
+
+		const buffer = this.#buffer;
+		const merged = this.#mergedRecords.get(
+			buffer.string(
+				buffer.symbolField(
+					buffer.typeField(type, TY_SYMBOL) - 1,
+					SY_NAME,
+				),
+			),
+		);
+
+		return merged !== undefined && merged.indexOf(type) !== -1
+			? merged
+			: null;
+	}
+
+	/**
+	 * The bases one record of a class or an interface extends: those it
+	 * lists, and for a class whose `extends` the walk could not name,
+	 * the instance type of the class it typed the expression as.
+	 * @param type The record's type ID.
+	 * @returns The bases' type IDs, or `null` when the class extends
+	 *      something the walk has no class for.
+	 */
+	#basesOf(type: number): number[] | null {
+		const buffer = this.#buffer;
+		const bases = buffer.listItems(buffer.typeField(type, TY_DATA0));
+
+		if (
+			(buffer.typeField(type, TY_SHAPE) & TYS_CLASS) === 0 ||
+			this.#hasEveryBase(type, bases.length)
+		) {
+			return bases;
+		}
+
+		const handle = buffer.typeField(type, TY_NODE);
+
+		// A class read from another file's buffer has no node to ask.
+		if (handle === 0) {
+			return null;
+		}
+
+		const reader = this.#reader;
+		const constructed = this.resolveTypeId(
+			buffer.typeOfNode(
+				typeNodeHandle(
+					reader,
+					reader.field(typeNodeAtHandle(reader, handle), NODE_B),
+				),
+			),
+		);
+		const instance = buffer.typeField(constructed, TY_DATA1);
+
+		if (
+			(buffer.typeField(constructed, TY_SHAPE) & TYS_CONSTRUCTOR) === 0 ||
+			(buffer.typeField(instance, TY_SHAPE) & TYS_CLASS) === 0
+		) {
+			return null;
+		}
+
+		bases.push(instance);
+
+		return bases;
+	}
+
+	/**
+	 * The record the standard library's buffer holds for a class or an
+	 * interface a reference names.
+	 * @param type The reference's type ID.
+	 * @returns The record's type ID in the library's buffer, or
+	 *      `TYPE_NONE` for a name that is not the library's, one the
+	 *      library's buffer has no class or interface for, and one this
+	 *      file declares more of.
+	 */
+	#libRecord(type: number): number {
+		const buffer = this.#buffer;
+		const symbol = buffer.typeField(type, TY_SYMBOL);
+
+		if (
+			symbol === 0 ||
+			buffer.symbolField(symbol - 1, SY_ORIGIN) !== TYO_LIB ||
+			(buffer.typeField(type, TY_SHAPE) & (TYS_ARRAY | TYS_TUPLE)) !== 0
+		) {
+			return TYPE_NONE;
+		}
+
+		const name = buffer.string(buffer.symbolField(symbol - 1, SY_NAME));
+
+		// Filled by the same pass over the program that finds what is apart.
+		this.#isDeclaredApart(type);
+
+		if (this.#declaredNames.has(name)) {
+			return TYPE_NONE;
+		}
+
+		const library = libTypes();
+		const entry = library.exportOf(name);
+		const declared =
+			entry === -1
+				? TYPE_NONE
+				: library.reader.exportField(entry, EX_TYPE);
+
+		return declared !== TYPE_NONE &&
+			(library.reader.typeField(declared, TY_SHAPE) &
+				(TYS_CLASS | TYS_INTERFACE)) !==
+				0
+			? declared
+			: TYPE_NONE;
 	}
 
 	/**
@@ -3164,12 +3482,19 @@ export class Types<TNode extends number = number> {
 			];
 		}
 
-		const records = this.#structure(type);
+		const structure = this.#structure(type);
 
-		if (records === null) {
-			return null;
-		}
+		return structure === null ? null : this.#indexesOf(structure);
+	}
 
+	/**
+	 * The index signatures a structure holds, one for a key.
+	 * @param structure The structure.
+	 * @returns The signatures, nearest first.
+	 */
+	#indexesOf(structure: Structure): IndexSignature[] {
+		const buffer = this.#buffer;
+		const records = structure.records;
 		const signatures: IndexSignature[] = [];
 		let keys = 0;
 
@@ -3197,6 +3522,20 @@ export class Types<TNode extends number = number> {
 			}
 
 			keys |= declared;
+		}
+
+		for (let i = 0; i < structure.indexes.length; i++) {
+			const extra = structure.indexes[i];
+			let hidden = false;
+
+			// One a nearer type declares for the same key hides this one.
+			for (let j = 0; j < signatures.length; j++) {
+				hidden ||= signatures[j].keyTypeId === extra.keyTypeId;
+			}
+
+			if (!hidden) {
+				signatures.push(extra);
+			}
 		}
 
 		return signatures;
@@ -3750,28 +4089,33 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
-	 * The records that hold a type's members: its own, then that of every
-	 * type it extends, nearest first.
+	 * The structure of a type: the records that hold its members, its
+	 * own and then that of every type it extends, nearest first, and
+	 * what its declarations write that no record holds.
 	 * @param type The type ID.
-	 * @returns The records' type IDs, or `null` when the type is not an
-	 *      object type whose whole structure this buffer holds.
+	 * @returns The structure, or `null` when the type is not an object
+	 *      type whose whole structure is known.
 	 */
-	#structure(type: number): number[] | null {
-		const records: number[] = [];
+	#structure(type: number): Structure | null {
+		const structure: Structure = { records: [], names: [], indexes: [] };
 
-		return this.#collectStructure(type, records, LOOKUP_DEPTH)
-			? records
+		return this.#collectStructure(type, structure, LOOKUP_DEPTH)
+			? structure
 			: null;
 	}
 
 	/**
 	 * The recursive core of `#structure()`.
 	 * @param type The type ID.
-	 * @param records The records found so far, added to.
+	 * @param structure What is found so far, added to.
 	 * @param depth How many bases remain to follow.
 	 * @returns `false` when part of the structure is out of reach.
 	 */
-	#collectStructure(type: number, records: number[], depth: number): boolean {
+	#collectStructure(
+		type: number,
+		structure: Structure,
+		depth: number,
+	): boolean {
 		if (type === TYPE_NONE || depth === 0) {
 			return false;
 		}
@@ -3782,45 +4126,412 @@ export class Types<TNode extends number = number> {
 
 		const shape = buffer.typeField(type, TY_SHAPE);
 
+		// A class or an interface of the standard library, by its names.
+		if ((shape & TYS_REFERENCE) !== 0) {
+			const names = this.#libMemberNames(type);
+
+			if (names === null) {
+				return false;
+			}
+
+			for (let i = 0; i < names.length; i++) {
+				structure.names.push(names[i]);
+			}
+
+			return true;
+		}
+
 		if (
 			buffer.typeField(type, TY_FLAGS) !== TYF_OBJECT ||
 			(shape & (TYS_CLASS | TYS_INTERFACE | TYS_ANONYMOUS)) === 0 ||
-			(shape & ~(TYS_CLASS | TYS_INTERFACE | TYS_ANONYMOUS)) !== 0
+			(shape &
+				~(TYS_CLASS | TYS_INTERFACE | TYS_ANONYMOUS | TYS_INEXACT)) !==
+				0
 		) {
 			return false;
 		}
 
 		// A base reached along two paths is listed once.
-		if (records.indexOf(type) !== -1) {
+		if (structure.records.indexOf(type) !== -1) {
 			return true;
 		}
 
-		records.push(type);
+		const parts =
+			(shape & TYS_ANONYMOUS) === 0 ? this.#declarationsOf(type) : [type];
 
-		const bases = buffer.typeField(type, TY_DATA0);
-		const count = buffer.listCount(bases);
-
-		if (
-			(shape & TYS_ANONYMOUS) === 0 &&
-			(this.#isDeclaredApart(type) ||
-				((shape & TYS_CLASS) !== 0 && !this.#hasEveryBase(type, count)))
-		) {
+		if (parts === null) {
 			return false;
 		}
 
-		for (let i = 0; i < count; i++) {
+		for (let i = 0; i < parts.length; i++) {
+			const part = parts[i];
+			const bases = this.#basesOf(part);
+
+			structure.records.push(part);
+
 			if (
-				!this.#collectStructure(
-					buffer.listItem(bases, i),
-					records,
-					depth - 1,
-				)
+				bases === null ||
+				!this.#collectUnrecorded(part, structure, depth)
 			) {
 				return false;
+			}
+
+			for (let j = 0; j < bases.length; j++) {
+				if (!this.#collectStructure(bases[j], structure, depth - 1)) {
+					return false;
+				}
 			}
 		}
 
 		return true;
+	}
+
+	/**
+	 * Adds to a structure what a record leaves out, where its
+	 * declaration says what that is.
+	 * @param type The record's type ID.
+	 * @param structure What is found so far, added to.
+	 * @param depth How many bases remain to follow.
+	 * @returns `false` when the record leaves out something unknown.
+	 */
+	#collectUnrecorded(
+		type: number,
+		structure: Structure,
+		depth: number,
+	): boolean {
+		const buffer = this.#buffer;
+
+		if ((buffer.typeField(type, TY_SHAPE) & TYS_INEXACT) === 0) {
+			return true;
+		}
+
+		let unrecorded = this.#unrecorded.get(type);
+
+		if (unrecorded === undefined) {
+			unrecorded = this.#readUnrecorded(type);
+			this.#unrecorded.set(type, unrecorded);
+		}
+
+		if (unrecorded === null) {
+			return false;
+		}
+
+		for (let i = 0; i < unrecorded.names.length; i++) {
+			structure.names.push(unrecorded.names[i]);
+		}
+
+		for (let i = 0; i < unrecorded.indexes.length; i++) {
+			structure.indexes.push(unrecorded.indexes[i]);
+		}
+
+		for (let i = 0; i < unrecorded.spreads.length; i++) {
+			const spread: Structure = { records: [], names: [], indexes: [] };
+
+			/*
+			 * A spread copies an object's own properties, which is every
+			 * member of an object type but a class's methods, and it
+			 * carries an index signature over as one that is not readonly.
+			 */
+			if (
+				!this.#collectStructure(
+					unrecorded.spreads[i],
+					spread,
+					depth - 1,
+				) ||
+				this.#indexesOf(spread).length !== 0
+			) {
+				return false;
+			}
+
+			for (let j = 0; j < spread.records.length; j++) {
+				if (
+					(buffer.typeField(spread.records[j], TY_SHAPE) &
+						TYS_CLASS) !==
+					0
+				) {
+					return false;
+				}
+
+				structure.records.push(spread.records[j]);
+			}
+
+			for (let j = 0; j < spread.names.length; j++) {
+				structure.names.push(spread.names[j]);
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Reads off a declaration what its record leaves out: an index
+	 * signature keyed by a symbol or a template pattern, and for an
+	 * object literal a member under a computed key and what it spreads
+	 * in.
+	 * @param type The ID of a record marked inexact.
+	 * @returns What it leaves out, or `null` where that is more than
+	 *      this can say: a call signature, a key computed from anything
+	 *      but one string or number literal, an index signature keyed by
+	 *      a named type, and any record of a class or of another file.
+	 */
+	#readUnrecorded(type: number): Unrecorded | null {
+		const buffer = this.#buffer;
+		const reader = this.#reader;
+		const handle = buffer.typeField(type, TY_NODE);
+		const unrecorded: Unrecorded = { names: [], indexes: [], spreads: [] };
+
+		if (handle === 0) {
+			return null;
+		}
+
+		const node = typeNodeAtHandle(reader, handle);
+		const kind = reader.kind(node);
+
+		if (kind === N_ObjectExpression) {
+			const properties = reader.field(node, NODE_A);
+			const size = reader.listSize(properties);
+
+			for (let i = 0; i < size; i++) {
+				const property = reader.listItem(properties, i);
+				const first = reader.field(property, NODE_A);
+
+				if (reader.kind(property) === N_SpreadElement) {
+					const spread = this.#resolved(
+						buffer.typeOfNode(typeNodeHandle(reader, first)),
+					);
+
+					if (
+						buffer.typeField(spread, TY_FLAGS) !== TYF_OBJECT ||
+						(buffer.typeField(spread, TY_SHAPE) &
+							(TYS_INTERFACE | TYS_ANONYMOUS)) ===
+							0
+					) {
+						return null;
+					}
+
+					unrecorded.spreads.push(spread);
+				} else if ((reader.flags(property) & NF_COMPUTED) !== 0) {
+					const name = this.#literalKey(
+						buffer.typeOfNode(typeNodeHandle(reader, first)),
+					);
+
+					if (name === null) {
+						return null;
+					}
+
+					unrecorded.names.push(name);
+				}
+			}
+
+			return unrecorded;
+		}
+
+		// Every declaration of an interface, or the one type literal.
+		const nodes =
+			kind === N_TSTypeLiteral ? [node] : this.#interfaceNodes.get(type);
+
+		if (nodes === undefined) {
+			return null;
+		}
+
+		for (let i = 0; i < nodes.length; i++) {
+			const members =
+				kind === N_TSTypeLiteral
+					? reader.field(node, NODE_A)
+					: reader.field(reader.field(nodes[i], NODE_B), NODE_A);
+			const size = reader.listSize(members);
+
+			for (let j = 0; j < size; j++) {
+				const member = reader.listItem(members, j);
+				const memberKind = reader.kind(member);
+
+				if (
+					memberKind === N_TSPropertySignature ||
+					memberKind === N_TSMethodSignature
+				) {
+					if ((reader.flags(member) & NF_COMPUTED) !== 0) {
+						return null;
+					}
+
+					continue;
+				}
+
+				const index =
+					memberKind === N_TSIndexSignature
+						? this.#indexSignatureAt(member)
+						: null;
+
+				// A call signature, or a key that is a type by another name.
+				if (index === null) {
+					return null;
+				}
+
+				if (index.keyTypeId !== TYPE_NONE) {
+					unrecorded.indexes.push(index);
+				}
+			}
+		}
+
+		return unrecorded;
+	}
+
+	/**
+	 * The index signature a `TSIndexSignature` node writes, where its
+	 * key is a symbol or a template pattern.
+	 * @param member The node index.
+	 * @returns The signature; one keyed by `TYPE_NONE` for a key that is
+	 *      `string` or `number`, which the record holds; and `null` for
+	 *      a key written any other way.
+	 */
+	#indexSignatureAt(member: number): IndexSignature | null {
+		const buffer = this.#buffer;
+		const reader = this.#reader;
+		const parameters = reader.field(member, NODE_A);
+		const parameter =
+			reader.listSize(parameters) === 0
+				? 0
+				: reader.listItem(parameters, 0);
+		const annotation =
+			parameter === 0 ? 0 : reader.field(parameter, NODE_B);
+		const key = annotation === 0 ? 0 : reader.field(annotation, NODE_A);
+		const written = reader.field(member, NODE_B);
+		let keyTypeId: number;
+
+		switch (key === 0 ? 0 : reader.kind(key)) {
+			case N_TSStringKeyword:
+			case N_TSNumberKeyword:
+				keyTypeId = TYPE_NONE;
+				break;
+			case N_TSSymbolKeyword:
+				keyTypeId = TYPE_SYMBOL;
+				break;
+			case N_TSTemplateLiteralType:
+				keyTypeId = buffer.typeOfNode(typeNodeHandle(reader, key));
+				break;
+			default:
+				return null;
+		}
+
+		return {
+			keyTypeId,
+			typeId:
+				written === 0
+					? TYPE_NONE
+					: buffer.typeOfNode(
+							typeNodeHandle(
+								reader,
+								reader.field(written, NODE_A),
+							),
+						),
+			readonly: (reader.flags(member) & NF_READONLY) !== 0,
+		};
+	}
+
+	/**
+	 * The name a member has under a computed key, where the key's type
+	 * is one literal.
+	 * @param type The type ID of the key's expression.
+	 * @returns The name, or `null` for a key that is no string literal
+	 *      and no number written as the name it is read by.
+	 */
+	#literalKey(type: number): string | null {
+		const buffer = this.#buffer;
+		const resolved = this.resolveTypeId(type);
+		const flags = buffer.typeField(resolved, TY_FLAGS);
+
+		if (flags !== TYF_STRING_LITERAL && flags !== TYF_NUMBER_LITERAL) {
+			return null;
+		}
+
+		const text = buffer.string(buffer.typeField(resolved, TY_DATA0));
+
+		// `1.0` and `0x1` are the member `1`, which their text is not.
+		return flags === TYF_STRING_LITERAL || /^(?:0|[1-9]\d*)$/u.test(text)
+			? text
+			: null;
+	}
+
+	/**
+	 * The names of the members of a class or an interface of the
+	 * standard library, its own and those of each type it extends, read
+	 * from the library's buffer.
+	 * @param type The ID of a reference to it.
+	 * @returns The names, or `null` for a name that is not the
+	 *      library's, and for a type with a member the library's buffer
+	 *      does not name: one under a symbol, an index signature, a call
+	 *      signature.
+	 */
+	#libMemberNames(type: number): string[] | null {
+		const declared = this.#libRecord(type);
+
+		if (declared === TYPE_NONE) {
+			return null;
+		}
+
+		const buffer = this.#buffer;
+		const name = buffer.string(
+			buffer.symbolField(buffer.typeField(type, TY_SYMBOL) - 1, SY_NAME),
+		);
+		const known = this.#libNames.get(name);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		const library = libTypes();
+		const reader = library.reader;
+		const names: string[] = [];
+
+		/**
+		 * Adds the names of a record of the library's and of its bases.
+		 * @param record The record's type ID in the library's buffer.
+		 * @param depth How many bases remain to follow.
+		 * @returns `false` when a member has no name here.
+		 */
+		const collect = (record: number, depth: number): boolean => {
+			const shape = reader.typeField(record, TY_SHAPE);
+			const first = reader.typeField(record, TY_MEMBER_FIRST);
+			const count = reader.typeField(record, TY_MEMBER_COUNT);
+			const bases = reader.typeField(record, TY_DATA0);
+
+			if (
+				depth === 0 ||
+				(shape & (TYS_CLASS | TYS_INTERFACE)) === 0 ||
+				(shape & ~(TYS_CLASS | TYS_INTERFACE)) !== 0
+			) {
+				return false;
+			}
+
+			for (let member = first; member < first + count; member++) {
+				if (
+					(reader.memberField(member, TM_FLAGS) &
+						(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !==
+					0
+				) {
+					return false;
+				}
+
+				names.push(reader.string(reader.memberField(member, TM_NAME)));
+			}
+
+			for (let i = 0; i < reader.listCount(bases); i++) {
+				const base = reader.listItem(bases, i);
+				const symbol = reader.typeField(base, TY_SYMBOL);
+				const next = symbol === 0 ? -1 : library.recordOf(symbol - 1);
+
+				if (next === -1 || !collect(next, depth - 1)) {
+					return false;
+				}
+			}
+
+			return true;
+		};
+
+		const found = collect(declared, LOOKUP_DEPTH) ? names : null;
+
+		this.#libNames.set(name, found);
+
+		return found;
 	}
 
 	/**
@@ -3841,7 +4552,9 @@ export class Types<TNode extends number = number> {
 
 		if (apart === null) {
 			const reader = this.#reader;
+			const buffer = this.#buffer;
 			const records = new Map<string, number>();
+			const declared = new Map<string, number[]>();
 
 			apart = new Set();
 
@@ -3878,6 +4591,51 @@ export class Types<TNode extends number = number> {
 					records.set(name, record);
 				} else if (seen !== record || record === TYPE_NONE) {
 					apart.add(name);
+				}
+
+				// What the name's values are: a class's instances.
+				const instance =
+					kind === N_ClassDeclaration
+						? buffer.typeField(record, TY_DATA1)
+						: record;
+				const instances = declared.get(name) ?? [];
+
+				if (kind === N_ClassDeclaration) {
+					instances.unshift(instance);
+				} else if (instances.indexOf(instance) === -1) {
+					instances.push(instance);
+				}
+
+				declared.set(name, instances);
+
+				if (kind === N_TSInterfaceDeclaration) {
+					const nodes = this.#interfaceNodes.get(record) ?? [];
+
+					nodes.push(node);
+					this.#interfaceNodes.set(record, nodes);
+				}
+			}
+
+			/*
+			 * Declarations that share one scope name one symbol of it, and
+			 * are one type: a class and the interface that adds to it.
+			 */
+			for (const name of apart) {
+				const instances = declared.get(name) as number[];
+				let target = -1;
+
+				for (let i = 0; i < instances.length && target !== 0; i++) {
+					const symbol = buffer.typeField(instances[i], TY_SYMBOL);
+					const scoped =
+						instances[i] === TYPE_NONE || symbol === 0
+							? 0
+							: buffer.symbolField(symbol - 1, SY_TARGET);
+
+					target = target === -1 || target === scoped ? scoped : 0;
+				}
+
+				if (target > 0) {
+					this.#mergedRecords.set(name, instances);
 				}
 			}
 

@@ -202,7 +202,8 @@ type it declares is the answer; after `import { merged }`, the names of
 `merged.I` are looked up in the record the file exports as the type
 `merged`. A class may name its base either way, `extends ns.Point` or
 `extends N.C` for a namespace of this file, and inherits instance and
-static members as from any other base. A generic alias the file exports,
+static members as from any other base. An interface names its bases the
+same two ways, `extends N.Base`, with the first name read as a type. A generic alias the file exports,
 written with type arguments, is applied to them, the export listing its
 type parameters: `ns.Pair<number>` is `[number, number]`. A last name
 that is a member of an enum is that member, `ns.E.A`. An alias inside
@@ -241,8 +242,8 @@ with its type arguments, to one the standard library declares or the file
 imports, by a plain name or [through a namespace](#namespaces). An imported base is always a reference, since the class is the
 other file's: its instance members are read
 [where it is declared](#imported-files), and its static members are read
-off the constructor that file exports. A base named any
-other way — `extends React.FC<P>` — becomes a deferred record rather than
+off the constructor that file exports. A base whose names lead
+nowhere — `extends React.FC<P>` — becomes a deferred record rather than
 being dropped, so an inherited member or call signature the analysis cannot
 see reads as _unknown_ rather than _absent_. That is what lets `Types`
 refuse to call such an interface an object: a base out of reach might make
@@ -1907,6 +1908,55 @@ literals, and object types that are not generic, tuples, or predicates.
 way, as it fails when the committed buffer is not the one the walk writes
 today. `npm run build:lib-types` regenerates it after the library's.
 
+### The structure a query puts together
+
+`getPropertyNames()`, `getBaseTypeIds()`, and `getIndexSignatures()` each
+list something whole, so each answers only where the whole structure of the
+type is known. The walk records less than that for several types, by
+design: a member list it could not finish is marked `TYS_INEXACT`, a class
+and the interface that adds to it stay two records, and a base in the
+standard library is a reference to a name. The queries make up the
+difference from the syntax tree and the library's buffer, and answer
+`null` wherever they cannot.
+
+- **An inexact record.** The declaration says why the record is inexact,
+  and the query reads it: every declaration of an interface, the one type
+  literal, or the object literal the record was made of. An index signature
+  keyed by `symbol` is listed with `TYPE_SYMBOL` for its key, and one keyed
+  by a template pattern with the pattern's type, which the walk reads for
+  exactly this and records against the key's node. An object literal's
+  member under a computed key is named where the key's type is one string
+  literal, or a number literal whose text is the name it is read by —
+  `7`, and not `0x7` — and what it spreads in is listed where that is an
+  object type whose structure is itself known. A spread copies own
+  properties, so it is refused for a structure that holds a class's record,
+  whose methods it would leave behind, and for one with an index
+  signature, which it carries over changed. Anything else that made the
+  record inexact — a call signature, a key computed from a symbol — is
+  `null`, as it was.
+- **A class and an interface of one name.** Declarations that share a
+  scope name one scope symbol, which every record's own symbol points at.
+  Where all the declarations of a name do, they are one type, and their
+  records are read together: the class's first. Where they do not — a
+  namespace written twice, a class in a function and another outside —
+  the name may be two types or one, and the answer is `null`.
+- **A base that is an expression.** The walk leaves `extends mixin(Base)`
+  out of the class's bases, and types the expression. Where that type is a
+  class's constructor, the base is its instance type.
+- **A base in the standard library.** The names of its members are read
+  from the library's buffer, its own and those of what it extends there.
+  Only the names: an ID of that buffer means nothing in this one, so the
+  types of those members are read as before, through
+  `getPropertyTypeId()`. A library type with an
+  index signature, a call signature, or a member under a symbol —
+  `[Symbol.iterator]` — is `null`, as is one this file declares more of.
+- **A union.** The names every constituent has. The checker finds a name
+  in a constituent in more ways than its list of members: through an index
+  signature, among the members of `Object`, and, for an object literal, as
+  a member it lacks and is given. So each constituent has to be an object
+  type written as a type with no index signature, and none may name a
+  member as `Object` does.
+
 ### The type arguments a query fills in
 
 A reference records the type arguments the program wrote, and the checker's
@@ -2042,8 +2092,9 @@ working as designed.
    place: `Types`' `constrainedTypeIdById()` is the query that follows
    it, and the predicates ask it themselves, since what is true of
    every value a constraint admits is true of the parameter.
-4. **Member lists can be inexact.** Spreads, computed keys, and call
-   signatures mark a type `TYS_INEXACT` or are skipped; a missing member on an inexact type proves nothing, and lookups
+4. **Member lists can be inexact.** Spreads, computed keys, call
+   signatures, and index signatures keyed by anything but `string` or
+   `number` mark a type `TYS_INEXACT` or are skipped; a missing member on an inexact type proves nothing, and lookups
    return `TYPE_NONE` rather than "not present". A call or construct
    signature additionally marks the type `TYS_CALLABLE`, because
    callability decides `typeof`. The signature itself is no member and is

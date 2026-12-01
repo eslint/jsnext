@@ -111,52 +111,246 @@ bag;`;
 		expect(propertiesAt(code, "bag;")).toEqual(["size"]);
 	});
 
+	it("lists the members of a base the standard library declares", () => {
+		const code = `class FromLib extends Error { code = 1; }
+class Deeper extends TypeError { more = 1; }
+interface Thenable extends PromiseLike<string> { extra: number }
+declare const a: FromLib;
+declare const b: Deeper;
+declare const c: Thenable;
+declare const d: Error;
+a; b; c; d;`;
+
+		expect(propertiesAt(code, "a;")).toEqual([
+			"code",
+			"name",
+			"message",
+			"stack",
+			"cause",
+		]);
+		expect(propertiesAt(code, "b;")).toEqual([
+			"more",
+			"name",
+			"message",
+			"stack",
+			"cause",
+		]);
+		expect(propertiesAt(code, "c;")).toEqual(["extra", "then"]);
+		expect(propertiesAt(code, "d;")).toEqual([
+			"name",
+			"message",
+			"stack",
+			"cause",
+		]);
+	});
+
+	it("lists the members of what an expression after extends constructs", () => {
+		const code = `declare function mixin<T>(base: T): T;
+class Plain { plain = 1; }
+const Alias = Plain;
+class FromCall extends mixin(Plain) { own = 1; }
+class FromAlias extends Alias { other = 1; }
+declare const a: FromCall;
+declare const b: FromAlias;
+a; b;`;
+
+		expect(propertiesAt(code, "a;")).toEqual(["own", "plain"]);
+		expect(propertiesAt(code, "b;")).toEqual(["other", "plain"]);
+	});
+
 	it("answers null where a base is out of reach", () => {
 		const code = `import { Far } from "./far.js";
-declare function mixin<T>(base: T): T;
+declare function make(): unknown;
 class Plain {}
-class FromLib extends Error { code = 1; }
 class FromFile extends Far { own = 1; }
-class FromCall extends mixin(Plain) { own = 1; }
+class FromCall extends make() { own = 1; }
+class FromLib extends Map<string, number> { own = 1; }
+class Renamed extends Error { own = 1; }
+interface Error { added: number }
 interface FromMissing extends Missing { own: number }
 interface FromUtility extends Partial<Plain> { own: number }
-declare const a: FromLib;
-declare const b: FromFile;
-declare const c: FromCall;
+interface FromArray extends Array<string> { own: number }
+declare const a: FromFile;
+declare const b: FromCall;
+declare const c: FromLib;
 declare const d: FromMissing;
 declare const e: FromUtility;
-a; b; c; d; e;`;
+declare const f: FromArray;
+declare const g: Renamed;
+declare const h: Intl.NumberFormat;
+a; b; c; d; e; f; g; h;`;
 
-		for (const name of ["a", "b", "c", "d", "e"]) {
+		for (const name of ["a", "b", "c", "d", "e", "f", "g", "h"]) {
 			expect(propertiesAt(code, `${name};`)).toBeNull();
 		}
 	});
 
-	it("answers null where another declaration may add members", () => {
-		const code = `class Both { p = 1; }
-interface Both { q: number }
-namespace N { export interface Twice { a: number } }
-namespace N { export interface Twice { b: number } }
+	it("lists a class and an interface of one name together", () => {
+		const code = `interface Extra { e: boolean }
+class Base { base = 1; }
+interface Both extends Extra { q: number }
+class Both extends Base { p = 1; }
 declare const both: Both;
-declare const twice: N.Twice;
-both; twice;`;
+both;`;
 
-		expect(propertiesAt(code, "both;")).toBeNull();
+		expect(propertiesAt(code, "both;")).toEqual(["p", "base", "q", "e"]);
+	});
+
+	it("answers null where another declaration may add members from elsewhere", () => {
+		const code = `namespace N { export interface Twice { a: number } }
+namespace N { export interface Twice { b: number } }
+function scoped() { class Local { x = 1; } let inner!: Local; inner; }
+class Local { y = 2; }
+declare const twice: N.Twice;
+declare const local: Local;
+twice; local;`;
+
 		expect(propertiesAt(code, "twice;")).toBeNull();
+		expect(propertiesAt(code, "local;")).toBeNull();
+		expect(propertiesAt(code, "inner;")).toBeNull();
+	});
+
+	it("lists what an object literal spreads in and what it computes a key for", () => {
+		const code = `interface Shape { s: string; method(): void }
+declare const other: { z: number };
+declare const shape: Shape;
+const name = "named";
+const spread = { ...other, a: 1 };
+const twice = { ...spread, ...shape, b: 2 };
+const computed = { [name]: 1, ["quoted"]: 2, [7]: 3, plain: 4 };
+const again = { ...computed, more: 1 };
+spread; twice; computed; again;`;
+
+		expect(propertiesAt(code, "spread;")).toEqual(["a", "z"]);
+		expect(propertiesAt(code, "twice;")).toEqual([
+			"b",
+			"a",
+			"z",
+			"s",
+			"method",
+		]);
+		expect(propertiesAt(code, "computed;")).toEqual([
+			"plain",
+			"named",
+			"quoted",
+			"7",
+		]);
+		expect(propertiesAt(code, "again;")).toEqual([
+			"more",
+			"plain",
+			"named",
+			"quoted",
+			"7",
+		]);
 	});
 
 	it("answers null for a type whose members are not all written down", () => {
 		const code = `declare const key: unique symbol;
-declare const other: { z: number };
+declare const text: string;
+declare const indexed: { [key: string]: number };
+declare const either: { a: 1 } | { b: 2 };
+declare const list: string[];
+class Made { field = 1; method() {} }
 interface Computed { [key]: number; a: string }
-const spread = { ...other, a: 1 };
+interface Quoted { ["q"]: number; a: string }
+interface Method { [key](): void; a: string }
+type Named = { [key: PropertyKey]: number; a: string };
+const bySymbol = { [key]: 1 };
+const byString = { [text]: 1 };
+const byFloat = { [1.5]: 1 };
+const ofClass = { ...new Made() };
+const ofIndexed = { ...indexed };
+const ofUnion = { ...either };
+const ofList = { ...list };
+const ofUnknown = { ...missing };
+interface FromClass extends Made {}
+declare const fromClass: FromClass;
+const ofInterface = { ...fromClass };
+class WithComputed { [key] = 1; a = 2; }
+declare const withComputed: WithComputed;
+declare const like: ArrayLike<string>;
 declare const callable: { (x: number): string; extra: number };
 declare const computed: Computed;
-computed; spread; callable;`;
+declare const quoted: Quoted;
+declare const method: Method;
+declare const named: Named;
+computed; quoted; method; named; bySymbol; byString; byFloat; ofClass; ofIndexed; ofUnion; ofList; ofUnknown; ofInterface; withComputed; like; callable;`;
 
-		expect(propertiesAt(code, "computed;")).toBeNull();
-		expect(propertiesAt(code, "spread;")).toBeNull();
-		expect(propertiesAt(code, "callable;")).toBeNull();
+		for (const name of [
+			"computed",
+			"quoted",
+			"method",
+			"named",
+			"bySymbol",
+			"byString",
+			"byFloat",
+			"ofClass",
+			"ofIndexed",
+			"ofUnion",
+			"ofList",
+			"ofUnknown",
+			"ofInterface",
+			"withComputed",
+			"like",
+			"callable",
+		]) {
+			expect(propertiesAt(code, `${name};`)).toBeNull();
+		}
+	});
+
+	it("lists the names every constituent of a union has", () => {
+		const code = `interface A { a: string; both: string; maybe?: number }
+interface B { b: string; both: number; maybe: string }
+class C { both = 1; private maybe = 2; protected a = 3; }
+type Either = A | B;
+declare const either: Either;
+declare const three: A | B | C;
+declare const literal: { both: 1; x: 2 } | A;
+declare const apart: A | { other: 1 };
+declare const withLib: A | Error;
+class Mine extends Error {}
+declare const errors: Mine | Error;
+either; three; literal; apart; withLib; errors;`;
+
+		expect(propertiesAt(code, "either;")).toEqual(["both", "maybe"]);
+		expect(propertiesAt(code, "three;")).toEqual(["both"]);
+		expect(propertiesAt(code, "literal;")).toEqual(["both"]);
+		expect(propertiesAt(code, "apart;")).toEqual([]);
+		expect(propertiesAt(code, "withLib;")).toEqual([]);
+		expect(propertiesAt(code, "errors;")).toEqual([
+			"name",
+			"message",
+			"stack",
+			"cause",
+		]);
+	});
+
+	it("answers null for a union the checker may read more into", () => {
+		const code = `interface A { a: string }
+interface Named { toString(): string; a: string }
+interface Indexed { [key: string]: string }
+interface BySymbol { [key: symbol]: string; a: string }
+declare const flag: boolean;
+declare const nullable: A | undefined;
+declare const mixed: A | string;
+declare const named: A | Named;
+declare const indexed: A | Indexed;
+declare const bySymbol: A | BySymbol;
+declare const callable: A | (() => void);
+const made = flag ? { a: 1 } : { b: 2 };
+nullable; mixed; named; indexed; bySymbol; callable; made;`;
+
+		for (const name of [
+			"nullable",
+			"mixed",
+			"named",
+			"indexed",
+			"bySymbol",
+			"callable",
+			"made",
+		]) {
+			expect(propertiesAt(code, `${name};`)).toBeNull();
+		}
 	});
 
 	it("answers null for what is not one object type", () => {
@@ -164,7 +358,6 @@ computed; spread; callable;`;
 interface B { b: string }
 enum Color { Red }
 declare const text: string;
-declare const either: A | B;
 declare const both: A & B;
 declare const list: string[];
 declare const pair: [string, number];
@@ -173,12 +366,11 @@ declare const color: Color;
 declare const anything: any;
 function f<T>(open: T) { open; }
 class K { static s = 1; }
-text; either; both; list; pair; call; color; anything; K;
+text; both; list; pair; call; color; anything; K;
 untyped;`;
 
 		for (const name of [
 			"text",
-			"either",
 			"both",
 			"list",
 			"pair",
@@ -323,27 +515,94 @@ c;`;
 		expect(bases).toEqual([]);
 	});
 
-	it("answers null where the heritage is not known", () => {
+	it("follows a base named through a namespace or made by an expression", () => {
 		const code = `declare function mixin<T>(base: T): T;
-namespace ns { export interface Inner { i: number } }
+namespace ns { export interface Inner { i: number } export namespace deep { export class Core {} } }
+class Plain {}
+class FromCall extends mixin(Plain) {}
+interface FromQualified extends ns.Inner {}
+interface FromDeep extends ns.deep.Core, ns.Inner {}
+declare const a: FromCall;
+declare const b: FromQualified;
+declare const c: FromDeep;
+a; b; c;`;
+
+		expect(basesAt(code, "a;")).toEqual(["Plain@local"]);
+		expect(basesAt(code, "b;")).toEqual(["Inner@local"]);
+		expect(basesAt(code, "c;")).toEqual(["Core@local", "Inner@local"]);
+	});
+
+	it("lists the bases of a class and an interface of one name, the class's first", () => {
+		const code = `class Plain {}
+interface Extra { e: 1 }
+interface Both extends Extra {}
+class Both extends Plain {}
+declare const both: Both;
+both;`;
+
+		expect(basesAt(code, "both;")).toEqual(["Plain@local", "Extra@local"]);
+	});
+
+	it("ends the chain at a type of the standard library that extends nothing", () => {
+		const code = `class Mine extends Error {}
+class Typed extends TypeError {}
+declare const mine: Mine;
+declare const typed: Typed;
+mine; typed;`;
+		const fixture = typesOf(code);
+
+		/**
+		 * The bases of the type a name read at the end has.
+		 * @param name The name.
+		 * @returns The bases' type IDs, or `null`.
+		 */
+		const at = (name: string): number[] | null => {
+			const start = code.lastIndexOf(`${name};`);
+
+			return fixture.queries.getBaseTypeIds({
+				type: "Identifier",
+				start,
+				end: start + name.length,
+			});
+		};
+		const [error] = at("mine")!;
+		const [typeError] = at("typed")!;
+
+		expect(fixture.queries.typeToStringById(error)).toBe("Error");
+		expect(fixture.queries.baseTypeIdsById(error)).toEqual([]);
+
+		// What `TypeError` extends is a type of the library's buffer.
+		expect(fixture.queries.typeToStringById(typeError)).toBe("TypeError");
+		expect(fixture.queries.baseTypeIdsById(typeError)).toBeNull();
+	});
+
+	it("answers null where the heritage is not known", () => {
+		const code = `import { Far } from "./far.js";
+declare function make(): unknown;
+namespace ns { export const value = 1; }
 class Plain {}
 type Conditional = Plain extends object ? { a: 1 } : { b: 2 };
-class FromCall extends mixin(Plain) {}
+class FromCall extends make() {}
 class FromMissing extends Missing {}
-interface FromQualified extends ns.Inner {}
+interface FromQualified extends ns.Missing {}
 interface FromConditional extends Conditional {}
-class Both {}
-interface Both extends Plain {}
+function scoped() { class Twice {} }
+class Twice {}
 declare const a: FromCall;
 declare const b: FromMissing;
 declare const c: FromQualified;
 declare const d: FromConditional;
-declare const e: Both;
-a; b; c; d; e;`;
+declare const e: Twice;
+declare const f: Far;
+declare const g: Promise<string>;
+a; b; c; d; e; f; g;`;
 
-		for (const name of ["a", "b", "c", "d", "e"]) {
+		for (const name of ["a", "b", "c", "d", "e", "f"]) {
 			expect(basesAt(code, `${name};`)).toBeNull();
 		}
+
+		// The library's `Promise` extends nothing.
+		expect(basesAt(code, "g;")).toEqual([]);
 	});
 
 	it("answers null for what is neither a class nor an interface", () => {
@@ -465,16 +724,47 @@ k;`;
 		expect(indexesAt(code, "k;")).toEqual(["[string]: unknown"]);
 	});
 
-	it("answers null for a key that is neither string nor number", () => {
-		const code = `interface BySymbol { [key: symbol]: number }
-interface ByPattern { [key: \`data-\${string}\`]: number }
-interface ByUnion { [key: string | number]: number }
+	it("lists a signature keyed by a symbol or a template pattern", () => {
+		const code = `interface BySymbol { [key: symbol]: number; a: string }
+interface ByPattern { readonly [key: \`data-\${string}\`]: number }
+interface Base { [key: symbol]: unknown; [key: string]: unknown }
+interface Derived extends Base { [key: symbol]: string }
+interface Twice { [key: symbol]: 1 }
+interface Twice { [key: number]: 2 }
+type Literal = { [key: symbol]: boolean; [key: \`x\${number}\`]: 1; [index: number]: 2 };
 declare const a: BySymbol;
 declare const b: ByPattern;
-declare const c: ByUnion;
-a; b; c;`;
+declare const c: Derived;
+declare const d: Twice;
+declare const e: Literal;
+a; b; c; d; e;`;
 
-		for (const name of ["a", "b", "c"]) {
+		expect(indexesAt(code, "a;")).toEqual(["[symbol]: number"]);
+		expect(indexesAt(code, "b;")).toEqual([
+			"readonly [`data-${string}`]: number",
+		]);
+		expect(indexesAt(code, "c;")).toEqual([
+			"[string]: unknown",
+			"[symbol]: string",
+		]);
+		expect(indexesAt(code, "d;")).toEqual(["[number]: 2", "[symbol]: 1"]);
+		expect(indexesAt(code, "e;")).toEqual([
+			"[number]: 2",
+			"[symbol]: boolean",
+			"[`x${number}`]: 1",
+		]);
+		expect(propertiesAt(code, "a;")).toEqual(["a"]);
+	});
+
+	it("answers null for a key written any other way", () => {
+		const code = `type Key = string;
+interface ByUnion { [key: string | number]: number }
+interface ByName { [key: Key]: number }
+declare const a: ByUnion;
+declare const b: ByName;
+a; b;`;
+
+		for (const name of ["a", "b"]) {
 			expect(indexesAt(code, `${name};`)).toBeNull();
 		}
 	});

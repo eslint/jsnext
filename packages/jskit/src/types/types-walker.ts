@@ -9568,10 +9568,12 @@ export class TypesWalker {
 				 * A signature keyed by anything but `string` or `number`
 				 * — a symbol, a template pattern, a named type — covers
 				 * keys no flag here describes, so it is left out and the
-				 * type is inexact for it.
+				 * type is inexact for it. A pattern is read all the same,
+				 * so that it has a type the queries can name the key by.
 				 */
 				if (indexKind === 0) {
 					shape |= TYS_INEXACT;
+					this.#patternKey(reader.field(member, NODE_A));
 				} else {
 					entries.push({
 						name: 0,
@@ -9618,6 +9620,34 @@ export class TypesWalker {
 		}
 
 		return shape;
+	}
+
+	/**
+	 * Reads the key type of an index signature keyed by a template
+	 * pattern, as `data-${string}` is, and of no other.
+	 * @param parameters The index parameter list handle.
+	 * @returns Nothing.
+	 */
+	#patternKey(parameters: number): void {
+		const reader = this.#reader;
+
+		if (reader.listSize(parameters) === 0) {
+			return;
+		}
+
+		const parameter = reader.listItem(parameters, 0);
+		const annotation =
+			reader.kind(parameter) === N_Identifier
+				? reader.field(parameter, NODE_B)
+				: 0;
+
+		if (
+			annotation !== 0 &&
+			reader.kind(reader.field(annotation, NODE_A)) ===
+				N_TSTemplateLiteralType
+		) {
+			this.#annotated(annotation);
+		}
 	}
 
 	/**
@@ -11610,6 +11640,7 @@ export class TypesWalker {
 			const base = this.#qualifiedBase(
 				superClass,
 				reader.field(node, NODE_E),
+				RF_VALUE,
 			);
 
 			if (base !== TYPE_NONE) {
@@ -12190,35 +12221,51 @@ export class TypesWalker {
 
 			const expression = reader.field(heritage, NODE_A);
 
+			if (reader.kind(expression) === N_Identifier) {
+				bases.push(
+					this.#heritageReference(
+						expression,
+						reader.field(heritage, NODE_B),
+					),
+				);
+				continue;
+			}
+
 			/*
-			 * A base named any other way — `extends React.FC<P>` — is a
-			 * structure this analysis does not model, and dropping it
-			 * would make the interface look self-contained: members it
-			 * inherits would seem absent, and callability it inherits
-			 * would seem ruled out. A deferred base keeps the unknown on
-			 * the record.
+			 * A base named through a namespace, `extends N.Base`, is
+			 * followed as a class's is. One the names do not lead to —
+			 * `extends React.FC<P>` — is a structure this analysis does
+			 * not model, and dropping it would make the interface look
+			 * self-contained: members it inherits would seem absent, and
+			 * callability it inherits would seem ruled out. A deferred
+			 * base keeps the unknown on the record.
 			 */
-			bases.push(
-				reader.kind(expression) === N_Identifier
-					? this.#heritageReference(
+			const base =
+				reader.kind(expression) === N_MemberExpression
+					? this.#qualifiedBase(
 							expression,
 							reader.field(heritage, NODE_B),
+							RF_TYPE,
 						)
-					: this.#deferred(expression),
-			);
+					: TYPE_NONE;
+
+			bases.push(base === TYPE_NONE ? this.#deferred(expression) : base);
 		}
 	}
 
 	/**
-	 * The base a class names through a namespace: `extends N.C`, for a
-	 * namespace this file declares, and `extends ns.Point`, for an
-	 * import.
+	 * The base a class or an interface names through a namespace:
+	 * `extends N.C`, for a namespace this file declares, and
+	 * `extends ns.Point`, for an import.
 	 * @param expression The `MemberExpression` node's index.
 	 * @param argsNode The clause's `TSTypeParameterInstantiation`, or `0`.
+	 * @param use How the clause reads the first name: `RF_VALUE` for a
+	 *      class's, which is an expression, and `RF_TYPE` for an
+	 *      interface's, which is a type.
 	 * @returns The base's type ID, `TYPE_NONE` when the names do not lead
-	 *      to a class.
+	 *      to a type.
 	 */
-	#qualifiedBase(expression: number, argsNode: number): number {
+	#qualifiedBase(expression: number, argsNode: number, use: number): number {
 		const reader = this.#reader;
 		const names: string[] = [];
 		let at = expression;
@@ -12239,7 +12286,7 @@ export class TypesWalker {
 
 		const root =
 			reader.kind(at) === N_Identifier
-				? this.#resolvedSymbol(at, RF_VALUE)
+				? this.#resolvedSymbol(at, use)
 				: -1;
 
 		if (root === -1) {

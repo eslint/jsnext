@@ -7205,10 +7205,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         )
     }
 
-    /// The base a class names through a namespace: `extends N.C`, for a
-    /// namespace this file declares, and `extends ns.Point`, for an
-    /// import. `TYPE_NONE` when the names do not lead to a class.
-    fn qualified_base(&mut self, expression: u32, args_node: u32) -> u32 {
+    /// The base a class or an interface names through a namespace:
+    /// `extends N.C`, for a namespace this file declares, and
+    /// `extends ns.Point`, for an import. `usage` is how the clause reads
+    /// the first name: `RF_VALUE` for a class's, which is an expression,
+    /// and `RF_TYPE` for an interface's, which is a type. `TYPE_NONE`
+    /// when the names do not lead to a type.
+    fn qualified_base(&mut self, expression: u32, args_node: u32, usage: u32) -> u32 {
         let ast = self.ast;
         let mut names: Vec<Vec<u16>> = Vec::new();
         let mut at = expression;
@@ -7225,7 +7228,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         let root = if ast.kind(at) == N_IDENTIFIER {
-            self.resolved_symbol(at, RF_VALUE)
+            self.resolved_symbol(at, usage)
         } else {
             -1
         };
@@ -8016,9 +8019,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 // A signature keyed by anything but string or number - a
                 // symbol, a template pattern, a named type - covers keys no
                 // flag here describes, so it is left out and the type is
-                // inexact for it.
+                // inexact for it. A pattern is read all the same, so that
+                // it has a type the queries can name the key by.
                 if index_kind == 0 {
                     shape |= TYS_INEXACT;
+                    self.pattern_key(ast.field(member, NODE_A));
                 } else {
                     entries.push(MemberEntry {
                         name: 0,
@@ -8073,6 +8078,27 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         shape
+    }
+
+    /// Reads the key type of an index signature keyed by a template
+    /// pattern, and of no other.
+    fn pattern_key(&mut self, parameters: u32) {
+        let ast = self.ast;
+
+        if ast.raw_list_size(parameters) == 0 {
+            return;
+        }
+
+        let parameter = ast.raw_list_item(parameters, 0);
+        let annotation = if ast.kind(parameter) == N_IDENTIFIER {
+            ast.field(parameter, NODE_B)
+        } else {
+            0
+        };
+
+        if annotation != 0 && ast.kind(ast.field(annotation, NODE_A)) == N_TS_TEMPLATE_LITERAL_TYPE {
+            self.annotated(annotation);
+        }
     }
 
     /// The index-signature flag for a parameter list's key type, `0` for a
@@ -9796,7 +9822,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 heritage = self.builder.pool_list(&[base]);
             }
         } else if super_class != 0 && ast.kind(super_class) == N_MEMBER_EXPRESSION {
-            let base = self.qualified_base(super_class, ast.field(node, NODE_E));
+            let base = self.qualified_base(super_class, ast.field(node, NODE_E), RF_VALUE);
 
             if base != TYPE_NONE {
                 heritage = self.builder.pool_list(&[base]);
@@ -10299,16 +10325,29 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             let expression = ast.field(heritage, NODE_A);
 
-            // A base named any other way — `extends React.FC<P>` — is a
-            // structure this analysis does not model, and dropping it
-            // would make the interface look self-contained: members it
-            // inherits would seem absent, and callability it inherits
-            // would seem ruled out. A deferred base keeps the unknown on
-            // the record.
-            let base = if ast.kind(expression) == N_IDENTIFIER {
-                self.heritage_reference(expression, ast.field(heritage, NODE_B))
+            if ast.kind(expression) == N_IDENTIFIER {
+                let base = self.heritage_reference(expression, ast.field(heritage, NODE_B));
+
+                bases.push(base);
+                continue;
+            }
+
+            // A base named through a namespace, `extends N.Base`, is
+            // followed as a class's is. One the names do not lead to —
+            // `extends React.FC<P>` — is a structure this analysis does
+            // not model, and dropping it would make the interface look
+            // self-contained: members it inherits would seem absent, and
+            // callability it inherits would seem ruled out. A deferred
+            // base keeps the unknown on the record.
+            let base = if ast.kind(expression) == N_MEMBER_EXPRESSION {
+                self.qualified_base(expression, ast.field(heritage, NODE_B), RF_TYPE)
             } else {
+                TYPE_NONE
+            };
+            let base = if base == TYPE_NONE {
                 self.deferred(expression)
+            } else {
+                base
             };
 
             bases.push(base);
