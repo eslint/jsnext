@@ -1687,8 +1687,12 @@ for (const file of [...fixtures.keys(), ...files]) {
 		}
 
 		const made = queries.getResolvedSignature(node);
+		const recorded = buffer.resolvedSignature(
+			(node * ast.nodeWords + ast.nodesBase) * 4,
+		);
 
-		if (made < buffer.typeCount) {
+		// What the walk recorded is graded above, as it was recorded.
+		if (made === recorded) {
 			continue;
 		}
 
@@ -1708,11 +1712,7 @@ for (const file of [...fixtures.keys(), ...files]) {
 		}
 
 		// The signature the walk recorded, which the made one was made from.
-		const declared = queries.parameterTypeIdsById(
-			buffer.resolvedSignature(
-				(node * ast.nodeWords + ast.nodesBase) * 4,
-			),
-		);
+		const declared = queries.parameterTypeIdsById(recorded);
 		const parameters = queries
 			.parameterTypeIdsById(made)
 			.map((parameter, i) =>

@@ -1948,6 +1948,22 @@ reading cannot be trusted or cannot be written:
 - a `new` through a generic construct signature, whose instance is not a
   class of the file to read type parameters from.
 
+A call through a union of functions has no entry among the resolved
+calls: no one declaration is its signature. The checker makes one of the
+constituents' signatures where they line up, and the query does the same
+where that is certain. It reads the callee's type, and asks of each
+constituent its one signature — none where it has several, is generic,
+declares a `this` parameter, or returns a type predicate. All have to
+take the same parameters: as many, the same type at each position, each
+optional or rest alike. The signature made is a copy of the first with
+the union of the return types in its return slot, and the first itself
+where they all return one type. The checker reduces that union by
+subtype, and the queries reduce a union only as far as a literal beside
+its primitive, so return types that differ have to be primitives and
+literals, where the two reductions are one: an object type may be a
+subtype of another, and `undefined` is one of `void`. Anything else is
+`TYPE_NONE`, as before.
+
 The made signature is as exact as the type the walk recorded for the
 call, and no more. Where the walk widened — `number` for `id(-1)`, where
 the checker has `-1` — the signature says `(number) => number`. The
@@ -2161,7 +2177,8 @@ recorded for the signature, and a signature read from the standard
 library, which has no node in the file, has to take as many parameters.
 
 A signature the queries make for a call — a generic one with the call's
-type arguments in place — is graded against the same signature's own
+type arguments in place, or one for a call through a union — is graded
+against the same signature's own
 types: as many parameters, each one the query wrote spelled as the
 checker spells it, and the same return type. The two printers differ in
 ways that are not differences — parameter names, the order of a union's
