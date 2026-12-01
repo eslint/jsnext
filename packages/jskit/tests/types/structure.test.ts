@@ -1509,8 +1509,10 @@ all; some; none; iterable; like; error; typed; utility; key; format;`;
 		expect(argumentsAt(code, "like;")).toEqual(["bigint"]);
 		expect(argumentsAt(code, "error;")).toEqual([]);
 
-		// A default that is no intrinsic type, and what is no interface.
-		expect(argumentsAt(code, "typed;")).toBeNull();
+		// A default that is a name the library declares.
+		expect(argumentsAt(code, "typed;")).toEqual(["ArrayBufferLike"]);
+
+		// What is no interface.
 		expect(argumentsAt(code, "utility;")).toBeNull();
 		expect(argumentsAt(code, "key;")).toBeNull();
 		expect(argumentsAt(code, "format;")).toBeNull();

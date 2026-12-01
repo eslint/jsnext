@@ -2138,8 +2138,14 @@ record the reference names: a declaration of this file, a record the walk
 copied from an imported file's buffer, or — for a name of the standard
 library, which the walk copies nothing of until a member is read — the
 library's own buffer, looked up by name. An ID of that buffer means nothing
-in this one, so a library default is used only where it is an intrinsic
-type, whose ID is the same everywhere.
+in this one, so a library default is used where it is an intrinsic type,
+whose ID is the same everywhere, and where it is a name the library
+declares, written with no type arguments: `ArrayBufferLike` for a
+`Uint8Array`. That one is a reference made beside this buffer,
+`TypesOverlay.libReference()`, as a base of the library's is. A default
+that is an object type of this file is written out with the arguments
+before it in place, `{ a: number }` for the `B = { a: A }` of a
+`Shaped<number>`.
 
 What a declaration is inside is read off the syntax tree: every class and
 function around it adds its type parameters, outermost first. A function

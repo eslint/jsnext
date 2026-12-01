@@ -4530,12 +4530,36 @@ export class Types<TNode extends number = number> {
 				fallback = reader.typeField(reader.listItem(run, at), TY_DATA1);
 			}
 
-			// An intrinsic type's ID is the same in every buffer.
-			if (fallback === TYPE_NONE || fallback >= TYPE_INTRINSIC_COUNT) {
+			if (fallback === TYPE_NONE) {
 				return null;
 			}
 
-			args.push(fallback);
+			// An intrinsic type's ID is the same in every buffer.
+			if (fallback < TYPE_INTRINSIC_COUNT) {
+				args.push(fallback);
+				continue;
+			}
+
+			/*
+			 * A default that is a name the library declares, with no
+			 * type arguments, is a reference to that name here:
+			 * `ArrayBufferLike` for a `Uint8Array`.
+			 */
+			const named = reader.typeField(fallback, TY_SYMBOL);
+			const name =
+				named === 0
+					? ""
+					: reader.string(reader.symbolField(named - 1, SY_NAME));
+
+			if (
+				(reader.typeField(fallback, TY_SHAPE) & TYS_REFERENCE) === 0 ||
+				reader.typeField(fallback, TY_DATA0) !== 0 ||
+				library.exportOf(name) === -1
+			) {
+				return null;
+			}
+
+			args.push(buffer.libReference(name));
 		}
 
 		return args;
