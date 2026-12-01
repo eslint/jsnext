@@ -3243,9 +3243,11 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
-	 * The signature a call goes through.
-	 * @param node The call's node index or reference: a
-	 *      `CallExpression`.
+	 * The signature a call or a `new` goes through. For a `new` of a
+	 * class of this file it is the one constructor the class declares,
+	 * as a signature that returns the class's instance type.
+	 * @param node The node index or reference of a `CallExpression` or
+	 *      a `NewExpression`.
 	 * @returns The signature's type ID, `TYPE_NONE` when it is not known.
 	 */
 	getResolvedSignature(node: TNode | NodeRef): number {
@@ -3652,7 +3654,16 @@ export class Types<TNode extends number = number> {
 				return `typeof ${this.typeNameById(type) || "(Anonymous class)"}`;
 			}
 
-			return `new () => ${this.#renderStated(
+			const taken = buffer.typeField(type, TY_DATA0);
+			const parameters: string[] = [];
+
+			for (let i = 0; i < buffer.listCount(taken); i++) {
+				parameters.push(
+					this.#renderStated(buffer.listItem(taken, i), depth - 1),
+				);
+			}
+
+			return `new (${parameters.join(", ")}) => ${this.#renderStated(
 				buffer.typeField(type, TY_DATA1),
 				depth - 1,
 			)}`;

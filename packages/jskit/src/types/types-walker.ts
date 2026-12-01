@@ -1882,6 +1882,12 @@ export class TypesWalker {
 	 */
 	readonly #constructSignatures = new Map<number, number>();
 
+	/**
+	 * The signature `new` of a class goes through, by the class's
+	 * instance type: written the first time a `new` needs it.
+	 */
+	readonly #newSignatures = new Map<number, number>();
+
 	/** How many generic aliases are being applied, one inside another. */
 	#applying = 0;
 
@@ -14979,18 +14985,23 @@ export class TypesWalker {
 		const builder = this.#builder;
 		let type = builder.typeField(callee, TY_DATA1);
 		let signature = callee;
+		let chosen = callee;
 
 		if ((builder.typeField(callee, TY_SHAPE) & TYS_OVERLOADED) !== 0) {
+			// Named for the record even where every overload makes one thing.
+			chosen = this.#resolveOverload(callee, node, args);
 			signature = TYPE_NONE;
 
 			if (type === TYPE_NONE) {
-				signature = this.#resolveOverload(callee, node, args);
+				signature = chosen;
 				type =
 					signature === TYPE_NONE
 						? this.#agreed(callee, node, args)
 						: builder.typeField(signature, TY_DATA1);
 			}
 		}
+
+		this.#builder.setResolvedCall(this.#handle(node), chosen);
 
 		if (signature === TYPE_NONE || type === TYPE_NONE) {
 			return type;
@@ -15001,6 +15012,60 @@ export class TypesWalker {
 		return argsNode !== 0
 			? this.#writtenArguments(signature, argsNode, type)
 			: this.#inferredArguments(signature, node, args, type);
+	}
+
+	/**
+	 * The signature `new` of a class of this file goes through: the
+	 * parameters of the one constructor the class declares, returning
+	 * the class's instance type.
+	 *
+	 * A class with no constructor of its own is constructed through one
+	 * the checker makes up, or through the constructor of the class it
+	 * extends with another return type, and a class whose constructor is
+	 * overloaded through whichever takes the arguments. None of those
+	 * is answered.
+	 * @param instance The class's instance type ID.
+	 * @returns The signature's type ID, `TYPE_NONE` when there is no one
+	 *      constructor to name.
+	 */
+	#newSignature(instance: number): number {
+		const made = this.#newSignatures.get(instance);
+
+		if (made !== undefined) {
+			return made;
+		}
+
+		const builder = this.#builder;
+		const declared = this.#constructSignatures.get(instance);
+		let signature = TYPE_NONE;
+
+		if (
+			declared !== undefined &&
+			declared !== TYPE_NONE &&
+			(builder.typeField(instance, TY_SHAPE) & TYS_CLASS) !== 0 &&
+			(builder.typeField(declared, TY_SHAPE) & TYS_OVERLOADED) === 0
+		) {
+			const markers = builder.parameterMarkers(declared);
+
+			signature = builder.addType(
+				TYF_OBJECT,
+				TYS_FUNCTION | TYS_CONSTRUCTOR,
+				0,
+				builder.typeField(declared, TY_DATA0),
+				instance,
+				0,
+				0,
+				builder.typeField(declared, TY_NODE),
+			);
+
+			if (markers !== 0) {
+				builder.setParameterMarkers(signature, markers);
+			}
+		}
+
+		this.#newSignatures.set(instance, signature);
+
+		return signature;
 	}
 
 	/**
@@ -24654,11 +24719,23 @@ export class TypesWalker {
 			const shape = this.#builder.typeField(callee, TY_SHAPE);
 
 			if ((shape & TYS_CONSTRUCTOR) !== 0) {
+				const instance = this.#builder.typeField(callee, TY_DATA1);
+
 				type = this.#constructed(
-					this.#builder.typeField(callee, TY_DATA1),
+					instance,
 					reader.field(node, NODE_C),
 					node,
 					types,
+				);
+
+				// A constructor type written out is its own one signature.
+				this.#builder.setResolvedCall(
+					this.#handle(node),
+					this.#builder.typeField(callee, TY_SYMBOL) !== 0
+						? this.#newSignature(instance)
+						: (shape & TYS_OVERLOADED) === 0
+							? callee
+							: TYPE_NONE,
 				);
 			}
 		}

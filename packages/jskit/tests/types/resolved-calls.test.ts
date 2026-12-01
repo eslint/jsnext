@@ -22,12 +22,15 @@ import { typesOf } from "./helpers.js";
  * @returns One entry for each call expression, in source order: the
  *      call's text, then its signature or `null`.
  */
-function signaturesOf(code: string): [string, string | null][] {
+function signaturesOf(
+	code: string,
+	kind: "CallExpression" | "NewExpression" = "CallExpression",
+): [string, string | null][] {
 	const fixture = typesOf(code);
 	const calls: [number, string, string | null][] = [];
 
 	for (let node = 1; node < fixture.ast.nodeCount; node++) {
-		if (NODE_KIND_NAMES[fixture.ast.kind(node)] !== "CallExpression") {
+		if (NODE_KIND_NAMES[fixture.ast.kind(node)] !== kind) {
 			continue;
 		}
 
@@ -38,7 +41,7 @@ function signaturesOf(code: string): [string, string | null][] {
 		// By position it answers as it does by index.
 		expect(
 			fixture.queries.getResolvedSignature({
-				type: "CallExpression",
+				type: kind,
 				start,
 				end,
 			}),
@@ -183,10 +186,10 @@ missing(1);`;
 		]);
 	});
 
-	it("answers TYPE_NONE for a new and for a node that is no call", () => {
-		const code = `class Box { constructor(public value: string) {} }
+	it("answers TYPE_NONE for a node that is no call", () => {
+		const code = `class Box { value = "a"; }
 function plain() {}
-new Box("a");
+new Box();
 plain;`;
 		const fixture = typesOf(code);
 
@@ -259,6 +262,107 @@ over(1, true);`;
 				fixture.queries.returnTypeIdById(signature),
 			),
 		).toBe("number");
+	});
+});
+
+describe("the signature a new goes through", () => {
+	/**
+	 * The signature each `new` of a program goes through, rendered.
+	 * @param code The source text.
+	 * @returns One entry for each `new`, in source order.
+	 */
+	function constructionsOf(code: string): [string, string | null][] {
+		return signaturesOf(code, "NewExpression");
+	}
+
+	it("is the one constructor a class declares, making the class", () => {
+		const code = `class Point { constructor(x: number, y?: number) {} }
+class Box<T> { constructor(public value: T, ...rest: string[]) {} }
+abstract class Base { constructor(protected id: number) {} }
+class Derived extends Base { constructor() { super(1); } }
+const Local = class { constructor(public flag: boolean) {} };
+new Point(1);
+new Point(1, 2);
+new Box("a");
+new Box<number>(1, "x");
+new Derived();
+new Local(true);`;
+
+		expect(constructionsOf(code)).toEqual([
+			["new Point(1)", "new (number, number | undefined) => Point"],
+			["new Point(1, 2)", "new (number, number | undefined) => Point"],
+			['new Box("a")', "new (T, string[]) => Box"],
+			['new Box<number>(1, "x")', "new (T, string[]) => Box"],
+			["new Derived()", "new () => Derived"],
+			["new Local(true)", "new (boolean) => "],
+		]);
+	});
+
+	it("is one signature for every new of the class", () => {
+		const code = `class Point { constructor(x: number) {} }
+new Point(1);
+new Point(2);`;
+		const fixture = typesOf(code);
+		const first = fixture.queries.getResolvedSignature({
+			type: "NewExpression",
+			start: code.indexOf("new Point(1)"),
+		});
+
+		expect(first).not.toBe(TYPE_NONE);
+		expect(
+			fixture.queries.getResolvedSignature({
+				type: "NewExpression",
+				start: code.indexOf("new Point(2)"),
+			}),
+		).toBe(first);
+		expect(
+			fixture.queries
+				.parameterTypeIdsById(first)
+				.map(type => fixture.queries.typeToStringById(type)),
+		).toEqual(["number"]);
+		expect(
+			fixture.queries.typeToStringById(
+				fixture.queries.returnTypeIdById(first),
+			),
+		).toBe("Point");
+	});
+
+	it("is a construct signature an object type declares", () => {
+		const code = `class Made {}
+interface Maker { new (name: string): Made }
+interface Makers { new (name: string): Made; new (x: number, y: number): Made }
+declare const maker: Maker;
+declare const makers: Makers;
+declare const written: new (size: number) => Made;
+new maker("a");
+new makers(1, 2);
+new written(1);`;
+
+		expect(constructionsOf(code)).toEqual([
+			['new maker("a")', "(string) => Made"],
+			["new makers(1, 2)", "(number, number) => Made"],
+			["new written(1)", "new (number) => Made"],
+		]);
+	});
+
+	it("answers TYPE_NONE where there is no one constructor to name", () => {
+		const code = `class Empty {}
+class Base { constructor(x: number) {} }
+class Inherits extends Base {}
+class Over { constructor(x: string); constructor(x: number); constructor(x: any) {} }
+declare const either: typeof Empty | typeof Base;
+declare const anything: any;
+new Empty();
+new Empty;
+new Inherits(1);
+new Over(1);
+new either(1);
+new anything();
+new Missing();`;
+
+		for (const [, signature] of constructionsOf(code)) {
+			expect(signature).toBeNull();
+		}
 	});
 });
 

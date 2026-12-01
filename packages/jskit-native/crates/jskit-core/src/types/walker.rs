@@ -886,6 +886,9 @@ pub struct TypesWalker<'a, 'b> {
     /// The signature of each class's constructor, keyed by the class's
     /// instance type: `TYPE_NONE` for a class that declares more than one.
     construct_signatures: HashMap<u32, u32>,
+    /// The signature `new` of a class goes through, by the class's
+    /// instance type: written the first time a `new` needs it.
+    new_signatures: HashMap<u32, u32>,
 
     /// The calls typed before their callee's return type was worked out,
     /// `LATE_CALL_WORDS` words each: the call's node; the callee's type
@@ -1333,6 +1336,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             applied_aliases: HashMap::new(),
             applying: 0,
             construct_signatures: HashMap::new(),
+            new_signatures: HashMap::new(),
             late_calls: Vec::new(),
             late_callees: HashMap::new(),
             late_returns: Vec::new(),
@@ -12736,12 +12740,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     fn constructed_through(&mut self, callee: u32, node: u32, args: &[u32]) -> u32 {
         let mut type_id = self.builder.type_field(callee, TY_DATA1);
         let mut signature = callee;
+        let mut chosen = callee;
 
         if (self.builder.type_field(callee, TY_SHAPE) & TYS_OVERLOADED) != 0 {
+            // Named for the record even where every overload makes one thing.
+            chosen = self.resolve_overload(callee, node, args);
             signature = TYPE_NONE;
 
             if type_id == TYPE_NONE {
-                signature = self.resolve_overload(callee, node, args);
+                signature = chosen;
                 type_id = if signature == TYPE_NONE {
                     self.agreed(callee, node, args)
                 } else {
@@ -12749,6 +12756,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 };
             }
         }
+
+        let handle = self.handle(node);
+
+        self.builder.set_resolved_call(handle, chosen);
 
         if signature == TYPE_NONE || type_id == TYPE_NONE {
             return type_id;
@@ -12761,6 +12772,56 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         } else {
             self.inferred_arguments(signature, node, args, type_id)
         }
+    }
+
+    /// The signature `new` of a class of this file goes through: the
+    /// parameters of the one constructor the class declares, returning
+    /// the class's instance type.
+    ///
+    /// A class with no constructor of its own is constructed through one
+    /// the checker makes up, or through the constructor of the class it
+    /// extends with another return type, and a class whose constructor is
+    /// overloaded through whichever takes the arguments. None of those
+    /// is answered: `TYPE_NONE` when there is no one constructor to name.
+    fn new_signature(&mut self, instance: u32) -> u32 {
+        if let Some(&made) = self.new_signatures.get(&instance) {
+            return made;
+        }
+
+        let declared = self
+            .construct_signatures
+            .get(&instance)
+            .copied()
+            .unwrap_or(TYPE_NONE);
+        let mut signature = TYPE_NONE;
+
+        if declared != TYPE_NONE
+            && (self.builder.type_field(instance, TY_SHAPE) & TYS_CLASS) != 0
+            && (self.builder.type_field(declared, TY_SHAPE) & TYS_OVERLOADED) == 0
+        {
+            let markers = self.builder.parameter_markers(declared);
+            let parameters = self.builder.type_field(declared, TY_DATA0);
+            let at = self.builder.type_field(declared, TY_NODE);
+
+            signature = self.builder.add_type(
+                TYF_OBJECT,
+                TYS_FUNCTION | TYS_CONSTRUCTOR,
+                0,
+                parameters,
+                instance,
+                0,
+                0,
+                at,
+            );
+
+            if markers != 0 {
+                self.builder.set_parameter_markers(signature, markers);
+            }
+        }
+
+        self.new_signatures.insert(instance, signature);
+
+        signature
     }
 
     /// What a call through a union of functions returns: the union of what
@@ -19122,6 +19183,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let instance = self.builder.type_field(callee, TY_DATA1);
 
                 type_id = self.constructed(instance, ast.field(node, NODE_C), node, &types);
+
+                // A constructor type written out is its own one signature.
+                let signature = if self.builder.type_field(callee, TY_SYMBOL) != 0 {
+                    self.new_signature(instance)
+                } else if (shape & TYS_OVERLOADED) == 0 {
+                    callee
+                } else {
+                    TYPE_NONE
+                };
+                let handle = self.handle(node);
+
+                self.builder.set_resolved_call(handle, signature);
             }
         }
 

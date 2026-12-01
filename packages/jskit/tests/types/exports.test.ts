@@ -315,7 +315,7 @@ class K { constructor(public p: string, private q?: number) {} }`),
 			"(string, number) => void: required optional",
 			"(Window, string) => void: this required",
 			"(string, number | undefined) => void: required optional",
-			"new () => object: rest",
+			"new (unknown[]) => object: rest",
 			"(string | undefined) => void: optional",
 			"(string, number | undefined) => void: required optional",
 		]);

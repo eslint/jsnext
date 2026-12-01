@@ -1613,8 +1613,14 @@ a call with no entry is one the walk could not settle, which is the "no
 idea" answer. The signature is the function type as declared. Where the
 call infers type arguments, they are in the type recorded for the call
 and not in the signature, whose parameters still mention its type
-parameters. A `new` has no entry: a class's constructor is recorded as
-what it constructs, not as a signature with parameters.
+parameters. A `new` has an entry too. Through an interface, a type
+literal, or a constructor type it is the construct signature declared.
+A class's constructor type is recorded as what it constructs and not as
+a signature with parameters, so the first `new` of a class that declares
+one constructor writes that signature — the constructor's parameters,
+returning the instance type — and every `new` of the class names it. A
+class with no constructor of its own, or an overloaded one, has no
+entry.
 
 ### The consumers
 
