@@ -2238,17 +2238,45 @@ A call through a union of functions has no entry among the resolved
 calls: no one declaration is its signature. The checker makes one of the
 constituents' signatures where they line up, and the query does the same
 where that is certain. It reads the callee's type, and asks of each
-constituent its one signature — none where it has several, is generic,
-declares a `this` parameter, or returns a type predicate. All have to
-take the same parameters: as many, the same type at each position, each
-optional or rest alike. The signature made is a copy of the first with
-the union of the return types in its return slot, and the first itself
-where they all return one type. The checker reduces that union by
-subtype, and the queries reduce a union only as far as a literal beside
-its primitive, so return types that differ have to be primitives and
-literals, where the two reductions are one: an object type may be a
-subtype of another, and `undefined` is one of `void`. Anything else is
-`TYPE_NONE`, as before.
+constituent its one signature — none where it has several, is generic, or
+declares a `this` parameter. A `new` through a union is read the same
+way through each constituent's one construct signature. All have to take
+as many parameters, each optional or rest alike.
+
+**The parameters** are what every constituent takes. Where two take one
+type at a position, that is the type. Where they take different types the
+checker's parameter is the intersection of them, and the query makes that
+for primitives and literals, where it is one of two things: the narrower
+of the two, `"a"` for `"a"` beside `string`, or `never`, since nothing is
+a `string` and a `number`. Two number literals are compared by the number
+each spells, so `16` beside `0x10` is `16`. An intersection of object
+types is a type nothing here makes, and is `TYPE_NONE`.
+
+**What it returns** is the union of what each returns, reduced by
+subtype. Which type is a subtype of which is the checker's to say, so the
+query answers for three cases where it is plain:
+
+- return types that are one type are that type, and the signature is the
+  first constituent's own where the parameters are the same too;
+- primitives and literals reduce as a union of them reduces anyway, a
+  literal giving way to its primitive, with `undefined` giving way to
+  `void`;
+- classes of this file reduce by what they extend. The checker never
+  drops one of two classes for being structurally a subtype of the
+  other: it drops a class only where it is _derived_ from the other. So
+  two classes neither of which extends the other are both kept, however
+  alike. A derived class is dropped where it is plainly a subtype: every
+  class on the way up to the other declares only members the other does
+  not have, so each inherited member is exactly as the base declares it.
+  A member declared again may have another type, and that union is
+  `TYPE_NONE`.
+
+Anything else is `TYPE_NONE`: an interface or an object type beside
+another, which reduce by their structure; a class beside a primitive,
+since a `string` is a subtype of a class with no members; a type
+parameter, an intersection, a name from another file; and two different
+type predicates. The signature made is a copy of the first with the
+parameters and the return type in place.
 
 The made signature is as exact as the type the walk recorded for the
 call, and no more: where the walk has a wider type than the checker,

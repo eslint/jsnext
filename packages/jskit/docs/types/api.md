@@ -261,9 +261,18 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       `((x: string) => void) | ((x: string) => number)`, goes through
       one signature made of theirs, `(string) => void | number`: the
       parameters they all take, returning the union of what each
-      returns. It is made where each constituent has one signature,
-      none generic, all taking the same parameters, and where the
-      return types that differ are primitives and literals.
+      returns. Where two take different types at a position the
+      parameter is their intersection, `(never) => 1 | 2` for
+      `((x: string) => 1) | ((x: number) => 2)`, and the return
+      types are reduced by subtype as the checker reduces them:
+      `() => Animal` for `(() => Animal) | (() => Dog)` where
+      `Dog` is a class that extends `Animal`, and `() => void` for
+      `void` beside `undefined`. A `new` through a union of
+      construct signatures answers the same way. It is made where
+      each constituent has one signature, none generic, all taking
+      as many parameters; where the parameter types that differ are
+      primitives and literals; and where the return types that
+      differ are primitives and literals, or classes of this file.
       `TYPE_NONE` where the
       walk did not settle on one — arguments that leave a doubt between
       overloads, a spread argument, a callee that is `any` or a union

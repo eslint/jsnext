@@ -131,8 +131,48 @@ h(1);`;
 		expect(signaturesOf(code, "h(1)")).toEqual(["(?) => string"]);
 	});
 
-	it("is none where the signatures do not line up", () => {
+	it("takes what every constituent's parameter takes", () => {
 		const code = `declare const a: ((x: string) => 1) | ((x: number) => 2);
+declare const b: ((x: "a") => 1) | ((x: string) => 2);
+declare const c: ((x: string, y: number) => string) | ((x: string, y: 1) => number);
+declare const d: ((x: null) => 1) | ((x: undefined) => 2);
+declare const e: ((x: true) => 1) | ((x: boolean) => 2) | ((x: true) => 3);
+declare const f: ((x: 16) => 1) | ((x: 0x10) => 2);
+declare const s: string;
+a(s as never);
+b("a");
+c(s, 1);
+d(s as never);
+e(true);
+f(16);`;
+
+		expect(
+			signaturesOf(
+				code,
+				"a(s as never)",
+				'b("a")',
+				"c(s, 1)",
+				"d(s as never)",
+				"e(true)",
+				"f(16)",
+			),
+		).toEqual([
+			// Nothing is a string and a number.
+			"(never) => 1 | 2",
+
+			// A literal beside its primitive is the literal.
+			'("a") => 1 | 2',
+			"(string, 1) => string | number",
+			"(never) => 1 | 2",
+			"(true) => 1 | 2 | 3",
+
+			// One number written two ways is one type.
+			"(16) => 1 | 2",
+		]);
+	});
+
+	it("is none where the signatures do not line up", () => {
+		const code = `declare const a: ((x: { a: 1 }) => 1) | ((x: { b: 2 }) => 2);
 declare const b: ((x: string) => 1) | ((x: string, y: string) => 2);
 declare const c: ((x: string) => 1) | ((x?: string) => 2);
 declare const d: ((x: string) => 1) | { (x: string): 2; (x: number): 3 };
@@ -199,7 +239,7 @@ i();`;
 
 		expect(
 			signaturesOf(code, "a()", "b()", "c()", "d()", "g()", "h()"),
-		).toEqual([null, null, null, null, null, null]);
+		).toEqual([null, "() => void", null, null, null, null]);
 		expect(signaturesOf(code, "e()", "f()", "i()")).toEqual([
 			"() => any",
 			"() => string",
@@ -207,10 +247,100 @@ i();`;
 		]);
 	});
 
+	it("reduces classes that return by what they extend", () => {
+		const code = `declare function mix(): any;
+class Animal { name = ""; }
+class Dog extends Animal { bark() {} }
+class Puppy extends Dog { small = true; }
+class Cat extends Animal { name = "cat"; }
+class Rock { name = ""; }
+class Mixed extends mix() { m = 1; }
+class Box<T> { value!: T; }
+declare const a: (() => Animal) | (() => Dog);
+declare const b: (() => Dog) | (() => Puppy) | (() => Animal);
+declare const c: (() => Animal) | (() => Rock);
+declare const d: (() => Dog) | (() => Cat);
+declare const e: (() => Animal) | (() => Cat);
+declare const f: (() => Animal) | (() => Mixed);
+declare const g: (() => Dog) | (() => string);
+declare const h: (() => Box<string>) | (() => Animal);
+a(); b(); c(); d(); e(); f(); g(); h();`;
+
+		expect(
+			signaturesOf(
+				code,
+				"a()",
+				"b()",
+				"c()",
+				"d()",
+				"e()",
+				"f()",
+				"g()",
+				"h()",
+			),
+		).toEqual([
+			// A derived class is a subtype of what it extends.
+			"() => Animal",
+			"() => Animal",
+
+			// Two classes are kept apart, however alike, unless one is derived.
+			"() => Animal | Rock",
+			"() => Dog | Cat",
+
+			// A member declared again may not be the type it was.
+			null,
+			null,
+
+			// A primitive may be a subtype of a class, and a generic one too.
+			null,
+			null,
+		]);
+	});
+
+	it("answers for a new through a union of construct signatures", () => {
+		const code = `class Animal { name = ""; }
+class Dog extends Animal { bark() {} }
+declare const A: (new () => Animal) | (new () => Dog);
+class Rock { hard = true; }
+declare const B: (new (x: string) => Dog) | (new (x: number) => Rock);
+declare const C: typeof Dog | typeof Animal;
+new A();
+new B(null!);
+new C();`;
+		const fixture = typesOf(code);
+		const rendered: (string | null)[] = [];
+
+		for (let node = 1; node < fixture.ast.nodeCount; node++) {
+			if (NODE_KIND_NAMES[fixture.ast.kind(node)] === "NewExpression") {
+				const signature = fixture.queries.getResolvedSignature(node);
+
+				expect(
+					fixture.queries.getResolvedSignature({
+						type: "NewExpression",
+						start: fixture.ast.start(node),
+						end: fixture.ast.end(node),
+					}),
+				).toBe(signature);
+				rendered.push(
+					signature === TYPE_NONE
+						? null
+						: fixture.queries.typeToStringById(signature),
+				);
+			}
+		}
+
+		// A class's own constructor is no signature its type lists.
+		expect(rendered).toEqual([
+			"new () => Animal",
+			"new (never) => Dog | Rock",
+			null,
+		]);
+	});
+
 	it("is none for anything that is no plain call through one", () => {
 		const code = `declare const f: ((x: string) => void) | ((x: string) => number);
 declare const o: { f: typeof f } | undefined;
-declare const C: (new () => string) | (new () => number);
+declare const C: (new () => string) | (new <T>() => T);
 declare const untyped;
 o?.f("a");
 new C();
