@@ -1,0 +1,18 @@
+[
+  {
+    "main.ts": "import { Far, FarError, FarMap, Shape, Box, Pair, Mode, make, limit } from \"./far.js\";\nimport type { Keyed } from \"./far.js\";\nclass Mine extends Far { mine = 1; }\nclass MineError extends FarError { more = 1; }\ndeclare const far: Far;\ndeclare const error: FarError;\ndeclare const map: FarMap;\ndeclare const shape: Shape;\ndeclare const box: Box<number>;\ndeclare const bare: Box;\ndeclare const pair: Pair<string, number>;\ndeclare const keyed: Keyed;\ndeclare const mine: Mine;\ndeclare const mineError: MineError;\ndeclare const mode: Mode;\nfar; error; map; shape; box; bare; pair; keyed; mine; mineError; mode;\nfar.own; far.inherited; error.code; error.message; map.get(\"a\"); map.extra;\nbox.value; bare.value; pair.first; pair.second; mine.mine; mine.own;\nmake(); make().own; limit;\nconst spread = { ...far };\nspread;\n",
+    "far.ts": "import { Root } from \"./root.js\";\nexport class Far extends Root { own = 1; }\nexport class FarError extends RangeError { code = 1; }\nexport class FarMap extends Map<string, number> { extra = 1; }\nexport interface Shape extends Root { s: 1 }\nexport interface Box<T = boolean> { value: T }\nexport class Pair<A, B> { first!: A; second!: B; }\nexport interface Keyed { [key: string]: number; fixed: 1 }\nexport enum Mode { On, Off }\nexport function make(): Far { return new Far(); }\nexport const limit = 10;\n",
+    "root.ts": "export class Root { inherited = 1; }\n"
+  },
+  {
+    "main.ts": "import { a, b as renamed, Kind, Both, deep, Star, starred } from \"./barrel.js\";\nimport def, { other } from \"./leaf.js\";\nimport type { Only } from \"./barrel.js\";\na; renamed; deep; starred; def; other;\ndeclare const kind: Kind; declare const both: Both; declare const star: Star; declare const only: Only;\nkind; both; star; only; Both;\n",
+    "barrel.ts": "export { a, b, Kind } from \"./leaf.js\";\nexport { Both } from \"./leaf.js\";\nexport { deep } from \"./middle.js\";\nexport * from \"./star.js\";\nexport type { Only } from \"./leaf.js\";\n",
+    "middle.ts": "import { deep } from \"./leaf.js\";\nexport { deep };\n",
+    "star.ts": "export interface Star { s: 1 }\nexport const starred = 1;\n",
+    "leaf.ts": "export const a = 1;\nexport function b(): string { return \"b\"; }\nexport interface Kind { k: 1 }\nexport class Both { both = 1; }\nexport const deep = { nested: true };\nexport interface Only { o: 1 }\nexport const other = 2;\nexport default class Default { d = 1; }\n"
+  },
+  {
+    "main.ts": "import { Thing, Shared, ns, Value } from \"./decl.js\";\nimport Default from \"./decl.js\";\ndeclare const thing: Thing; declare const shared: Shared;\nthing; shared; ns; Value; Default;\nconst made = new Default();\nmade;\n",
+    "decl.ts": "export namespace ns { export const inner = 1; export interface T { t: 1 } }\nexport interface Thing { a: 1 }\nexport type Shared = { s: string } | undefined;\nexport const Value = 1;\nexport type Value = number;\nfunction helper() {}\nexport default helper;\n"
+  }
+]

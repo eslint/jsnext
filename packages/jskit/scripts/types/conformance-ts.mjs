@@ -31,6 +31,15 @@
  * `tests/types/fixtures/conformance.json` are graded ahead of it on every
  * run, to reach what it does not: a call through an overloaded function, a
  * member read off an interface declared twice.
+ *
+ * One more list is graded with them:
+ * `tests/types/fixtures/conformance-programs.json`, programs of several
+ * files each. There the imports are resolved on both sides. The checker
+ * is given the whole program, and each file's analysis is given the type
+ * buffers of the files it imports, so what a file says of a type another
+ * file declares is graded as everything else is, and so is what
+ * `resolveTypeExport()` finds for each name a file imports, against
+ * `getAliasedSymbol()`.
  */
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -46,6 +55,7 @@ import {
 	parse,
 	RC_NODE,
 	RC_SIGNATURE,
+	resolveTypeExport,
 	TY_NODE,
 	TYF_BIGINT,
 	TYF_BIGINT_LITERAL,
@@ -1418,20 +1428,21 @@ function madeSignatureOf(resolved, call, checker) {
  * @param isType Whether the analysis says the name is a type.
  * @param symbol The checker's symbol for the export.
  * @param checker The type checker.
- * @param sourceFile The file the claim was made about.
+ * @param reach The files the analysis was given: the one the claim was
+ *      made about, and those of its program.
  * @returns `"agree"`, `"disagree"`, or `"skip"`.
  */
-function gradeMeaning(isValue, isType, symbol, checker, sourceFile) {
+function gradeMeaning(isValue, isType, symbol, checker, reach) {
 	const target =
 		(symbol.flags & ts.SymbolFlags.Alias) !== 0
 			? checker.getAliasedSymbol(symbol)
 			: symbol;
 
-	// Nothing resolved, or declared in part where one file cannot see.
+	// Nothing resolved, or declared in part where the analysis cannot see.
 	if (
 		target.declarations === undefined ||
 		target.declarations.some(
-			declaration => declaration.getSourceFile() !== sourceFile,
+			declaration => !reach.has(declaration.getSourceFile()),
 		)
 	) {
 		return "skip";
@@ -1504,8 +1515,115 @@ const fixtures = new Map(
 		code,
 	]),
 );
+
+/*
+ * The programs of several files, each in a directory of its own beside
+ * the list: every file's path to the paths of its program's files.
+ */
+const programsFile = fileURLToPath(
+	new URL(
+		"../../tests/types/fixtures/conformance-programs.json",
+		import.meta.url,
+	),
+);
+const programFiles = new Map();
+const programDirectories = new Set();
+
+JSON.parse(readFileSync(programsFile, "utf8")).forEach((sources, index) => {
+	const directory = join(programsFile, `../programs-${index}`).replaceAll(
+		"\\",
+		"/",
+	);
+	const paths = Object.keys(sources).map(name => `${directory}/${name}`);
+
+	programDirectories.add(directory);
+
+	for (const name of Object.keys(sources)) {
+		fixtures.set(`${directory}/${name}`, sources[name]);
+		programFiles.set(`${directory}/${name}`, paths);
+	}
+});
+
+/** A program of several files resolves its imports, among its own files. */
+const programOptions = {
+	...options,
+	noResolve: false,
+	moduleResolution: ts.ModuleResolutionKind.Bundler,
+};
+
+/**
+ * The file of a program an import names, as the checker resolves it.
+ * @param importer The path of the file that writes the import.
+ * @param specifier The module specifier.
+ * @returns The path, or `null` for a module that is no file of the
+ *      program.
+ */
+function resolveProgramFile(importer, specifier) {
+	if (!specifier.startsWith(".")) {
+		return null;
+	}
+
+	const base = join(importer, "..", specifier)
+		.replaceAll("\\", "/")
+		.replace(/\.[cm]?jsx?$/u, "");
+
+	for (const suffix of [".ts", ".tsx", ".d.ts", "/index.ts"]) {
+		if (programFiles.has(base + suffix)) {
+			return base + suffix;
+		}
+	}
+
+	return null;
+}
+
+/** The type buffer of each program file, `null` while it is being made. */
+const programBuffers = new Map();
+
+/**
+ * The parse and type buffers of a program's file, the type buffer made
+ * with those of the files it imports, each made the same way first.
+ * @param path The file's path.
+ * @returns The buffers, or `null` for a file that imports itself through
+ *      others, which is given without that import.
+ */
+function programBuffersOf(path) {
+	if (programBuffers.has(path)) {
+		return programBuffers.get(path);
+	}
+
+	programBuffers.set(path, null);
+
+	const code = fixtures.get(path);
+	const jsx = /\.tsx$/u.test(path);
+	const parsed = parse(code, { sourceType: "module", jsx });
+	const scope = analyze(parsed, { sourceType: "module", dialect: "ts", jsx });
+	const imports = {};
+
+	for (const [, specifier] of code.matchAll(
+		/\b(?:from|import)\s*\(?\s*["']([^"']+)["']/gu,
+	)) {
+		const imported = resolveProgramFile(path, specifier);
+		const given = imported === null ? null : programBuffersOf(imported);
+
+		if (given !== null) {
+			imports[specifier] = given.types;
+		}
+	}
+
+	const made = { parsed, types: inferTypes(parsed, scope, { imports }) };
+
+	programBuffers.set(path, made);
+
+	return made;
+}
+
 const uncachedFileExists = host.fileExists.bind(host);
 const uncachedReadFile = host.readFile.bind(host);
+const uncachedDirectoryExists = host.directoryExists.bind(host);
+
+host.directoryExists = name =>
+	programDirectories.has(name.replaceAll("\\", "/")) ||
+	uncachedDirectoryExists(name);
 
 host.fileExists = name => fixtures.has(name) || uncachedFileExists(name);
 host.readFile = name => fixtures.get(name) ?? uncachedReadFile(name);
@@ -1567,13 +1685,22 @@ function record(grade, detail) {
 }
 
 for (const file of [...fixtures.keys(), ...files]) {
-	const program = ts.createProgram([file], options, host);
+	const together = programFiles.get(file);
+	const program =
+		together === undefined
+			? ts.createProgram([file], options, host)
+			: ts.createProgram(together, programOptions, host);
 	const checker = program.getTypeChecker();
 	const sourceFile = program.getSourceFile(file);
 
 	if (sourceFile === undefined) {
 		continue;
 	}
+
+	// What the analysis was given: this file, and those of its program.
+	const reach = new Set(
+		(together ?? [file]).map(path => program.getSourceFile(path)),
+	);
 
 	/*
 	 * A file TypeScript itself cannot parse cleanly is out of scope: its
@@ -1592,13 +1719,18 @@ for (const file of [...fixtures.keys(), ...files]) {
 	let ast;
 
 	try {
-		const parsed = parse(code, { sourceType: "module", jsx });
-		const scope = analyze(parsed, {
-			sourceType: "module",
-			dialect: "ts",
-			jsx,
-		});
-		const types = inferTypes(parsed, scope);
+		let parsed;
+		let types;
+
+		if (together === undefined) {
+			parsed = parse(code, { sourceType: "module", jsx });
+			types = inferTypes(
+				parsed,
+				analyze(parsed, { sourceType: "module", dialect: "ts", jsx }),
+			);
+		} else {
+			({ parsed, types } = programBuffersOf(file));
+		}
 
 		queries = new Types(types, parsed);
 		buffer = new TypesBufferReader(types);
@@ -1967,12 +2099,98 @@ for (const file of [...fixtures.keys(), ...files]) {
 					entry.isType,
 					symbol,
 					checker,
-					sourceFile,
+					reach,
 				),
 				() =>
 					`DIFF ${file} export ${entry.name} claim=meaning ` +
 					`value=${entry.isValue} type=${entry.isType}`,
 			);
+		}
+	}
+
+	/*
+	 * Every name a file of a program imports, followed to the file that
+	 * declares it: which file that is, and what the name means there.
+	 */
+	if (together !== undefined) {
+		const load = (specifier, importer) => {
+			const path = resolveProgramFile(importer, specifier);
+			const made = path === null ? null : programBuffersOf(path);
+
+			return made === null ? null : { id: path, types: made.types };
+		};
+
+		for (const statement of sourceFile.statements) {
+			const clause = ts.isImportDeclaration(statement)
+				? statement.importClause
+				: undefined;
+
+			if (clause === undefined) {
+				continue;
+			}
+
+			const names = clause.name ? [["default", clause.name]] : [];
+
+			if (
+				clause.namedBindings &&
+				ts.isNamedImports(clause.namedBindings)
+			) {
+				for (const element of clause.namedBindings.elements) {
+					names.push([
+						(element.propertyName ?? element.name).text,
+						element.name,
+					]);
+				}
+			}
+
+			for (const [name, identifier] of names) {
+				const found = resolveTypeExport(
+					load,
+					statement.moduleSpecifier.text,
+					name,
+					file,
+				);
+
+				// Nothing found, or a chain that ends short of a declaration.
+				if (found === null || found.export.source !== null) {
+					continue;
+				}
+
+				const symbol = checker.getSymbolAtLocation(identifier);
+				const aliased =
+					symbol === undefined ||
+					(symbol.flags & ts.SymbolFlags.Alias) === 0
+						? undefined
+						: checker.getAliasedSymbol(symbol);
+				const declared = aliased?.declarations?.map(declaration =>
+					declaration.getSourceFile().fileName.replaceAll("\\", "/"),
+				);
+				let grade = "skip";
+
+				if (declared !== undefined && declared.length > 0) {
+					grade = !declared.includes(found.id)
+						? "disagree"
+						: !found.export.isValue &&
+							  !found.export.isType &&
+							  !found.export.isNamespace
+							? "agree"
+							: gradeMeaning(
+									found.export.isValue,
+									found.export.isType,
+									aliased,
+									checker,
+									reach,
+								);
+				}
+
+				record(
+					grade,
+					() =>
+						`DIFF ${file} import ${name} claim=declared-in ${found.id} ` +
+						`value=${found.export.isValue} type=${found.export.isType} ` +
+						`ts=${declared}`,
+				);
+			}
 		}
 	}
 

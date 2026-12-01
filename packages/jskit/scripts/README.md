@@ -76,6 +76,19 @@ calls, so the programs in `tests/types/fixtures/conformance.json` are graded
 ahead of it on every run: they are where an overloaded call or an interface
 declared twice gets checked.
 
+What the analysis says _across_ files is graded from a second list,
+`tests/types/fixtures/conformance-programs.json`: programs of several files
+each, graded with the first on every run. There the imports are resolved on
+both sides. The checker is given the whole program, and each file's
+`inferTypes()` is given the type buffers of the files it imports, built the
+same way first. Every claim a file makes is then graded as usual, which now
+includes the type arguments of an imported type, the members and bases of a
+class another file declares, and an imported class used as a value. Each
+name a file imports is also followed with `resolveTypeExport()` and held
+against the checker's `getAliasedSymbol()`: the file it ends in, and what
+the name means there. A program belongs in that list when it says something
+only two files together can say.
+
 A third argument names the package the checker is loaded from, and
 `npm run test:conformance:types` runs the corpus twice: against `typescript`,
 and against `typescript-6`, the newest release line whose API the script can

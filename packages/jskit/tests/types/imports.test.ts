@@ -539,7 +539,7 @@ Point.prototype; Point.name; Point.length; typeof Point; Point;`;
 			"Point.name => unknown",
 			"Point.length => unknown",
 			"typeof Point => string",
-			"Point => Point",
+			"Point => typeof Point",
 		]);
 	});
 });
