@@ -305,9 +305,12 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           `name`, `message`, `stack`, `cause` for
           `class MyError extends Error { code = 1 }` — and what the
           expression after `extends` constructs, `extends mixin(Base)`,
-          where the walk typed it as a class. A class and an interface
-          of one name in one scope are listed as the one type they
-          are. An object literal lists what it spreads in,
+          where the walk typed it as a class. Declarations that are
+          one type are listed as it: a class and an interface of one
+          name in one scope, and what a namespace written twice
+          exports under one name. A class in a function and another
+          of its name outside are two types, each listed on its own.
+          An object literal lists what it spreads in,
           `{ ...o, a: 1 }`, where that is an object type whose own
           structure is known: every member but the methods, accessors,
           and private members of a class, so `{ ...new Point() }`
@@ -330,7 +333,9 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           `getPropertyTypeId()` answers `TYPE_NONE` for it. `null` for
           a type that extends one declared in a file no buffer was
           given for; for a class whose `extends` the walk has no
-          class for; for a name declared in more than one scope; for a
+          class for; for a name with a declaration whose scope is not
+          known beside another, as one a namespace does not export is;
+          for a
           key computed from anything but a literal or a well-known
           symbol, and from that too in a file that writes `Symbol` as
           anything but the global; for a spread of a class's instance, of a union, or
@@ -368,8 +373,9 @@ mixin(Base)`, answers with the instance type of the class
           type that is neither, for a class whose `extends` the walk
           has no class for (a call it could not type, a name it
           cannot resolve), for an interface that extends an alias of
-          something that is no object type, for a name declared in
-          more than one scope, and for a type of the standard library
+          something that is no object type, for a name with a
+          declaration whose scope is not known beside another, and for
+          a type of the standard library
           that does extend another — `TypeError` — whose base has no
           ID in this buffer.
         - `getIndexSignatures(node)` — the type's index signatures,

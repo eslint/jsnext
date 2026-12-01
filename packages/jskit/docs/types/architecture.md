@@ -2020,12 +2020,26 @@ difference from the syntax tree and the library's buffer, and answer
       `{ ...indexed, a: 1 }` has none, since `{ a: 1 }` has none. Two
       indexed spreads, or one beside a computed key that makes a
       signature, would have to be compared, and are `null`.
-- **A class and an interface of one name.** Declarations that share a
-  scope name one scope symbol, which every record's own symbol points at.
-  Where all the declarations of a name do, they are one type, and their
-  records are read together: the class's first. Where they do not — a
-  namespace written twice, a class in a function and another outside —
-  the name may be two types or one, and the answer is `null`.
+- **Declarations that are one type.** Two declarations of a class or an
+  interface are one type where they are in one scope — a class and the
+  interface that adds to it — and where each is exported from a namespace
+  of one name, since a namespace written twice is one namespace. The walk
+  merges the interfaces of one scope into one record and leaves the rest
+  as it found them, so the queries read the records together: the
+  class's first. Two declarations in different blocks or functions are
+  two types that share a name, and each is read on its own.
+
+    The queries have no scopes to ask, so a declaration's scope is read off
+    the syntax tree: the block, the `switch`, or the namespace body it is
+    written in, or none at the top of the file. A namespace's is named by
+    the path of namespaces to it, so that two bodies of one namespace are
+    one scope for what they export. Three places leave the scope unknown:
+    a declaration a namespace does not export, which is local to that body
+    unless the namespace is ambient, where everything is exported; one in
+    `declare global` or `declare module "name"`; and one in a namespace
+    written with a dotted name. A name with a declaration in such a place
+    and any other declaration is `null`.
+
 - **A base that is an expression.** The walk leaves `extends mixin(Base)`
   out of the class's bases, and types the expression. Where that type is a
   class's constructor, the base is its instance type.
