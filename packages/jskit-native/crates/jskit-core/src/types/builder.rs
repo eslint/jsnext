@@ -359,6 +359,15 @@ impl TypesBuilder {
         self.deprecated.insert(node);
     }
 
+    /// Every call a signature is noted for: each call's node handle with
+    /// its signature's type ID.
+    pub fn resolved_calls(&self) -> Vec<(u32, u32)> {
+        self.calls
+            .iter()
+            .map(|(&node, &signature)| (node, signature))
+            .collect()
+    }
+
     /// Notes the one signature a call goes through, or that it is not
     /// known after all: a call typed twice keeps what the last typing
     /// found.

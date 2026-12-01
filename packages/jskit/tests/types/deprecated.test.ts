@@ -395,11 +395,14 @@ function f(this: K) { return this.opt; }
 const { opt } = k;
 f; opt;`;
 
+		// The `new` and the call go through a deprecated signature.
 		expect(deprecated(code)).toEqual([
 			"9: #secret",
+			"22: C",
 			"23: size",
 			"23: size",
 			"23: quoted",
+			"24: k",
 			"24: opt",
 			"24: opt",
 			"25: opt",
@@ -408,7 +411,7 @@ f; opt;`;
 });
 
 describe("overloads", () => {
-	it("marks a function every signature of which is deprecated", () => {
+	it("marks a function every signature of which is deprecated, and a call through one that is", () => {
 		const code = `/** @deprecated */
 function all(a: string): void;
 /** @deprecated */
@@ -425,7 +428,13 @@ some("a");
 some(1);
 some;`;
 
-		expect(deprecated(code)).toEqual(["10: all", "11: all", "12: all"]);
+		// `some` is not deprecated as a name: only its call with a number.
+		expect(deprecated(code)).toEqual([
+			"10: all",
+			"11: all",
+			"12: all",
+			"14: some",
+		]);
 	});
 
 	it("marks a method every signature of which is deprecated, across declarations", () => {
@@ -461,10 +470,58 @@ api.first(); api.first(1); api.every(); api.every("a"); api.split(); api.split(1
 new Impl().one(); new Impl().one(1); new Impl().two(); new Impl().two(1);`;
 
 		expect(deprecated(code)).toEqual([
+			"29: first",
+			"29: every",
 			"29: split",
 			"29: split",
+			"30: one",
 			"30: two",
 			"30: two",
+		]);
+	});
+
+	it("marks a call by the signature it goes through", () => {
+		const code = `/** @deprecated */
+function over(x: string): string;
+function over(x: number): number;
+function over(x: any): any { return x; }
+class Box {
+	/** @deprecated */
+	take(x: string): void;
+	take(x: number): void;
+	take(x: any): void {}
+	/** @deprecated */
+	static make(x: string): Box;
+	static make(x: number): Box;
+	static make(x: any): Box { return new Box(); }
+}
+interface Api {
+	/** @deprecated */
+	(x: string): void;
+	(x: number): void;
+}
+class Made {
+	/** @deprecated */
+	constructor(x: number) {}
+}
+declare const api: Api;
+declare const box: Box;
+declare const either: string | number;
+over("a"); over(1); over(either); over;
+box.take("a"); box.take(1); box["take"]("a"); box.take;
+Box.make("a"); Box.make(1);
+api("a"); api(1); api;
+new Made(1); Made;
+const kept = over;
+kept("a"); kept(1);`;
+
+		expect(deprecated(code)).toEqual([
+			"27: over",
+			"28: take",
+			"29: make",
+			"30: api",
+			"31: Made",
+			"33: kept",
 		]);
 	});
 });
