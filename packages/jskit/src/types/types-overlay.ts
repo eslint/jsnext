@@ -29,12 +29,15 @@ import {
 	TM_FLAGS,
 	TM_NAME,
 	TM_TYPE,
+	TYF_OBJECT,
 	TYF_STRING_LITERAL,
 	TYF_UNION,
 	TYPES_H_STRING_COUNT,
 	TYPE_INTRINSIC_COUNT,
 	TYPE_SYMBOL_WORDS,
 	TYPE_WORDS,
+	TYO_LIB,
+	TYS_REFERENCE,
 	TY_DATA0,
 	TY_DATA1,
 	TY_FLAGS,
@@ -44,6 +47,12 @@ import {
 	TY_SHAPE,
 	TY_SYMBOL,
 } from "./types-buffer.js";
+
+/**
+ * Where the IDs of the strings and symbols made here start: past any a
+ * buffer or a mounted buffer has.
+ */
+const MADE_BASE = 0x40000000;
 
 /**
  * Reads a type buffer and the types made beside it.
@@ -72,6 +81,15 @@ export class TypesOverlay extends TypesBufferReader {
 
 	/** Mounted overloaded function to the pool handle of its call order. */
 	readonly #orders = new Map<number, number>();
+
+	/** The names of the made symbols: a made string's ID is its index. */
+	readonly #madeStrings: string[] = [];
+
+	/** The made symbols' records, `TYPE_SYMBOL_WORDS` words each. */
+	readonly #madeSymbols: number[] = [];
+
+	/** The made references to types of the standard library, by name. */
+	readonly #libReferences = new Map<string, number>();
 
 	/** The mounted buffer, whose strings are read where they are. */
 	#mounted: TypesBufferReader | null = null;
@@ -144,6 +162,12 @@ export class TypesOverlay extends TypesBufferReader {
 	 * @returns The word.
 	 */
 	override symbolField(symbol: number, field: number): number {
+		if (symbol >= MADE_BASE) {
+			return this.#madeSymbols[
+				(symbol - MADE_BASE) * TYPE_SYMBOL_WORDS + field
+			];
+		}
+
 		return symbol < this.symbolCount
 			? super.symbolField(symbol, field)
 			: this.#symbols[
@@ -157,6 +181,10 @@ export class TypesOverlay extends TypesBufferReader {
 	 * @returns The string.
 	 */
 	override string(id: number): string {
+		if (id >= MADE_BASE) {
+			return this.#madeStrings[id - MADE_BASE];
+		}
+
 		return id < this.#stringCount
 			? super.string(id)
 			: (this.#mounted as TypesBufferReader).string(
@@ -365,6 +393,43 @@ export class TypesOverlay extends TypesBufferReader {
 		}
 
 		this.#derived.set(key, type);
+
+		return type;
+	}
+
+	/**
+	 * A reference to a class or an interface of the standard library by
+	 * its name, made the first time it is asked for: what the walk writes
+	 * for the name in a file that mentions it, for a file that may not.
+	 * It has a symbol of its own, which names the type and says where it
+	 * comes from, and no type arguments.
+	 * @param name The type's name in the standard library.
+	 * @returns The reference's type ID, the same for the same name.
+	 */
+	libReference(name: string): number {
+		const known = this.#libReferences.get(name);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		const symbol = MADE_BASE + this.#madeStrings.length;
+		const type = this.typeCount + this.#records.length / TYPE_WORDS;
+
+		// One name to a symbol, so the two are numbered alike.
+		this.#madeSymbols.push(symbol, TYO_LIB, 0, 0, 0);
+		this.#madeStrings.push(name);
+		this.#records.push(
+			TYF_OBJECT,
+			TYS_REFERENCE,
+			symbol + 1,
+			0,
+			0,
+			0,
+			0,
+			0,
+		);
+		this.#libReferences.set(name, type);
 
 		return type;
 	}

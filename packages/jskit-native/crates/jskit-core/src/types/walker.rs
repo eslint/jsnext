@@ -10195,7 +10195,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.builder.patch_type(instance, TY_MEMBER_FIRST, first);
         self.builder.patch_type(instance, TY_MEMBER_COUNT, count);
 
-        if inexact {
+        // A class that extends something its record does not list has
+        // members the record lacks too. A copy of the record in another
+        // file's buffer has no declaration to say so, and reads the bit.
+        if inexact || (super_class != 0 && heritage == 0) {
             self.builder
                 .patch_type(instance, TY_SHAPE, TYS_CLASS | TYS_INEXACT);
         }
@@ -13784,12 +13787,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             let base_shape = types.type_field(base, TY_SHAPE);
+            let base_symbol = types.type_field(base, TY_SYMBOL);
 
             if depth > 0
                 && (base_shape & (TYS_CLASS | TYS_INTERFACE)) != 0
                 && (base_shape & TYS_REFERENCE) == 0
             {
                 kept.push(self.copy_declared(source, base, depth - 1));
+            } else if (base_shape & TYS_REFERENCE) != 0
+                && base_symbol != 0
+                && types.symbol_field(base_symbol - 1, SY_ORIGIN) == TYO_LIB
+            {
+                // A base of the standard library's is a name any file reads.
+                kept.push(self.import_type(source, base, FOREIGN_DEPTH));
             } else {
                 inexact = true;
             }

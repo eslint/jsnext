@@ -512,7 +512,8 @@ export const TYS_FOREIGN = 1 << 11;
 
 /**
  * An object type whose member list is incomplete: a spread, a computed key,
- * or a call signature kept it from being fully recorded. Absence of a member
+ * or a call signature kept it from being fully recorded, or it is a class
+ * that extends something its record lists no base for. Absence of a member
  * proves nothing on an inexact type.
  */
 export const TYS_INEXACT = 1 << 12;

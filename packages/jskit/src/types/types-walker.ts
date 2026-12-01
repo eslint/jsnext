@@ -12129,7 +12129,12 @@ export class TypesWalker {
 		builder.patchType(instance, TY_MEMBER_FIRST, first);
 		builder.patchType(instance, TY_MEMBER_COUNT, count);
 
-		if (inexact) {
+		/*
+		 * A class that extends something its record does not list has
+		 * members the record lacks too. A copy of the record in another
+		 * file's buffer has no declaration to say so, and reads the bit.
+		 */
+		if (inexact || (superClass !== 0 && heritage === 0)) {
 			builder.patchType(instance, TY_SHAPE, TYS_CLASS | TYS_INEXACT);
 		}
 
@@ -16315,6 +16320,7 @@ export class TypesWalker {
 			}
 
 			const baseShape = reader.typeField(base, TY_SHAPE);
+			const baseSymbol = reader.typeField(base, TY_SYMBOL);
 
 			if (
 				depth > 0 &&
@@ -16322,6 +16328,13 @@ export class TypesWalker {
 				(baseShape & TYS_REFERENCE) === 0
 			) {
 				kept.push(this.#copyDeclared(source, base, depth - 1));
+			} else if (
+				(baseShape & TYS_REFERENCE) !== 0 &&
+				baseSymbol !== 0 &&
+				reader.symbolField(baseSymbol - 1, SY_ORIGIN) === TYO_LIB
+			) {
+				// A base of the standard library's is a name any file reads.
+				kept.push(this.#importType(source, base, FOREIGN_DEPTH));
 			} else {
 				inexact = true;
 			}

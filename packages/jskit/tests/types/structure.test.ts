@@ -913,6 +913,132 @@ both;`;
 		expect(basesAt(code, "both;")).toEqual(["Plain@local", "Extra@local"]);
 	});
 
+	it("walks up through a class another file declares", () => {
+		const far = typesOf(`declare function mix(): any;
+export class Root { inherited = 1; }
+export class Far extends Root { own = 1; }
+export class FarError extends RangeError { code = 1; }
+export class FarMap extends Map<string, number> { extra = 1; }
+export class Mixed extends mix() { m = 1; }
+export interface Shape extends Root { s: 1 }`).types;
+		const code = `import { Far, FarError, FarMap, Mixed, Shape } from "./far.js";
+class Mine extends Far { mine = 1; }
+class Deep extends Mixed { deep = 1; }
+declare const mine: Mine;
+declare const far: Far;
+declare const error: FarError;
+declare const map: FarMap;
+declare const mixed: Mixed;
+declare const deep: Deep;
+declare const shape: Shape;
+mine; far; error; map; mixed; deep; shape;`;
+		const parsed = parse(code);
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" }), {
+				imports: { "./far.js": far },
+			}),
+			parsed,
+		);
+
+		/**
+		 * A reference to the name read at the end.
+		 * @param name The name.
+		 * @returns The reference.
+		 */
+		const at = (
+			name: string,
+		): { type: string; start: number; end: number } => {
+			const start = code.lastIndexOf(`${name};`);
+
+			return { type: "Identifier", start, end: start + name.length };
+		};
+
+		/**
+		 * The bases of the type a name read at the end has, rendered.
+		 * @param name The name.
+		 * @returns The bases, or `null`.
+		 */
+		const bases = (name: string): string[] | null =>
+			queries
+				.getBaseTypeIds(at(name))
+				?.map(base => queries.typeToStringById(base)) ?? null;
+
+		expect(bases("far")).toEqual(["Root"]);
+		expect(bases("error")).toEqual(["RangeError"]);
+		expect(bases("map")).toEqual(["Map<string, number>"]);
+		expect(bases("shape")).toEqual(["Root"]);
+		expect(queries.getPropertyNames(at("mine"))).toEqual([
+			"mine",
+			"own",
+			"inherited",
+		]);
+		expect(queries.getPropertyNames(at("error"))).toEqual([
+			"code",
+			"name",
+			"message",
+			"stack",
+			"cause",
+		]);
+		expect(queries.getPropertyNames(at("map"))).toContain("extra");
+		expect(queries.getPropertyNames(at("map"))).toContain("get");
+		expect(queries.getPropertyNames(at("shape"))).toEqual([
+			"s",
+			"inherited",
+		]);
+
+		// A base that is an expression is one the copy does not have.
+		expect(bases("mixed")).toBeNull();
+		expect(queries.getPropertyNames(at("mixed"))).toBeNull();
+		expect(queries.getPropertyNames(at("deep"))).toBeNull();
+	});
+
+	it("walks up the chain of a type of the standard library", () => {
+		const code = `class Typed extends TypeError {}
+declare const typed: Typed;
+declare const aggregate: AggregateError;
+declare const generator: Generator<number>;
+typed; aggregate; generator;`;
+		const fixture = typesOf(code);
+
+		/**
+		 * The bases of the type a name read at the end has.
+		 * @param name The name.
+		 * @returns The bases' type IDs, or `null`.
+		 */
+		const at = (name: string): number[] | null => {
+			const start = code.lastIndexOf(`${name};`);
+
+			return fixture.queries.getBaseTypeIds({
+				type: "Identifier",
+				start,
+				end: start + name.length,
+			});
+		};
+		const queries = fixture.queries;
+		const [typeError] = at("typed")!;
+		const [error] = queries.baseTypeIdsById(typeError)!;
+
+		// A reference made beside the buffer, read as any other is.
+		expect(queries.typeToStringById(error)).toBe("Error");
+		expect(queries.typeNameById(error)).toBe("Error");
+		expect(queries.typeOriginById(error)).toEqual({
+			kind: "lib",
+			specifier: null,
+		});
+		expect(queries.baseTypeIdsById(error)).toEqual([]);
+		expect(queries.propertyNamesById(error)).toEqual([
+			"name",
+			"message",
+			"stack",
+			"cause",
+		]);
+		expect(queries.baseTypeIdsById(typeError)).toEqual([error]);
+		expect(at("aggregate")).toEqual([error]);
+
+		// `Generator<T>` extends `IteratorObject<T>`: arguments unwritten.
+		expect(at("generator")).toBeNull();
+	});
+
 	it("ends the chain at a type of the standard library that extends nothing", () => {
 		const code = `class Mine extends Error {}
 class Typed extends TypeError {}
@@ -941,9 +1067,7 @@ mine; typed;`;
 		expect(fixture.queries.typeToStringById(error)).toBe("Error");
 		expect(fixture.queries.baseTypeIdsById(error)).toEqual([]);
 
-		// What `TypeError` extends is a type of the library's buffer.
 		expect(fixture.queries.typeToStringById(typeError)).toBe("TypeError");
-		expect(fixture.queries.baseTypeIdsById(typeError)).toBeNull();
 	});
 
 	it("answers null where the heritage is not known", () => {

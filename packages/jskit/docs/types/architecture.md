@@ -2051,6 +2051,28 @@ difference from the syntax tree and the library's buffer, and answer
   `null`, as is one this file declares more of. One with an index
   signature lists its names and answers `null` for its index signatures,
   whose types have no ID here.
+
+    What a library type itself extends is asked of the library's buffer
+    too: `TypeError` extends `Error`. That base is a type of the other
+    buffer, so `getBaseTypeIds()` answers with a reference made for it
+    beside this one — `TypesOverlay.libReference()`, a record shaped as
+    the walk shapes a reference to a library name, with a symbol of its
+    own whose origin is the library. Every query reads it as it reads the
+    `Error` a program writes, and asking for its bases walks on up. A
+    base written with type arguments, `IteratorObject<T>`, has them in
+    the library's own type parameters, which nothing here writes out, and
+    is `null`.
+
+- **A class of another file.** A class the walk copied from another
+  file's buffer has no declaration here to read. Its record lists the
+  bases the copy kept: a class or an interface of that file, copied in
+  turn, and a base of the standard library's, which is a name any file
+  reads. Whether that list is all of them is what `TYS_INEXACT` says.
+  The walk sets the bit on a class whose `extends` it recorded no base
+  for, `extends mixin(Base)`, when it walks the file that declares the
+  class, and the copy carries it. So a copied class with the bit clear
+  lists every base it has, and its members are those of its record and
+  its bases'; one with the bit set is `null`.
 - <a id="members-under-a-symbol"></a>**A member under a symbol.** No
   record holds a member whose key is computed, and a type that declares
   one is marked `TYS_INEXACT`. Where the key is a well-known symbol,

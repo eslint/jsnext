@@ -510,8 +510,8 @@ pending; either; thenable; row; task;`;
 		expect(importedAt("thenable", true)).toBe("number");
 		expect(importedAt("row", true)).toBe("Row");
 
-		// A class is copied without what it extends, so it is not followed.
-		expect(importedAt("task", true)).toBeNull();
+		// A class is copied with the `Promise` it extends, and is followed.
+		expect(importedAt("task", true)).toBe("string");
 
 		for (const name of ["pending", "either", "thenable", "row", "task"]) {
 			expect(importedAt(name, false)).toBeNull();
