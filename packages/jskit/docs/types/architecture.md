@@ -2017,14 +2017,34 @@ difference from the syntax tree and the library's buffer, and answer
   those whose record leaves out nothing else. `lib-types.spec.ts` holds
   it to the library as it holds the buffer. The member is a name alone:
   it has no record, so no type, no flags, and no declaration.
-- **A union.** The names every constituent has. The checker finds a name
-  in a constituent in more ways than its list of members: through an index
-  signature, among the members of `Object`, and, for an object literal, as
-  a member it lacks and is given. So each constituent has to be an object
-  type written as a type with no index signature, and none may name a
-  member as `Object` does. A private or protected member is the union's
-  only where every constituent has it from one declaration — a class and
-  its subclass — which is asked of the member's ID.
+- **A union.** The names the checker finds in every constituent, and it
+  finds a name in more ways than a constituent's list of members: through
+  an index signature, by `string` for any name and by `number` for a
+  name that is a number; among the members of `Object`, which every
+  object has, and of `Function`, which every function has; and, in an
+  object literal, as a member it lacks and is given as `undefined`. A
+  primitive is read as the interface that boxes it. Nothing is a member
+  of `undefined`, `null`, or `void`, so a union with one of them has no
+  properties.
+
+    Which names it then lists turns on order. The checker walks the
+    constituents in the order it made their types, collecting the names
+    each declares, and stops after the first that has no index signature.
+    The built-in primitives it made before any program was read, always in
+    one order — `string`, `number`, `bigint`, the booleans, `symbol` — so
+    a union with `number` in it lists what `Number` declares and no more.
+    Past those the order is the checker's own affair, and the queries
+    answer only where it cannot matter: where every name found in all
+    constituents is one that each constituent with no index signature
+    declares itself. `A | Named`, with `toString()` declared by `Named`
+    and found in `A` as `Object`'s, lists `toString` or not by which
+    comes first, and is `null`. So is a union with a constituent that is
+    no such type: an intersection, a type parameter, an enum, a tuple, a
+    type indexed by a pattern, a function that is a value, which may have
+    had properties assigned to it, and an object literal that spreads. A
+    private or protected member is the union's only where every
+    constituent has it from one declaration — a class and its subclass —
+    which is asked of the member's ID.
 
 ### The type arguments a query fills in
 

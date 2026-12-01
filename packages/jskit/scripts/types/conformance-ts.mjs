@@ -47,8 +47,22 @@ import {
 	RC_NODE,
 	RC_SIGNATURE,
 	TY_NODE,
+	TYF_BIGINT,
+	TYF_BIGINT_LITERAL,
+	TYF_BOOLEAN,
+	TYF_BOOLEAN_LITERAL,
+	TYF_NULL,
+	TYF_NUMBER,
+	TYF_NUMBER_LITERAL,
+	TYF_STRING,
+	TYF_STRING_LITERAL,
+	TYF_SYMBOL,
+	TYF_TEMPLATE_LITERAL,
 	TYF_TYPE_PARAMETER,
+	TYF_UNDEFINED,
 	TYF_UNION,
+	TYF_UNIQUE_SYMBOL,
+	TYF_VOID,
 	TYPE_INTRINSIC_COUNT,
 	Types,
 	TypesBufferReader,
@@ -647,24 +661,99 @@ function propertyName(symbol) {
 	return mangled === null ? symbol.name : mangled[1];
 }
 
+/** What kind of constituent each of the analysis's type flags makes. */
+const CONSTITUENT_KINDS = [
+	[TYF_STRING, "string"],
+	[TYF_STRING_LITERAL, "string literal"],
+	[TYF_TEMPLATE_LITERAL, "string literal"],
+	[TYF_NUMBER, "number"],
+	[TYF_NUMBER_LITERAL, "number literal"],
+	[TYF_BIGINT, "bigint"],
+	[TYF_BIGINT_LITERAL, "bigint literal"],
+	[TYF_BOOLEAN_LITERAL, "boolean"],
+	[TYF_SYMBOL, "symbol"],
+	[TYF_UNIQUE_SYMBOL, "unique symbol"],
+	[TYF_UNDEFINED, "undefined"],
+	[TYF_NULL, "null"],
+	[TYF_VOID, "void"],
+];
+
+/** The same for the checker's type flags. */
+const TS_CONSTITUENT_KINDS = [
+	[ts.TypeFlags.String, "string"],
+	[ts.TypeFlags.StringLiteral, "string literal"],
+	[ts.TypeFlags.TemplateLiteral, "string literal"],
+	[ts.TypeFlags.Number, "number"],
+	[ts.TypeFlags.NumberLiteral, "number literal"],
+	[ts.TypeFlags.BigInt, "bigint"],
+	[ts.TypeFlags.BigIntLiteral, "bigint literal"],
+	[ts.TypeFlags.BooleanLiteral, "boolean"],
+	[ts.TypeFlags.ESSymbol, "symbol"],
+	[ts.TypeFlags.UniqueESSymbol, "unique symbol"],
+	[ts.TypeFlags.Undefined, "undefined"],
+	[ts.TypeFlags.Null, "null"],
+	[ts.TypeFlags.Void, "void"],
+];
+
 /**
- * How many constituents the type the analysis holds has, a union named
- * by an alias counted by its own.
+ * The kind of each constituent of the type the analysis holds, a union
+ * named by an alias read through: which primitive each is, or `other`.
+ * A `boolean` is the two literals the checker has for it.
  * @param queries The `Types` object.
  * @param type The type ID.
  * @param depth How many aliases deep to look.
- * @returns The count, `1` for a type that is no union.
+ * @returns The kinds, one for a type that is no union.
  */
-function constituentCount(queries, type, depth) {
-	const parts = queries.constituentTypeIds(queries.resolveTypeId(type));
+function constituentKinds(queries, type, depth) {
+	const resolved = queries.resolveTypeId(type);
+	const parts = queries.constituentTypeIds(resolved);
 
-	return parts.length < 2 || depth === 0
-		? 1
-		: parts.reduce(
-				(count, part) =>
-					count + constituentCount(queries, part, depth - 1),
-				0,
-			);
+	if (parts.length >= 2 && depth !== 0) {
+		return parts.flatMap(part =>
+			constituentKinds(queries, part, depth - 1),
+		);
+	}
+
+	const flags = queries.typeFlagsById(resolved);
+
+	if (flags === TYF_BOOLEAN) {
+		return ["boolean", "boolean"];
+	}
+
+	return [CONSTITUENT_KINDS.find(([flag]) => flag === flags)?.[1] ?? "other"];
+}
+
+/**
+ * Whether the checker holds a union of the same kinds of constituents
+ * as the analysis does. Where it has narrowed the union — to fewer, or
+ * a `string` to the literal `""` — the two are different types, and
+ * what one lists says nothing of the other.
+ * @param kinds What `constituentKinds()` found.
+ * @param type The checker's type.
+ * @returns `true` when the two compare.
+ */
+function sameUnionKinds(kinds, type) {
+	if (kinds.length < 2) {
+		return true;
+	}
+
+	if (!type.isUnion() || type.types.length !== kinds.length) {
+		return false;
+	}
+
+	const expected = type.types
+		.map(
+			part =>
+				TS_CONSTITUENT_KINDS.find(
+					([flag]) => (part.flags & flag) !== 0,
+				)?.[1] ?? "other",
+		)
+		.sort();
+
+	return kinds
+		.slice()
+		.sort()
+		.every((kind, index) => kind === expected[index]);
 }
 
 /**
@@ -1593,12 +1682,14 @@ for (const file of [...fixtures.keys(), ...files]) {
 			named === tsNamed;
 
 		/*
-		 * Nor do they compare where the analysis holds a union and the
-		 * checker has narrowed it, to one constituent or to fewer.
+		 * Nor do they compare where the analysis holds a union, or a
+		 * type parameter constrained to one, and the checker has
+		 * narrowed it, to one constituent or to fewer.
 		 */
-		const parts = constituentCount(queries, typeId, 8);
-		const sameUnion =
-			parts < 2 || (tsType.isUnion() && tsType.types.length === parts);
+		const sameUnion = sameUnionKinds(
+			constituentKinds(queries, queries.constrainedTypeIdById(typeId), 8),
+			tsType,
+		);
 
 		if (bases !== null && sameNamed) {
 			const names = bases.map(base => queries.typeNameById(base));

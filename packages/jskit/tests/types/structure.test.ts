@@ -460,32 +460,99 @@ either; three; literal; apart; withLib; errors; family; strangers;`;
 		]);
 	});
 
-	it("answers null for a union the checker may read more into", () => {
-		const code = `interface A { a: string }
-interface Named { toString(): string; a: string }
+	it("lists what the checker finds in every constituent of a union", () => {
+		const code = `interface A { a: string; toFixed: 1 }
 interface Indexed { [key: string]: string }
-interface BySymbol { [key: symbol]: string; a: string }
-declare const flag: boolean;
+interface ByNumber { [key: number]: string; 5: "x"; n: string }
+interface BySymbol { [key: symbol]: string; a: string; toFixed: 2 }
+type F = () => void;
 declare const nullable: A | undefined;
-declare const mixed: A | string;
-declare const named: A | Named;
+declare const orNull: A | null | number;
+declare const orVoid: A | void;
+declare const text: A | string;
+declare const count: A | number;
+declare const flagged: A | true;
+declare const both: string | number;
+declare const lists: string | string[];
 declare const indexed: A | Indexed;
+declare const byNumber: ByNumber | { 5: 1; 6: 2; n: 3 };
 declare const bySymbol: A | BySymbol;
-declare const callable: A | (() => void);
-const made = flag ? { a: 1 } : { b: 2 };
-nullable; mixed; named; indexed; bySymbol; callable; made;`;
+declare const callable: A | F;
+declare const calls: F | (() => string);
+nullable; orNull; orVoid; text; count; flagged; both; lists; indexed; byNumber; bySymbol; callable; calls;`;
 
 		for (const name of [
 			"nullable",
-			"mixed",
-			"named",
-			"indexed",
-			"bySymbol",
+			"orNull",
+			"orVoid",
 			"callable",
+			"calls",
+		]) {
+			expect(propertiesAt(code, `${name};`)).toEqual([]);
+		}
+
+		// What `Object` declares is in every object, and so in `A`.
+		expect(propertiesAt(code, "text;")).toEqual(["toString", "valueOf"]);
+		expect(propertiesAt(code, "count;")).toEqual([
+			"toString",
+			"toFixed",
+			"valueOf",
+			"toLocaleString",
+		]);
+		expect(propertiesAt(code, "flagged;")).toEqual(["valueOf"]);
+		expect(propertiesAt(code, "both;")).toEqual([
+			"toString",
+			"valueOf",
+			"toLocaleString",
+		]);
+		expect(propertiesAt(code, "lists;")).toContain("[Symbol.iterator]");
+		expect(propertiesAt(code, "lists;")).not.toContain("charAt");
+
+		// An index signature has any name, or any that is a number.
+		expect(propertiesAt(code, "indexed;")).toEqual(["a", "toFixed"]);
+		expect(propertiesAt(code, "byNumber;")).toEqual(["5", "n", "6"]);
+		expect(propertiesAt(code, "bySymbol;")).toEqual(["a", "toFixed"]);
+	});
+
+	it("answers null for a union whose list turns on its order", () => {
+		const code = `interface A { a: string }
+interface Named { toString(): string; a: string }
+interface Patterned { [key: \`x\${string}\`]: string; a: string }
+enum Color { Red }
+function fn() {}
+declare const flag: boolean;
+declare const named: A | Named;
+declare const literal: A | "a";
+declare const applied: { apply: 1 } | (() => void);
+declare const patterned: A | Patterned;
+declare const value: A | typeof fn;
+declare const color: A | Color;
+declare const wide: A | object;
+const made = flag ? { a: 1 } : { b: 2 };
+const spread = flag ? { ...{ a: 1 } } : { a: 1 };
+named; literal; applied; patterned; value; color; wide; made; spread;`;
+
+		for (const name of [
+			"named",
+			"literal",
+			"applied",
+			"patterned",
+			"value",
+			"color",
+			"wide",
 			"made",
+			"spread",
 		]) {
 			expect(propertiesAt(code, `${name};`)).toBeNull();
 		}
+
+		expect(
+			propertiesAt(
+				`interface Object { more: 1 } interface A { a: 1 }
+declare const text: A | string; text;`,
+				"text;",
+			),
+		).toBeNull();
 	});
 
 	it("answers null for what is not one object type", () => {
