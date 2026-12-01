@@ -2180,20 +2180,53 @@ with other types in its list, and the signature the same way, returning
 the call's type. A copy has no entry in the type index, so the made
 signature has no type parameters, which is what it should have.
 
+The return type does not always say. `log<T>(x: T): void` returns
+nothing of `T`, and a call a `?.` may stop short has `undefined` added to
+its type, which is then no longer the return type with the parameters
+replaced. So a type parameter is read from two more places, in this
+order:
+
+1. **The type arguments the call writes.** `log<string>(s)` says what
+   `T` is, and where the call writes one for every type parameter nothing
+   else is read.
+2. **The return type**, as above, for a call no `?.` may stop short.
+3. **The arguments**, for a type parameter still unknown that a
+   parameter's type mentions. The parameter's declared type is held
+   against the type of the argument handed to it, exactly as the return
+   type is held against the call's.
+
+The third is inference, and the checker's is more than this: it gathers a
+candidate from every argument, picks one, widens a literal that is the
+argument's own — `log("a")` makes `T` a `string`, where
+`declare const k: "a"; log(k)` makes it `"a"` — and holds the result to the
+type parameter's constraint. The buffer does not say which literal is an
+argument's own, and nothing here tests a constraint. So an argument is
+read only where none of that can matter: it is a name, a member, a call,
+a `new`, or an assertion, whose type is what it is and not what a
+context makes of a literal; what it gives for the type parameter has no
+literal, enum member, or unique symbol in it; the type parameter has no
+constraint; and no argument is a spread. Two arguments for one type
+parameter are the first one's, as the checker has it, which is all the
+second parameter is then written with.
+
+What the made signature returns is the type the walk recorded for the
+call, which for a call a `?.` may stop short has the `undefined` the
+checker's signature has too. A type predicate is no type a call has, so a
+signature that returns one is made only where the predicate mentions no
+type parameter, and keeps it.
+
 Everything else is answered as declared, and each case is a place the
 reading cannot be trusted or cannot be written:
 
-- a type parameter the return type does not mention, `log<T>(x: T): void`,
-  or mentions only inside a union, a type predicate, or an object type's
-  member: nothing across from it says what it is;
+- a type parameter neither the return type nor an argument gives up as
+  above: one behind a union, `opt<T>(x?: T): T | undefined`, a rest
+  parameter, a callback's parameter, or an argument that is a literal;
 - a parameter whose type mentions a type parameter inside an object type,
   an intersection, a template literal type, an overloaded or generic
   callback, or a type the walk reads past — a conditional, mapped, or
   indexed type, `keyof`, `typeof` — which may mention one unseen;
-- a call a `?.` may stop short, whose recorded type has `undefined` added
-  and is no longer the return type instantiated;
-- a `new` through a generic construct signature, whose instance is not a
-  class of the file to read type parameters from.
+- a `new` through a generic construct signature, which the walk types as
+  the signature declares it, `Box<T>`, with nothing replaced.
 
 A call through a union of functions has no entry among the resolved
 calls: no one declaration is its signature. The checker makes one of the
@@ -2212,9 +2245,8 @@ subtype of another, and `undefined` is one of `void`. Anything else is
 `TYPE_NONE`, as before.
 
 The made signature is as exact as the type the walk recorded for the
-call, and no more. Where the walk widened — `number` for `id(-1)`, where
-the checker has `-1` — the signature says `(number) => number`. The
-conformance run grades every signature made against the checker's, the
+call, and no more: where the walk has a wider type than the checker,
+the signature says the wider one. The conformance run grades every signature made against the checker's, the
 parameters the query wrote and the return type, wherever the two agree on
 the type of the call itself.
 

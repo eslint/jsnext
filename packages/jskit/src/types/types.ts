@@ -52,6 +52,7 @@ import {
 	N_Identifier,
 	N_MemberExpression,
 	N_MethodDefinition,
+	N_NewExpression,
 	N_TSAsExpression,
 	N_TSInterfaceDeclaration,
 	N_TSNamedTupleMember,
@@ -120,6 +121,7 @@ import {
 	TYF_ENUM,
 	TYF_ENUM_LIKE,
 	TYF_ENUM_LITERAL,
+	TYF_LITERAL,
 	TYF_INTERSECTION,
 	TYF_NON_PRIMITIVE,
 	TYF_NULL,
@@ -6225,10 +6227,11 @@ export class Types<TNode extends number = number> {
 	 * through `function id<T>(x: T): T`, as a `ts.TypeChecker`'s
 	 * `getResolvedSignature()` does. That signature is no type of the
 	 * buffer: its ID is one this object keeps, as it keeps a union it
-	 * makes, and it returns the type recorded for the call. It is made
-	 * only where the return type says what every type parameter the
-	 * parameters mention stands for; otherwise the answer is the
-	 * signature as declared, which still mentions them.
+	 * makes, and it returns the type recorded for the call. A type
+	 * parameter is read off the type arguments the call writes, off the
+	 * return type, and off an argument that is no literal. Where one a
+	 * parameter mentions is still not known, the answer is the signature
+	 * as declared, which still mentions it.
 	 *
 	 * A call through a union of functions, `f("a")` for `f` typed
 	 * `((x: string) => void) | ((x: string) => number)`, goes through
@@ -6493,15 +6496,16 @@ export class Types<TNode extends number = number> {
 	 * in their place: `(x: string) => string` for `id(s)` through
 	 * `function id<T>(x: T): T`.
 	 *
-	 * What a type parameter stands for is read off the type the walk
-	 * recorded for the call, which is the signature's return type with the
-	 * parameters replaced: `T` beside `string`, `T[]` beside `string[]`.
-	 * For a `new` of a generic class it is the type arguments of the
-	 * instance made. So a type parameter the return type does not mention
-	 * is not known here, and neither is one behind a union or a type
-	 * predicate; a signature with such a parameter in a parameter's type
-	 * is answered as it is declared, as is one whose call a `?.` may stop
-	 * short, whose type has `undefined` added.
+	 * What a type parameter stands for is read off the type arguments
+	 * the call writes, where it writes them all. Otherwise it is read off
+	 * the type the walk recorded for the call, which is the signature's
+	 * return type with the parameters replaced: `T` beside `string`,
+	 * `T[]` beside `string[]`. For a `new` of a generic class it is the
+	 * type arguments of the instance made. A type parameter the return
+	 * type does not give up is read off the argument handed to a
+	 * parameter that mentions it, as `#inferredArguments()` has it. A
+	 * signature with a parameter still unknown in a parameter's type is
+	 * answered as it is declared.
 	 * @param signature The signature's type ID as the walk recorded it.
 	 * @param call The node index of the call or the `new`.
 	 * @returns The ID of a signature made here, or `signature` itself
@@ -6510,33 +6514,49 @@ export class Types<TNode extends number = number> {
 	#appliedSignature(signature: number, call: number): number {
 		const buffer = this.#buffer;
 
-		if (!this.#isSignature(signature) || this.#mayStopShort(call)) {
+		if (!this.#isSignature(signature)) {
 			return signature;
 		}
 
+		// The signature's own type parameters: how many, then each.
+		const own = buffer.listItems(buffer.typeParameters(signature)).slice(1);
 		const returns = buffer.typeField(signature, TY_DATA1);
 		const type = buffer.typeOfNode(typeNodeHandle(this.#reader, call));
+		const short = this.#mayStopShort(call);
 		const from: number[] = [];
 		const to: number[] = [];
 
-		if (returns === TYPE_NONE || type === TYPE_NONE) {
-			return signature;
-		}
+		if (!this.#writtenArguments(call, own, from, to)) {
+			// What the call's type says of them, where it is the return type.
+			if (!short && returns !== TYPE_NONE && type !== TYPE_NONE) {
+				const constructs =
+					(buffer.typeField(signature, TY_SHAPE) &
+						TYS_CONSTRUCTOR) !==
+					0;
 
-		if ((buffer.typeField(signature, TY_SHAPE) & TYS_CONSTRUCTOR) !== 0) {
-			if (!this.#unifyInstance(returns, type, from, to)) {
+				if (!(
+					constructs && this.#unifyInstance(returns, type, from, to)
+				)) {
+					// A construct signature returns what it writes, as a call does.
+					from.length = 0;
+					to.length = 0;
+
+					if (!this.#unify(returns, type, from, to, LOOKUP_DEPTH)) {
+						from.length = 0;
+						to.length = 0;
+					}
+				}
+			}
+
+			if (!this.#inferredArguments(signature, call, own, from, to)) {
 				return signature;
 			}
-		} else if (!this.#unify(returns, type, from, to, LOOKUP_DEPTH)) {
-			return signature;
 		}
 
 		if (from.length === 0) {
 			return signature;
 		}
 
-		// The signature's own type parameters: how many, then each.
-		const own = buffer.listItems(buffer.typeParameters(signature)).slice(1);
 		const declared = buffer.listItems(
 			buffer.typeField(signature, TY_DATA0),
 		);
@@ -6558,7 +6578,182 @@ export class Types<TNode extends number = number> {
 			parameters.push(next);
 		}
 
-		return buffer.derived(signature, parameters, type);
+		/*
+		 * What the signature returns is the type recorded for the call,
+		 * with the `undefined` a `?.` adds to it, as the checker has it. A
+		 * type predicate is no type of a call, and is kept as it is declared,
+		 * and a call the walk recorded no type for returns what it declares.
+		 */
+		const returned =
+			type === TYPE_NONE ||
+			(returns !== TYPE_NONE &&
+				(buffer.typeField(returns, TY_SHAPE) & TYS_PREDICATE) !== 0)
+				? this.#substituted(returns, own, from, to, LOOKUP_DEPTH)
+				: type;
+
+		return returned === UNSUBSTITUTED
+			? signature
+			: buffer.derived(signature, parameters, returned);
+	}
+
+	/**
+	 * Reads what a signature's type parameters stand for off the type
+	 * arguments a call writes: `string` for the `T` of `log<string>(s)`.
+	 * @param call The node index of the call or the `new`.
+	 * @param own The signature's type parameters.
+	 * @param from The type parameters found, added to.
+	 * @param to What each stands for, added to in step.
+	 * @returns `true` when the call writes one for every type parameter
+	 *      and the walk has a type for each.
+	 */
+	#writtenArguments(
+		call: number,
+		own: readonly number[],
+		from: number[],
+		to: number[],
+	): boolean {
+		const reader = this.#reader;
+		const written = reader.field(call, NODE_C);
+		const list = written === 0 ? 0 : reader.field(written, NODE_A);
+
+		if (
+			list === 0 ||
+			own.length === 0 ||
+			reader.listSize(list) !== own.length
+		) {
+			return false;
+		}
+
+		const types: number[] = [];
+
+		for (let i = 0; i < own.length; i++) {
+			const type = this.#buffer.typeOfNode(
+				typeNodeHandle(reader, reader.listItem(list, i)),
+			);
+
+			if (type === TYPE_NONE) {
+				return false;
+			}
+
+			types.push(type);
+		}
+
+		for (let i = 0; i < own.length; i++) {
+			from.push(own[i]);
+			to.push(types[i]);
+		}
+
+		return true;
+	}
+
+	/**
+	 * Reads what the type parameters a signature's parameters mention
+	 * stand for off the arguments a call hands it, for those not known
+	 * yet: `string` for the `T` of `log(s)` through
+	 * `function log<T>(x: T): void`.
+	 *
+	 * The checker infers a type parameter from every argument, picks one
+	 * candidate, widens a literal that is the argument's own, and holds
+	 * the result to the parameter's constraint. This reads only what
+	 * needs none of that: an argument that is a name, a member, a call,
+	 * or an assertion, whose type is what it is; a candidate with no
+	 * literal in it, which there is nothing to widen in; and a type
+	 * parameter with no constraint. Two candidates for one type parameter
+	 * have to be one type.
+	 * @param signature The signature's type ID.
+	 * @param call The node index of the call or the `new`.
+	 * @param own The signature's type parameters.
+	 * @param from The type parameters known, added to.
+	 * @param to What each stands for, added to in step.
+	 * @returns `false` when a parameter mentions a type parameter that
+	 *      is not known and this cannot read.
+	 */
+	#inferredArguments(
+		signature: number,
+		call: number,
+		own: readonly number[],
+		from: number[],
+		to: number[],
+	): boolean {
+		const buffer = this.#buffer;
+		const reader = this.#reader;
+		const declared = buffer.listItems(
+			buffer.typeField(signature, TY_DATA0),
+		);
+		const args = reader.field(call, NODE_B);
+		const size = reader.listSize(args);
+		const known = from.length;
+
+		for (let i = 0; i < declared.length; i++) {
+			// A parameter that mentions nothing unknown says nothing new.
+			if (
+				this.#substituted(declared[i], own, from, to, LOOKUP_DEPTH) !==
+				UNSUBSTITUTED
+			) {
+				continue;
+			}
+
+			const argument = i < size ? reader.listItem(args, i) : 0;
+			const kind = argument === 0 ? 0 : reader.kind(argument);
+
+			if (
+				this.#parameterMarker(signature, i) === PARAMETER_REST ||
+				(kind !== N_Identifier &&
+					kind !== N_MemberExpression &&
+					kind !== N_CallExpression &&
+					kind !== N_NewExpression &&
+					kind !== N_TSAsExpression &&
+					kind !== N_TSNonNullExpression) ||
+				!this.#unify(
+					declared[i],
+					buffer.typeOfNode(typeNodeHandle(reader, argument)),
+					from,
+					to,
+					LOOKUP_DEPTH,
+				)
+			) {
+				return false;
+			}
+		}
+
+		// No argument before a spread is where its parameter is.
+		for (let i = 0; i < size && from.length !== known; i++) {
+			if (reader.kind(reader.listItem(args, i)) === N_SpreadElement) {
+				return false;
+			}
+		}
+
+		for (let i = known; i < from.length; i++) {
+			const parts: number[] = [];
+
+			if (
+				own.indexOf(from[i]) === -1 ||
+				buffer.typeField(from[i], TY_DATA0) !== TYPE_NONE ||
+				!this.#flatten(to[i], parts, LOOKUP_DEPTH)
+			) {
+				return false;
+			}
+
+			for (let j = 0; j < parts.length; j++) {
+				const flags = buffer.typeField(
+					this.#resolved(parts[j]),
+					TY_FLAGS,
+				);
+
+				if (
+					flags === 0 ||
+					(flags &
+						(TYF_LITERAL |
+							TYF_ENUM_LITERAL |
+							TYF_UNIQUE_SYMBOL)) !==
+						0
+				) {
+					return false;
+				}
+			}
+		}
+
+		return true;
 	}
 
 	/**
