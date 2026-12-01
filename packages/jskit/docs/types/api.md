@@ -451,10 +451,11 @@ mixin(Base)`, answers with the instance type of the class
           of a variable declared with no annotation, the operand of
           `as const`, or an element of either. A type that takes none
           answers with an empty list. `null` for a type parameter
-          left out that has no default, or whose default mentions
-          another type parameter inside an object type or is, in the
-          standard library, no intrinsic type — `Uint8Array`, whose
-          default is `ArrayBufferLike`; for a name from a file no
+          left out that has no default, or whose default is, in the
+          standard library, neither an intrinsic type nor a name the
+          library declares — `Uint8Array` answers `ArrayBufferLike`,
+          and `Shaped<number>` for `interface Shaped<A, B = { a: A }>`
+          answers `number`, `{ a: number }`; for a name from a file no
           buffer was given for, which may be an alias of anything; for
           a name of the standard library its buffer does not hold; for
           a declaration inside a function expression, an arrow
