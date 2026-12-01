@@ -34,6 +34,7 @@ import {
 import { type NodeRef } from "../scope/index.js";
 import { typeNodeAtHandle, typeNodeHandle } from "./handles.js";
 import { TypesBufferReader } from "./types-buffer-reader.js";
+import { TypesOverlay } from "./types-overlay.js";
 import {
 	EXF_DEPRECATED,
 	EXF_TYPE,
@@ -90,6 +91,7 @@ import {
 	TYF_UNKNOWN,
 	TYF_VOID,
 	TYO_LIB,
+	TYPE_ANY,
 	TYPE_BIGINT,
 	TYPE_BOOLEAN,
 	TYPE_FALSE,
@@ -101,8 +103,10 @@ import {
 	TYPE_NUMBER,
 	TYPE_ORIGIN_NAMES,
 	TYPE_STRING,
+	TYPE_SYMBOL,
 	TYPE_TRUE,
 	TYPE_UNDEFINED,
+	TYPE_UNKNOWN,
 	TY_DATA0,
 	TY_DATA1,
 	TY_FLAGS,
@@ -356,8 +360,11 @@ function needsBrackets(text: string): boolean {
  * reads node kinds and extents from it.
  */
 export class Types<TNode extends number = number> {
-	/** The reader over the type buffer. */
-	readonly #buffer: TypesBufferReader;
+	/**
+	 * The reader over the type buffer, and over the types a query has
+	 * made beside it.
+	 */
+	readonly #buffer: TypesOverlay;
 
 	/** The reader over the parse buffer. */
 	readonly #reader: AstReader;
@@ -398,7 +405,7 @@ export class Types<TNode extends number = number> {
 			supplySource(parsed, options.text);
 		}
 
-		this.#buffer = new TypesBufferReader(types);
+		this.#buffer = new TypesOverlay(types);
 		this.#reader = new AstReader(parsed);
 	}
 
@@ -1301,12 +1308,12 @@ export class Types<TNode extends number = number> {
 	 * promises as are nested and through an alias, and the type itself
 	 * when a value of it is not a thenable.
 	 *
-	 * The answer is a type the buffer already holds, since a query
-	 * cannot write one. A union is answered when awaiting changes none
-	 * of its constituents, or makes one type of them all:
+	 * A union is awaited one constituent at a time:
 	 * `string | Promise<string>` is `string`, and
-	 * `Promise<string> | Promise<number>` — `string | number`, which may
-	 * be nowhere in the buffer — is not answered.
+	 * `Promise<string> | Promise<number>` is `string | number` — a
+	 * union made here where the buffer holds none, reduced as the
+	 * checker reduces one it maps. `TYPE_NONE` where the checker may
+	 * reduce it further: an enum beside its own members.
 	 *
 	 * An object with a `then` of its own is awaited through it: what
 	 * the callback `then` takes is handed, `string` for
@@ -1363,8 +1370,8 @@ export class Types<TNode extends number = number> {
 
 		if ((flags & TYF_UNION) !== 0) {
 			const parts = this.#recordedParts(resolved);
+			const results: number[] = [];
 			let changed = false;
-			let only = TYPE_NONE;
 
 			for (let i = 0; i < parts.length; i++) {
 				const awaited = this.#awaited(parts[i], depth - 1);
@@ -1374,15 +1381,10 @@ export class Types<TNode extends number = number> {
 				}
 
 				changed ||= awaited !== parts[i];
-
-				if (i === 0) {
-					only = awaited;
-				} else if (only !== awaited) {
-					only = TYPE_NONE;
-				}
+				results.push(awaited);
 			}
 
-			return changed ? only : type;
+			return changed ? this.#unionOf(results, false) : type;
 		}
 
 		const shape = buffer.typeField(resolved, TY_SHAPE);
@@ -1724,14 +1726,13 @@ export class Types<TNode extends number = number> {
 	 * `string | null`, `never` for `null` alone, and the type itself
 	 * when it admits neither.
 	 *
-	 * The answer is a type the buffer already holds. A union with one
-	 * constituent left answers with that one, and one with none left
-	 * with `never`; with several left — the `string | number` of a
-	 * `string | number | null`, which may be nowhere in the buffer — it
-	 * answers `TYPE_NONE`. `constituentTypeIds()` lists what is left in
-	 * that case, to be tested one at a time.
+	 * A union with one constituent left answers with that one, and one
+	 * with none left with `never`. With several left it answers with
+	 * the union of those — the `string | number` of a
+	 * `string | number | null` — made here where the buffer holds none,
+	 * and a name for a union gives up its constituents.
 	 *
-	 * `TYPE_NONE` is "no idea" otherwise too: a type parameter, a name
+	 * `TYPE_NONE` is "no idea": a type parameter, a name
 	 * that may be an alias of a nullable type, `unknown`, and a union
 	 * with `void` in it, which the checker keeps.
 	 * @param type The type ID.
@@ -1757,9 +1758,13 @@ export class Types<TNode extends number = number> {
 				: TYPE_NONE;
 		}
 
-		const parts = this.#recordedParts(resolved);
-		let kept = TYPE_NONE;
-		let count = 0;
+		const parts: number[] = [];
+
+		if (!this.#flatten(resolved, parts, LOOKUP_DEPTH)) {
+			return TYPE_NONE;
+		}
+
+		const kept: number[] = [];
 
 		for (let i = 0; i < parts.length; i++) {
 			const part = this.resolveTypeId(parts[i]);
@@ -1770,26 +1775,376 @@ export class Types<TNode extends number = number> {
 
 			if (
 				(buffer.typeField(part, TY_FLAGS) &
-					(TYF_VOID | TYF_UNKNOWN | TYF_UNION)) !==
+					(TYF_VOID | TYF_UNKNOWN)) !==
 					0 ||
 				!this.#isSettled(part)
 			) {
 				return TYPE_NONE;
 			}
 
-			kept = parts[i];
-			count++;
+			kept.push(parts[i]);
 		}
 
-		if (count === parts.length) {
+		if (kept.length === parts.length) {
 			return type;
 		}
 
-		if (count === 0) {
+		/*
+		 * What is left of one union was reduced when the walk wrote it.
+		 * Where a name stood for a union of its own, the constituents of
+		 * the two have not been held against each other.
+		 */
+		return this.#unionOf(
+			kept,
+			parts.length ===
+				buffer.listCount(buffer.typeField(resolved, TY_DATA0)),
+		);
+	}
+
+	/**
+	 * Lists the constituents of a type with every union among them, one
+	 * behind a name too, in its place.
+	 * @param type The type ID.
+	 * @param parts The list, added to: the type itself for no union.
+	 * @param depth How many unions remain to enter.
+	 * @returns `false` when the unions nest deeper than that.
+	 */
+	#flatten(type: number, parts: number[], depth: number): boolean {
+		const resolved = this.resolveTypeId(type);
+
+		if ((this.#buffer.typeField(resolved, TY_FLAGS) & TYF_UNION) === 0) {
+			parts.push(type);
+
+			return true;
+		}
+
+		if (depth === 0) {
+			return false;
+		}
+
+		const recorded = this.#recordedParts(resolved);
+
+		for (let i = 0; i < recorded.length; i++) {
+			if (!this.#flatten(recorded[i], parts, depth - 1)) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * The union of some types, as a `ts.TypeChecker` reduces one: the
+	 * one type left where there is one, `never` where there is none, a
+	 * union the buffer holds no record of otherwise. That last is made
+	 * here, and lives as long as this object does.
+	 * @param types The types, in the order the union lists them.
+	 * @param reduced Whether the types are what is left of one union
+	 *      the walk wrote, which leaves nothing to reduce.
+	 * @returns The union's type ID, `TYPE_NONE` where the checker might
+	 *      reduce it in a way this does not follow.
+	 */
+	#unionOf(types: readonly number[], reduced: boolean): number {
+		const flat: number[] = [];
+
+		for (let i = 0; i < types.length; i++) {
+			if (!this.#flatten(types[i], flat, LOOKUP_DEPTH)) {
+				return TYPE_NONE;
+			}
+		}
+
+		// Each type as it was given, and what it resolves to.
+		const kept: number[] = [];
+		const resolved: number[] = [];
+		const stated: number[] = [];
+
+		list: for (let i = 0; i < flat.length; i++) {
+			const id = this.resolveTypeId(flat[i]);
+
+			if (id === TYPE_NONE) {
+				return TYPE_NONE;
+			}
+
+			// `any` absorbs every other constituent.
+			if (id === TYPE_ANY) {
+				return TYPE_ANY;
+			}
+
+			// `never` has no value to add.
+			if (id === TYPE_NEVER) {
+				continue;
+			}
+
+			const type = this.#statedType(flat[i]);
+
+			// One type is listed once, however often it was written.
+			for (let j = 0; j < stated.length; j++) {
+				if (this.#isSameType(stated[j], type, LOOKUP_DEPTH)) {
+					continue list;
+				}
+			}
+
+			kept.push(flat[i]);
+			resolved.push(id);
+			stated.push(type);
+		}
+
+		// `unknown` absorbs everything but `any`.
+		if (resolved.indexOf(TYPE_UNKNOWN) !== -1) {
+			return TYPE_UNKNOWN;
+		}
+
+		if (!reduced && !this.#reduce(kept, resolved)) {
+			return TYPE_NONE;
+		}
+
+		if (kept.length === 0) {
 			return TYPE_NEVER;
 		}
 
-		return count === 1 ? kept : TYPE_NONE;
+		return kept.length === 1 ? kept[0] : this.#buffer.union(kept);
+	}
+
+	/**
+	 * The type a name stands for, as far as following it loses nothing:
+	 * through an alias, and no further than a reference written with
+	 * type arguments, which `resolveTypeId()` reads past to the record
+	 * of the interface — one record for `Box<string>` and `Box<number>`.
+	 * @param type The type ID.
+	 * @returns The ID of the type that tells it from any other.
+	 */
+	#statedType(type: number): number {
+		const buffer = this.#buffer;
+
+		for (let hop = 0; hop < LOOKUP_DEPTH; hop++) {
+			if ((buffer.typeField(type, TY_SHAPE) & TYS_REFERENCE) === 0) {
+				return type;
+			}
+
+			let next = TYPE_NONE;
+
+			if (buffer.typeField(type, TY_DATA0) !== 0) {
+				// What its arguments make of a generic alias, or nothing.
+				next = buffer.typeField(type, TY_DATA1);
+			} else {
+				const symbol = buffer.typeField(type, TY_SYMBOL);
+				const target =
+					symbol === 0
+						? 0
+						: buffer.symbolField(symbol - 1, SY_TARGET);
+
+				if (target !== 0) {
+					next = buffer.declaredType(target - 1);
+				}
+			}
+
+			if (next === TYPE_NONE || next === type) {
+				return type;
+			}
+
+			type = next;
+		}
+
+		return type;
+	}
+
+	/**
+	 * Whether two records are one type to the checker: one record, or
+	 * the same name with the same type arguments, an array of the same
+	 * element among them, an intersection of the same types, or the
+	 * empty `{}`. Any other two object types written out are two
+	 * types, however alike.
+	 * @param first One type, as `#statedType()` answers.
+	 * @param second The other.
+	 * @param depth How many type arguments deep to compare.
+	 * @returns `true` when a union lists the two once.
+	 */
+	#isSameType(first: number, second: number, depth: number): boolean {
+		if (first === second) {
+			return true;
+		}
+
+		const buffer = this.#buffer;
+		const flags = buffer.typeField(first, TY_FLAGS);
+		const shape = buffer.typeField(first, TY_SHAPE);
+
+		if (
+			depth === 0 ||
+			first < TYPE_INTRINSIC_COUNT ||
+			second < TYPE_INTRINSIC_COUNT ||
+			((shape & TYS_REFERENCE) === 0 &&
+				(flags & TYF_INTERSECTION) === 0 &&
+				// The empty `{}` is one type wherever it is written.
+				(flags !== TYF_OBJECT || shape !== TYS_ANONYMOUS)) ||
+			flags !== buffer.typeField(second, TY_FLAGS) ||
+			shape !== buffer.typeField(second, TY_SHAPE) ||
+			buffer.typeField(first, TY_SYMBOL) !==
+				buffer.typeField(second, TY_SYMBOL) ||
+			buffer.typeField(first, TY_MEMBER_COUNT) !== 0 ||
+			buffer.typeField(second, TY_MEMBER_COUNT) !== 0
+		) {
+			return false;
+		}
+
+		const ours = buffer.typeField(first, TY_DATA0);
+		const theirs = buffer.typeField(second, TY_DATA0);
+		const count = buffer.listCount(ours);
+
+		if (count !== buffer.listCount(theirs)) {
+			return false;
+		}
+
+		for (let i = 0; i < count; i++) {
+			const ourItem = buffer.listItem(ours, i);
+
+			// An argument nothing is known of is the same as no other.
+			if (
+				ourItem === TYPE_NONE ||
+				!this.#isSameType(
+					this.#statedType(ourItem),
+					this.#statedType(buffer.listItem(theirs, i)),
+					depth - 1,
+				)
+			) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Reduces the constituents of a union as the checker does where it
+	 * maps one: `true` and `false` together are `boolean`, and a literal
+	 * is dropped beside the primitive it belongs to.
+	 *
+	 * The walk reduces further, and what it has to read the program to
+	 * do is not repeated here: an enum beside its own members or beside
+	 * `string` or `number`, a string literal beside a template literal
+	 * type that may match it, and two numbers written differently that
+	 * may be one value.
+	 * @param kept The constituents as given, reduced in place.
+	 * @param resolved What each resolves to, reduced in step.
+	 * @returns `false` for a union that may reduce in one of those ways.
+	 */
+	#reduce(kept: number[], resolved: number[]): boolean {
+		const buffer = this.#buffer;
+		const isTrue = resolved.indexOf(TYPE_TRUE);
+		const isFalse = resolved.indexOf(TYPE_FALSE);
+
+		if (
+			isTrue !== -1 &&
+			isFalse !== -1 &&
+			resolved.indexOf(TYPE_BOOLEAN) === -1
+		) {
+			const first = Math.min(isTrue, isFalse);
+			const second = Math.max(isTrue, isFalse);
+
+			kept[first] = TYPE_BOOLEAN;
+			resolved[first] = TYPE_BOOLEAN;
+			kept.splice(second, 1);
+			resolved.splice(second, 1);
+		}
+
+		let covered = 0;
+
+		for (let i = 0; i < resolved.length; i++) {
+			switch (resolved[i]) {
+				case TYPE_STRING:
+					covered |= TYF_STRING_LITERAL | TYF_TEMPLATE_LITERAL;
+					break;
+				case TYPE_NUMBER:
+					covered |= TYF_NUMBER_LITERAL;
+					break;
+				case TYPE_BIGINT:
+					covered |= TYF_BIGINT_LITERAL;
+					break;
+				case TYPE_BOOLEAN:
+					covered |= TYF_BOOLEAN_LITERAL;
+					break;
+				default:
+					break;
+			}
+		}
+
+		let count = 0;
+		let enums = 0;
+		let enumMembers = 0;
+		let strings = 0;
+		let templates = 0;
+		let numbers = 0;
+		let bigints = 0;
+		let uniqueSymbols = 0;
+		let plainNumbers = true;
+
+		for (let i = 0; i < resolved.length; i++) {
+			const flags = buffer.typeField(resolved[i], TY_FLAGS);
+
+			/*
+			 * One covered literal bit and nothing else: an intersection
+			 * carrying its constituents' bits is no plain literal.
+			 */
+			if ((flags & covered) !== 0 && (flags & ~covered) === 0) {
+				continue;
+			}
+
+			if ((flags & TYF_ENUM_LIKE) !== 0) {
+				enums++;
+
+				if ((flags & TYF_ENUM_LITERAL) !== 0) {
+					enumMembers++;
+				}
+			}
+
+			if ((flags & TYF_UNIQUE_SYMBOL) !== 0) {
+				uniqueSymbols++;
+			}
+
+			switch (flags) {
+				case TYF_STRING_LITERAL:
+					strings++;
+					break;
+				case TYF_TEMPLATE_LITERAL:
+					templates++;
+					break;
+				case TYF_BIGINT_LITERAL:
+					bigints++;
+					break;
+				case TYF_NUMBER_LITERAL: {
+					const text = buffer.string(
+						buffer.typeField(resolved[i], TY_DATA0),
+					);
+
+					numbers++;
+
+					// `1` and `1.0` are one value; `1` and `2` are not.
+					plainNumbers &&= String(Number(text)) === text;
+					break;
+				}
+				default:
+					break;
+			}
+
+			kept[count] = kept[i];
+			resolved[count++] = resolved[i];
+		}
+
+		kept.length = count;
+		resolved.length = count;
+
+		if (count < 2) {
+			return true;
+		}
+
+		return !(
+			(enums > 0 &&
+				(covered & (TYF_STRING_LITERAL | TYF_NUMBER_LITERAL)) !== 0) ||
+			(enumMembers > 0 && enums > 1) ||
+			(templates > 0 && strings + templates > 1) ||
+			(numbers > 1 && !plainNumbers) ||
+			bigints > 1 ||
+			(uniqueSymbols > 0 && resolved.indexOf(TYPE_SYMBOL) !== -1)
+		);
 	}
 
 	/**
@@ -1808,12 +2163,13 @@ export class Types<TNode extends number = number> {
 	 * `boolean` for `true`, the enum for one of its members, and the
 	 * type itself when it is no literal.
 	 *
-	 * The answer is a type the buffer already holds, so a union is
-	 * answered when it holds no literal, or when all of it widens to one
-	 * type — `"a" | "b"` is `string` — and `"a" | 1`, whose answer is
-	 * `string | number`, is `TYPE_NONE`. So is a name that may be an
-	 * alias of a literal type: one declared in another file, or one the
-	 * walk could not resolve.
+	 * A union is answered one constituent at a time: `"a" | "b"` is
+	 * `string`, and `"a" | 1` is `string | number`, a union made here
+	 * where the buffer holds none. `TYPE_NONE` for an enum's member
+	 * beside a string or a number, since a numeric enum is dropped
+	 * beside `number`, and for a name that may be an alias of a literal
+	 * type: one declared in another file, or one the walk could not
+	 * resolve.
 	 * @param type The type ID.
 	 * @returns The type's ID, `TYPE_NONE` when it is not known.
 	 */
@@ -1830,31 +2186,28 @@ export class Types<TNode extends number = number> {
 			return base === resolved ? type : base;
 		}
 
-		const parts = this.#recordedParts(resolved);
+		const parts: number[] = [];
+
+		if (!this.#flatten(resolved, parts, LOOKUP_DEPTH)) {
+			return TYPE_NONE;
+		}
+
+		const bases: number[] = [];
 		let changed = false;
-		let only = TYPE_NONE;
 
 		for (let i = 0; i < parts.length; i++) {
 			const part = this.resolveTypeId(parts[i]);
-			const base =
-				(this.#buffer.typeField(part, TY_FLAGS) & TYF_UNION) === 0
-					? this.#literalBase(part)
-					: TYPE_NONE;
+			const base = this.#literalBase(part);
 
 			if (base === TYPE_NONE) {
 				return TYPE_NONE;
 			}
 
 			changed ||= base !== part;
-
-			if (i === 0) {
-				only = base;
-			} else if (only !== base) {
-				only = TYPE_NONE;
-			}
+			bases.push(base === part ? parts[i] : base);
 		}
 
-		return changed ? only : type;
+		return changed ? this.#unionOf(bases, false) : type;
 	}
 
 	/**

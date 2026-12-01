@@ -47,6 +47,7 @@ import {
 	RC_NODE,
 	RC_SIGNATURE,
 	TY_NODE,
+	TYF_UNION,
 	TYPE_INTRINSIC_COUNT,
 	Types,
 	TypesBufferReader,
@@ -297,6 +298,30 @@ function mergedElsewhere(type, sourceFile) {
 		symbol.declarations.some(
 			declaration => declaration.getSourceFile() !== sourceFile,
 		),
+	);
+}
+
+/**
+ * Whether a union was written with a name another file declares too: an
+ * alias the checker reads from the first declaration it met, which may
+ * list other types than the one in the file under test.
+ * @param type The checker's type.
+ * @param sourceFile The file the claim was made about.
+ * @param depth How many unions remain to enter.
+ * @returns `true` when a name in it is declared across files.
+ */
+function namedElsewhere(type, sourceFile, depth) {
+	if (mergedElsewhere(type, sourceFile)) {
+		return true;
+	}
+
+	// What the union was written as, before the checker flattened it.
+	const written = type.origin ?? type;
+
+	return (
+		depth > 0 &&
+		written.isUnion() &&
+		written.types.some(part => namedElsewhere(part, sourceFile, depth - 1))
 	);
 }
 
@@ -771,12 +796,13 @@ function gradeTypeArguments(names, type, checker, sourceFile) {
  * @param same Whether the analysis answers with the type itself.
  * @param name The name of the awaited type when it is an intrinsic one,
  *      `null` for any other.
+ * @param parts What `unionNames()` made of the awaited type.
  * @param type The checker's type.
  * @param checker The type checker.
  * @param sourceFile The file the claim was made about.
  * @returns `"agree"`, `"disagree"`, or `"skip"`.
  */
-function gradeAwaited(same, name, type, checker, sourceFile) {
+function gradeAwaited(same, name, parts, type, checker, sourceFile) {
 	if (
 		partsOf(type).some(part => (part.flags & UNJUDGEABLE) !== 0) ||
 		heritageMergedElsewhere(type, checker, sourceFile, 8)
@@ -795,9 +821,56 @@ function gradeAwaited(same, name, type, checker, sourceFile) {
 	}
 
 	return expected !== type &&
-		(name === null || checker.typeToString(expected) === name)
+		(name === null || checker.typeToString(expected) === name) &&
+		sameConstituents(parts, expected, checker)
 		? "agree"
 		: "disagree";
+}
+
+/**
+ * The constituents of a union the analysis answers with, which may be
+ * one a query made: the name of each that is an intrinsic type, `null`
+ * for any other.
+ * @param queries The analysis' queries.
+ * @param type The answer's type ID.
+ * @returns The names, or `null` for an answer that is no union.
+ */
+function unionNames(queries, type) {
+	if (
+		type < TYPE_INTRINSIC_COUNT ||
+		(queries.typeFlagsById(type) & TYF_UNION) === 0
+	) {
+		return null;
+	}
+
+	return queries
+		.constituentTypeIds(type)
+		.map(part =>
+			part < TYPE_INTRINSIC_COUNT ? queries.typeToStringById(part) : null,
+		);
+}
+
+/**
+ * Whether a union the analysis answers with is the checker's: as many
+ * constituents, and every intrinsic type among them one of the
+ * checker's.
+ * @param names What `unionNames()` made of the answer.
+ * @param expected The checker's answer.
+ * @param checker The type checker.
+ * @returns `true` for an answer that is no union, which has nothing to
+ *      compare here, and for a union that matches.
+ */
+function sameConstituents(names, expected, checker) {
+	if (names === null) {
+		return true;
+	}
+
+	const parts = partsOf(expected).map(part => checker.typeToString(part));
+
+	return (
+		parts.length === names.length &&
+		names.every(name => name === null || parts.includes(name))
+	);
 }
 
 /**
@@ -866,13 +939,29 @@ function intrinsicType(name, checker) {
  * @param same Whether the analysis answers with the type itself.
  * @param name The name of the derived type when it is an intrinsic one,
  *      `null` for any other.
+ * @param parts What `unionNames()` made of the derived type.
  * @param type The checker's type.
  * @param expected What the checker derives from it.
  * @param checker The type checker.
+ * @param sourceFile The file the claim was made about.
  * @returns `"agree"`, `"disagree"`, or `"skip"`.
  */
-function gradeDerived(sameInput, same, name, type, expected, checker) {
+function gradeDerived(
+	sameInput,
+	same,
+	name,
+	parts,
+	type,
+	expected,
+	checker,
+	sourceFile,
+) {
 	if (partsOf(type).some(part => (part.flags & UNJUDGEABLE) !== 0)) {
+		return "skip";
+	}
+
+	// A union listed out is of the names as this file declares them.
+	if (parts !== null && namedElsewhere(type, sourceFile, 4)) {
 		return "skip";
 	}
 
@@ -898,9 +987,15 @@ function gradeDerived(sameInput, same, name, type, expected, checker) {
 		return checker.typeToString(expected) === name ? "agree" : "disagree";
 	}
 
-	return !same ||
-		(checker.isTypeAssignableTo(expected, type) &&
-			checker.isTypeAssignableTo(type, expected))
+	// A union the analysis answers with is held to the checker's.
+	if (!same) {
+		return sameConstituents(parts, expected, checker)
+			? "agree"
+			: "disagree";
+	}
+
+	return checker.isTypeAssignableTo(expected, type) &&
+		checker.isTypeAssignableTo(type, expected)
 		? "agree"
 		: "disagree";
 }
@@ -1297,6 +1392,7 @@ for (const file of [...fixtures.keys(), ...files]) {
 					awaited < TYPE_INTRINSIC_COUNT
 						? queries.typeToStringById(awaited)
 						: null,
+					unionNames(queries, awaited),
 					tsType,
 					checker,
 					sourceFile,
@@ -1326,9 +1422,11 @@ for (const file of [...fixtures.keys(), ...files]) {
 						derived < TYPE_INTRINSIC_COUNT
 							? queries.typeToStringById(derived)
 							: null,
+						unionNames(queries, derived),
 						tsType,
 						expected(),
 						checker,
+						sourceFile,
 					),
 					detail(`${claim}=${queries.typeToStringById(derived)}`),
 				);
