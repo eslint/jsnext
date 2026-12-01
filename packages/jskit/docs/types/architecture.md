@@ -2294,7 +2294,8 @@ checker's:
   analysis holds a union and the checker has fewer constituents at the
   node — it narrowed the union, or reduced it to the one type the others
   are subtypes of — the two lists are of different types and are not
-  compared; nor is a union with a constituent declared in part in
+  compared. The constituents are counted flat, a union named by an alias
+  by its own; nor is a union with a constituent declared in part in
   another file;
 - the base types with `getBaseTypes()`: as many, under the same names.
   With nothing resolved, a base imported from another file is an error

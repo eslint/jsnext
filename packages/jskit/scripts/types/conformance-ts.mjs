@@ -641,6 +641,26 @@ function propertyName(symbol) {
 }
 
 /**
+ * How many constituents the type the analysis holds has, a union named
+ * by an alias counted by its own.
+ * @param queries The `Types` object.
+ * @param type The type ID.
+ * @param depth How many aliases deep to look.
+ * @returns The count, `1` for a type that is no union.
+ */
+function constituentCount(queries, type, depth) {
+	const parts = queries.constituentTypeIds(queries.resolveTypeId(type));
+
+	return parts.length < 2 || depth === 0
+		? 1
+		: parts.reduce(
+				(count, part) =>
+					count + constituentCount(queries, part, depth - 1),
+				0,
+			);
+}
+
+/**
  * Grades a claim to list every property of a type, against
  * `getPropertiesOfType()`.
  * @param names The names the analysis lists.
@@ -1569,7 +1589,7 @@ for (const file of [...fixtures.keys(), ...files]) {
 		 * Nor do they compare where the analysis holds a union and the
 		 * checker has narrowed it, to one constituent or to fewer.
 		 */
-		const parts = queries.constituentTypeIds(typeId).length;
+		const parts = constituentCount(queries, typeId, 8);
 		const sameUnion =
 			parts < 2 || (tsType.isUnion() && tsType.types.length === parts);
 
