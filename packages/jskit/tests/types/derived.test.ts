@@ -3,8 +3,9 @@
  * what `await` makes of a type, a type without `null` and `undefined`,
  * and the primitive a literal type belongs to. A query reads the buffer
  * and cannot add a type to it, so each answers with a type the buffer
- * already holds, and with `TYPE_NONE` — "no idea" — where the answer is
- * a type it does not hold or cannot be known from one file.
+ * already holds where it can, with a union it makes for itself where
+ * the answer is one the buffer has no record of, and with `TYPE_NONE` —
+ * "no idea" — where the answer cannot be known from one file.
  */
 
 import { describe, expect, it } from "vitest";
@@ -126,8 +127,144 @@ plain; either; both; mixed; partly;`;
 		expect(awaitedAt(code, "plain;")).toBe("string | number");
 		expect(awaitedAt(code, "either;")).toBe("string");
 		expect(awaitedAt(code, "both;")).toBe("string");
-		expect(awaitedAt(code, "mixed;")).toBeNull();
-		expect(awaitedAt(code, "partly;")).toBeNull();
+		expect(awaitedAt(code, "mixed;")).toBe("string | number");
+		expect(awaitedAt(code, "partly;")).toBe("boolean | string");
+	});
+
+	it("makes the union of what each constituent awaits to", () => {
+		const code = `interface Row { id: number }
+enum Color { Red, Green }
+declare const nested: Promise<string | number> | boolean;
+declare const deep: Promise<Promise<string> | number> | null;
+declare const rows: Promise<Row> | Promise<Row[]> | undefined;
+declare const sides: Promise<true> | Promise<false>;
+declare const one: Promise<true> | Promise<false> | boolean;
+declare const digits: Promise<1> | Promise<2>;
+declare const covered: Promise<"a"> | Promise<1> | string;
+declare const anything: Promise<any> | string;
+declare const unknowable: Promise<unknown> | string;
+declare const nothing: Promise<never> | string | number;
+declare const empty: Promise<void> | Promise<undefined>;
+nested; deep; rows; sides; one; digits; covered; anything; unknowable;
+nothing; empty;`;
+
+		expect(awaitedAt(code, "nested;")).toBe("string | number | boolean");
+		expect(awaitedAt(code, "deep;")).toBe("string | number | null");
+		expect(awaitedAt(code, "rows;")).toBe("Row | Row[] | undefined");
+
+		// As the checker reduces a union it maps.
+		expect(awaitedAt(code, "sides;")).toBe("boolean");
+		expect(awaitedAt(code, "one;")).toBe("boolean");
+		expect(awaitedAt(code, "digits;")).toBe("1 | 2");
+		expect(awaitedAt(code, "covered;")).toBe("1 | string");
+		expect(awaitedAt(code, "anything;")).toBe("any");
+		expect(awaitedAt(code, "unknowable;")).toBe("unknown");
+		expect(awaitedAt(code, "nothing;")).toBe("string | number");
+		expect(awaitedAt(code, "empty;")).toBe("void | undefined");
+	});
+
+	it("lists one type once, however often it was written", () => {
+		const code = `interface Row { id: number }
+interface Box<T> { value: T }
+declare const rows: Row[] | Promise<Row[]> | null;
+declare const lists: readonly Row[] | Promise<readonly Row[]>;
+declare const boxes: Box<string> | Promise<Box<string>> | Promise<Box<number>>;
+declare const nested: Box<Row[]> | Promise<Box<Row[]>> | undefined;
+declare const literals: { a: 1 } | Promise<{ a: 1 }>;
+rows; lists; boxes; nested; literals;`;
+
+		expect(awaitedAt(code, "rows;")).toBe("Row[] | null");
+		expect(awaitedAt(code, "lists;")).toBe("readonly Row[]");
+
+		// One name with other type arguments is another type.
+		expect(awaitedAt(code, "boxes;")).toBe("Box<string> | Box<number>");
+		expect(awaitedAt(code, "nested;")).toBe("Box<Row[]> | undefined");
+
+		// Two object types written out are two types to the checker too.
+		expect(awaitedAt(code, "literals;")).toBe("{ a: 1 } | { a: 1 }");
+	});
+
+	it("answers TYPE_NONE for a union the checker may reduce further", () => {
+		const code = `enum Color { Red, Green }
+declare const sym: unique symbol;
+declare const member: Promise<Color.Red> | Color;
+declare const members: Promise<Color.Red> | Promise<Color.Green>;
+declare const numeric: Promise<Color> | number;
+declare const matched: Promise<\`a\${string}\`> | Promise<"ab">;
+declare const spelled: Promise<1> | Promise<1.0>;
+declare const big: Promise<1n> | Promise<0x1n>;
+declare const unique: Promise<typeof sym> | symbol;
+member; members; numeric; matched; spelled; big; unique;`;
+
+		for (const name of [
+			"member",
+			"members",
+			"numeric",
+			"matched",
+			"spelled",
+			"big",
+			"unique",
+		]) {
+			expect(awaitedAt(code, `${name};`)).toBeNull();
+		}
+	});
+
+	it("answers with one union however often it is asked", () => {
+		const code = `declare const a: Promise<string> | Promise<number>;
+declare const b: Promise<string> | number;
+declare const c: Promise<number> | string;
+a; b; c;`;
+		const fixture = typesOf(code);
+		const awaited = (name: string): number => {
+			const start = code.lastIndexOf(`${name};`);
+
+			return fixture.queries.getAwaitedTypeId({
+				type: "Identifier",
+				start,
+				end: start + 1,
+			});
+		};
+
+		expect(awaited("a")).not.toBe(TYPE_NONE);
+		expect(awaited("a")).toBe(awaited("a"));
+		expect(awaited("b")).toBe(awaited("a"));
+
+		// The same constituents in another order are another union.
+		expect(awaited("c")).not.toBe(awaited("a"));
+		expect(fixture.queries.typeToStringById(awaited("c"))).toBe(
+			"number | string",
+		);
+	});
+
+	it("answers every query about a union it made", () => {
+		const code = `declare const a: Promise<string> | Promise<number> | Promise<null>;
+a;`;
+		const fixture = typesOf(code);
+		const { queries } = fixture;
+		const start = code.lastIndexOf("a;");
+		const made = queries.getAwaitedTypeId({
+			type: "Identifier",
+			start,
+			end: start + 1,
+		});
+
+		expect(queries.typeToStringById(made)).toBe("string | number | null");
+		expect(
+			queries
+				.constituentTypeIds(made)
+				.map(part => queries.typeToStringById(part)),
+		).toEqual(["string", "number", "null"]);
+		expect(queries.mayBeNullishById(made)).toBe(true);
+		expect(queries.isNullishById(made)).toBe(false);
+		expect(queries.isTypeOfById(made, "string")).toBe(false);
+		expect(queries.resolveTypeId(made)).toBe(made);
+		expect(queries.awaitedTypeIdById(made)).toBe(made);
+		expect(queries.typeNameById(made)).toBeNull();
+
+		// And a query asked of it answers with another.
+		expect(
+			queries.typeToStringById(queries.nonNullableTypeIdById(made)),
+		).toBe("string | number");
 	});
 
 	it("answers with a type parameter whose constraint admits no thenable", () => {
@@ -460,23 +597,48 @@ a; b; c; d; e; f; g; h;`;
 		expect(nonNullableAt(code, "h;")).toBe("Promise<null>");
 	});
 
-	it("answers TYPE_NONE where several constituents are left", () => {
-		const code = `declare const several: string | number | null;
-several;`;
-		const fixture = typesOf(code);
-		const start = code.lastIndexOf("several;");
-		const ref = { type: "Identifier", start, end: start + 7 };
-		const type = fixture.queries.getTypeId(ref);
+	it("makes the union of the constituents left", () => {
+		const code = `enum Color { Red, Green, Blue }
+interface Row { id: number }
+type Maybe = string | null;
+type Name = "a" | undefined;
+declare const several: string | number | null;
+declare const both: string | number | undefined | null;
+declare const members: Color.Red | Color.Green | null;
+declare const rows: Row | Row[] | undefined;
+declare const named: Maybe | number;
+declare const names: Maybe | Name | number;
+declare const whole: Maybe;
+several; both; members; rows; named; names; whole;`;
 
-		expect(fixture.queries.getNonNullableTypeId(ref)).toBe(TYPE_NONE);
+		expect(nonNullableAt(code, "several;")).toBe("string | number");
+		expect(nonNullableAt(code, "both;")).toBe("string | number");
+		expect(nonNullableAt(code, "members;")).toBe("Color.Red | Color.Green");
+		expect(nonNullableAt(code, "rows;")).toBe("Row | Row[]");
 
-		// What is left is still there to be read, one at a time.
-		expect(
-			fixture.queries
-				.constituentTypeIds(type)
-				.filter(part => !fixture.queries.isNullishById(part))
-				.map(part => fixture.queries.typeToStringById(part)),
-		).toEqual(["string", "number"]);
+		// A union behind a name gives up its constituents.
+		expect(nonNullableAt(code, "named;")).toBe("string | number");
+		expect(nonNullableAt(code, "names;")).toBe("string | number");
+		expect(nonNullableAt(code, "whole;")).toBe("string");
+	});
+
+	it("keeps apart one name written with other type arguments", () => {
+		const code = `interface Unary<T extends string> { operator: T }
+type Minus = Unary<"-">;
+type Plus = Unary<"+">;
+type Sign = Minus | Plus;
+type Left = "a" | (string & {});
+type Right = "b" | (string & {});
+declare const sign: Sign | number | null;
+declare const side: Left | Right;
+sign; side;`;
+
+		expect(nonNullableAt(code, "sign;")).toBe("Minus | Plus | number");
+
+		// And the empty object type, written twice, is listed once.
+		expect(derivedAt(code, "side;", "baseTypeOfLiteralIdById")).toBe(
+			"string | (string & {})",
+		);
 	});
 
 	it("answers TYPE_NONE for what may hide a nullable type", () => {
@@ -568,8 +730,42 @@ names; digits; plain; mixed; partly;`;
 		expect(baseAt(code, "names;")).toBe("string");
 		expect(baseAt(code, "digits;")).toBe("number");
 		expect(baseAt(code, "plain;")).toBe("string | number");
-		expect(baseAt(code, "mixed;")).toBeNull();
-		expect(baseAt(code, "partly;")).toBeNull();
+		expect(baseAt(code, "mixed;")).toBe("string | number");
+		expect(baseAt(code, "partly;")).toBe("string | number");
+	});
+
+	it("makes the union of what each constituent belongs to", () => {
+		const code = `enum Color { Red, Green }
+enum Side { Left = "l", Right = "r" }
+interface Row { id: number }
+type Name = "x" | "y";
+declare const many: "a" | "b" | 1 | 2;
+declare const nullable: "a" | 1 | null;
+declare const flag: true | 1;
+declare const big: 1n | "a";
+declare const object: Row | "a" | 1;
+declare const enums: Color.Red | Side.Left;
+declare const named: Name | 1;
+many; nullable; flag; big; object; enums; named;`;
+
+		expect(baseAt(code, "many;")).toBe("string | number");
+		expect(baseAt(code, "nullable;")).toBe("string | number | null");
+		expect(baseAt(code, "flag;")).toBe("boolean | number");
+		expect(baseAt(code, "big;")).toBe("bigint | string");
+		expect(baseAt(code, "object;")).toBe("Row | string | number");
+		expect(baseAt(code, "enums;")).toBe("Color | Side");
+		expect(baseAt(code, "named;")).toBe("string | number");
+	});
+
+	it("answers TYPE_NONE for an enum beside string or number", () => {
+		const code = `enum Color { Red, Green }
+declare const a: Color.Red | "a";
+declare const b: Color.Red | 1;
+a; b;`;
+
+		// A numeric enum is dropped beside number, and which it is is unread.
+		expect(baseAt(code, "a;")).toBeNull();
+		expect(baseAt(code, "b;")).toBeNull();
 	});
 
 	it("answers with the type itself for what is no literal", () => {

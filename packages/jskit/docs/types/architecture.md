@@ -87,6 +87,7 @@ foreign-types.ts       another buffer, indexed by export and member name
 lib-types.ts           the standard library's buffer, decoded on first use
 lib-buffer.ts          that buffer, base64-encoded; generated
 types-buffer-reader.ts word-level reads: records, lists, the node index
+types-overlay.ts       that reader, plus the unions a query makes beside it
 types.ts               the classification queries, keyed by node or NodeRef
 to-type-tree.ts        the JSON debugging view
 handles.ts             the handle arithmetic, in both directions
@@ -2164,3 +2165,7 @@ Things that will break subtly if violated:
 9. **Only `types-builder.ts` and `types-buffer-reader.ts` know the layout**
    (`builder.rs` in Rust). Everything else reads through the constants, so
    a section can move by editing two files and the format module.
+   `types-overlay.ts` lays its made records and lists out as the buffer's
+   are, by the same constants, and tells its own from the buffer's by
+   position alone: a type ID at or past the type count, a list handle at
+   or past the length of the buffer.

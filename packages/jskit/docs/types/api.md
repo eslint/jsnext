@@ -307,9 +307,32 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           or a rest element, and for a type that is no reference.
     - The deriving queries answer with a type made from another. A query
       reads the buffer and cannot add a type to it, so each answers with
-      a type the buffer already holds, and with `TYPE_NONE` — "no idea"
-      — where the answer is a type it does not hold or cannot be known
-      from one file.
+      a type the buffer already holds where it can, and with
+      `TYPE_NONE` — "no idea" — where the answer cannot be known from
+      one file.
+
+        Where the answer is a union the buffer has no record of — the
+        `string | number` of a `string | number | null` — the query
+        makes it. A made union belongs to the `Types` object that made
+        it: its ID is past the last the buffer holds, every query of
+        that object reads it as it reads any other type, and the same
+        constituents in the same order are the same ID however often
+        they are asked for. Nothing is written to the buffer, so the ID
+        means nothing to another `Types`, to `TypesBufferReader`, or to
+        `toTypeTree()`, and a made union is never the same ID as a union
+        the buffer holds, even one that lists the same types.
+
+        A made union is reduced as the checker reduces one it maps:
+        `true` and `false` together are `boolean`, a literal is dropped
+        beside the primitive it belongs to, `any` and `unknown` absorb
+        the rest, and `never` adds nothing. Its constituents are in the
+        order they were met, where the checker sorts them, so
+        `typeToString()` may print `boolean | string` where the checker
+        prints `string | boolean`. Where the checker may reduce further
+        in a way that takes reading the program — an enum beside its own
+        members or beside `string` or `number`, a string literal beside
+        a template literal type, two numbers spelled differently — the
+        answer is `TYPE_NONE`.
         - `getAwaitedTypeId(node)` — what `await` makes of the type:
           the `string` of a `Promise<string>` or a
           `PromiseLike<string>`, through as many promises as are
@@ -317,11 +340,10 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           value of it is a thenable — a primitive, an array, a tuple,
           a function, one of the standard library's collections, an
           object type whose whole structure is known and has no
-          `then`. A union is answered when awaiting changes none of
-          its constituents or makes one type of them all:
+          `then`. A union is awaited one constituent at a time:
           `string | Promise<string>` is `string`, and
-          `Promise<string> | Promise<number>` is `TYPE_NONE`, since
-          `string | number` may be nowhere in the buffer. An object
+          `Promise<string> | Promise<number>` is `string | number`,
+          made where the buffer does not hold it. An object
           with a `then` of its own is awaited through it — `string`
           for `{ then(done: (value: string) => void): void }` — and a
           class or an interface that extends `Promise` or
@@ -340,20 +362,21 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
         - `getNonNullableTypeId(node)` — the type without `null` and
           `undefined`: the `string` of a `string | null`, `never` for
           `null` alone, and the type itself when it admits neither. A
-          union with several constituents left — the
-          `string | number` of a `string | number | null` — is
-          `TYPE_NONE`, and `constituentTypeIds()` lists what is left
-          to test one at a time. `TYPE_NONE` too for a type parameter,
+          union with several constituents left is the union of those:
+          `string | number` for a `string | number | null`, through a
+          name for a union too. `TYPE_NONE` for a type parameter,
           `unknown`, a name that may be an alias of a nullable type,
           and a union with `void` in it.
         - `getBaseTypeOfLiteralId(node)` — the type a literal type
           belongs to: `string` for `"a"` and for a template literal
           type, `number` for `1`, `bigint` for `1n`, `boolean` for
           `true`, the enum for one of its members, and the type itself
-          when it is no literal. A union is answered when it holds no
-          literal or all of it widens to one type: `"a" | "b"` is
-          `string`, and `"a" | 1` is `TYPE_NONE`, as is a name that
-          may be an alias of a literal type.
+          when it is no literal. A union is answered one constituent
+          at a time: `"a" | "b"` is `string`, and `"a" | 1` is
+          `string | number`. `TYPE_NONE` for a name that may be an
+          alias of a literal type, and for an enum's member beside a
+          string or a number, since a numeric enum is dropped beside
+          `number`.
 
         There is no counterpart to `getWidenedType()`. That method does
         not widen a literal type: it answers `"a"` for `"a"`, and what it
