@@ -1276,12 +1276,17 @@ through the scope buffer once the walk is done — every reference whose
 symbol is deprecated, except the name a declaration writes. The name in
 `object.name` is found as the read is typed: the member lookup notes
 whether each member it found was marked, and the name is recorded when all
-of them were. `Types.isDeprecated()` is a binary search over the handles.
+of them were. Once the walk is done, each resolved call whose signature
+was read from a declaration marked `@deprecated` adds the name the call
+is made through: the callee's own, or the property it is read by.
+`Types.isDeprecated()` is a binary search over the handles.
 
 **What it leaves unsaid**, each of which the checker does say:
 
 - a call of an overloaded function or method only some signatures of which
-  are deprecated, which turns on the signature the call resolves to;
+  are deprecated, where the walk did not settle on the signature the call
+  goes through, or the signature is declared in another file or the
+  standard library;
 - a member a subclass declares again without a comment, which inherits the
   base's tags;
 - the first variable of a statement that declares several, a parameter, a

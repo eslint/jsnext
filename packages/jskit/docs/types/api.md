@@ -152,6 +152,11 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       names it imports from a file whose buffer was given, and the
       standard library's. It answers for a declaration's uses and not for
       the declaration, and it says nothing of the reason the tag gives.
+      The name a call or a `new` is made through is deprecated too where
+      the one signature it goes through is marked — a function only some
+      overloads of which are deprecated, called through one that is, and
+      a class whose constructor is — wherever `getResolvedSignature()`
+      names a signature this file declares.
     - `isTypeOf(node, name)` — whether `typeof` definitely produces `name`;
       unions must agree on every constituent, and an intersection answers by
       the constituent that pins the runtime value — a primitive first

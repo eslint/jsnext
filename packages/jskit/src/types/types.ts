@@ -872,6 +872,11 @@ export class Types<TNode extends number = number> {
 	 * is referred to, or a member where it is read as `object.name`. The
 	 * node asked about is the identifier itself — in `object.old()`, the
 	 * `old`.
+	 *
+	 * The name a call or a `new` is made through is deprecated too where
+	 * the one signature it goes through is marked, as
+	 * `getResolvedSignature()` answers it: a call of a function only some
+	 * overloads of which are deprecated, through one that is.
 	 * @param node The identifier's node index or reference.
 	 * @returns `true` when the walk found the name deprecated. Any other
 	 *      node, and a name the walk could not follow to its declaration,

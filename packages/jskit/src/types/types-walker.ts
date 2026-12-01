@@ -3121,6 +3121,79 @@ export class TypesWalker {
 	}
 
 	/**
+	 * Notes the name each call is made through, where the one signature
+	 * the call goes through is marked `@deprecated`. A function some of
+	 * whose overloads are deprecated is not deprecated as a name, and a
+	 * call of it is a use of something deprecated only through one of
+	 * those overloads.
+	 * @returns Nothing.
+	 */
+	#noteDeprecatedCalls(): void {
+		if (this.#deprecatedNodes.size === 0) {
+			return;
+		}
+
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const calls = builder.resolvedCalls();
+
+		for (let i = 0; i < calls.length; i++) {
+			const declared = builder.typeField(calls[i][1], TY_NODE);
+
+			if (
+				declared === 0 ||
+				!this.#isDeprecatedSignature(this.#nodeAt(declared))
+			) {
+				continue;
+			}
+
+			// The name: the callee's own, or the property it is read by.
+			let name = reader.field(this.#nodeAt(calls[i][0]), NODE_A);
+
+			if (reader.kind(name) === N_MemberExpression) {
+				if ((reader.flags(name) & NF_COMPUTED) !== 0) {
+					continue;
+				}
+
+				name = reader.field(name, NODE_B);
+			}
+
+			if (reader.kind(name) === N_Identifier) {
+				builder.addDeprecated(this.#handle(name));
+			}
+		}
+	}
+
+	/**
+	 * Whether the declaration a signature was read from is marked
+	 * `@deprecated`: the declaration itself, or the method whose function
+	 * it is.
+	 * @param node The node index the signature's record names.
+	 * @returns `true` for a deprecated signature.
+	 */
+	#isDeprecatedSignature(node: number): boolean {
+		if (this.#deprecatedNodes.has(node)) {
+			return true;
+		}
+
+		const reader = this.#reader;
+
+		for (const unit of this.#deprecatedNodes) {
+			const kind = reader.kind(unit);
+
+			if (
+				(kind === N_MethodDefinition ||
+					kind === N_TSAbstractMethodDefinition) &&
+				reader.field(unit, NODE_B) === node
+			) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
 	 * Notes every reference to a deprecated symbol. The name a declaration
 	 * writes is no use of it, initializer or not.
 	 * @returns Nothing.
@@ -3128,6 +3201,8 @@ export class TypesWalker {
 	#noteDeprecated(): void {
 		const scope = this.#scope;
 		const library = this.#library?.types ?? null;
+
+		this.#noteDeprecatedCalls();
 
 		if (
 			this.#deprecatedNodes.size === 0 &&
@@ -22112,7 +22187,23 @@ export class TypesWalker {
 			}
 		}
 
-		this.#builder.setResolvedCall(this.#handle(node), signature);
+		/*
+		 * Overloads that all return one type leave the call's type in no
+		 * doubt, and which of them the call goes through is still worth
+		 * the record: one of them may be deprecated.
+		 */
+		let named = signature;
+
+		if (
+			named === TYPE_NONE &&
+			overloaded &&
+			types === null &&
+			first === TYPE_NONE
+		) {
+			named = this.#resolveOverload(callee, node, given);
+		}
+
+		this.#builder.setResolvedCall(this.#handle(node), named);
 		this.#calledNode = node;
 		this.#calledPredicate = TYPE_NONE;
 

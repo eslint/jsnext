@@ -102,6 +102,19 @@ count("a", "b");`;
 		]);
 	});
 
+	it("is the overload selected even where every overload returns one type", () => {
+		const code = `function same(x: string): void;
+function same(x: number, y: number): void;
+function same(x: any, y?: any) {}
+same("a");
+same(1, 2);`;
+
+		expect(signaturesOf(code)).toEqual([
+			['same("a")', "(string) => void"],
+			["same(1, 2)", "(number, number) => void"],
+		]);
+	});
+
 	it("is a method's, through an interface and a class", () => {
 		const code = `interface Api {
 	get(id: string): string;

@@ -751,6 +751,14 @@ export class TypesBuilder {
 	}
 
 	/**
+	 * Every call a signature is noted for.
+	 * @returns Each call's node handle with its signature's type ID.
+	 */
+	resolvedCalls(): [number, number][] {
+		return Array.from(this.#calls);
+	}
+
+	/**
 	 * Names the type parameters of a generic function, class, or interface.
 	 * @param type The generic type's ID.
 	 * @param parameters The pool handle of the run: how many type

@@ -2409,6 +2409,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     fn note_deprecated(&mut self) {
         let library = self.library.map(|source| self.sources[source].types);
 
+        self.note_deprecated_calls();
+
         if self.deprecated_nodes.is_empty()
             && self.imported_entries.is_empty()
             && !library.is_some_and(|types| types.has_deprecated_exports)
@@ -2435,6 +2437,62 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 self.builder.add_deprecated(ident);
             }
         }
+    }
+
+    /// Notes the name each call is made through, where the one signature
+    /// the call goes through is marked `@deprecated`. A function some of
+    /// whose overloads are deprecated is not deprecated as a name, and a
+    /// call of it is a use of something deprecated only through one of
+    /// those overloads.
+    fn note_deprecated_calls(&mut self) {
+        if self.deprecated_nodes.is_empty() {
+            return;
+        }
+
+        let ast = self.ast;
+
+        for (call, signature) in self.builder.resolved_calls() {
+            let declared = self.builder.type_field(signature, TY_NODE);
+
+            if declared == 0 || !self.is_deprecated_signature(self.node_at(declared)) {
+                continue;
+            }
+
+            // The name: the callee's own, or the property it is read by.
+            let mut name = ast.field(self.node_at(call), NODE_A);
+
+            if ast.kind(name) == N_MEMBER_EXPRESSION {
+                if (ast.flags(name) & NF_COMPUTED) != 0 {
+                    continue;
+                }
+
+                name = ast.field(name, NODE_B);
+            }
+
+            if ast.kind(name) == N_IDENTIFIER {
+                let handle = self.handle(name);
+
+                self.builder.add_deprecated(handle);
+            }
+        }
+    }
+
+    /// Whether the declaration a signature was read from is marked
+    /// `@deprecated`: the declaration itself, or the method whose function
+    /// it is.
+    fn is_deprecated_signature(&self, node: u32) -> bool {
+        if self.deprecated_nodes.contains(&node) {
+            return true;
+        }
+
+        let ast = self.ast;
+
+        self.deprecated_nodes.iter().any(|&unit| {
+            let kind = ast.kind(unit);
+
+            (kind == N_METHOD_DEFINITION || kind == N_TS_ABSTRACT_METHOD_DEFINITION)
+                && ast.field(unit, NODE_B) == node
+        })
     }
 
     /// Marks the read under way with what a namespace's export is.
@@ -18711,9 +18769,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
+        // Overloads that all return one type leave the call's type in no
+        // doubt, and which of them the call goes through is still worth
+        // the record: one of them may be deprecated.
+        let mut named = signature;
+
+        if named == TYPE_NONE && overloaded && !resolving && first == TYPE_NONE {
+            named = self.resolve_overload(callee, node, &types);
+        }
+
         let call_handle = self.handle(node);
 
-        self.builder.set_resolved_call(call_handle, signature);
+        self.builder.set_resolved_call(call_handle, named);
         self.called_node = node;
         self.called_predicate = TYPE_NONE;
 
