@@ -1963,6 +1963,21 @@ literals, and object types that are not generic, tuples, or predicates.
 way, as it fails when the committed buffer is not the one the walk writes
 today. `npm run build:lib-types` regenerates it after the library's.
 
+Which interface a type is boxed as is read off its flags. An enum's
+member is a number literal or a string literal as well as an enum
+literal, and is boxed as that; an enum is boxed as its members are where
+every one is the same kind, and is left alone where it has both, since
+its members then share only what `Number` and `String` both declare.
+
+A file may add to a boxing interface, and what it adds is not in the
+buffer the walk wrote ahead of time, so a primitive of such a file is
+left alone. That is a file that declares an interface or a class of the
+interface's name where the name is the global: at the top of a script —
+a file with no `import` or `export` — or in a scope the queries cannot
+place, as `declare global` is. A module's own `interface String`, and a
+class of that name inside a function, are other types that share a name,
+and the primitive is read as the library's `String` all the same.
+
 ### The structure a query puts together
 
 `getPropertyNames()`, `getBaseTypeIds()`, and `getIndexSignatures()` each

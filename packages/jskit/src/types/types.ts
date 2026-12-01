@@ -27,7 +27,10 @@ import {
 	N_AccessorProperty,
 	N_AssignmentPattern,
 	N_BlockStatement,
+	N_ExportAllDeclaration,
+	N_ExportDefaultDeclaration,
 	N_ExportNamedDeclaration,
+	N_ImportDeclaration,
 	N_StaticBlock,
 	N_SwitchStatement,
 	N_TSModuleBlock,
@@ -36,7 +39,9 @@ import {
 	N_TSAbstractAccessorProperty,
 	N_TSAbstractMethodDefinition,
 	N_TSAbstractPropertyDefinition,
+	N_TSExportAssignment,
 	N_TSFunctionType,
+	N_TSImportEqualsDeclaration,
 	N_TSParameterProperty,
 	NODE_A,
 	NODE_B,
@@ -843,6 +848,13 @@ export class Types<TNode extends number = number> {
 
 	/** Every name the file declares a class or an interface under. */
 	readonly #declaredNames = new Set<string>();
+
+	/**
+	 * The names among them that may be the global's: declared at the top
+	 * of a file that is a script, or in a scope that is not known, as
+	 * `declare global` is.
+	 */
+	readonly #augmentedNames = new Set<string>();
 
 	/** The record of each interface to the nodes that declare it. */
 	readonly #interfaceNodes = new Map<number, number[]>();
@@ -2980,10 +2992,11 @@ export class Types<TNode extends number = number> {
 	 * for a program that reads the member, whether or not this one does.
 	 * It is no type of the buffer: its ID is one this object keeps, as it
 	 * keeps a union it makes, and every query of this object reads it.
-	 * `TYPE_NONE` for an enum or a member of one, which the walk reads by
-	 * its members' values, for a union or an intersection, and for every
-	 * primitive of a file that declares an interface or a class under the
-	 * boxing interface's name.
+	 * An enum's member is read as the number or the string it is, and
+	 * an enum as its members are where they are all one kind.
+	 * `TYPE_NONE` for an enum of both, for a union or an intersection,
+	 * and for every primitive of a file that adds to the boxing
+	 * interface, as `#memberHolder()` has it.
 	 * @param type The type ID.
 	 * @param name The property's name.
 	 * @returns The property's type ID, `TYPE_NONE` when unknown.
@@ -3185,20 +3198,36 @@ export class Types<TNode extends number = number> {
 	 * theirs. Those are read from a buffer built ahead of time, mounted
 	 * beside this one the first time a primitive is asked about.
 	 *
-	 * An enum and its members are left as they are: which interface boxes
-	 * one depends on its members' values. So is every primitive of a file
-	 * that declares an interface or a class under the boxing interface's
-	 * name, which may add members to it.
+	 * An enum's member is boxed as the string or the number it is, and
+	 * an enum as its members are where they are all one kind. A primitive
+	 * is left as it is in a file that adds to the boxing interface: one
+	 * that declares an interface or a class under its name where that
+	 * names the global, at the top of a script or in `declare global`.
+	 * A module's own `interface String` is another type, and adds
+	 * nothing.
 	 * @param type The type ID, resolved.
 	 * @returns The ID of the record to read members from: the type itself
 	 *      when it is no primitive that is read this way.
 	 */
 	#memberHolder(type: number): number {
-		const flags = this.#buffer.typeField(type, TY_FLAGS);
+		const buffer = this.#buffer;
+		let flags = buffer.typeField(type, TY_FLAGS);
 		let box: number;
 
+		// An enum is boxed as its members are, where they are all one kind.
+		if (flags === TYF_ENUM) {
+			const members = this.#enumMembers(type) ?? [];
+			let every = TYF_STRING_LITERAL | TYF_NUMBER_LITERAL;
+
+			for (let i = 0; i < members.length; i++) {
+				every &= buffer.typeField(members[i], TY_FLAGS);
+			}
+
+			flags = members.length === 0 ? 0 : every;
+		}
+
 		if (
-			(flags & (TYF_UNION | TYF_INTERSECTION | TYF_ENUM_LIKE)) !== 0 ||
+			(flags & (TYF_UNION | TYF_INTERSECTION)) !== 0 ||
 			(flags & TYF_BOXED) === 0
 		) {
 			return type;
@@ -3223,7 +3252,7 @@ export class Types<TNode extends number = number> {
 		// Filled by the same pass over the program that finds what is apart.
 		this.#isDeclaredApart(type);
 
-		if (this.#declaredNames.has(BOX_INTERFACES[box])) {
+		if (this.#augmentedNames.has(BOX_INTERFACES[box])) {
 			return type;
 		}
 
@@ -5933,8 +5962,23 @@ export class Types<TNode extends number = number> {
 		const buffer = this.#buffer;
 		const nodes: number[] = [];
 		const found = new Map<number, number[] | null>();
+		const statements = reader.field(reader.root, NODE_A);
+		let isScript = true;
 
 		this.#declarations = found;
+
+		// A file with an import or an export is a module, with its own scope.
+		for (let i = 0; i < reader.listSize(statements) && isScript; i++) {
+			const kind = reader.kind(reader.listItem(statements, i));
+
+			isScript =
+				kind !== N_ImportDeclaration &&
+				kind !== N_ExportNamedDeclaration &&
+				kind !== N_ExportDefaultDeclaration &&
+				kind !== N_ExportAllDeclaration &&
+				kind !== N_TSExportAssignment &&
+				kind !== N_TSImportEqualsDeclaration;
+		}
 
 		for (let node = 1; node < reader.nodeCount; node++) {
 			const kind = reader.kind(node);
@@ -6040,6 +6084,10 @@ export class Types<TNode extends number = number> {
 
 					if (scope === null) {
 						doubted.add(name);
+					}
+
+					if (scope === null || (scope === "" && isScript)) {
+						this.#augmentedNames.add(name);
 					}
 				}
 
