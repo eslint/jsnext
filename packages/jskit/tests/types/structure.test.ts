@@ -8,6 +8,7 @@
  */
 
 import { describe, expect, it } from "vitest";
+import { analyze, inferTypes, parse, Types } from "../../src/index.js";
 import { typesOf } from "./helpers.js";
 
 /**
@@ -581,60 +582,298 @@ written; inferred; map;`;
 		expect(argumentsAt(code, "map;")).toEqual(["string", "boolean"]);
 	});
 
-	it("answers null where an argument is left to a default", () => {
+	it("fills in the default of a type parameter left out", () => {
 		const code = `class Box<T = string> { value!: T; }
 interface Pair<A, B = A> { a: A; b: B }
+interface Three<A, B = string, C = Map<A, B[]>> { a: A }
+interface Twice<T> { a: T } interface Twice<T> { b: T }
 declare const box: Box;
 declare const pair: Pair<number>;
-declare const bare: Map;
-box; pair; bare;`;
+declare const three: Three<boolean>;
+declare const twice: Twice<string>;
+box; pair; three; twice;`;
 
-		expect(argumentsAt(code, "box;")).toBeNull();
-		expect(argumentsAt(code, "pair;")).toBeNull();
-		expect(argumentsAt(code, "bare;")).toBeNull();
+		expect(argumentsAt(code, "box;")).toEqual(["string"]);
+		expect(argumentsAt(code, "pair;")).toEqual(["number", "number"]);
+		expect(argumentsAt(code, "three;")).toEqual([
+			"boolean",
+			"string",
+			"Map<boolean, string[]>",
+		]);
+		expect(argumentsAt(code, "twice;")).toEqual(["string"]);
 	});
 
-	it("answers null for an array or a tuple the walk made of a literal", () => {
+	it("answers null where a type parameter left out has no default it can write", () => {
+		const code = `class Box<T> { value!: T; }
+interface Shaped<A, B = { a: A }> { a: A; b: B }
+interface Uneven<A, B> { a: A } interface Uneven<A> { b: A }
+declare const box: Box;
+declare const shaped: Shaped<number>;
+declare const many: Box<string, number>;
+declare const uneven: Uneven<string, number>;
+declare const bare: Map;
+declare const extra: Map<string, number, boolean>;
+box; shaped; many; uneven; bare; extra;`;
+
+		for (const name of [
+			"box",
+			"shaped",
+			"many",
+			"uneven",
+			"bare",
+			"extra",
+		]) {
+			expect(argumentsAt(code, `${name};`)).toBeNull();
+		}
+	});
+
+	it("answers for every class and interface of the standard library", () => {
+		const code = `declare const all: Generator<number, string, boolean>;
+declare const some: Generator<number>;
+declare const none: Generator;
+declare const iterable: Iterable<string>;
+declare const like: ArrayLike<bigint>;
+declare const error: Error;
+declare const typed: Uint8Array;
+declare const utility: Partial<{ a: number }>;
+declare const key: PropertyKey;
+declare const format: Intl.NumberFormat;
+all; some; none; iterable; like; error; typed; utility; key; format;`;
+
+		expect(argumentsAt(code, "all;")).toEqual([
+			"number",
+			"string",
+			"boolean",
+		]);
+		expect(argumentsAt(code, "some;")).toEqual(["number", "any", "any"]);
+		expect(argumentsAt(code, "none;")).toEqual(["unknown", "any", "any"]);
+		expect(argumentsAt(code, "iterable;")).toEqual([
+			"string",
+			"any",
+			"any",
+		]);
+		expect(argumentsAt(code, "like;")).toEqual(["bigint"]);
+		expect(argumentsAt(code, "error;")).toEqual([]);
+
+		// A default that is no intrinsic type, and what is no interface.
+		expect(argumentsAt(code, "typed;")).toBeNull();
+		expect(argumentsAt(code, "utility;")).toBeNull();
+		expect(argumentsAt(code, "key;")).toBeNull();
+		expect(argumentsAt(code, "format;")).toBeNull();
+	});
+
+	it("answers for an array or a tuple made of a literal nothing gives a type to", () => {
 		const code = `const literal = ["a", 1];
+const numbers = [1, 2];
+const rows = [[1], [2]];
 const constant = ["a", 1] as const;
+const asserted = <const>[true, [1n]];
+const spread = [...numbers, "z"] as const;
+literal; numbers; rows; constant; asserted; spread;`;
+
+		expect(argumentsAt(code, "literal;")).toEqual(["string | number"]);
+		expect(argumentsAt(code, "numbers;")).toEqual(["number"]);
+		expect(argumentsAt(code, "constant;")).toEqual(['"a"', "1"]);
+		expect(argumentsAt(code, "asserted;")).toEqual([
+			"true",
+			"readonly [1n]",
+		]);
+		expect(argumentsAt(code, "spread;")).toEqual(["number", '"z"']);
+
+		// The element is itself a literal nothing gives a type to.
+		const fixture = typesOf(code);
+		const start = code.lastIndexOf("rows");
+		const [row] = fixture.queries.getTypeArgumentIds({
+			type: "Identifier",
+			start,
+			end: start + 4,
+		})!;
+		const [first] = fixture.queries.constituentTypeIds(row);
+
+		expect(
+			fixture.queries
+				.typeArgumentIdsById(first)!
+				.map(id => fixture.queries.typeToStringById(id)),
+		).toEqual(["number"]);
+	});
+
+	it("answers null for a literal typed by what is around it, or of unknown elements", () => {
+		const code = `declare function pass<T>(value: T): T;
+declare const anything;
+const typed: [number, number] = [1, 2];
+const passed = pass([1, 2]);
+const held = { list: [1, 2] }.list;
+const empty = [];
+const unknown = [anything];
+const [first] = [[1, 2]];
+let later, other; later = [1, 2];
+const frozen = { pair: [1, 2] } as const;
+const inside = frozen.pair;
+const Anonymous = class { a = 1; };
+const made = new Anonymous();
+typed; passed; held; empty; unknown; first; later; inside; made;`;
+
+		expect(argumentsAt(code, "typed;")).toEqual(["number", "number"]);
+
+		for (const name of [
+			"passed",
+			"held",
+			"empty",
+			"unknown",
+			"first",
+			"later",
+			"inside",
+			"made",
+		]) {
+			expect(argumentsAt(code, `${name};`)).toBeNull();
+		}
+	});
+
+	it("answers one argument for each element of a tuple", () => {
+		const code = `type Rest = number[];
+type Pair = [string, string];
 declare const optional: [string, number?];
 declare const rest: [string, ...number[]];
-literal; constant; optional; rest;`;
+declare const named: [a: string, b?: number, ...c: boolean[]];
+declare const leading: [...string[], number];
+declare const twice: [string?, (number | undefined)?];
+declare const aliased: [boolean, ...Rest];
+declare const spread: [boolean, ...Pair];
+function generic<T, U extends unknown[]>(maybe: [T?], variadic: [...U]) { maybe; variadic; }
+optional; rest; named; leading; twice; aliased; spread;`;
 
-		for (const name of ["literal", "constant", "optional", "rest"]) {
-			expect(argumentsAt(code, `${name};`)).toBeNull();
-		}
+		expect(argumentsAt(code, "optional;")).toEqual([
+			"string",
+			"number | undefined",
+		]);
+		expect(argumentsAt(code, "rest;")).toEqual(["string", "number"]);
+		expect(argumentsAt(code, "named;")).toEqual([
+			"string",
+			"number | undefined",
+			"boolean",
+		]);
+		expect(argumentsAt(code, "leading;")).toEqual(["string", "number"]);
+		expect(argumentsAt(code, "twice;")).toEqual([
+			"string | undefined",
+			"number | undefined",
+		]);
+		expect(argumentsAt(code, "aliased;")).toEqual(["boolean", "number"]);
+
+		expect(argumentsAt(code, "maybe;")).toEqual(["T | undefined"]);
+
+		// A rest element that is no array.
+		expect(argumentsAt(code, "spread;")).toBeNull();
+		expect(argumentsAt(code, "variadic;")).toBeNull();
 	});
 
-	it("answers null for a name that may be an alias of anything", () => {
+	it("answers null for a name declared in a file no buffer was given for", () => {
 		const code = `import { Far } from "./far.js";
 declare const far: Far<string>;
+declare const bare: Far;
 declare const missing: Missing<string>;
-declare const utility: Partial<{ a: number }>;
-declare const iterable: Iterable<string>;
-declare const typed: Uint8Array;
-far; missing; utility; iterable; typed;`;
+far; bare; missing;`;
 
-		for (const name of ["far", "missing", "utility", "iterable", "typed"]) {
+		for (const name of ["far", "bare", "missing"]) {
 			expect(argumentsAt(code, `${name};`)).toBeNull();
 		}
 	});
 
-	it("answers null for a declaration inside a function or a class", () => {
+	it("answers for a class or an interface of a file whose buffer is given", () => {
+		const far = typesOf(`export interface Far<T = boolean> { value: T }
+export class Two<A, B> { a!: A; b!: B }
+export interface Plain { p: 1 }
+export type Alias<T> = { value: T };`).types;
+		const code = `import { Far, Two, Plain, Alias } from "./far.js";
+declare const far: Far<number>;
+declare const bare: Far;
+declare const two: Two<number, string>;
+declare const plain: Plain;
+declare const alias: Alias<number>;
+declare const short: Two<number>;
+far; bare; two; plain; alias; short;`;
+		const parsed = parse(code);
+		const types = inferTypes(
+			parsed,
+			analyze(parsed, { sourceType: "module" }),
+			{ imports: { "./far.js": far } },
+		);
+		const queries = new Types(types, parsed);
+
+		/**
+		 * The type arguments of the type a name read at the end has.
+		 * @param name The name.
+		 * @returns The arguments, each rendered, or `null`.
+		 */
+		const at = (name: string): string[] | null => {
+			const start = code.lastIndexOf(`${name};`);
+			const found = queries.getTypeArgumentIds({
+				type: "Identifier",
+				start,
+				end: start + name.length,
+			});
+
+			return found && found.map(id => queries.typeToStringById(id));
+		};
+
+		expect(at("far")).toEqual(["number"]);
+		expect(at("bare")).toEqual(["boolean"]);
+		expect(at("two")).toEqual(["number", "string"]);
+		expect(at("plain")).toEqual([]);
+		expect(at("alias")).toBeNull();
+		expect(at("short")).toBeNull();
+	});
+
+	it("puts the type parameters of what a declaration is inside before its own", () => {
 		const code = `function outer<T>() {
 	class Inner<U> { t!: T; u!: U; }
-	interface Shape<V> { v: V }
+	interface Shape<V = T> { v: V }
+	class Plain {}
 	const inner = new Inner<string>();
 	let shape!: Shape<number>;
-	inner; shape;
+	let bare!: Shape;
+	let plain!: Plain;
+	inner; shape; bare; plain;
 }
+class Host<T> {
+	method<Q>() { class InMethod<U> {} let method!: InMethod<string>; method; }
+	static fixed<R>() { class InStatic {} let fixed!: InStatic; fixed; }
+	get read() { interface InGetter<U> {} let read!: InGetter<T>; read; return 1; }
+}
+function plain() { class Local<U> {} interface Empty {} let local!: Local<string>; let empty!: Empty; local; empty; }
+function first<A>() { function second<B>() { class Deep<U = B> {} let deep!: Deep; deep; } }`;
+
+		expect(argumentsAt(code, "inner;")).toEqual(["T", "string"]);
+		expect(argumentsAt(code, "shape;")).toEqual(["T", "number"]);
+		expect(argumentsAt(code, "bare;")).toEqual(["T", "T"]);
+		expect(argumentsAt(code, "plain;")).toEqual(["T"]);
+		expect(argumentsAt(code, "method;")).toEqual(["T", "Q", "string"]);
+		expect(argumentsAt(code, "fixed;")).toEqual(["T", "R"]);
+		expect(argumentsAt(code, "read;")).toEqual(["T", "T"]);
+		expect(argumentsAt(code, "local;")).toEqual(["string"]);
+		expect(argumentsAt(code, "empty;")).toEqual([]);
+		expect(argumentsAt(code, "deep;")).toEqual(["A", "B", "B"]);
+	});
+
+	it("answers null for a declaration inside a function that may be given a type", () => {
+		const code = `const arrow = <T,>() => { class InArrow<U> {} let arrowed!: InArrow<string>; arrowed; };
+const expression = function <T>() { class InExpression {} let expressed!: InExpression; expressed; };
+const object = { method<T>() { interface InObject<U> {} let held!: InObject<T>; held; } };
+class Host<T> { field = () => { class InField<U> {} let field!: InField<T>; field; }; }
+function outer<T>() { return () => { class Deep<U> {} let deep!: Deep<T>; deep; }; }
 const Expression = class<T> { value!: T; };
 const made = new Expression<string>();
 made;`;
 
-		expect(argumentsAt(code, "inner;")).toBeNull();
-		expect(argumentsAt(code, "shape;")).toBeNull();
-		expect(argumentsAt(code, "made;")).toBeNull();
+		for (const name of [
+			"arrowed",
+			"expressed",
+			"held",
+			"field",
+			"deep",
+			"made",
+		]) {
+			expect(argumentsAt(code, `${name};`)).toBeNull();
+		}
 	});
 
 	it("answers null for a class and an interface of one name", () => {

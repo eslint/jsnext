@@ -47,6 +47,7 @@ import {
 	RC_NODE,
 	RC_SIGNATURE,
 	TY_NODE,
+	TYF_TYPE_PARAMETER,
 	TYF_UNION,
 	TYPE_INTRINSIC_COUNT,
 	Types,
@@ -787,9 +788,9 @@ function gradeIndexes(keys, type, checker, sourceFile) {
 /**
  * Grades a claim to list the type arguments of a type, against
  * `getTypeArguments()`: as many, and the same type wherever the
- * analysis names one of the intrinsic types.
- * @param names The name of each argument that is an intrinsic type,
- *      `null` for any other.
+ * analysis names an intrinsic type or a type parameter.
+ * @param names The name of each argument that is one of those, `null`
+ *      for any other.
  * @param type The checker's type.
  * @param checker The type checker.
  * @param sourceFile The file the claim was made about.
@@ -814,7 +815,11 @@ function gradeTypeArguments(names, type, checker, sourceFile) {
 		expected.every(
 			(argument, index) =>
 				names[index] === null ||
-				(argument.flags & UNJUDGEABLE) !== 0 ||
+				// A type parameter is compared by its name.
+				(argument.flags & UNJUDGEABLE & ~ts.TypeFlags.TypeParameter) !==
+					0 ||
+				// `[...U]` is `U` to the analysis, and a tuple to the checker.
+				checker.typeToString(argument) === `[...${names[index]}]` ||
 				checker.typeToString(argument) === names[index],
 		)
 		? "agree"
@@ -1487,11 +1492,25 @@ for (const file of [...fixtures.keys(), ...files]) {
 
 		const start = ast.start(node);
 		const end = ast.end(node);
-		const tsNode = spans.get(`${start}:${end}`);
+		let tsNode = spans.get(`${start}:${end}`);
 
 		if (tsNode === undefined) {
 			tally.unmatched++;
 			continue;
+		}
+
+		/*
+		 * A reference that writes no type arguments is as long as its
+		 * name, and the name alone is the type as declared: `Box<T>`
+		 * where the reference is `Box<string>`, by a default.
+		 */
+		if (
+			ts.isIdentifier(tsNode) &&
+			ts.isTypeReferenceNode(tsNode.parent) &&
+			tsNode.parent.typeName === tsNode &&
+			tsNode.parent.typeArguments === undefined
+		) {
+			tsNode = tsNode.parent;
 		}
 
 		const tsType = typeAt(tsNode, checker);
@@ -1567,7 +1586,10 @@ for (const file of [...fixtures.keys(), ...files]) {
 			record(
 				gradeTypeArguments(
 					typeArguments.map(argument =>
-						argument !== 0 && argument < TYPE_INTRINSIC_COUNT
+						argument !== 0 &&
+						(argument < TYPE_INTRINSIC_COUNT ||
+							queries.typeFlagsById(argument) ===
+								TYF_TYPE_PARAMETER)
 							? queries.typeToStringById(argument)
 							: null,
 					),

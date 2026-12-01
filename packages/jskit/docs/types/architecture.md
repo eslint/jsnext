@@ -1907,6 +1907,38 @@ literals, and object types that are not generic, tuples, or predicates.
 way, as it fails when the committed buffer is not the one the walk writes
 today. `npm run build:lib-types` regenerates it after the library's.
 
+### The type arguments a query fills in
+
+A reference records the type arguments the program wrote, and the checker's
+`getTypeArguments()` lists more: the default of each type parameter left
+out, and before them the type parameters of whatever generic function or
+class the declaration sits inside. `Types.typeArgumentIdsById()` adds both
+from what the buffers already hold.
+
+A default is the second data word of the type parameter's record. One that
+mentions an earlier type parameter is written out with the arguments so far
+in place, by the same substitution a made signature uses, and where that
+cannot write it the answer is `null`. The type parameters are read off the
+record the reference names: a declaration of this file, a record the walk
+copied from an imported file's buffer, or — for a name of the standard
+library, which the walk copies nothing of until a member is read — the
+library's own buffer, looked up by name. An ID of that buffer means nothing
+in this one, so a library default is used only where it is an intrinsic
+type, whose ID is the same everywhere.
+
+What a declaration is inside is read off the syntax tree: every class and
+function around it adds its type parameters, outermost first. A function
+expression, an arrow function, and an object literal's method can be typed
+by where they are written, and the checker then adds the type parameters of
+that type; nothing here reads it, so a declaration inside one of those is
+left unanswered.
+
+An array literal has the type arguments of an array or a tuple only as far
+as the walk's reading of it is the checker's. The checker reads a literal by
+what is around it, so the query answers for a literal with nothing around
+it — a variable's initializer where no annotation is written, the operand of
+`as const`, and the elements of either — and for no other.
+
 ### The signature a query makes
 
 The checker's `getResolvedSignature()` answers a generic call with the
@@ -2169,7 +2201,12 @@ checker's:
 - the index signatures with `getIndexInfosOfType()`: the same key types,
   each readonly or not as the checker has it;
 - the type arguments with `getTypeArguments()`: as many, and the same
-  type wherever the analysis names an intrinsic one.
+  type wherever the analysis names an intrinsic one or a type parameter.
+  A reference that writes no type arguments is exactly as long as its
+  name, and the checker types the name alone as the declaration — `Box<T>`
+  where the reference is `Box<string>` by a default — so the claim is
+  compared with the reference's type. The walk reads `[...U]` as `U`,
+  which the checker keeps a tuple, and that one difference is let pass.
 
 A resolved call is graded against `getResolvedSignature()`: the
 declaration the checker resolved to has to hold the node the analysis
