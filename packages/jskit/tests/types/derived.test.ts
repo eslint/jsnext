@@ -8,7 +8,13 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { TYPE_NONE } from "../../src/index.js";
+import {
+	analyze,
+	inferTypes,
+	parse,
+	TYPE_NONE,
+	Types,
+} from "../../src/index.js";
 import { typesOf } from "./helpers.js";
 
 /**
@@ -124,29 +130,180 @@ plain; either; both; mixed; partly;`;
 		expect(awaitedAt(code, "partly;")).toBeNull();
 	});
 
-	it("answers TYPE_NONE for what may be a thenable", () => {
-		const code = `import { Far } from "./far.js";
-interface Thenable { then(resolve: (value: string) => void): void }
+	it("answers with a type parameter whose constraint admits no thenable", () => {
+		const code = `enum Level { Low, High }
+function f<S extends string, N extends number | boolean, L extends "a" | "b", E extends Level, Q extends S>(
+	text: S, either: N, letter: L, level: E, chained: Q,
+) { text; either; letter; level; chained; }`;
+
+		expect(awaitedAt(code, "text;")).toBe("S");
+		expect(awaitedAt(code, "either;")).toBe("N");
+		expect(awaitedAt(code, "letter;")).toBe("L");
+		expect(awaitedAt(code, "level;")).toBe("E");
+		expect(awaitedAt(code, "chained;")).toBe("Q");
+	});
+
+	it("answers TYPE_NONE for a type parameter that may be given a promise", () => {
+		const code = `interface Row { id: number }
+function f<T, O extends {}, U extends unknown, P extends Promise<string>, A extends string[], R extends Row, M extends string | Row>(
+	open: T, empty: O, anything: U, promise: P, list: A, row: R, mixed: M,
+) { open; empty; anything; promise; list; row; mixed; }`;
+
+		for (const name of [
+			"open",
+			"empty",
+			"anything",
+			"promise",
+			"list",
+			"row",
+			"mixed",
+		]) {
+			expect(awaitedAt(code, `${name};`)).toBeNull();
+		}
+	});
+
+	it("answers with what a then of the type's own fulfills with", () => {
+		const code = `interface Thenable { then(done: (value: string) => void): void }
 interface Inherits extends Thenable { extra: number }
-class Custom extends Promise<string> {}
-declare const far: Far;
-declare const missing: Missing;
+interface Generic<T> { then(done: (value: T) => void, fail?: (error: unknown) => void): void }
+interface Optional { then(done?: ((value: number) => void) | null): void }
+interface Chained { then(done: (value: Promise<boolean>) => void): void }
+type Literal = { then(done: (value: 1) => void): void };
 declare const thenable: Thenable;
 declare const inherits: Inherits;
-declare const custom: Custom;
+declare const generic: Generic<string>;
+declare const nested: Generic<Promise<string>>;
+declare const optional: Optional;
+declare const chained: Chained;
+declare const literal: Literal;
+thenable; inherits; generic; nested; optional; chained; literal;`;
+
+		expect(awaitedAt(code, "thenable;")).toBe("string");
+		expect(awaitedAt(code, "inherits;")).toBe("string");
+		expect(awaitedAt(code, "generic;")).toBe("string");
+		expect(awaitedAt(code, "nested;")).toBe("string");
+		expect(awaitedAt(code, "optional;")).toBe("number");
+		expect(awaitedAt(code, "chained;")).toBe("boolean");
+		expect(awaitedAt(code, "literal;")).toBe("1");
+	});
+
+	it("answers TYPE_NONE for a then it cannot read one value off", () => {
+		const code = `interface Thenable { then(done: (value: string) => void): void }
+interface NoCallback { then(): void }
+interface NotCalled { then: number }
+interface Overloaded { then(done: (value: string) => void): void; then(done: (value: number) => void, extra: number): void }
+interface OptionalValue { then(done: (value?: string) => void): void }
+interface RestValue { then(done: (...value: string[]) => void): void }
+interface RestCallback { then(...done: ((value: string) => void)[]): void }
+interface WithThis { then(this: Thenable, done: (value: string) => void): void }
+interface CallbackThis { then(done: (this: Thenable, value: string) => void): void }
+interface NoValue { then(done: () => void): void }
+interface Either { then(done: ((value: string) => void) | ((value: number) => void)): void }
+interface Unbound<T> { then(done: (value: T) => void): void }
+declare const noCallback: NoCallback;
+declare const notCalled: NotCalled;
+declare const overloaded: Overloaded;
+declare const optionalValue: OptionalValue;
+declare const restValue: RestValue;
+declare const restCallback: RestCallback;
+declare const withThis: WithThis;
+declare const callbackThis: CallbackThis;
+declare const noValue: NoValue;
+declare const either: Either;
+declare const unbound: Unbound;
+noCallback; notCalled; overloaded; optionalValue; restValue; restCallback;
+withThis; callbackThis; noValue; either; unbound;`;
+
+		for (const name of [
+			"noCallback",
+			"notCalled",
+			"overloaded",
+			"optionalValue",
+			"restValue",
+			"restCallback",
+			"withThis",
+			"callbackThis",
+			"noValue",
+			"either",
+			"unbound",
+		]) {
+			expect(awaitedAt(code, `${name};`)).toBeNull();
+		}
+	});
+
+	it("awaits a class that extends Promise as its base", () => {
+		const code = `class Task<T> extends Promise<T> {}
+class Fixed extends Promise<string> {}
+class Sub<X> extends Task<X> {}
+class Counted extends Task<number> {}
+class Twice extends Promise<Promise<number>> {}
+class Rows extends Promise<string[]> {}
+interface Like<T> extends PromiseLike<T> {}
+declare const task: Task<string>;
+declare const fixed: Fixed;
+declare const sub: Sub<boolean>;
+declare const counted: Counted;
+declare const twice: Twice;
+declare const rows: Rows;
+declare const like: Like<number>;
+declare const inner: Task<Task<number>>;
+task; fixed; sub; counted; twice; rows; like; inner;`;
+
+		expect(awaitedAt(code, "task;")).toBe("string");
+		expect(awaitedAt(code, "fixed;")).toBe("string");
+		expect(awaitedAt(code, "sub;")).toBe("boolean");
+		expect(awaitedAt(code, "counted;")).toBe("number");
+		expect(awaitedAt(code, "twice;")).toBe("number");
+		expect(awaitedAt(code, "rows;")).toBe("string[]");
+		expect(awaitedAt(code, "like;")).toBe("number");
+		expect(awaitedAt(code, "inner;")).toBe("number");
+	});
+
+	it("answers TYPE_NONE for a Promise subclass it cannot follow", () => {
+		const code = `class Listed<T> extends Promise<T[]> {}
+class Boxed<T> extends Promise<{ value: T }> {}
+class Overridden<T> extends Promise<T> { then(): any { return 1; } }
+class Merged<T> extends Promise<T> {}
+interface Merged<T> { extra: number }
+class Bare<T> extends Promise<T> {}
+interface Two<T> extends PromiseLike<T>, Iterable<T> {}
+class Mixed extends mixin(Promise) {}
+declare const listed: Listed<string>;
+declare const boxed: Boxed<string>;
+declare const overridden: Overridden<string>;
+declare const merged: Merged<string>;
+declare const bare: Bare;
+declare const two: Two<number>;
+declare const mixed: Mixed;
+listed; boxed; overridden; merged; bare; two; mixed;`;
+
+		for (const name of [
+			"listed",
+			"boxed",
+			"overridden",
+			"merged",
+			"bare",
+			"two",
+			"mixed",
+		]) {
+			expect(awaitedAt(code, `${name};`)).toBeNull();
+		}
+	});
+
+	it("answers TYPE_NONE for what may be a thenable", () => {
+		const code = `import { Far } from "./far.js";
+declare const far: Far;
+declare const missing: Missing;
 declare const bare: Promise;
 declare const utility: ReturnType<() => Promise<string>>;
 declare const crossed: { a: 1 } & { b: 2 };
 function f<T>(open: T, wrapped: Promise<T>) { open; wrapped; }
-far; missing; thenable; inherits; custom; bare; utility; crossed;
+far; missing; bare; utility; crossed;
 untyped;`;
 
 		for (const name of [
 			"far",
 			"missing",
-			"thenable",
-			"inherits",
-			"custom",
 			"bare",
 			"utility",
 			"crossed",
@@ -155,6 +312,72 @@ untyped;`;
 			"untyped",
 		]) {
 			expect(awaitedAt(code, `${name};`)).toBeNull();
+		}
+	});
+
+	it("awaits a name from another file whose buffer is given", () => {
+		const other = `export type Pending = Promise<string>;
+export type Either = string | Promise<string>;
+export interface Thenable { then(done: (value: number) => void): void }
+export interface Row { id: number }
+export class Task<T> extends Promise<T> {}`;
+		const code = `import { Pending, Either, Thenable, Row, Task } from "./other.js";
+declare const pending: Pending;
+declare const either: Either;
+declare const thenable: Thenable;
+declare const row: Row;
+declare const task: Task<string>;
+pending; either; thenable; row; task;`;
+
+		/**
+		 * What `await` makes of an identifier's type in the importing file.
+		 * @param name The identifier.
+		 * @param given Whether the other file's buffer is given.
+		 * @returns The rendered type, or `null`.
+		 */
+		function importedAt(name: string, given: boolean): string | null {
+			const exporting = parse(other);
+			const parsed = parse(code);
+			const options = { sourceType: "module" as const };
+			const types = new Types(
+				inferTypes(
+					parsed,
+					analyze(parsed, options),
+					given
+						? {
+								imports: {
+									"./other.js": inferTypes(
+										exporting,
+										analyze(exporting, options),
+									),
+								},
+							}
+						: {},
+				),
+				parsed,
+			);
+			const start = code.lastIndexOf(`${name};`);
+			const awaited = types.getAwaitedTypeId({
+				type: "Identifier",
+				start,
+				end: start + name.length,
+			});
+
+			return awaited === TYPE_NONE
+				? null
+				: types.typeToStringById(awaited);
+		}
+
+		expect(importedAt("pending", true)).toBe("string");
+		expect(importedAt("either", true)).toBe("string");
+		expect(importedAt("thenable", true)).toBe("number");
+		expect(importedAt("row", true)).toBe("Row");
+
+		// A class is copied without what it extends, so it is not followed.
+		expect(importedAt("task", true)).toBeNull();
+
+		for (const name of ["pending", "either", "thenable", "row", "task"]) {
+			expect(importedAt(name, false)).toBeNull();
 		}
 	});
 
