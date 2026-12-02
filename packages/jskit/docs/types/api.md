@@ -230,13 +230,21 @@ package, or imported from a file — the same three-way provenance
       export, and the module as a whole — `import * as ns` — are not.
     - **`declare module "name"` inside a module** adds to that module's
       exports, and a buffer in `globals` that does is read the same way:
-      beside the module's own buffer, name by name.
+      beside the module's own buffer, name by name. An **interface**
+      the module exports and such a body declares too has the members
+      of both: `interface Request { user: string }` in a
+      `declare module "pkg"` gives `pkg`'s own `Request` a `user`,
+      read for the type arguments the name is written with, and a
+      method both declare has the signatures of both, on the terms a
+      function several buffers declare has its own. The declarations
+      have to write the same type parameters. `Types` does not list
+      the members of such an interface: `getPropertyNames()` is
+      `null` for it.
 
     Not read: a named import of a module with `export =`, and a type
     named through an `import *` of one; an `export =` of anything but
-    a name; an interface two
-    declarations of a module add members to, which has the members of
-    the module's own buffer alone; a module added to under a relative
+    a name; an interface two scripts' declarations of one module both
+    declare; a module added to under a relative
     specifier; and what a module adds to another in the file doing the
     adding.
 

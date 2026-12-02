@@ -522,6 +522,9 @@ const ASSIGNED_DEFAULT = 1;
 /** An `import *` binds it too. */
 const ASSIGNED_WHOLE = 2;
 
+/** The other buffers of a module one buffer describes alone. */
+const NO_PARTS: readonly ForeignTypes[] = [];
+
 /** The buffers of a name that is no merged global. */
 const NO_SOURCES: ForeignSource[] = [];
 
@@ -1485,6 +1488,9 @@ export class TypesWalker {
 	 * `#globals` that declare an interface of its name, and so add to it.
 	 */
 	readonly #libraryAdded = new Map<number, ForeignSource[]>();
+
+	/** The other buffers of the module each source describes. */
+	readonly #otherPartsOf = new Map<ForeignSource, readonly ForeignTypes[]>();
 
 	/** The type of each function several buffers of `#globals` declare. */
 	readonly #globalFunctions = new Map<string, number>();
@@ -17375,10 +17381,24 @@ export class TypesWalker {
 			}
 		}
 
-		if (found === null) {
-			return whole;
-		}
+		return found === null
+			? whole
+			: this.#partSource(found, origin, specifier);
+	}
 
+	/**
+	 * The source that reads one of the buffers that describe a module
+	 * between them.
+	 * @param found The buffer's index.
+	 * @param origin The origin a name it declares has in this file.
+	 * @param specifier The module's specifier, as a string ID plus one.
+	 * @returns The source.
+	 */
+	#partSource(
+		found: ForeignTypes,
+		origin: number,
+		specifier: number,
+	): ForeignSource {
 		let source = this.#partSources.get(found);
 
 		if (source === undefined) {
@@ -17397,6 +17417,178 @@ export class TypesWalker {
 		}
 
 		return source;
+	}
+
+	/**
+	 * The other buffers that say something of the module a buffer
+	 * describes, each of which may add to an interface it exports:
+	 * `declare module "pkg" { interface Request { user: string } }`.
+	 * @param source The buffer.
+	 * @returns The others, none for a buffer that is no module's or is
+	 *      the only one.
+	 */
+	#otherParts(source: ForeignSource): readonly ForeignTypes[] {
+		let others = this.#otherPartsOf.get(source);
+
+		if (others === undefined) {
+			others = NO_PARTS;
+
+			if (
+				source.specifier !== 0 &&
+				(source.origin === TYO_FILE || source.origin === TYO_PACKAGE)
+			) {
+				const parts = this.#partsOf(
+					this.#builder.stringAt(source.specifier - 1),
+				).parts;
+
+				if (parts.length > 1) {
+					others = parts.filter(part => part !== source.types);
+				}
+			}
+
+			this.#otherPartsOf.set(source, others);
+		}
+
+		return others;
+	}
+
+	/**
+	 * Whether another buffer of the module declares more of a class or
+	 * an interface a buffer exports.
+	 * @param source The buffer.
+	 * @param declared The class's or interface's type ID in it.
+	 * @returns `true` when the record is not the whole of its type.
+	 */
+	#isAddedTo(source: ForeignSource, declared: number): boolean {
+		const others = this.#otherParts(source);
+
+		if (others.length === 0) {
+			return false;
+		}
+
+		const reader = source.types.reader;
+		const symbol = reader.typeField(declared, TY_SYMBOL);
+		const name =
+			symbol === 0
+				? null
+				: reader.string(reader.symbolField(symbol - 1, SY_NAME));
+
+		if (name === null || this.#foreignDeclared(source, name) !== declared) {
+			return false;
+		}
+
+		for (let i = 0; i < others.length; i++) {
+			const entry = others[i].exportOf(name);
+
+			if (
+				entry !== -1 &&
+				others[i].reader.exportField(entry, EX_TYPE) !== TYPE_NONE
+			) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * The type of a member another buffer of a module adds to an
+	 * interface this one exports. The declarations merge, so a member
+	 * one of the others alone declares is that one's, and a method two
+	 * declare has the signatures of both.
+	 * @param source The buffer the interface was found in.
+	 * @param declared The interface's type ID in it.
+	 * @param name The member's name.
+	 * @param depth How many bases remain to follow.
+	 * @returns The type ID in this buffer, in terms of `source`'s type
+	 *      parameters; `TYPE_NONE` for a member that is added and not
+	 *      read, and `undefined` for one no other buffer adds.
+	 */
+	#moduleAddedMember(
+		source: ForeignSource,
+		declared: number,
+		name: string,
+		depth: number,
+	): number | undefined {
+		const others = this.#otherParts(source);
+
+		if (others.length === 0) {
+			return undefined;
+		}
+
+		const reader = source.types.reader;
+		const symbol = reader.typeField(declared, TY_SYMBOL);
+
+		if (symbol === 0) {
+			return undefined;
+		}
+
+		const exported = reader.string(reader.symbolField(symbol - 1, SY_NAME));
+
+		// A type inside a namespace is no export of that name.
+		if (this.#foreignDeclared(source, exported) !== declared) {
+			return undefined;
+		}
+
+		const ours = this.#parameterNames(source, declared);
+		const found: number[] = [];
+		let added = false;
+
+		// The module's own comes first: it is declared first.
+		if (source.types.memberOf(declared, name) !== -1) {
+			found.push(this.#partMember(source, declared, name, depth));
+		}
+
+		for (let i = 0; i < others.length; i++) {
+			const other = this.#partSource(
+				others[i],
+				source.origin,
+				source.specifier,
+			);
+			const theirs = this.#foreignDeclared(other, exported);
+
+			if (
+				theirs === TYPE_NONE ||
+				others[i].memberOf(theirs, name) === -1
+			) {
+				continue;
+			}
+
+			const names = this.#parameterNames(other, theirs);
+
+			// The checker merges only declarations that write one list.
+			if (
+				names === null ||
+				ours === null ||
+				names.length !== ours.length ||
+				names.some((text, at) => text !== ours[at])
+			) {
+				return TYPE_NONE;
+			}
+
+			added = true;
+			found.push(
+				this.#reparametered(
+					other,
+					source,
+					exported,
+					this.#partMember(other, theirs, name, depth),
+				),
+			);
+		}
+
+		if (!added) {
+			return undefined;
+		}
+
+		if (found.length === 1) {
+			return found[0];
+		}
+
+		// A class's method and an interface's are not read as one.
+		return (reader.typeField(declared, TY_SHAPE) & TYS_CLASS) !== 0
+			? TYPE_NONE
+			: this.#joinedOverloads(found);
 	}
 
 	/**
@@ -17970,7 +18162,8 @@ export class TypesWalker {
 		const pieces = this.#mergedPieces(parts, source, id);
 		const kept: number[] = [];
 		const swaps: number[][] = [];
-		let inexact = pieces.length < parts.length;
+		let inexact =
+			pieces.length < parts.length || this.#isAddedTo(source, id);
 
 		for (let p = 0; p < pieces.length; p++) {
 			const piece = pieces[p][0];
@@ -18611,6 +18804,20 @@ export class TypesWalker {
 			// What a script adds to the library's interface comes first.
 			if (source === this.#library && this.#globals.length !== 0) {
 				const added = this.#addedMember(source, declared, name, depth);
+
+				if (added !== undefined) {
+					return added;
+				}
+			}
+
+			// And what another buffer of a module adds to its interface.
+			if (this.#moduleParts.size !== 0) {
+				const added = this.#moduleAddedMember(
+					source,
+					declared,
+					name,
+					depth,
+				);
 
 				if (added !== undefined) {
 					return added;

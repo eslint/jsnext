@@ -1359,6 +1359,100 @@ declare const g: 1;`,
 	});
 });
 
+describe("what another file adds to an interface of a module", () => {
+	const file = typesOf(
+		"export interface Request { url: string; send(a: string): 1 }\nexport interface Box<T> { value: T }\nexport interface Base { b: 1 }\nexport interface Derived extends Base { d: 2 }\nexport class Kls { k: number; m(a: string): 1 }\nexport declare function make(): Request;\nexport interface Other<U> { o: U }",
+	);
+	const ambient = typesOf(
+		'declare module "pkg" {\nexport interface Request { url: string; send(a: string): 1 }\nexport interface Box<T> { value: T }\nexport interface Base { b: 1 }\nexport interface Derived extends Base { d: 2 }\nexport class Kls { k: number; m(a: string): 1 }\nexport function make(): Request;\nexport interface Other<U> { o: U }\n}',
+	);
+	const augment = typesOf(
+		'export {};\ndeclare module "pkg" { interface Request { user: string; send(a: number): 2 } interface Box<T> { more: T[] } interface Base { extra: 3 } interface Kls { added: 1; m(a: number): 2 } interface Other<T> { renamed: T } interface Fresh { f: 1 } }',
+	);
+	const code =
+		'import { Request, Box, Derived, Kls, make, Other, Fresh } from "pkg";\ndeclare const r: Request; declare const b: Box<string>; declare const d: Derived; declare const o: Other<number>; declare const f: Fresh;\nr.url; r.user; r.send("a"); r.send(1); b.value; b.more; d.d; d.b; d.extra; new Kls().k; new Kls().added; new Kls().m(1);\nmake().user; o.o; o.renamed; f.f; r; b;';
+	const merged = [
+		"r.url => string",
+		"r.user => string",
+		// A method both declare has the signatures of both.
+		'r.send("a") => 1',
+		"r.send(1) => 2",
+		"b.value => string",
+		"b.more => string[]",
+		"d.d => 2",
+		"d.b => 1",
+		// What is added to a base is the base's.
+		"d.extra => 3",
+		"new Kls().k => number",
+		"new Kls().added => 1",
+		// A class's method and an interface's are not read as one.
+		"new Kls().m(1) => unknown",
+		"make().user => string",
+		"o.o => number",
+		// Other type parameters are no declaration of the same interface.
+		"o.renamed => unknown",
+		"f.f => 1",
+		"r => Request",
+		"b => Box<string>",
+	];
+
+	it("is a member of the module's own, for a file's buffer", () => {
+		expect(
+			statements(code, { globals: [augment], imports: { pkg: file } }),
+		).toEqual(merged);
+	});
+
+	it("is a member of the module's own, for a module a script declares", () => {
+		expect(statements(code, { globals: [ambient, augment] })).toEqual(
+			merged,
+		);
+	});
+
+	it("is not read without the file that adds it", () => {
+		expect(
+			statements(code, { imports: { pkg: file } }).filter(text =>
+				/user|more|extra|added|f\.f/u.test(text),
+			),
+		).toEqual([
+			"r.user => unknown",
+			"b.more => unknown",
+			"d.extra => unknown",
+			"new Kls().added => unknown",
+			"make().user => unknown",
+			"f.f => unknown",
+		]);
+	});
+
+	it("leaves the interface's members unlisted", () => {
+		const parsed = parse(code, { source: true });
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" }), {
+				globals: [augment],
+				imports: { pkg: file },
+			}),
+			parsed,
+		);
+		const plain = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" }), {
+				imports: { pkg: file },
+			}),
+			parsed,
+		);
+		const body = toAST(parsed).body;
+		const last = body[body.length - 2];
+
+		if (last.type !== "ExpressionStatement") {
+			throw new Error("Expected a statement.");
+		}
+
+		expect(queries.getPropertyNames(last.expression)).toBeNull();
+		expect(plain.getPropertyNames(last.expression)).toEqual([
+			"url",
+			"send",
+		]);
+	});
+});
+
 describe("what `export =` exports", () => {
 	/** A script whose modules each export one thing. */
 	const ASSIGNED = `declare module "m" { const x: { y: number }; export = x; }
@@ -1584,7 +1678,7 @@ base; added; r.own; r.user; e.x; all.base; all.added; only; rel; relAdded;`;
 			"base => 1",
 			"added => 2",
 			"r.own => number",
-			"r.user => unknown",
+			"r.user => string",
 			"e.x => boolean",
 			"all.base => 1",
 			"all.added => unknown",

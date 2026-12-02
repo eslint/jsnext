@@ -14755,10 +14755,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 _ => return whole,
             }
         };
+        Some(self.part_source(found, origin, specifier))
+    }
+
+    /// The source that reads one of the buffers that describe a module
+    /// between them.
+    fn part_source(&mut self, found: &'b ForeignTypes, origin: u32, specifier: u32) -> usize {
         let key = std::ptr::from_ref(found) as usize;
 
         if let Some(&source) = self.part_sources.get(&key) {
-            return Some(source);
+            return source;
         }
 
         self.sources.push(ForeignSource {
@@ -14775,7 +14781,156 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         });
         self.part_sources.insert(key, self.sources.len() - 1);
 
-        Some(self.sources.len() - 1)
+        self.sources.len() - 1
+    }
+
+    /// The other buffers that say something of the module a buffer
+    /// describes, each of which may add to an interface it exports:
+    /// `declare module "pkg" { interface Request { user: string } }`.
+    /// None for a buffer that is no module's or is the only one.
+    fn other_parts(&mut self, source: usize) -> Vec<&'b ForeignTypes> {
+        let specifier = self.sources[source].specifier;
+        let origin = self.sources[source].origin;
+
+        if specifier == 0
+            || (origin != TYO_FILE && origin != TYO_PACKAGE)
+            || (self.imports.is_empty() && self.ambients.is_empty() && self.augments.is_empty())
+        {
+            return Vec::new();
+        }
+
+        if !self.module_parts.contains_key(&specifier) {
+            let module = self.parts_of(self.builder.string_at(specifier - 1));
+
+            self.module_parts.insert(specifier, module);
+        }
+
+        let parts = &self.module_parts[&specifier].parts;
+
+        if parts.len() < 2 {
+            return Vec::new();
+        }
+
+        let own = std::ptr::from_ref(self.sources[source].types) as usize;
+
+        parts
+            .iter()
+            .copied()
+            .filter(|part| std::ptr::from_ref(*part) as usize != own)
+            .collect()
+    }
+
+    /// Whether another buffer of the module declares more of a class or
+    /// an interface a buffer exports, so that the record is not the
+    /// whole of its type.
+    fn is_added_to(&mut self, source: usize, declared: u32) -> bool {
+        let others = self.other_parts(source);
+
+        if others.is_empty() {
+            return false;
+        }
+
+        let types = self.sources[source].types;
+        let symbol = types.type_field(declared, TY_SYMBOL);
+
+        if symbol == 0 {
+            return false;
+        }
+
+        let name = types.string(types.symbol_field(symbol - 1, SY_NAME));
+
+        if self.foreign_declared(source, name) != declared {
+            return false;
+        }
+
+        others.iter().any(|other| {
+            other
+                .export_of(name)
+                .is_some_and(|entry| other.export_field(entry, EX_TYPE) != TYPE_NONE)
+        })
+    }
+
+    /// The type of a member another buffer of a module adds to an
+    /// interface this one exports, in terms of `source`'s type
+    /// parameters. The declarations merge, so a member one of the others
+    /// alone declares is that one's, and a method two declare has the
+    /// signatures of both. `TYPE_NONE` for a member that is added and
+    /// not read, and `None` for one no other buffer adds.
+    fn module_added_member(
+        &mut self,
+        source: usize,
+        declared: u32,
+        name: &[u16],
+        depth: u32,
+    ) -> Option<u32> {
+        let others = self.other_parts(source);
+
+        if others.is_empty() {
+            return None;
+        }
+
+        let types = self.sources[source].types;
+        let symbol = types.type_field(declared, TY_SYMBOL);
+
+        if symbol == 0 {
+            return None;
+        }
+
+        let exported = types.string(types.symbol_field(symbol - 1, SY_NAME));
+
+        // A type inside a namespace is no export of that name.
+        if self.foreign_declared(source, exported) != declared {
+            return None;
+        }
+
+        let origin = self.sources[source].origin;
+        let specifier = self.sources[source].specifier;
+        let mut found: Vec<u32> = Vec::new();
+        let mut added = false;
+
+        // The module's own comes first: it is declared first.
+        if types.member_of(declared, name).is_some() {
+            found.push(self.part_member(source, declared, name, depth));
+        }
+
+        for part in others {
+            let other = self.part_source(part, origin, specifier);
+            let theirs = self.foreign_declared(other, exported);
+
+            if theirs == TYPE_NONE || part.member_of(theirs, name).is_none() {
+                continue;
+            }
+
+            // The checker merges only declarations that write one list.
+            match (
+                self.parameter_names(other, theirs),
+                self.parameter_names(source, declared),
+            ) {
+                (Some(names), Some(ours)) if names == ours => {}
+                _ => return Some(TYPE_NONE),
+            }
+
+            added = true;
+
+            let member = self.part_member(other, theirs, name, depth);
+
+            found.push(self.reparametered(other, source, exported, member));
+        }
+
+        if !added {
+            return None;
+        }
+
+        if found.len() == 1 {
+            return Some(found[0]);
+        }
+
+        // A class's method and an interface's are not read as one.
+        Some(if (types.type_field(declared, TY_SHAPE) & TYS_CLASS) != 0 {
+            TYPE_NONE
+        } else {
+            self.joined_overloads(&found)
+        })
     }
 
     /// What a module specifier means: the buffers that say what the
@@ -15238,7 +15393,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let pieces = self.merged_pieces(&parts, source, id);
         let mut kept: Vec<u32> = Vec::new();
         let mut swaps: Vec<(Vec<u32>, Vec<u32>)> = Vec::new();
-        let mut inexact = pieces.len() < parts.len();
+        let mut inexact = pieces.len() < parts.len() || self.is_added_to(source, id);
 
         for (p, &(piece, record)) in pieces.iter().enumerate() {
             let part = self.sources[piece].types;
@@ -15721,6 +15876,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 if let Some(added) = self.added_member(source, declared, name, depth) {
                     return added;
                 }
+            }
+
+            // And what another buffer of a module adds to its interface.
+            if let Some(added) = self.module_added_member(source, declared, name, depth) {
+                return added;
             }
 
             return self.part_member(source, declared, name, depth);

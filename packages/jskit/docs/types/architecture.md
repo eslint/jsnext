@@ -2152,9 +2152,21 @@ With parts, a name is read from one buffer: `#sourceOf()` answers the
 whole where it exports the name, else the one part that does, else
 nothing. A part is a `ForeignSource` of its own flagged `part`, so that
 a class it declares without exporting is found in it again
-(`#partHidden`). Nothing merges: an interface the whole and a part both
-declare has the whole's members, and `import * as ns` of a module with
-parts and no whole is not known.
+(`#partHidden`). `import * as ns` of a module with parts and no whole
+is not known.
+
+One thing merges: the members of a class or an interface. A member
+lookup in a buffer of a module — `#foreignMember()`, so a base's
+members too — first asks `#moduleAddedMember()` whether another buffer
+of the same module declares an interface under the record's exported
+name with that member. Where one does, the member is that buffer's,
+rewritten for the first buffer's type parameters by `#reparametered()`;
+where the first has it as well, or two others do, they are overloads
+for `#joinedOverloads()` to join, the module's own first in the record.
+`#otherParts()` keeps each source's other buffers, so a module one
+buffer describes pays one lookup. The copy `#copyDeclared()` makes of
+such a record is marked `TYS_INEXACT`, since it lists the first
+buffer's members alone, and the queries decline to list them.
 
 What is not read: the names `export * from` and an `import` bring into
 an ambient body from a module the script was not given; a named
