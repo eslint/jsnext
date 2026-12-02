@@ -3643,13 +3643,16 @@ export class Types<TNode extends number = number> {
 	 *      unknown or was declared in another file.
 	 */
 	propertyDeclarationById(type: number, name: string): TNode | null {
-		const member = this.#findMember(
-			this.resolveTypeId(type),
-			name,
-			LOOKUP_DEPTH,
-		);
+		const resolved = this.resolveTypeId(type);
+		const member = this.#findMember(resolved, name, LOOKUP_DEPTH);
+		const extra =
+			member === -1 ? this.#findExtra(resolved, name, LOOKUP_DEPTH) : 0;
 		const handle =
-			member === -1 ? 0 : this.#buffer.memberField(member, TM_NODE);
+			member !== -1
+				? this.#buffer.memberField(member, TM_NODE)
+				: extra === 0
+					? 0
+					: this.#buffer.listItem(extra, TM_NODE);
 
 		return handle === 0
 			? null
@@ -3685,13 +3688,16 @@ export class Types<TNode extends number = number> {
 	 *      unknown.
 	 */
 	propertyFlagsById(type: number, name: string): number {
-		const member = this.#findMember(
-			this.resolveTypeId(type),
-			name,
-			LOOKUP_DEPTH,
-		);
+		const resolved = this.resolveTypeId(type);
+		const member = this.#findMember(resolved, name, LOOKUP_DEPTH);
 
-		return member === -1 ? 0 : this.#buffer.memberField(member, TM_FLAGS);
+		if (member !== -1) {
+			return this.#buffer.memberField(member, TM_FLAGS);
+		}
+
+		const extra = this.#findExtra(resolved, name, LOOKUP_DEPTH);
+
+		return extra === 0 ? 0 : this.#buffer.listItem(extra, TM_FLAGS);
 	}
 
 	/**
@@ -3750,6 +3756,26 @@ export class Types<TNode extends number = number> {
 		}
 
 		const shape = buffer.typeField(type, TY_SHAPE);
+
+		// A member under a well-known symbol is on the record's own list.
+		if (!declared && name.startsWith("[")) {
+			const extra = buffer.extraMembers(type);
+
+			for (
+				let at = 1;
+				at < buffer.listCount(extra) && !declared;
+				at += MEMBER_WORDS
+			) {
+				if (
+					(buffer.listItem(extra, at + TM_FLAGS) & TMF_SYMBOL) !==
+						0 &&
+					buffer.string(buffer.listItem(extra, at + TM_NAME)) === name
+				) {
+					found = buffer.listItem(extra, at + TM_TYPE);
+					declared = true;
+				}
+			}
+		}
 
 		if (!declared && (shape & (TYS_CLASS | TYS_INTERFACE)) !== 0) {
 			const bases = buffer.typeField(type, TY_DATA0);
@@ -6364,6 +6390,59 @@ export class Types<TNode extends number = number> {
 		}
 
 		return true;
+	}
+
+	/**
+	 * A member under a well-known symbol among what a record's member
+	 * run leaves out, following heritage.
+	 * @param type The type ID, resolved.
+	 * @param name The member's name as it is listed, `[Symbol.iterator]`.
+	 * @param depth How many hops remain.
+	 * @returns A pool handle the member's group is read through, field
+	 *      by field, or `0` for a type with no such member on its list.
+	 */
+	#findExtra(type: number, name: string, depth: number): number {
+		if (type === TYPE_NONE || depth === 0 || !name.startsWith("[")) {
+			return 0;
+		}
+
+		const buffer = this.#buffer;
+
+		type = this.#memberHolder(this.#resolved(type));
+
+		const extra = buffer.extraMembers(type);
+		const size = buffer.listCount(extra);
+
+		for (let at = 1; at < size; at += MEMBER_WORDS) {
+			if (
+				(buffer.listItem(extra, at + TM_FLAGS) & TMF_SYMBOL) !== 0 &&
+				buffer.string(buffer.listItem(extra, at + TM_NAME)) === name
+			) {
+				// Read as a list of its own: `listItem(found, TM_TYPE)`.
+				return extra + at;
+			}
+		}
+
+		if (
+			(buffer.typeField(type, TY_SHAPE) & (TYS_CLASS | TYS_INTERFACE)) !==
+			0
+		) {
+			const bases = buffer.typeField(type, TY_DATA0);
+
+			for (let i = 0; i < buffer.listCount(bases); i++) {
+				const found = this.#findExtra(
+					buffer.listItem(bases, i),
+					name,
+					depth - 1,
+				);
+
+				if (found !== 0) {
+					return found;
+				}
+			}
+		}
+
+		return 0;
 	}
 
 	/**

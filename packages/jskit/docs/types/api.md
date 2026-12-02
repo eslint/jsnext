@@ -491,7 +491,10 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       script's primitive still lists its members, the library's and
       then the script's, on the terms below. A
       module's own `interface String` is another type, and changes
-      nothing;
+      nothing. A member under a well-known symbol is asked for by the
+      name it is listed under, `[Symbol.iterator]`, and answers for a
+      class, an interface, or a type literal the program declares or
+      imports from a file whose buffer was given;
       `getPropertyDeclaration(node, name)` — the node that declares the
       member, as a node index: a property or method signature, a class
       member, a parameter property, an object literal's property, an
@@ -511,7 +514,8 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       is a property of the class's own name, never of an instance, and
       `#x` is not `private`: it is told by its name. A primitive's
       member answers as the library declares it: `TMF_METHOD` for
-      `toUpperCase`, `TMF_READONLY` for `length`;
+      `toUpperCase`, `TMF_READONLY` for `length`. A member under a
+      well-known symbol carries `TMF_SYMBOL` beside the rest;
       `getElementTypeId(node)`;
       `getTypePredicate(node)` — for a function whose signature is
       written `x is T`, `this is T`, or `asserts x`: the position of the
@@ -658,9 +662,12 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           has it from the one declaration, as a class and its subclass
           do. A member declared under a
           well-known symbol is listed as it is written,
-          `[Symbol.iterator]`, for a type of this file and for one of
-          the library's, `Map` among them. It is a name only:
-          `getPropertyTypeId()` answers `TYPE_NONE` for it. `null` for
+          `[Symbol.iterator]`, for a type of this file, for one read
+          from another file's buffer, and for one of the library's,
+          `Map` among them. `getPropertyTypeId()` answers for it on a
+          class, an interface, or a type literal, and `TYPE_NONE` on a
+          type of the library, a primitive, and an object literal,
+          where it is a name only. `null` for
           a type that extends one declared in a file no buffer was
           given for; for a class whose `extends` the walk has no
           class for; for a name with a declaration whose scope is not

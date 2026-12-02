@@ -2484,8 +2484,15 @@ TNext>`, has them in the library's own type parameters, and is
   `src/types/lib-symbols.ts` beside the buffer: the symbol members of
   each class and interface, read off the library's syntax tree, for
   those whose record leaves out nothing else. `lib-types.spec.ts` holds
-  it to the library as it holds the buffer. The member is a name alone:
-  it has no record, so no type, no flags, and no declaration.
+  it to the library as it holds the buffer. For a class, an interface,
+  or a type literal the member is also on the record's `TP_EXTRA` list,
+  with a type, flags, and a declaration, which is where
+  `propertyTypeIdById()`, `propertyFlagsById()`, and
+  `propertyDeclarationById()` read it, through bases as they read a
+  member under a name — and where a type of another file's buffer is
+  listed from. A member of a library type or of a primitive is still a
+  name alone, since no query reads a library type's members by type, and
+  so is one of an object literal.
 - **A union.** The names the checker finds in every constituent, and it
   finds a name in more ways than a constituent's list of members: through
   an index signature, by `string` for any name and by `number` for a
