@@ -1494,7 +1494,10 @@ declare const typed: Uint8Array;
 declare const utility: Partial<{ a: number }>;
 declare const key: PropertyKey;
 declare const format: Intl.NumberFormat;
-all; some; none; iterable; like; error; typed; utility; key; format;`;
+declare const web: WebAssembly.Module;
+all; some; none; iterable; like; error; typed; utility; key; format; web;
+const segments = new Intl.Segmenter().segment("a");
+segments;`;
 
 		expect(argumentsAt(code, "all;")).toEqual([
 			"number",
@@ -1517,7 +1520,13 @@ all; some; none; iterable; like; error; typed; utility; key; format;`;
 		// What is no interface.
 		expect(argumentsAt(code, "utility;")).toBeNull();
 		expect(argumentsAt(code, "key;")).toBeNull();
-		expect(argumentsAt(code, "format;")).toBeNull();
+
+		// One inside a namespace of the library, written or worked out.
+		expect(argumentsAt(code, "format;")).toEqual([]);
+		expect(argumentsAt(code, "segments;")).toEqual([]);
+
+		// A name the library's buffer does not hold.
+		expect(argumentsAt(code, "web;")).toBeNull();
 	});
 
 	it("answers for an array or a tuple made of a literal nothing gives a type to", () => {

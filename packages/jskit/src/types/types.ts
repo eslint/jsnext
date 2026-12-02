@@ -190,6 +190,7 @@ import {
 	TYS_FUNCTION,
 	TYS_INEXACT,
 	TYS_INTERFACE,
+	TYS_NAMESPACE,
 	TYS_OVERLOADED,
 	TYS_PREDICATE,
 	TYS_READONLY,
@@ -901,6 +902,79 @@ function needsBrackets(text: string): boolean {
 	}
 
 	return false;
+}
+
+/** What `nestedLibTypes()` found, once it has looked. */
+let nestedLib: Map<string, number> | undefined;
+
+/**
+ * The classes and interfaces the standard library declares inside its
+ * namespaces, `Intl.NumberFormat` and the like, by their own names. A
+ * reference names a type of the library's by that name alone, so one
+ * that two namespaces declare is left out: which it is cannot be told.
+ * @returns Each name's record in the library's buffer.
+ */
+function nestedLibTypes(): Map<string, number> {
+	if (nestedLib !== undefined) {
+		return nestedLib;
+	}
+
+	const library = libTypes();
+	const reader = library.reader;
+	const found = new Map<string, number>();
+	const seen = new Set<number>();
+
+	/**
+	 * Adds what a namespace declares, and what its namespaces do.
+	 * @param record The namespace's type ID.
+	 */
+	const add = (record: number): void => {
+		if (seen.has(record)) {
+			return;
+		}
+
+		seen.add(record);
+
+		const first = reader.typeField(record, TY_MEMBER_FIRST);
+		const count = reader.typeField(record, TY_MEMBER_COUNT);
+
+		for (let member = first; member < first + count; member++) {
+			const type = reader.memberField(member, TM_TYPE);
+
+			if (
+				type === TYPE_NONE ||
+				reader.typeField(type, TY_FLAGS) !== TYF_OBJECT
+			) {
+				continue;
+			}
+
+			const shape = reader.typeField(type, TY_SHAPE);
+
+			if ((shape & TYS_NAMESPACE) !== 0) {
+				add(type);
+			} else if ((shape & (TYS_CLASS | TYS_INTERFACE)) !== 0) {
+				const name = reader.string(reader.memberField(member, TM_NAME));
+
+				found.set(name, found.has(name) ? TYPE_NONE : type);
+			}
+		}
+	};
+
+	for (let i = 0; i < library.entries.length; i++) {
+		const type = reader.exportField(library.entries[i], EX_TYPE);
+
+		if (
+			type !== TYPE_NONE &&
+			reader.typeField(type, TY_FLAGS) === TYF_OBJECT &&
+			(reader.typeField(type, TY_SHAPE) & TYS_NAMESPACE) !== 0
+		) {
+			add(type);
+		}
+	}
+
+	nestedLib = found;
+
+	return found;
 }
 
 /**
@@ -4892,8 +4966,9 @@ export class Types<TNode extends number = number> {
 	 * @param type The reference's type ID.
 	 * @param args The arguments the reference wrote.
 	 * @returns The arguments' type IDs, or `null` for a name that is not
-	 *      a class or an interface the library's buffer holds, and for a
-	 *      type parameter left out whose default is no intrinsic type.
+	 *      a class or an interface the library's buffer holds, at its top
+	 *      or inside one namespace, and for a type parameter left out
+	 *      whose default is no intrinsic type.
 	 */
 	#libArguments(type: number, args: number[]): number[] | null {
 		const buffer = this.#buffer;
@@ -4908,11 +4983,14 @@ export class Types<TNode extends number = number> {
 
 		const library = libTypes();
 		const reader = library.reader;
-		const entry = library.exportOf(
-			buffer.string(buffer.symbolField(symbol - 1, SY_NAME)),
-		);
+		const name = buffer.string(buffer.symbolField(symbol - 1, SY_NAME));
+		const entry = library.exportOf(name);
+
+		// A name the library does not declare at its top may be inside.
 		const declared =
-			entry === -1 ? TYPE_NONE : reader.exportField(entry, EX_TYPE);
+			entry === -1
+				? (nestedLibTypes().get(name) ?? TYPE_NONE)
+				: reader.exportField(entry, EX_TYPE);
 
 		if (
 			declared === TYPE_NONE ||

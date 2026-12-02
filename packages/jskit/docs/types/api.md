@@ -727,7 +727,8 @@ mixin(Base)`, answers with the instance type of the class
           for a `Generator<number>`. The type parameters are counted
           off the declaration: a class or an interface of this file,
           of a file whose buffer `inferTypes()` was given, or of the
-          standard library. One declared inside a generic function or
+          standard library, inside a namespace of it too: an empty
+          list for an `Intl.NumberFormat`. One declared inside a generic function or
           class takes that one's type parameters before its own, as
           it does to the checker: `T`, `string` for the
           `Box<string>` of a `class Box<U>` in `function f<T>()`.
