@@ -177,6 +177,12 @@ impl ForeignTypes {
         &self.strings[id as usize]
     }
 
+    /// Whether the file is a module, whose exports are what it exports;
+    /// a script's are the globals it declares.
+    pub fn is_module(&self) -> bool {
+        (self.words[TYPES_H_FLAGS] & TYPES_F_MODULE) != 0
+    }
+
     /// How many names the file exports.
     pub fn export_count(&self) -> u32 {
         self.words[TYPES_H_EXPORT_COUNT]

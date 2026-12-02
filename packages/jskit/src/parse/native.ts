@@ -103,6 +103,7 @@ export interface NativeBinding {
 		lib: boolean,
 		specifiers: string[],
 		imports: ArrayBuffer[],
+		globals: ArrayBuffer[],
 	): ArrayBuffer;
 }
 

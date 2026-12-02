@@ -84,6 +84,19 @@ export interface InferTypesOptions {
 	 * caller's to resolve.
 	 */
 	imports?: Readonly<Record<string, ArrayBufferLike>>;
+
+	/**
+	 * The type buffers of the files whose globals the program can name: a
+	 * project's ambient declarations, a package's `declare const $`. A
+	 * name no scope of the program declares, and the standard library
+	 * does not either, is typed by what the one buffer here that declares
+	 * it says. Only a script declares globals this way — a file with no
+	 * `import` and no `export` — so a module's buffer is passed over, and
+	 * so is a name two of the buffers declare, since those declarations
+	 * merge and no one buffer describes the result. Which files are in
+	 * reach is the caller's to decide.
+	 */
+	globals?: readonly ArrayBufferLike[];
 }
 
 /** Type buffers already indexed for reading from another file's walk. */
@@ -118,6 +131,32 @@ function importedTypes(
 }
 
 /**
+ * Indexes the type buffers whose globals a program can name.
+ * @param globals The buffers.
+ * @returns The same buffers, indexed.
+ */
+function globalTypes(
+	globals: readonly ArrayBufferLike[] | undefined,
+): ForeignTypes[] {
+	const types: ForeignTypes[] = [];
+
+	if (globals !== undefined) {
+		for (let i = 0; i < globals.length; i++) {
+			let foreign = indexed.get(globals[i]);
+
+			if (foreign === undefined) {
+				foreign = new ForeignTypes(globals[i]);
+				indexed.set(globals[i], foreign);
+			}
+
+			types.push(foreign);
+		}
+	}
+
+	return types;
+}
+
+/**
  * Infers what types a parsed program states, without checking anything.
  *
  * The analysis runs on the binary buffers directly, so nothing is decoded
@@ -134,7 +173,8 @@ function importedTypes(
  * @param options How the program should be read.
  * @returns The type buffer.
  * @throws {TypeError} When either buffer is not what its parameter claims,
- *      or an imported file's buffer is not a type buffer,
+ *      or an imported file's buffer or a globals buffer is not a type
+ *      buffer,
  *      or the scope buffer was produced by `analyzeTree()`, or the source
  *      text is unreachable and `options.text` does not supply it.
  */
@@ -172,6 +212,9 @@ export function inferTypes(
 			options.imports === undefined
 				? []
 				: (Object.values(options.imports) as ArrayBuffer[]),
+			options.globals === undefined
+				? []
+				: (options.globals as ArrayBuffer[]),
 		);
 	}
 
@@ -183,6 +226,7 @@ export function inferTypes(
 		builder,
 		options.lib === false ? null : libTypes(),
 		importedTypes(options.imports),
+		globalTypes(options.globals),
 	).build();
 
 	return builder.finish();

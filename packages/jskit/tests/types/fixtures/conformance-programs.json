@@ -14,5 +14,11 @@
   {
     "main.ts": "import { Thing, Shared, ns, Value } from \"./decl.js\";\nimport Default from \"./decl.js\";\ndeclare const thing: Thing; declare const shared: Shared;\nthing; shared; ns; Value; Default;\nconst made = new Default();\nmade;\n",
     "decl.ts": "export namespace ns { export const inner = 1; export interface T { t: 1 } }\nexport interface Thing { a: 1 }\nexport type Shared = { s: string } | undefined;\nexport const Value = 1;\nexport type Value = number;\nfunction helper() {}\nexport default helper;\n"
+  },
+  {
+    "main.ts": "import { helper } from \"./helper.js\";\ndeclare const shape: Shape;\ndeclare const id: Id;\ndeclare const color: Color;\ndeclare const inner: NS.Inner;\ndeclare const dup: Dup;\ndeclare const boxed: GBox<string>;\ndeclare const wide: Wide;\nclass Mine extends Point { z = 1; }\nconst point = new Point();\nshape; shape.area(); shape.name; id; color; Color.Red; inner; inner.v; NS.k;\npoint; point.x; point.dist(Point.origin); Point.origin;\nconfig; config.debug; config.level; load(\"x\");\ndup; boxed; boxed.value; wide; wide.name; wide.extra;\nnew Mine().x; new Mine().z; helper(); helper().name;\ncounter; tick();\ndeclare const outer: Outer;\nouter; outer.o; outer.v;\nconst spread = { ...shape };\nspread;\nexport default config;\n",
+    "helper.ts": "export function helper(): Shape { return null as any; }\n",
+    "globals.d.ts": "interface Shape { area(): number; name: string }\ninterface Wide extends Shape { extra: boolean }\ndeclare class Point { x: number; y: number; static origin: Point; dist(other: Point): number }\ndeclare const config: { debug: boolean; level: number };\ndeclare function load(path: string): Promise<string>;\ntype Id = string | number;\ndeclare enum Color { Red, Green }\ndeclare namespace NS { interface Inner { v: string } const k: number }\ninterface Dup { a: 1 }\ninterface GBox<T> { value: T }\ninterface Outer extends NS.Inner { o: 1 }\n",
+    "more.ts": "interface Dup { b: 2 }\nvar counter = 1;\nfunction tick(): number { return counter; }\n"
   }
 ]

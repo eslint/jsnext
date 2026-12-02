@@ -24,6 +24,8 @@ import {
 	TYS_CONSTRUCTOR,
 	TYS_INTERFACE,
 	TYS_REFERENCE,
+	TYPES_F_MODULE,
+	TYPES_H_FLAGS,
 	TY_DATA1,
 	TY_MEMBER_COUNT,
 	TY_MEMBER_FIRST,
@@ -43,6 +45,12 @@ export class ForeignTypes {
 
 	/** Whether any name the file exports is marked `@deprecated`. */
 	readonly hasDeprecatedExports: boolean;
+
+	/**
+	 * Whether the file is a module, whose exports are what it exports; a
+	 * script's are the globals it declares.
+	 */
+	readonly isModule: boolean;
 
 	/** Type ID to the member ID each of its member names has. */
 	readonly #members = new Map<number, Map<string, number>>();
@@ -69,6 +77,7 @@ export class ForeignTypes {
 		const reader = new TypesBufferReader(buffer);
 
 		this.reader = reader;
+		this.isModule = (reader.words[TYPES_H_FLAGS] & TYPES_F_MODULE) !== 0;
 
 		let deprecated = false;
 

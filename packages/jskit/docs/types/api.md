@@ -24,7 +24,7 @@ package, or imported from a file — the same three-way provenance
 
 ## Options
 
-`inferTypes(parsed, scope, options)` takes two:
+`inferTypes(parsed, scope, options)` takes four:
 
 - **`text`** — the program text, for a parse buffer that cannot otherwise
   reach it.
@@ -53,6 +53,43 @@ package, or imported from a file — the same three-way provenance
     type that reaches a reader through two files or more is still
     followed. Infer files in dependency order and each buffer carries
     what the next one needs.
+
+- **`globals`** — the type buffers of the files whose globals the program
+  can name: a project's ambient declarations, a package's
+  `declare const $`. A name that no scope of the program declares, and
+  that the standard library does not declare either, is typed by what the
+  buffer that declares it says:
+
+    ```js
+    const ambient = inferTypes(ambientParsed, analyze(ambientParsed));
+    const types = inferTypes(parsed, analyze(parsed), {
+    	globals: [ambient],
+    });
+    ```
+
+    Only a **script** declares globals this way — a file with no `import`
+    and no `export` at its top level, which is most `.d.ts` files that
+    are not a module's own. Every type buffer says which kind of file it
+    was written for (`TYPES_F_MODULE` in the header's flags word), so a
+    module's buffer in the list is passed over and a host can hand over
+    every buffer it has without sorting them. Which files are in reach —
+    a `tsconfig.json`'s `include`, its `types`, a
+    `/// <reference>` — is the caller's to decide.
+
+    Three things are deliberately not read. A name **two** of the buffers
+    declare is typed by neither, because declarations of one global merge
+    across files and no one buffer describes the result. A name the
+    standard library declares is the library's, whatever a script adds to
+    it. And `declare global { }` inside a module is not a script's
+    declaration and is not in any buffer's globals.
+
+    A global keeps its name in the buffer that names it: `origin` is
+    `"global"`, as it is for a name nothing declares. What the walk read
+    through it is recorded at every node — `shape.area()` is a `number`
+    — but a query about the type itself, such as `getPropertyNames()` of
+    a value typed by a global interface, is answered as "not known",
+    since a reader is not handed the script's buffer. A file that imports
+    from one that uses globals should be given the same list.
 
 ## Usage
 

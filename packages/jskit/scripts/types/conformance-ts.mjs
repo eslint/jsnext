@@ -1580,8 +1580,19 @@ function resolveProgramFile(importer, specifier) {
 const programBuffers = new Map();
 
 /**
+ * Whether a program's file is a script: one with no `import` and no
+ * `export`, whose top-level names are globals of the whole program.
+ * @param path The file's path.
+ * @returns `true` for a script.
+ */
+function isProgramScript(path) {
+	return !/^\s*(?:import|export)\b/mu.test(fixtures.get(path));
+}
+
+/**
  * The parse and type buffers of a program's file, the type buffer made
- * with those of the files it imports, each made the same way first.
+ * with those of the files it imports, each made the same way first, and
+ * with those of the program's scripts for the globals they declare.
  * @param path The file's path.
  * @returns The buffers, or `null` for a file that imports itself through
  *      others, which is given without that import.
@@ -1610,7 +1621,21 @@ function programBuffersOf(path) {
 		}
 	}
 
-	const made = { parsed, types: inferTypes(parsed, scope, { imports }) };
+	/*
+	 * A script is made with no globals but the library's, so that two of
+	 * them never wait on each other; what it says of another script's
+	 * names is then nothing, which is less than the checker says.
+	 */
+	const globals = isProgramScript(path)
+		? []
+		: programFiles
+				.get(path)
+				.filter(isProgramScript)
+				.map(script => programBuffersOf(script).types);
+	const made = {
+		parsed,
+		types: inferTypes(parsed, scope, { imports, globals }),
+	};
 
 	programBuffers.set(path, made);
 

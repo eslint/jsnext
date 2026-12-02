@@ -110,6 +110,14 @@ export const TYPES_H_CALL_COUNT = 27;
 /** How many words the header occupies. */
 export const TYPES_HEADER_WORDS = 28;
 
+/**
+ * A bit of the header's flags word: the file is a module, one with an
+ * `import` or an `export` at its top level. What a module's exports
+ * section lists is what it exports; what a script's lists is the globals
+ * it declares, which is why only a script's buffer is read for globals.
+ */
+export const TYPES_F_MODULE = 1;
+
 //-----------------------------------------------------------------------------
 // Records
 //-----------------------------------------------------------------------------

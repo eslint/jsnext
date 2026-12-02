@@ -297,6 +297,7 @@ pub fn infer_types(
     lib: Option<bool>,
     specifiers: Option<Vec<String>>,
     imports: Option<Vec<JsArrayBuffer>>,
+    globals: Option<Vec<JsArrayBuffer>>,
 ) -> Result<JsArrayBuffer> {
     let parse_buffer = parsed.into_value()?;
     let parse_words = jskit_core::scope::words_of(&parse_buffer);
@@ -324,12 +325,29 @@ pub fn infer_types(
         imported.push((specifier.encode_utf16().collect::<Vec<u16>>(), foreign));
     }
 
+    let mut ambient = Vec::new();
+
+    // The type buffer of each file whose globals the program can name.
+    for buffer in globals.unwrap_or_default() {
+        let value = buffer.into_value()?;
+
+        ambient.push(
+            jskit_core::types::foreign::ForeignTypes::new(&value).ok_or_else(|| {
+                Error::new(
+                    Status::InvalidArg,
+                    "The buffer is not a type buffer.".to_string(),
+                )
+            })?,
+        );
+    }
+
     let types_buffer = jskit_core::types::infer_types(
         &parse_words,
         units,
         &scope_words,
         lib.unwrap_or(true),
         &imported,
+        &ambient,
     );
 
     Ok(env.create_arraybuffer_with_data(types_buffer)?.into_raw())

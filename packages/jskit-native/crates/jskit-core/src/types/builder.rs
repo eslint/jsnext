@@ -30,6 +30,9 @@ pub struct TypesBuilder {
     /// Export records, `EXPORT_WORDS` words each, in source order.
     exports: Vec<u32>,
 
+    /// The header's flags word: `TYPES_F_*` bits.
+    flags: u32,
+
     /// The handle of every identifier that names something deprecated.
     deprecated: BTreeSet<u32>,
 
@@ -72,6 +75,7 @@ impl TypesBuilder {
             pool: vec![0],
             node_types: Vec::with_capacity(1024),
             exports: Vec::new(),
+            flags: 0,
             deprecated: BTreeSet::new(),
             calls: BTreeMap::new(),
             indexed: BTreeMap::new(),
@@ -345,6 +349,12 @@ impl TypesBuilder {
     }
 
     /// Records the type of a node.
+    /// Notes that the file is a module: what its exports section lists is
+    /// what it exports, and none of it is a global.
+    pub fn mark_module(&mut self) {
+        self.flags |= TYPES_F_MODULE;
+    }
+
     /// Lists a name the file exports: the string ID of the name, the type
     /// of its value, the type it declares, and the pool handle of a
     /// generic alias's type parameters.
@@ -588,7 +598,7 @@ impl TypesBuilder {
 
         out[TYPES_H_MAGIC] = TYPES_BUFFER_MAGIC;
         out[TYPES_H_VERSION] = TYPES_BUFFER_VERSION;
-        out[TYPES_H_FLAGS] = 0;
+        out[TYPES_H_FLAGS] = self.flags;
         out[TYPES_H_TYPE_COUNT] = type_count as u32;
         out[TYPES_H_MEMBER_COUNT] = member_count as u32;
         out[TYPES_H_SYMBOL_COUNT] = symbol_count as u32;
