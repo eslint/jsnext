@@ -1385,6 +1385,26 @@ list; fixed; generic;`;
 		expect(indexesAt(code, "constrained;")).toEqual(["[number]: string"]);
 	});
 
+	it("leaves the elements of an array literal to what is around it", () => {
+		const code = `type Kind = "a" | "b";
+const free = ["a", "b"];
+const given: Kind[] = ["a", "b"];
+free;`;
+		const fixture = typesOf(code);
+		const start = code.lastIndexOf("[");
+		const found = fixture.queries.getIndexSignatures({
+			type: "ArrayExpression",
+			start,
+			end: start + '["a", "b"]'.length,
+		})!;
+
+		// `Kind` there to the checker, and `string` to the walk.
+		expect(found.map(index => index.typeId)).toEqual([0]);
+
+		// Nothing around this one gives it a type.
+		expect(indexesAt(code, "free;")).toEqual(["[number]: string"]);
+	});
+
 	it("leaves a class's static signature to its constructor", () => {
 		const code = `class K { [key: string]: unknown; static [key: string]: number }
 const k = new K();

@@ -378,7 +378,12 @@ function addedByGlobals(type, sourceFile) {
 		: added.flatMap(declaration =>
 				declaration.members
 					.filter(member => member.name !== undefined)
-					.map(member => member.name.getText()),
+					.map(member =>
+						ts.isStringLiteral(member.name) ||
+						ts.isIdentifier(member.name)
+							? member.name.text
+							: member.name.getText(),
+					),
 			);
 }
 
@@ -402,8 +407,10 @@ function addedBySelf(type, sourceFile) {
 	 */
 	if (
 		declarations === undefined ||
-		!declarations.some(declaration =>
-			LIBRARY_FILE.test(declaration.getSourceFile().fileName),
+		!declarations.some(
+			declaration =>
+				declaration.getSourceFile() !== sourceFile &&
+				LIBRARY_FILE.test(declaration.getSourceFile().fileName),
 		) ||
 		declarations.some(declaration => {
 			const name = declaration.getSourceFile().fileName;
@@ -428,7 +435,12 @@ function addedBySelf(type, sourceFile) {
 		: added.flatMap(declaration =>
 				declaration.members
 					.filter(member => member.name !== undefined)
-					.map(member => member.name.getText()),
+					.map(member =>
+						ts.isStringLiteral(member.name) ||
+						ts.isIdentifier(member.name)
+							? member.name.text
+							: member.name.getText(),
+					),
 			);
 }
 
