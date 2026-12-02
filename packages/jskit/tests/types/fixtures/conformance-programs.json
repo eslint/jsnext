@@ -86,5 +86,10 @@
     "main.ts": "export {};\ndeclare global {\n\tinterface Settings { mine: 1;\n/** @deprecated */ gone: 3 }\n\tinterface GBox<T> { extra: T[]; pair(): [T, T] }\n\tinterface Array<T> { mine: T; concat(x: 1): 1 }\n\tinterface Promise<T> { done: T }\n\tinterface One { c: 3 }\n\tinterface Alone { x: 1 }\n}\ndeclare const settings: Settings; declare const box: GBox<string>;\ndeclare const a: Array<string>; declare const p: Promise<number>; declare const one: One; declare const alone: Alone;\nsettings.mine; settings.theirs; settings.gone; box.extra; box.pair(); box.value;\na.mine; [1].mine; a.length; p.done; one.a; one.b; one.c; alone.x;\n",
     "script.d.ts": "interface Settings { theirs: 2 }\ninterface GBox<T> { value: T }\ninterface One { a: 1 }\n",
     "second.d.ts": "interface One { b: 2 }\n"
+  },
+  {
+    "main.ts": "import make from \"fn\"; import Thing from \"cls\"; import N from \"ns\"; import p from \"plain\"; import d from \"both\";\nimport * as sns from \"ns\"; import * as sp from \"plain\"; import m from \"merged\";\nimport Local from \"./local\"; import o from \"obj\";\nmake(\"a\"); new Thing().x; Thing.s; N.a; N.f(); p.a; p; d; o;\nsns.a; sns.f(); sns; sp.a; sp; m(); m.extra; new Local().y; Local;\ndeclare const t: Thing; t.x; t; declare const i: N.I; i.i; i;\n",
+    "ambient.d.ts": "declare module \"fn\" { function make(a: string): number; export = make; }\ndeclare module \"cls\" { class Thing { x: number; static s: string } export = Thing; }\ndeclare module \"ns\" { namespace N { const a: 1; function f(): 2; interface I { i: 3 } } export = N; }\ndeclare module \"obj\" { const o: { a: 1; default: 2 }; export = o; }\ndeclare module \"plain\" { const p: { a: 1 }; export = p; }\ndeclare module \"both\" { const d: 1; export default d; }\ndeclare module \"merged\" { function m(): 1; namespace m { const extra: 2 } export = m; }\n",
+    "local.d.ts": "declare class Local { y: string }\nexport = Local;\n"
   }
 ]

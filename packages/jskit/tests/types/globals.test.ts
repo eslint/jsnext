@@ -1402,10 +1402,58 @@ export { x as again };`;
 			"rel.z => number",
 			// An expression is no name, and is not read.
 			"expr => export=",
-			// What `import *` and a default import make of it is not read.
-			"star => star",
-			"d => default",
+			// `import *` and a default import bind it too.
+			"star => { y: number }",
+			"d => { y: number }",
 			"new Mine().c => number",
+		]);
+	});
+
+	it("is what a default import binds, and `import *` where it is not called", () => {
+		expect(
+			statements(
+				'import make from "fn"; import Thing from "cls"; import N from "ns"; import o from "obj"; import p from "plain"; import d from "both";\nimport * as sfn from "fn"; import * as scls from "cls"; import * as sns from "ns"; import * as sp from "plain"; import m from "merged";\nimport Local from "./local"; import * as sLocal from "./local"; import named from "named"; import { a as one } from "ns";\nmake("a"); new Thing().x; Thing.s; N.a; N.f(); o; p.a; d;\nsfn; scls; sns.a; sns.f(); sp.a; m(); m.extra; new Local().y; sLocal; named; one;\ndeclare const t: Thing; t.x; declare const i: N.I; i.i; declare const j: sns.I; j.i;',
+				{
+					globals: [
+						typesOf(
+							'declare module "fn" { function make(a: string): number; export = make; }\ndeclare module "cls" { class Thing { x: number; static s: string } export = Thing; }\ndeclare module "ns" { namespace N { const a: 1; function f(): 2; interface I { i: 3 } } export = N; }\ndeclare module "obj" { const o: { a: 1; default: 2 }; export = o; }\ndeclare module "named" { interface Shape { a: 1 } const o: Shape; export = o; }\ndeclare module "plain" { const p: { a: 1 }; export = p; }\ndeclare module "both" { const d: 1; export default d; }\ndeclare module "merged" { function m(): 1; namespace m { const extra: 2 } export = m; }',
+						),
+					],
+					imports: {
+						"./local": typesOf(
+							"declare class Local { y: string } export = Local;",
+						),
+					},
+				},
+			),
+		).toEqual([
+			'make("a") => number',
+			"new Thing().x => number",
+			"Thing.s => string",
+			"N.a => 1",
+			"N.f() => 2",
+			// What is assigned has a `default` of its own, which is not read.
+			"o => default",
+			"p.a => 1",
+			// A module's own default is its default.
+			"d => 1",
+			// A function or a class imported whole is the checker's to make.
+			"sfn => sfn",
+			"scls => scls",
+			"sns.a => 1",
+			"sns.f() => 2",
+			"sp.a => 1",
+			"m() => 1",
+			"m.extra => 2",
+			"new Local().y => string",
+			"sLocal => sLocal",
+			// A value typed by a name may have a `default` out of sight.
+			"named => default",
+			// A named import is not read.
+			"one => a",
+			"t.x => number",
+			"i.i => 3",
+			"j.i => unknown",
 		]);
 	});
 
