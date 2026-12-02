@@ -76,12 +76,35 @@ package, or imported from a file — the same three-way provenance
     a `tsconfig.json`'s `include`, its `types`, a
     `/// <reference>` — is the caller's to decide.
 
-    Three things are deliberately not read. A name **two** of the buffers
-    declare is typed by neither, because declarations of one global merge
-    across files and no one buffer describes the result. A name the
-    standard library declares is the library's, whatever a script adds to
-    it. And `declare global { }` inside a module is not a script's
-    declaration and is not in any buffer's globals.
+    Declarations of one global merge across files, and two of those
+    merges are read. A name one buffer makes a value and another a type —
+    `interface Store` here, `declare const Store: …` there — is each of
+    them. And a class or an interface that **several** buffers declare has
+    the members of every declaration, provided none of the declarations
+    takes type parameters:
+
+    ```ts
+    // a.d.ts
+    interface Settings {
+    	theme: string;
+    }
+    // b.d.ts
+    interface Settings {
+    	locale: string;
+    }
+    // with both buffers in `globals`, a `Settings` has `theme` and `locale`
+    ```
+
+    A member two of the declarations have — an overload, or one property
+    written twice — is not typed, and neither is a member two of them
+    inherit with different types. Every other merge is typed by none of
+    its parts: a function declared in two files, a namespace, an enum, an
+    interface with type parameters.
+
+    Two things are deliberately not read. A name the standard library
+    declares is the library's, whatever a script adds to it. And
+    `declare global { }` inside a module is not a script's declaration
+    and is not in any buffer's globals.
 
     A global keeps its name in the buffer that names it: `origin` is
     `"global"`, as it is for a name nothing declares. A class or an
