@@ -704,6 +704,129 @@ export default function main() {}`,
 	});
 });
 
+describe("where an import comes from", () => {
+	const leaf = `export const value = "a";
+export interface Shape { area(): number }
+export default function main() {}`;
+	const code = `import main, { value, Shape as Form, "quoted-name" as quoted } from "./leaf.js";
+import * as everything from './leaf.js';
+import type { Shape } from "./leaf.js";
+import "./side-effect.js";
+import escaped from "./with\\u0041.js";
+value; Form; everything;`;
+	const buffers = buffersOf(code);
+	const queries = new Types(buffers.types, buffers.parsed);
+
+	/**
+	 * A reference to the first node of a type whose text is given.
+	 * @param type The node's type.
+	 * @param text The node's text.
+	 * @returns The reference.
+	 */
+	function at(
+		type: string,
+		text: string,
+	): { type: string; start: number; end: number } {
+		const start = code.indexOf(text);
+
+		return { type, start, end: start + text.length };
+	}
+
+	it("answers for the name an import declares, and for its specifier", () => {
+		expect(queries.getImportSource(at("Identifier", "value"))).toEqual({
+			specifier: "./leaf.js",
+			name: "value",
+		});
+		expect(
+			queries.getImportSource(at("ImportSpecifier", "Shape as Form")),
+		).toEqual({ specifier: "./leaf.js", name: "Shape" });
+		expect(queries.getImportSource(at("Identifier", "Form"))).toEqual({
+			specifier: "./leaf.js",
+			name: "Shape",
+		});
+
+		// A name written as a string is the string.
+		const quoted = code.indexOf("as quoted") + 3;
+
+		expect(
+			queries.getImportSource({
+				type: "Identifier",
+				start: quoted,
+				end: quoted + 6,
+			}),
+		).toEqual({ specifier: "./leaf.js", name: "quoted-name" });
+	});
+
+	it("names a default import and a module taken whole", () => {
+		expect(
+			queries.getImportSource(at("ImportDefaultSpecifier", "main")),
+		).toEqual({ specifier: "./leaf.js", name: "default" });
+		expect(
+			queries.getImportSource(
+				at("ImportNamespaceSpecifier", "* as everything"),
+			),
+		).toEqual({ specifier: "./leaf.js", name: "*" });
+		expect(queries.getImportSource(at("Identifier", "everything"))).toEqual(
+			{ specifier: "./leaf.js", name: "*" },
+		);
+	});
+
+	it("is what resolveTypeExport() takes", () => {
+		const types = buffersOf(leaf).types;
+		const source = queries.getImportSource(at("Identifier", "Form"))!;
+		const found = resolveTypeExport(
+			specifier =>
+				specifier === "./leaf.js" ? { id: "/leaf.ts", types } : null,
+			source.specifier,
+			source.name,
+			"/main.ts",
+		);
+
+		expect(found?.id).toBe("/leaf.ts");
+		expect(found?.name).toBe("Shape");
+		expect(found?.export.isType).toBe(true);
+		expect(found?.export.isValue).toBe(false);
+	});
+
+	it("answers by node index as it does by position", () => {
+		const reference = at("Identifier", "value");
+		let node = 0;
+
+		for (let index = 1; node === 0; index++) {
+			if (
+				queries.getImportSource(index) !== null &&
+				queries.getImportSource(index)?.name === "value"
+			) {
+				node = index;
+			}
+		}
+
+		expect(queries.getImportSource(node)).toEqual(
+			queries.getImportSource(reference),
+		);
+	});
+
+	it("answers null for anything that is no import's name", () => {
+		const use = code.lastIndexOf("value;");
+
+		// A use of the name is a reference, for the scope analysis to resolve.
+		expect(
+			queries.getImportSource({
+				type: "Identifier",
+				start: use,
+				end: use + 5,
+			}),
+		).toBeNull();
+		expect(
+			queries.getImportSource(at("Literal", '"./leaf.js"')),
+		).toBeNull();
+		expect(queries.getImportSource(1)).toBeNull();
+
+		// A specifier with an escape in it is the parser's to decode.
+		expect(queries.getImportSource(at("Identifier", "escaped"))).toBeNull();
+	});
+});
+
 describe("what a property is known by", () => {
 	it("is one number for every read of one property", () => {
 		const code = `interface Point { x: number; y: number }
