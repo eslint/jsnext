@@ -4809,11 +4809,21 @@ export class Types<TNode extends number = number> {
 		if (this.isArrayById(apparent)) {
 			const element = buffer.typeField(apparent, TY_DATA0);
 
+			/*
+			 * An array literal typed by what is around it has elements of
+			 * the type it is given there, which may be narrower than what
+			 * the walk made of them: `"a" | "b"` and not `string`.
+			 */
+			const given =
+				buffer.typeField(apparent, TY_NODE) !== 0 &&
+				!this.#isWritten(apparent) &&
+				!this.#isFreeLiteral(apparent);
+
 			return [
 				{
 					keyTypeId: TYPE_NUMBER,
 					typeId:
-						buffer.listCount(element) > 0
+						buffer.listCount(element) > 0 && !given
 							? buffer.listItem(element, 0)
 							: TYPE_NONE,
 					readonly:

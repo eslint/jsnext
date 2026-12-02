@@ -729,7 +729,9 @@ TNext>` for a `Generator<number>`. `null` where a type
           and one written as a name has those of what the name stands
           for, the library's `PropertyKey` among them. An array is read by number, so
           `readonly string[]` answers with one readonly signature from
-          `number` to `string`. An object literal has one for a key
+          `number` to `string`; an array literal typed by what is
+          around it has `TYPE_NONE` for the `typeId`, since its
+          elements are of the type it is given there. An object literal has one for a key
           computed from no literal, `{ [text]: 1 }`. The checker makes
           its type of the properties', each one widened, and a
           string's is made of them all: `string | number` for
