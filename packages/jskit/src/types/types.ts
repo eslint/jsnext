@@ -59,6 +59,7 @@ import {
 	N_FunctionExpression,
 	N_Identifier,
 	N_Literal,
+	N_TemplateLiteral,
 	N_MemberExpression,
 	N_MethodDefinition,
 	N_NewExpression,
@@ -415,7 +416,24 @@ interface Unrecorded {
 
 	/** How many properties an object literal writes, spreads among them. */
 	size: number;
+
+	/**
+	 * The type each property of an object literal has once the checker
+	 * widens it, where every one is a string, a number, a bigint, or a
+	 * boolean: what an index signature of the literal's is typed by.
+	 * `null` for a literal with any other property, a spread, or a
+	 * member under a symbol.
+	 */
+	values: number[] | null;
 }
+
+/** The types `Unrecorded.values` holds, in the order a union lists them. */
+const WIDENED_VALUES: readonly number[] = [
+	TYPE_STRING,
+	TYPE_NUMBER,
+	TYPE_BIGINT,
+	TYPE_BOOLEAN,
+];
 
 /** What an object brings to the object literal it is spread into. */
 interface Spread {
@@ -5602,9 +5620,19 @@ export class Types<TNode extends number = number> {
 
 		for (let key = 0; key < COMPUTED_INDEXES.length; key++) {
 			if ((unrecorded.computed & COMPUTED_INDEXES[key]) !== 0) {
+				/*
+				 * A string's index is typed by every property the literal
+				 * writes, widened: `string | number` for
+				 * `{ [text]: 1, a: "s" }`. A number's and a symbol's are
+				 * typed by some of them, which is not told apart here.
+				 */
 				structure.indexes.push({
 					keyTypeId: COMPUTED_INDEX_KEYS[key],
-					typeId: TYPE_NONE,
+					typeId:
+						unrecorded.computed === TMF_INDEX_STRING &&
+						unrecorded.values !== null
+							? this.#unionOf(unrecorded.values, false)
+							: TYPE_NONE,
 					readonly: false,
 				});
 			}
@@ -5785,6 +5813,41 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
+	 * The type a property of an object literal has once the checker
+	 * widens it, where that is a string, a number, a bigint, or a boolean:
+	 * a literal written as the value, by the type it widens to, and a
+	 * name, a member, a call, or a template whose type is one of those
+	 * already. A name whose type is a literal may be widened or kept,
+	 * which nothing here says.
+	 * @param value The node index of the property's value.
+	 * @returns The type's ID, or `TYPE_NONE` for any other value.
+	 */
+	#widenedValue(value: number): number {
+		const buffer = this.#buffer;
+		const reader = this.#reader;
+		const kind = value === 0 ? 0 : reader.kind(value);
+
+		if (kind === N_Literal) {
+			return this.#candidate(value, kind);
+		}
+
+		if (
+			kind !== N_Identifier &&
+			kind !== N_MemberExpression &&
+			kind !== N_CallExpression &&
+			kind !== N_TemplateLiteral
+		) {
+			return TYPE_NONE;
+		}
+
+		const type = this.#resolved(
+			buffer.typeOfNode(typeNodeHandle(reader, value)),
+		);
+
+		return WIDENED_VALUES.indexOf(type) === -1 ? TYPE_NONE : type;
+	}
+
+	/**
 	 * Reads off a declaration what its record leaves out: a member
 	 * under a well-known symbol, an index signature keyed by a symbol or
 	 * a template pattern, and for an object literal a member under a
@@ -5806,6 +5869,7 @@ export class Types<TNode extends number = number> {
 			spreads: [],
 			computed: 0,
 			size: 0,
+			values: null,
 		};
 
 		if (handle === 0) {
@@ -5818,23 +5882,44 @@ export class Types<TNode extends number = number> {
 		if (kind === N_ObjectExpression) {
 			const properties = reader.field(node, NODE_A);
 			const size = reader.listSize(properties);
+			let values: number[] | null = [];
 
 			for (let i = 0; i < size; i++) {
 				const property = reader.listItem(properties, i);
 				const first = reader.field(property, NODE_A);
 
 				if (reader.kind(property) === N_SpreadElement) {
+					values = null;
 					unrecorded.spreads.push(
 						this.#resolved(
 							buffer.typeOfNode(typeNodeHandle(reader, first)),
 						),
 					);
-				} else if ((reader.flags(property) & NF_COMPUTED) !== 0) {
+
+					continue;
+				}
+
+				const value = this.#widenedValue(
+					reader.field(property, NODE_B),
+				);
+
+				if (value === TYPE_NONE) {
+					values = null;
+				} else if (values !== null && values.indexOf(value) === -1) {
+					values.push(value);
+				}
+
+				if ((reader.flags(property) & NF_COMPUTED) !== 0) {
 					const key = buffer.typeOfNode(
 						typeNodeHandle(reader, first),
 					);
-					const name =
-						this.#symbolKey(first) ?? this.#literalKey(key);
+					const symbol = this.#symbolKey(first);
+					const name = symbol ?? this.#literalKey(key);
+
+					// A member under a symbol is no part of a string's index.
+					if (symbol !== null) {
+						values = null;
+					}
 
 					if (name !== null) {
 						unrecorded.names.push(name);
@@ -5858,6 +5943,12 @@ export class Types<TNode extends number = number> {
 			}
 
 			unrecorded.size = size;
+			unrecorded.values =
+				values === null
+					? null
+					: WIDENED_VALUES.filter(
+							type => values.indexOf(type) !== -1,
+						);
 
 			return unrecorded;
 		}

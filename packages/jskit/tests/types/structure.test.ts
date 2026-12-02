@@ -428,11 +428,15 @@ byString; byNumber; bySymbol; byUnion; byBoth; byAny; constant;`;
 		expect(propertiesAt(code, "byUnion;")).toEqual(["c"]);
 		expect(propertiesAt(code, "byBoth;")).toEqual([]);
 
-		// The type of such a signature is the checker's to make.
-		expect(indexesAt(code, "byString;")).toEqual(["[string]: unknown"]);
+		// A string's is typed by every property, each one widened.
+		expect(indexesAt(code, "byString;")).toEqual([
+			"[string]: string | number",
+		]);
+		expect(indexesAt(code, "byUnion;")).toEqual(["[string]: number"]);
+
+		// Any other is typed by some of them, which is the checker's to say.
 		expect(indexesAt(code, "byNumber;")).toEqual(["[number]: unknown"]);
 		expect(indexesAt(code, "bySymbol;")).toEqual(["[symbol]: unknown"]);
-		expect(indexesAt(code, "byUnion;")).toEqual(["[string]: unknown"]);
 		expect(indexesAt(code, "byBoth;")).toEqual([
 			"[string]: unknown",
 			"[number]: unknown",
@@ -441,6 +445,48 @@ byString; byNumber; bySymbol; byUnion; byBoth; byAny; constant;`;
 		// `any` may be a number, and a constant's signature is readonly.
 		expect(propertiesAt(code, "byAny;")).toBeNull();
 		expect(propertiesAt(code, "constant;")).toBeNull();
+	});
+
+	it("types the index signature a computed key makes by the properties", () => {
+		const code = `declare const text: string;
+declare const flag: boolean;
+declare const kept: "a";
+let s = "z";
+const own = "q";
+const one = { [text]: 1 };
+const same = { [text]: "a", x: "b" };
+const every = { [text]: true, x: 1n, y: s, z: flag, w: 2 };
+const method = { [text]: 1, m() {} };
+const getter = { [text]: 1, get x() { return "a"; } };
+const named = { [text]: 1, x: own };
+const declared = { [text]: 1, x: kept };
+const nothing = { [text]: 1, x: null };
+const list = { [text]: 1, x: [1] };
+const symbol = { [text]: 1, [Symbol.iterator]: 2 };
+const negative = { [text]: -1 };
+one; same; every; method; getter; named; declared; nothing; list; symbol; negative;`;
+
+		expect(indexesAt(code, "one;")).toEqual(["[string]: number"]);
+		expect(indexesAt(code, "same;")).toEqual(["[string]: string"]);
+
+		// In the order the checker lists a union of them.
+		expect(indexesAt(code, "every;")).toEqual([
+			"[string]: string | number | bigint | boolean",
+		]);
+
+		// A property that is none of those, or may be widened or kept.
+		for (const name of [
+			"method",
+			"getter",
+			"named",
+			"declared",
+			"nothing",
+			"list",
+			"symbol",
+			"negative",
+		]) {
+			expect(indexesAt(code, `${name};`)).toEqual(["[string]: unknown"]);
+		}
 	});
 
 	it("lists what an object literal spreads in of a class's instance", () => {
