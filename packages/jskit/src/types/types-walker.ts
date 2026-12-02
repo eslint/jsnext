@@ -507,6 +507,13 @@ interface GlobalName {
 	 * or when those that do make no one type this reads.
 	 */
 	types: ForeignSource[];
+
+	/**
+	 * The buffers that each declare the name a function and nothing
+	 * else, when more than one does: its signatures are theirs, in the
+	 * buffers' order. Empty otherwise.
+	 */
+	functions: ForeignSource[];
 }
 
 /** The buffers of a name that is no merged global. */
@@ -1472,6 +1479,15 @@ export class TypesWalker {
 	 * `#globals` that declare an interface of its name, and so add to it.
 	 */
 	readonly #libraryAdded = new Map<number, ForeignSource[]>();
+
+	/** The type of each function several buffers of `#globals` declare. */
+	readonly #globalFunctions = new Map<string, number>();
+
+	/**
+	 * The overloaded function made of each list of signatures several
+	 * declarations hold between them, by the list and the order tried.
+	 */
+	readonly #joined = new Map<string, number>();
 
 	/**
 	 * A name to what the buffers of `#globals` make of it, `null` for a
@@ -3042,7 +3058,9 @@ export class TypesWalker {
 
 			return named === null
 				? 0
-				: (named.value === null ? 0 : EXF_VALUE) |
+				: (named.value === null && named.functions.length === 0
+						? 0
+						: EXF_VALUE) |
 						(named.types.length === 0 ? 0 : EXF_TYPE);
 		}
 
@@ -3115,18 +3133,32 @@ export class TypesWalker {
 		if (parts.length === 0) {
 			named = null;
 		} else if (parts.length === 1) {
-			named = { only: parts[0], value: parts[0], types: parts };
+			named = {
+				only: parts[0],
+				value: parts[0],
+				types: parts,
+				functions: NO_SOURCES,
+			};
 		} else {
 			const types: ForeignSource[] = [];
 			let value: ForeignSource | null = null;
 			let values = 0;
 			let whole = true;
+			let functions = true;
 
 			for (let i = 0; i < parts.length; i++) {
-				const flags = parts[i].types.reader.exportField(
-					parts[i].types.exportOf(name),
-					EX_FLAGS,
-				);
+				const reader = parts[i].types.reader;
+				const entry = parts[i].types.exportOf(name);
+				const flags = reader.exportField(entry, EX_FLAGS);
+				const made = reader.exportField(entry, EX_VALUE);
+
+				// A function and nothing else: an overload of the others.
+				functions &&=
+					(flags & (EXF_VALUE | EXF_TYPE | EXF_NAMESPACE)) ===
+						EXF_VALUE &&
+					made !== TYPE_NONE &&
+					(reader.typeField(made, TY_SHAPE) & ~TYS_OVERLOADED) ===
+						TYS_FUNCTION;
 
 				// A part that says nothing of the name leaves it unknown.
 				whole &&=
@@ -3200,6 +3232,7 @@ export class TypesWalker {
 				only: null,
 				value: whole && values === 1 ? value : null,
 				types: whole ? types : [],
+				functions: functions ? parts : NO_SOURCES,
 			};
 		}
 
@@ -17978,6 +18011,12 @@ export class TypesWalker {
 				: (this.#globalNamed(name)?.value ?? null);
 
 		if (source === null) {
+			const functions = this.#globalNamed(name)?.functions;
+
+			if (functions !== undefined && functions.length !== 0) {
+				return this.#globalFunction(name, functions);
+			}
+
 			const own = this.#ownGlobal(name);
 
 			return own === -1 ? TYPE_NONE : this.#builder.symbolType(own);
@@ -17991,6 +18030,152 @@ export class TypesWalker {
 			),
 			FOREIGN_DEPTH,
 		);
+	}
+
+	/**
+	 * The type of a global function several scripts given declare: one
+	 * function with the signatures of each, in the scripts' order, which
+	 * is the order the checker tries them in.
+	 * @param name The global's name.
+	 * @param parts The buffers that declare it.
+	 * @returns The type ID, `TYPE_NONE` when a signature is out of reach.
+	 */
+	#globalFunction(name: string, parts: ForeignSource[]): number {
+		const known = this.#globalFunctions.get(name);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		const declared: number[] = [];
+
+		for (let i = 0; i < parts.length; i++) {
+			declared.push(
+				this.#importType(
+					parts[i],
+					parts[i].types.reader.exportField(
+						parts[i].types.exportOf(name),
+						EX_VALUE,
+					),
+					FOREIGN_DEPTH,
+				),
+			);
+		}
+
+		const type = this.#joinedOverloads(declared);
+
+		this.#globalFunctions.set(name, type);
+
+		return type;
+	}
+
+	/**
+	 * One function for what several declarations of a name each make a
+	 * function: its signatures are theirs. The checker tries a later
+	 * declaration's before an earlier one's, and before either, every
+	 * signature with a parameter whose type is written as a literal —
+	 * which only the declaration's own text says, so such a function is
+	 * not made.
+	 * @param parts The type each declaration makes, in the declarations'
+	 *      order.
+	 * @returns The type ID, `TYPE_NONE` where one is no function, and
+	 *      where a parameter's type is a literal.
+	 */
+	#joinedOverloads(parts: number[]): number {
+		const builder = this.#builder;
+		const signatures: number[] = [];
+		let ordered: number[] = [];
+
+		for (let i = 0; i < parts.length; i++) {
+			const part = parts[i];
+			const shape =
+				part === TYPE_NONE ? 0 : builder.typeField(part, TY_SHAPE);
+			let tried: number[];
+
+			if (shape === TYS_FUNCTION) {
+				tried = [part];
+			} else if (shape === (TYS_FUNCTION | TYS_OVERLOADED)) {
+				const pool = builder.typeField(part, TY_DATA0);
+
+				tried = [];
+
+				for (let j = 0; j < builder.poolCount(pool); j++) {
+					tried.push(builder.poolItem(pool, j));
+				}
+			} else {
+				return TYPE_NONE;
+			}
+
+			for (let j = 0; j < tried.length; j++) {
+				const parameters = builder.typeField(tried[j], TY_DATA0);
+
+				for (let k = 0; k < builder.poolCount(parameters); k++) {
+					if (this.#isLiteralTyped(builder.poolItem(parameters, k))) {
+						return TYPE_NONE;
+					}
+				}
+
+				signatures.push(tried[j]);
+			}
+
+			ordered = (this.#candidates.get(part) ?? tried).concat(ordered);
+		}
+
+		const key = `${signatures.join()}|${ordered.join()}`;
+		const known = this.#joined.get(key);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		const type = this.#overloadType(
+			signatures,
+			builder.poolList(signatures),
+		);
+
+		this.#candidates.set(type, ordered);
+		builder.setCallOrder(type, builder.poolList(ordered));
+		this.#joined.set(key, type);
+
+		return type;
+	}
+
+	/**
+	 * Whether a parameter's type may be one written as a literal: a
+	 * literal, `null`, or a union with either in it, as an optional
+	 * parameter's is.
+	 * @param type The parameter's type ID.
+	 * @returns `true` when it may be.
+	 */
+	#isLiteralTyped(type: number): boolean {
+		const builder = this.#builder;
+		const literal =
+			TYF_STRING_LITERAL |
+			TYF_NUMBER_LITERAL |
+			TYF_BOOLEAN_LITERAL |
+			TYF_BIGINT_LITERAL |
+			TYF_NULL;
+		const flags = builder.typeField(type, TY_FLAGS);
+
+		if ((flags & literal) !== 0) {
+			return true;
+		}
+
+		if ((flags & TYF_UNION) !== 0) {
+			const pool = builder.typeField(type, TY_DATA0);
+
+			for (let i = 0; i < builder.poolCount(pool); i++) {
+				if (
+					(builder.typeField(builder.poolItem(pool, i), TY_FLAGS) &
+						literal) !==
+					0
+				) {
+					return true;
+				}
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -18337,7 +18522,7 @@ export class TypesWalker {
 				SY_NAME,
 			),
 		);
-		let owner: ForeignSource | null = null;
+		const owners: ForeignSource[] = [];
 
 		for (let i = 0; i < parts.length; i++) {
 			if (
@@ -18346,42 +18531,48 @@ export class TypesWalker {
 					name,
 				) !== -1
 			) {
-				if (owner !== null) {
-					return TYPE_NONE;
-				}
-
-				owner = parts[i];
+				owners.push(parts[i]);
 			}
 		}
 
-		if (owner === null) {
+		if (owners.length === 0) {
 			return undefined;
 		}
 
-		if (library.types.memberOf(declared, name) !== -1) {
-			return TYPE_NONE;
-		}
-
-		const added = this.#foreignDeclared(owner, global);
-		const theirs = this.#parameterNames(owner, added);
 		const ours = this.#parameterNames(library, declared);
+		const found: number[] = [];
 
-		// The checker merges only declarations that write one list.
-		if (
-			theirs === null ||
-			ours === null ||
-			theirs.length !== ours.length ||
-			theirs.some((text, i) => text !== ours[i])
-		) {
-			return TYPE_NONE;
+		// The library's own comes first: it is declared first.
+		if (library.types.memberOf(declared, name) !== -1) {
+			found.push(this.#partMember(library, declared, name, depth));
 		}
 
-		return this.#reparametered(
-			owner,
-			library,
-			global,
-			this.#partMember(owner, added, name, depth),
-		);
+		for (let i = 0; i < owners.length; i++) {
+			const added = this.#foreignDeclared(owners[i], global);
+			const theirs = this.#parameterNames(owners[i], added);
+
+			// The checker merges only declarations that write one list.
+			if (
+				theirs === null ||
+				ours === null ||
+				theirs.length !== ours.length ||
+				theirs.some((text, at) => text !== ours[at])
+			) {
+				return TYPE_NONE;
+			}
+
+			found.push(
+				this.#reparametered(
+					owners[i],
+					library,
+					global,
+					this.#partMember(owners[i], added, name, depth),
+				),
+			);
+		}
+
+		// Two that declare it declare overloads of one method, or nothing.
+		return found.length === 1 ? found[0] : this.#joinedOverloads(found);
 	}
 
 	/**
@@ -18469,35 +18660,39 @@ export class TypesWalker {
 		depth: number,
 		toward: ForeignSource,
 	): number {
-		let owner = -1;
+		const owned: number[] = [];
 
 		for (let i = 0; i < parts.length; i++) {
-			if (
-				parts[i].types.memberOf(
-					this.#foreignDeclared(parts[i], global),
-					name,
-				) !== -1
-			) {
-				if (owner !== -1) {
+			const declared = this.#foreignDeclared(parts[i], global);
+
+			if (parts[i].types.memberOf(declared, name) !== -1) {
+				// A class's method and an interface's are not read as one.
+				if (
+					owned.length !== 0 &&
+					(parts[0].types.reader.typeField(
+						this.#foreignDeclared(parts[0], global),
+						TY_SHAPE,
+					) &
+						TYS_CLASS) !==
+						0
+				) {
 					return TYPE_NONE;
 				}
 
-				owner = i;
+				owned.push(
+					this.#reparametered(
+						parts[i],
+						toward,
+						global,
+						this.#partMember(parts[i], declared, name, depth),
+					),
+				);
 			}
 		}
 
-		if (owner !== -1) {
-			return this.#reparametered(
-				parts[owner],
-				toward,
-				global,
-				this.#partMember(
-					parts[owner],
-					this.#foreignDeclared(parts[owner], global),
-					name,
-					depth,
-				),
-			);
+		if (owned.length !== 0) {
+			// Two that declare it declare overloads of one method, or nothing.
+			return owned.length === 1 ? owned[0] : this.#joinedOverloads(owned);
 		}
 
 		let found = TYPE_NONE;

@@ -1973,15 +1973,30 @@ what, if anything, they make between them:
   every reader of a single record quiet — index signatures, call
   signatures, heritage — and the two that matter ask for the parts
   themselves. A member read goes to `#mergedGlobalMember()`: a member one
-  declaration has is that declaration's, one that two have is an
-  overload or a repeat and is not read, and one that none has is read
+  declaration has is that declaration's, one that two have is a method
+  with the signatures of both where `#joinedOverloads()` can make
+  one, and one that none has is read
   through the bases of each, where all that inherit it agree. And
   `#copyDeclared()` makes one record for all the parts, whichever part
   it is asked for, with the first part's type parameters, so a base
   `interface Wide extends Merged` names inside one script is the whole
   type too.
-- **Anything else** — a function declared twice, a namespace, an enum,
-  declarations whose type parameters differ — is read from none of them.
+- **Several functions** — each buffer making the name a function and
+  nothing else — are one overloaded function, made by
+  `#joinedOverloads()` from the type each buffer exports. The record
+  lists the signatures in the buffers' order, and its call order
+  (`TP_ORDER`) is the checker's: each later declaration's signatures
+  before those of the ones before it, every declaration's in the order
+  it tries its own. The checker also moves every signature with a
+  parameter written as a literal to the front, which it reads off the
+  declaration's syntax; a buffer keeps the parameter's type and not how
+  it was written, so a signature with a parameter that is a literal,
+  `null`, or a union holding either stops the whole function being
+  made. One record is made for each list of signatures, however often
+  the name is read.
+- **Anything else** — a function beside a constant, a namespace, an
+  enum, declarations whose type parameters differ — is read from none
+  of them.
 
 The copy lists every member where the parts add up: no member name twice,
 at most one index signature, and no part after the first that is called
@@ -2002,8 +2017,9 @@ library's parameters by `#reparametered()`, so that the caller applies
 the reference's type arguments as it does to any member of the library.
 Asking first is what lets an addition come before a member a base has,
 as `name` on `TypeError` comes before `Error`'s. A member two buffers
-add, or one the library declares too, is an overload or a repeat, and is
-not read from either. `#libraryAdded` keeps the buffers that add to each
+add, or one the library declares too, is an overload where every
+declaration makes it a function — the library's signatures first in the
+record and last in the order tried — and is not read otherwise. `#libraryAdded` keeps the buffers that add to each
 interface, so a walk given no globals pays one comparison a lookup.
 
 The queries read a library type's property list, call and index

@@ -526,6 +526,11 @@ struct GlobalName {
     /// parameters, which merge — the class's first. Empty when none does,
     /// or when those that do make no one type this reads.
     types: Vec<usize>,
+
+    /// The buffers that each declare the name a function and nothing
+    /// else, when more than one does: its signatures are theirs, in the
+    /// buffers' order. Empty otherwise.
+    functions: Vec<usize>,
 }
 
 /// Where a narrowing that nothing writes to ends: never.
@@ -1136,6 +1141,13 @@ pub struct TypesWalker<'a, 'b> {
     /// it.
     library_added: HashMap<u32, Vec<usize>>,
 
+    /// The type of each function several buffers of `globals` declare.
+    global_functions: HashMap<Vec<u16>, u32>,
+
+    /// The overloaded function made of each list of signatures several
+    /// declarations hold between them, by the list and the order tried.
+    joined: HashMap<(Vec<u32>, Vec<u32>), u32>,
+
     /// The buffers of the scripts whose globals the program can name, as
     /// positions in `sources`, in the order given.
     globals: Vec<usize>,
@@ -1555,6 +1567,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             part_sources: HashMap::new(),
             part_hidden: HashMap::new(),
             library_added: HashMap::new(),
+            global_functions: HashMap::new(),
+            joined: HashMap::new(),
             hidden_declared: HashMap::new(),
             imported_aliases: HashMap::new(),
             imported_entries: HashMap::new(),
@@ -2319,7 +2333,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             // What the scripts that declare it between them make it.
             return match self.global_named(name) {
                 Some(named) => {
-                    (if named.value.is_some() { EXF_VALUE } else { 0 })
+                    (if named.value.is_some() || !named.functions.is_empty() {
+                        EXF_VALUE
+                    } else {
+                        0
+                    })
                         | (if named.types.is_empty() { 0 } else { EXF_TYPE })
                 }
                 None => 0,
@@ -2379,6 +2397,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 only: Some(parts[0]),
                 value: Some(parts[0]),
                 types: parts,
+                functions: Vec::new(),
             });
         }
 
@@ -2386,13 +2405,22 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut value: Option<usize> = None;
         let mut values = 0;
         let mut whole = true;
+        let mut functions = true;
 
         for &part in &parts {
             let foreign = self.sources[part].types;
-            let flags = match foreign.export_of(name) {
-                Some(entry) => foreign.export_field(entry, EX_FLAGS),
-                None => 0,
+            let (flags, made) = match foreign.export_of(name) {
+                Some(entry) => (
+                    foreign.export_field(entry, EX_FLAGS),
+                    foreign.export_field(entry, EX_VALUE),
+                ),
+                None => (0, TYPE_NONE),
             };
+
+            // A function and nothing else: an overload of the others.
+            functions &= (flags & (EXF_VALUE | EXF_TYPE | EXF_NAMESPACE)) == EXF_VALUE
+                && made != TYPE_NONE
+                && (foreign.type_field(made, TY_SHAPE) & !TYS_OVERLOADED) == TYS_FUNCTION;
 
             // A part that says nothing of the name leaves it unknown.
             whole &= (flags & EXF_NAMESPACE) == 0 && (flags & (EXF_VALUE | EXF_TYPE)) != 0;
@@ -2459,6 +2487,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             only: None,
             value: if whole && values == 1 { value } else { None },
             types: if whole { types } else { Vec::new() },
+            functions: if functions { parts } else { Vec::new() },
         })
     }
 
@@ -15264,6 +15293,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             _ => self.global_named(name).and_then(|named| named.value),
         };
         let Some(source) = found else {
+            let functions = match self.global_named(name) {
+                Some(named) => named.functions,
+                None => Vec::new(),
+            };
+
+            if !functions.is_empty() {
+                return self.global_function(name, &functions);
+            }
+
             let own = self.own_global(name);
 
             return if own == -1 {
@@ -15280,6 +15318,135 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
             None => TYPE_NONE,
         }
+    }
+
+    /// The type of a global function several scripts given declare: one
+    /// function with the signatures of each, in the scripts' order, which
+    /// is the order the checker tries them in. `TYPE_NONE` when a
+    /// signature is out of reach.
+    fn global_function(&mut self, name: &[u16], parts: &[usize]) -> u32 {
+        if let Some(&known) = self.global_functions.get(name) {
+            return known;
+        }
+
+        let mut declared: Vec<u32> = Vec::new();
+
+        for &source in parts {
+            let types = self.sources[source].types;
+
+            declared.push(match types.export_of(name) {
+                Some(entry) => {
+                    self.import_type(source, types.export_field(entry, EX_VALUE), FOREIGN_DEPTH)
+                }
+                None => TYPE_NONE,
+            });
+        }
+
+        let ty = self.joined_overloads(&declared);
+
+        self.global_functions.insert(name.to_vec(), ty);
+
+        ty
+    }
+
+    /// One function for what several declarations of a name each make a
+    /// function: its signatures are theirs. The checker tries a later
+    /// declaration's before an earlier one's, and before either, every
+    /// signature with a parameter whose type is written as a literal —
+    /// which only the declaration's own text says, so such a function is
+    /// not made. `parts` is the type each declaration makes, in the
+    /// declarations' order. `TYPE_NONE` where one is no function, and
+    /// where a parameter's type is a literal.
+    fn joined_overloads(&mut self, parts: &[u32]) -> u32 {
+        let mut signatures: Vec<u32> = Vec::new();
+        let mut ordered: Vec<u32> = Vec::new();
+
+        for &part in parts {
+            let shape = if part == TYPE_NONE {
+                0
+            } else {
+                self.builder.type_field(part, TY_SHAPE)
+            };
+            let mut tried: Vec<u32> = Vec::new();
+
+            if shape == TYS_FUNCTION {
+                tried.push(part);
+            } else if shape == (TYS_FUNCTION | TYS_OVERLOADED) {
+                let pool = self.builder.type_field(part, TY_DATA0);
+
+                for j in 0..self.builder.pool_count(pool) {
+                    tried.push(self.builder.pool_item(pool, j));
+                }
+            } else {
+                return TYPE_NONE;
+            }
+
+            for &signature in &tried {
+                let parameters = self.builder.type_field(signature, TY_DATA0);
+
+                for k in 0..self.builder.pool_count(parameters) {
+                    if self.is_literal_typed(self.builder.pool_item(parameters, k)) {
+                        return TYPE_NONE;
+                    }
+                }
+
+                signatures.push(signature);
+            }
+
+            let mut next = match self.candidates.get(&part) {
+                Some(known) => known.clone(),
+                None => tried,
+            };
+
+            next.extend(ordered);
+            ordered = next;
+        }
+
+        let key = (signatures.clone(), ordered.clone());
+
+        if let Some(&known) = self.joined.get(&key) {
+            return known;
+        }
+
+        let pool = self.builder.pool_list(&signatures);
+        let ty = self.overload_type(&signatures, pool);
+        let order = self.builder.pool_list(&ordered);
+
+        self.candidates.insert(ty, ordered);
+        self.builder.set_call_order(ty, order);
+        self.joined.insert(key, ty);
+
+        ty
+    }
+
+    /// Whether a parameter's type may be one written as a literal: a
+    /// literal, `null`, or a union with either in it, as an optional
+    /// parameter's is.
+    fn is_literal_typed(&self, ty: u32) -> bool {
+        let literal = TYF_STRING_LITERAL
+            | TYF_NUMBER_LITERAL
+            | TYF_BOOLEAN_LITERAL
+            | TYF_BIGINT_LITERAL
+            | TYF_NULL;
+        let flags = self.builder.type_field(ty, TY_FLAGS);
+
+        if (flags & literal) != 0 {
+            return true;
+        }
+
+        if (flags & TYF_UNION) != 0 {
+            let pool = self.builder.type_field(ty, TY_DATA0);
+
+            for i in 0..self.builder.pool_count(pool) {
+                if (self.builder.type_field(self.builder.pool_item(pool, i), TY_FLAGS) & literal)
+                    != 0
+                {
+                    return true;
+                }
+            }
+        }
+
+        false
     }
 
     /// A member read through a reference to a type another buffer declares:
@@ -15471,40 +15638,50 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         let types = self.sources[library].types;
         let global = types.string(types.symbol_field(types.type_field(declared, TY_SYMBOL) - 1, SY_NAME));
-        let mut owner: Option<usize> = None;
+        let mut owners: Vec<usize> = Vec::new();
 
         for &part in &parts {
             let added = self.foreign_declared(part, global);
 
             if self.sources[part].types.member_of(added, name).is_some() {
-                if owner.is_some() {
-                    return Some(TYPE_NONE);
-                }
-
-                owner = Some(part);
+                owners.push(part);
             }
         }
 
-        let owner = owner?;
+        if owners.is_empty() {
+            return None;
+        }
 
+        let mut found: Vec<u32> = Vec::new();
+
+        // The library's own comes first: it is declared first.
         if types.member_of(declared, name).is_some() {
-            return Some(TYPE_NONE);
+            found.push(self.part_member(library, declared, name, depth));
         }
 
-        let added = self.foreign_declared(owner, global);
+        for &owner in &owners {
+            let added = self.foreign_declared(owner, global);
 
-        // The checker merges only declarations that write one list.
-        match (
-            self.parameter_names(owner, added),
-            self.parameter_names(library, declared),
-        ) {
-            (Some(theirs), Some(ours)) if theirs == ours => {}
-            _ => return Some(TYPE_NONE),
+            // The checker merges only declarations that write one list.
+            match (
+                self.parameter_names(owner, added),
+                self.parameter_names(library, declared),
+            ) {
+                (Some(theirs), Some(ours)) if theirs == ours => {}
+                _ => return Some(TYPE_NONE),
+            }
+
+            let member = self.part_member(owner, added, name, depth);
+
+            found.push(self.reparametered(owner, library, global, member));
         }
 
-        let member = self.part_member(owner, added, name, depth);
-
-        Some(self.reparametered(owner, library, global, member))
+        // Two that declare it declare overloads of one method, or nothing.
+        Some(if found.len() == 1 {
+            found[0]
+        } else {
+            self.joined_overloads(&found)
+        })
     }
 
     /// The type parameters of a class or interface another buffer holds,
@@ -15564,25 +15741,34 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         depth: u32,
         toward: usize,
     ) -> u32 {
-        let mut owner: Option<usize> = None;
+        let mut owned: Vec<u32> = Vec::new();
 
         for &part in parts {
             let declared = self.foreign_declared(part, global);
 
             if self.sources[part].types.member_of(declared, name).is_some() {
-                if owner.is_some() {
-                    return TYPE_NONE;
+                // A class's method and an interface's are not read as one.
+                if !owned.is_empty() {
+                    let first = self.foreign_declared(parts[0], global);
+
+                    if (self.sources[parts[0]].types.type_field(first, TY_SHAPE) & TYS_CLASS) != 0 {
+                        return TYPE_NONE;
+                    }
                 }
 
-                owner = Some(part);
+                let member = self.part_member(part, declared, name, depth);
+
+                owned.push(self.reparametered(part, toward, global, member));
             }
         }
 
-        if let Some(part) = owner {
-            let declared = self.foreign_declared(part, global);
-            let member = self.part_member(part, declared, name, depth);
-
-            return self.reparametered(part, toward, global, member);
+        if !owned.is_empty() {
+            // Two that declare it declare overloads of one method, or nothing.
+            return if owned.len() == 1 {
+                owned[0]
+            } else {
+                self.joined_overloads(&owned)
+            };
         }
 
         let mut found = TYPE_NONE;
