@@ -512,6 +512,12 @@ struct ModuleParts<'b> {
     parts: Vec<&'b ForeignTypes>,
 }
 
+/// A default import binds what the module's `export =` assigns.
+const ASSIGNED_DEFAULT: u32 = 1;
+
+/// An `import *` binds it too.
+const ASSIGNED_WHOLE: u32 = 2;
+
 /// What the scripts given make of one global name.
 struct GlobalName {
     /// The one buffer that declares the name, `None` when several do.
@@ -4063,9 +4069,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             decl = scope_definition_field(self.scope_words, def, D_NAME);
 
             if scope_definition_field(self.scope_words, def, D_TYPE) == DEF_CODE_IMPORT {
-                if let Some(from) =
-                    self.import_source(scope_definition_field(self.scope_words, def, D_PARENT))
-                {
+                let from =
+                    self.import_source(scope_definition_field(self.scope_words, def, D_PARENT));
+
+                if let Some(from) = &from {
                     origin = if from.first() == Some(&(b'.' as u16))
                         || from.first() == Some(&(b'/' as u16))
                     {
@@ -4073,11 +4080,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     } else {
                         TYO_PACKAGE
                     };
-                    specifier = self.builder.intern(&from) + 1;
+                    specifier = self.builder.intern(from) + 1;
                 }
 
-                name =
-                    self.imported_name(scope_definition_field(self.scope_words, def, D_NODE), name);
+                name = self.imported_name(
+                    scope_definition_field(self.scope_words, def, D_NODE),
+                    name,
+                    from.as_deref(),
+                );
                 decl = scope_definition_field(self.scope_words, def, D_NODE);
             }
         }
@@ -4118,7 +4128,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     }
 
     /// The name an import binding was exported under.
-    fn imported_name(&mut self, handle: u32, fallback: u32) -> u32 {
+    fn imported_name(&mut self, handle: u32, fallback: u32, from: Option<&[u16]>) -> u32 {
         if handle == 0 {
             return fallback;
         }
@@ -4137,8 +4147,21 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.builder.intern(&units);
         }
 
+        // A module that ends in `export =` has that for its default.
         if kind == N_IMPORT_DEFAULT_SPECIFIER {
-            return self.builder.intern_ascii("default");
+            return self.builder.intern_ascii(match from {
+                Some(from) if (self.assigned_export(from) & ASSIGNED_DEFAULT) != 0 => EXPORT_ASSIGN,
+                _ => "default",
+            });
+        }
+
+        // And is that, imported whole, where it is nothing to call.
+        if kind == N_IMPORT_NAMESPACE_SPECIFIER {
+            if let Some(from) = from {
+                if (self.assigned_export(from) & ASSIGNED_WHOLE) != 0 {
+                    return self.builder.intern_ascii(EXPORT_ASSIGN);
+                }
+            }
         }
 
         // `import x = require("m")` binds what `export =` exports.
@@ -4149,6 +4172,55 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         fallback
+    }
+
+    /// How a module that ends in `export =` is imported by an `import`
+    /// declaration. Its default import is what it assigns, with the
+    /// checker's synthetic default or without: a program that compiles
+    /// reads one thing either way, unless what is assigned has a member
+    /// named `default`, which is then the default. An `import *` is what
+    /// it assigns too, where that is nothing called or constructed — the
+    /// checker gives one of those a type of its own under
+    /// `esModuleInterop`. `0` for a module with no `export =`, one with
+    /// a `default` of its own, and one whose assigned value is a name
+    /// whose members are not in hand.
+    fn assigned_export(&self, from: &[u16]) -> u32 {
+        let default: Vec<u16> = "default".encode_utf16().collect();
+        let assign: Vec<u16> = EXPORT_ASSIGN.encode_utf16().collect();
+        let mut found = 0;
+
+        for types in self.parts_of(from).parts {
+            if types.export_of(&default).is_some() {
+                return 0;
+            }
+
+            let Some(entry) = types.export_of(&assign) else {
+                continue;
+            };
+            let value = types.export_field(entry, EX_VALUE);
+            let shape = if value < TYPE_INTRINSIC_COUNT {
+                0
+            } else {
+                types.type_field(value, TY_SHAPE)
+            };
+
+            if found != 0
+                || (shape & TYS_REFERENCE) != 0
+                || (value >= TYPE_INTRINSIC_COUNT && types.member_of(value, &default).is_some())
+            {
+                return 0;
+            }
+
+            found = if value >= TYPE_INTRINSIC_COUNT
+                && (shape & (TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED | TYS_CALLABLE)) == 0
+            {
+                ASSIGNED_DEFAULT | ASSIGNED_WHOLE
+            } else {
+                ASSIGNED_DEFAULT
+            };
+        }
+
+        found
     }
 
     /// The node a handle names.
@@ -12544,17 +12616,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 continue;
             }
 
-            if ast.kind(specifier) == N_IMPORT_NAMESPACE_SPECIFIER {
+            let named = self.symbol_for(symbol as u32);
+            let name = self
+                .builder
+                .string_at(self.builder.symbol_field(named, SY_NAME))
+                .to_vec();
+
+            // What a module assigns is bound as `import x = require()` has it.
+            if ast.kind(specifier) != N_IMPORT_NAMESPACE_SPECIFIER
+                || is_ascii_name(&name, EXPORT_ASSIGN)
+            {
+                self.declare_binding(local, symbol as u32, Some(&name));
+            } else {
                 self.namespace_imports.insert(symbol as u32);
                 self.declare_binding(local, symbol as u32, None);
-            } else {
-                let named = self.symbol_for(symbol as u32);
-                let name = self
-                    .builder
-                    .string_at(self.builder.symbol_field(named, SY_NAME))
-                    .to_vec();
-
-                self.declare_binding(local, symbol as u32, Some(&name));
             }
         }
     }

@@ -2120,6 +2120,18 @@ module's buffer has no such export the binding is the module as a whole,
 which `#namespaceImports` records so that `x.member` reads as
 `ns.member` does. `export *` and a namespace's members skip the name.
 
+An `import` declaration reaches the same export. `#assignedExport()`
+says how, for a specifier: a default import is an import of `export=`
+where one buffer of the module has that export, none has a `default`,
+and what is assigned is no reference and has no member named `default`
+— the one case where the checker's default is something else. An
+`import *` is too, where what is assigned is in addition nothing called
+or constructed: under `esModuleInterop` the checker wraps one of those
+in a type with a `default` of its own, and without it the import does
+not compile. `#importedName()` answers `export=` for either, so the
+binding's symbol is the one `import x = require()` makes and nothing
+after it tells them apart.
+
 **Which buffers a specifier means** is `#partsOf()`, and it answers with
 a whole and a list of parts. The whole is the one buffer that says
 everything of the module: the ambient module of that name where one
@@ -2145,8 +2157,8 @@ declare has the whole's members, and `import * as ns` of a module with
 parts and no whole is not known.
 
 What is not read: the names `export * from` and an `import` bring into
-an ambient body from a module the script was not given; a default,
-named, or namespace import of a module with `export =`; an augmentation
+an ambient body from a module the script was not given; a named
+import of a module with `export =`; an augmentation
 under a relative specifier, which would need the host's resolution to
 match; and an augmentation in the file that writes it.
 

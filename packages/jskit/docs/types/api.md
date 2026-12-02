@@ -212,6 +212,15 @@ package, or imported from a file — the same three-way provenance
       `imports`. A module with no `export =` is bound whole, as
       `import * as x` binds it. A type read this way is named
       `export=`, as a default export's is named `default`.
+      A **default import** of such a module, `import x from "legacy"`,
+      binds the same thing — which is what a program that compiles
+      means by it, under `esModuleInterop` or without — unless what is
+      assigned has a member named `default`, or is a value typed by a
+      name, whose members are not looked through: then the binding is
+      not read. `import * as x` binds it too where what is assigned is
+      a namespace or an object; a function or a class imported whole is
+      a type the checker makes up under `esModuleInterop`, and is not
+      read. `getImportSource()` names such a binding `export=`.
     - **A pattern**, `declare module "*.css"`, stands for every specifier
       it fits that is no key of `imports` and no module declared by
       name. Of several that fit, the one with the longest text before
@@ -223,8 +232,9 @@ package, or imported from a file — the same three-way provenance
       exports, and a buffer in `globals` that does is read the same way:
       beside the module's own buffer, name by name.
 
-    Not read: a default, named, or `import *` import of a module with
-    `export =`; an `export =` of anything but a name; an interface two
+    Not read: a named import of a module with `export =`, and a type
+    named through an `import *` of one; an `export =` of anything but
+    a name; an interface two
     declarations of a module add members to, which has the members of
     the module's own buffer alone; a module added to under a relative
     specifier; and what a module adds to another in the file doing the

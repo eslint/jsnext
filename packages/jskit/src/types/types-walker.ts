@@ -516,6 +516,12 @@ interface GlobalName {
 	functions: ForeignSource[];
 }
 
+/** A default import binds what the module's `export =` assigns. */
+const ASSIGNED_DEFAULT = 1;
+
+/** An `import *` binds it too. */
+const ASSIGNED_WHOLE = 2;
+
 /** The buffers of a name that is no merged global. */
 const NO_SOURCES: ForeignSource[] = [];
 
@@ -5048,6 +5054,7 @@ export class TypesWalker {
 				name = this.#importedName(
 					scope.definitionField(def, D_NODE),
 					name,
+					from,
 				);
 				decl = scope.definitionField(def, D_NODE);
 			}
@@ -5091,9 +5098,14 @@ export class TypesWalker {
 	 * The name an import binding was exported under.
 	 * @param handle The handle of the specifier node.
 	 * @param fallback The local name's string ID.
+	 * @param from The module's specifier, `null` when there is none.
 	 * @returns The string ID of the imported name.
 	 */
-	#importedName(handle: number, fallback: number): number {
+	#importedName(
+		handle: number,
+		fallback: number,
+		from: string | null,
+	): number {
 		if (handle === 0) {
 			return fallback;
 		}
@@ -5111,8 +5123,23 @@ export class TypesWalker {
 			);
 		}
 
+		// A module that ends in `export =` has that for its default.
 		if (kind === N_ImportDefaultSpecifier) {
-			return this.#builder.intern("default");
+			return this.#builder.intern(
+				from !== null &&
+					(this.#assignedExport(from) & ASSIGNED_DEFAULT) !== 0
+					? EXPORT_ASSIGN
+					: "default",
+			);
+		}
+
+		// And is that, imported whole, where it is nothing to call.
+		if (
+			kind === N_ImportNamespaceSpecifier &&
+			from !== null &&
+			(this.#assignedExport(from) & ASSIGNED_WHOLE) !== 0
+		) {
+			return this.#builder.intern(EXPORT_ASSIGN);
 		}
 
 		// `import x = require("m")` binds what `export =` exports.
@@ -5125,6 +5152,66 @@ export class TypesWalker {
 		}
 
 		return fallback;
+	}
+
+	/**
+	 * How a module that ends in `export =` is imported by an `import`
+	 * declaration. Its default import is what it assigns, with the
+	 * checker's synthetic default or without: a program that compiles
+	 * reads one thing either way, unless what is assigned has a member
+	 * named `default`, which is then the default. An `import *` is what
+	 * it assigns too, where that is nothing called or constructed — the
+	 * checker gives one of those a type of its own under
+	 * `esModuleInterop`.
+	 * @param from The module's specifier.
+	 * @returns `ASSIGNED_*` bits; `0` for a module with no `export =`,
+	 *      one with a `default` of its own, and one whose assigned value
+	 *      is a name whose members are not in hand.
+	 */
+	#assignedExport(from: string): number {
+		const parts = this.#partsOf(from).parts;
+		let found = 0;
+
+		for (let i = 0; i < parts.length; i++) {
+			if (parts[i].exportOf("default") !== -1) {
+				return 0;
+			}
+
+			const entry = parts[i].exportOf(EXPORT_ASSIGN);
+
+			if (entry === -1) {
+				continue;
+			}
+
+			const reader = parts[i].reader;
+			const value = reader.exportField(entry, EX_VALUE);
+			const shape =
+				value < TYPE_INTRINSIC_COUNT
+					? 0
+					: reader.typeField(value, TY_SHAPE);
+
+			if (
+				found !== 0 ||
+				(shape & TYS_REFERENCE) !== 0 ||
+				(value >= TYPE_INTRINSIC_COUNT &&
+					parts[i].memberOf(value, "default") !== -1)
+			) {
+				return 0;
+			}
+
+			found =
+				value >= TYPE_INTRINSIC_COUNT &&
+				(shape &
+					(TYS_FUNCTION |
+						TYS_CONSTRUCTOR |
+						TYS_OVERLOADED |
+						TYS_CALLABLE)) ===
+					0
+					? ASSIGNED_DEFAULT | ASSIGNED_WHOLE
+					: ASSIGNED_DEFAULT;
+		}
+
+		return found;
 	}
 
 	/**
@@ -14866,17 +14953,18 @@ export class TypesWalker {
 				continue;
 			}
 
-			if (reader.kind(specifier) === N_ImportNamespaceSpecifier) {
+			const exported = builder.stringAt(
+				builder.symbolField(this.#symbolFor(symbol), SY_NAME),
+			);
+
+			if (reader.kind(specifier) !== N_ImportNamespaceSpecifier) {
+				this.#declareBinding(local, symbol, exported);
+			} else if (exported === EXPORT_ASSIGN) {
+				// What the module assigns, as `import x = require()` has it.
+				this.#declareBinding(local, symbol, exported);
+			} else {
 				this.#namespaceImports.add(symbol);
 				this.#declareBinding(local, symbol, null);
-			} else {
-				this.#declareBinding(
-					local,
-					symbol,
-					builder.stringAt(
-						builder.symbolField(this.#symbolFor(symbol), SY_NAME),
-					),
-				);
 			}
 		}
 	}
