@@ -685,7 +685,10 @@ template whose every placeholder is a literal type, `boolean`, or a
   private. `T[K]` reads the key off the object
   type exactly as a computed read does, for a key that is one literal
   type, a union of them, `string`, or `number`. `unique symbol` is a symbol type
-  of its declaration's own.
+  of its declaration's own. So is a `const` initialized with a call of the global
+  `Symbol` or `Symbol.for`, as the checker reads one. Either is a plain
+  `symbol` wherever else it is kept: in another name, `const` or not,
+  and in an array literal.
 - **A member read through a reference with type arguments** takes them.
   The type the declaration states for the member is rewritten with each
   of the declaration's type parameters replaced by the argument written

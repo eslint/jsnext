@@ -5741,6 +5741,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.builder.type_field(type_id, TY_DATA1);
         }
 
+        // One symbol of its own is a `symbol` wherever else it is kept.
+        if flags == TYF_UNIQUE_SYMBOL {
+            return TYPE_SYMBOL;
+        }
+
         if (flags & (TYF_STRING_LITERAL | TYF_TEMPLATE_LITERAL)) != 0 {
             return TYPE_STRING;
         }
@@ -20207,6 +20212,30 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         ast.kind(name) == N_IDENTIFIER && is_ascii_name(&ast.name(name), "const")
     }
 
+    /// Whether an expression makes a symbol where it stands: a call of
+    /// `Symbol` or of `Symbol.for`, with `Symbol` the global.
+    fn makes_symbol(&self, node: u32) -> bool {
+        let ast = self.ast;
+
+        if ast.kind(node) != N_CALL_EXPRESSION {
+            return false;
+        }
+
+        let mut callee = ast.field(node, NODE_A);
+
+        if ast.kind(callee) == N_MEMBER_EXPRESSION
+            && (ast.flags(callee) & NF_COMPUTED) == 0
+            && ast.kind(ast.field(callee, NODE_B)) == N_IDENTIFIER
+            && is_ascii_name(&ast.name(ast.field(callee, NODE_B)), "for")
+        {
+            callee = ast.field(callee, NODE_A);
+        }
+
+        ast.kind(callee) == N_IDENTIFIER
+            && is_ascii_name(&ast.name(callee), "Symbol")
+            && self.resolved_symbol(callee, RF_VALUE) == -1
+    }
+
     /// Whether an expression is a name whose one declaration states its
     /// type: a variable or a parameter written with an annotation. The
     /// type read from it is the one the program stated, so a literal type
@@ -24383,7 +24412,22 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 // binding too, and which is never an evolving one.
                 let kept = is_const
                     || (!loop_head && (self.is_assertion(init) || self.is_annotated_name(init)));
-                let stored = if kept {
+
+                // A `const` whose value is a symbol made on the spot is a
+                // symbol of its own, as one annotated `unique symbol` is.
+                // Such a symbol read into any other name is a `symbol`
+                // there, `const` or not.
+                let stored = if decl_kind == DECL_CONST
+                    && !loop_head
+                    && init_type == TYPE_SYMBOL
+                    && self.makes_symbol(init)
+                {
+                    let handle = self.handle(id);
+
+                    self.builder
+                        .add_type(TYF_UNIQUE_SYMBOL, 0, 0, 0, 0, 0, 0, handle)
+                } else if kept && self.builder.type_field(init_type, TY_FLAGS) != TYF_UNIQUE_SYMBOL
+                {
                     init_type
                 } else {
                     self.widen(init_type)

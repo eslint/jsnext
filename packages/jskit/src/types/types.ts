@@ -5859,8 +5859,16 @@ export class Types<TNode extends number = number> {
 				return false;
 			}
 
+			/*
+			 * An object with no property of its own, `{}`, is no
+			 * constituent to the checker: it gives the rest of them to
+			 * the literal as optional members.
+			 */
 			for (let j = 0; j < found.length; j++) {
-				if (found[j].indexes.length !== 0) {
+				if (
+					found[j].indexes.length !== 0 ||
+					found[j].names.length === 0
+				) {
 					return false;
 				}
 			}
@@ -6203,7 +6211,17 @@ export class Types<TNode extends number = number> {
 					 */
 					const index = this.#computedIndex(key);
 
-					if (index === 0 || !this.#isFreeLiteral(type)) {
+					/*
+					 * A symbol read off anything but a name may be one of
+					 * its own, as a class's `static readonly` one is,
+					 * which names a member the walk has no name for.
+					 */
+					if (
+						index === 0 ||
+						!this.#isFreeLiteral(type) ||
+						(index === TMF_INDEX_SYMBOL &&
+							reader.kind(first) !== N_Identifier)
+					) {
 						return null;
 					}
 

@@ -7031,6 +7031,11 @@ export class TypesWalker {
 			return this.#builder.typeField(type, TY_DATA1);
 		}
 
+		// One symbol of its own is a `symbol` wherever else it is kept.
+		if (flags === TYF_UNIQUE_SYMBOL) {
+			return TYPE_SYMBOL;
+		}
+
 		if ((flags & (TYF_STRING_LITERAL | TYF_TEMPLATE_LITERAL)) !== 0) {
 			return TYPE_STRING;
 		}
@@ -23998,6 +24003,37 @@ export class TypesWalker {
 	}
 
 	/**
+	 * Whether an expression makes a symbol where it stands: a call of
+	 * `Symbol` or of `Symbol.for`, with `Symbol` the global.
+	 * @param node The expression node's index.
+	 * @returns `true` for such a call.
+	 */
+	#makesSymbol(node: number): boolean {
+		const reader = this.#reader;
+
+		if (reader.kind(node) !== N_CallExpression) {
+			return false;
+		}
+
+		let callee = reader.field(node, NODE_A);
+
+		if (
+			reader.kind(callee) === N_MemberExpression &&
+			(reader.flags(callee) & NF_COMPUTED) === 0 &&
+			reader.kind(reader.field(callee, NODE_B)) === N_Identifier &&
+			this.#ast.name(reader.field(callee, NODE_B)) === "for"
+		) {
+			callee = reader.field(callee, NODE_A);
+		}
+
+		return (
+			reader.kind(callee) === N_Identifier &&
+			this.#ast.name(callee) === "Symbol" &&
+			this.#resolvedSymbol(callee, RF_VALUE) === -1
+		);
+	}
+
+	/**
 	 * Whether an expression is a name whose one declaration states its
 	 * type: a variable or a parameter written with an annotation. The type
 	 * read from it is the one the program stated, so a literal type it
@@ -29656,7 +29692,32 @@ export class TypesWalker {
 					(!loop &&
 						(this.#isAssertion(init) ||
 							this.#isAnnotatedName(init)));
-				const bound = kept ? initType : this.#widen(initType);
+				/*
+				 * A `const` whose value is a symbol made on the spot is a
+				 * symbol of its own, as one annotated `unique symbol` is.
+				 * Such a symbol read into any other name is a `symbol`
+				 * there, `const` or not.
+				 */
+				const bound =
+					declKind === DECL_CONST &&
+					!loop &&
+					initType === TYPE_SYMBOL &&
+					this.#makesSymbol(init)
+						? this.#builder.addType(
+								TYF_UNIQUE_SYMBOL,
+								0,
+								0,
+								0,
+								0,
+								0,
+								0,
+								this.#handle(id),
+							)
+						: kept &&
+							  this.#builder.typeField(initType, TY_FLAGS) !==
+									TYF_UNIQUE_SYMBOL
+							? initType
+							: this.#widen(initType);
 				const valueFlags =
 					this.#builder.typeField(bound, TY_FLAGS) &
 					~(TYF_UNION | TYF_INTERSECTION);
