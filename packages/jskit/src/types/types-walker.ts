@@ -143,6 +143,7 @@ import {
 	N_TSEnumMember,
 	N_TSExportAssignment,
 	N_TSFunctionType,
+	N_TSExternalModuleReference,
 	N_TSImportEqualsDeclaration,
 	N_TSIndexedAccessType,
 	N_TSIndexSignature,
@@ -278,6 +279,7 @@ import {
 	EXPORT_STAR,
 	EX_PARAMETERS,
 	EXF_DEPRECATED,
+	EXPORT_ASSIGN,
 	EXF_GLOBAL,
 	EXF_MODULE,
 	EXF_TYPE,
@@ -460,6 +462,29 @@ interface ForeignSource {
 	 * the file's own use can be reused.
 	 */
 	rewritten: Map<number, number>;
+
+	/**
+	 * Whether the buffer is one of several that say what a module
+	 * exports, read for the names it alone declares.
+	 */
+	part: boolean;
+}
+
+/**
+ * What a module specifier means.
+ */
+interface ModuleParts {
+	/**
+	 * The one buffer that says what the module exports, `undefined`
+	 * when none does or more than one does.
+	 */
+	whole: ForeignTypes | undefined;
+
+	/**
+	 * Every buffer that says something of it: that one, or the several,
+	 * and then each that adds to the module.
+	 */
+	parts: ForeignTypes[];
 }
 
 /**
@@ -1403,7 +1428,7 @@ export class TypesWalker {
 	 * The type buffers of the files the program imports, by module
 	 * specifier as the program writes it; `null` when none were given.
 	 */
-	readonly #imports: ReadonlyMap<string, ForeignTypes> | null;
+	readonly #imports: ReadonlyMap<string, ForeignTypes | null> | null;
 
 	/**
 	 * A specifier's string ID plus one to the buffer it names, `null` for
@@ -1422,6 +1447,25 @@ export class TypesWalker {
 	 * module, `declare module "name"`, in the order given.
 	 */
 	readonly #ambients: ForeignTypes[] = [];
+
+	/**
+	 * The buffers of `globals` that are modules and declare a module
+	 * all the same, `declare module "name" { }`: each adds to what the
+	 * module of that name exports.
+	 */
+	readonly #augments: ForeignTypes[] = [];
+
+	/** What each module specifier means, once asked. */
+	readonly #moduleParts = new Map<string, ModuleParts>();
+
+	/** The source made for each part of a module read name by name. */
+	readonly #partSources = new Map<ForeignTypes, ForeignSource>();
+
+	/**
+	 * Symbol ID of a name one part of a module declares without
+	 * exporting it, to that part: such a name is found nowhere else.
+	 */
+	readonly #partHidden = new Map<number, ForeignSource>();
 
 	/**
 	 * A name to what the buffers of `#globals` make of it, `null` for a
@@ -2100,14 +2144,17 @@ export class TypesWalker {
 		scope: ScopeBufferReader,
 		builder: TypesBuilder,
 		library: ForeignTypes | null,
-		imports: ReadonlyMap<string, ForeignTypes> | null,
+		imports: ReadonlyMap<string, ForeignTypes | null> | null,
 		globals: readonly ForeignTypes[] = [],
 	) {
 		this.#imports = imports;
 
 		for (let i = 0; i < globals.length; i++) {
-			if (!globals[i].isModule && globals[i].modules.size !== 0) {
-				this.#ambients.push(globals[i]);
+			if (globals[i].modules.size !== 0) {
+				// A script declares a module; a module adds to one.
+				(globals[i].isModule ? this.#augments : this.#ambients).push(
+					globals[i],
+				);
 			}
 
 			// A script's exports, or what a module's `declare global` lists.
@@ -2123,6 +2170,7 @@ export class TypesWalker {
 					others: new Map(),
 					copied: new Map(),
 					rewritten: new Map(),
+					part: false,
 				});
 			}
 		}
@@ -2142,6 +2190,7 @@ export class TypesWalker {
 						others: new Map(),
 						copied: new Map(),
 						rewritten: new Map(),
+						part: false,
 					};
 		this.#typeSymbolOf = new Int32Array(scope.symbolCount).fill(-1);
 		this.#deprecatedSymbols = new Uint8Array(scope.symbolCount);
@@ -2396,9 +2445,10 @@ export class TypesWalker {
 
 		if (isModule) {
 			this.#writeGlobal();
-		} else {
-			this.#writeAmbient();
 		}
+
+		// A script declares these modules; a module adds to them.
+		this.#writeAmbient();
 	}
 
 	/**
@@ -2580,6 +2630,23 @@ export class TypesWalker {
 	): void {
 		const reader = this.#reader;
 		const declaration = reader.field(statement, NODE_A);
+
+		if (reader.kind(statement) === N_TSExportAssignment) {
+			// `export = name` is the module, whole: all the name is.
+			if (reader.kind(declaration) === N_Identifier) {
+				let symbol = this.#resolvedSymbol(declaration, RF_VALUE);
+
+				if (symbol === -1) {
+					symbol = this.#resolvedSymbol(declaration, RF_TYPE);
+				}
+
+				if (symbol !== -1) {
+					this.#export(EXPORT_ASSIGN, symbol, PART_WHOLE);
+				}
+			}
+
+			return;
+		}
 
 		if (reader.kind(statement) === N_ExportAllDeclaration) {
 			const from = reader.field(statement, NODE_B);
@@ -2885,6 +2952,7 @@ export class TypesWalker {
 				case N_ExportAllDeclaration:
 				case N_ExportNamedDeclaration:
 				case N_ExportDefaultDeclaration:
+				case N_TSExportAssignment:
 					this.#exportStatement(statement, stars, starSpecifiers);
 					break;
 
@@ -3203,7 +3271,10 @@ export class TypesWalker {
 					foreign.exportField(entries[j], EX_NAME),
 				);
 
-				times.set(name, (times.get(name) ?? 0) + 1);
+				// What `export =` exports is no name of the module's.
+				if (name !== EXPORT_ASSIGN) {
+					times.set(name, (times.get(name) ?? 0) + 1);
+				}
 			}
 		}
 
@@ -4798,6 +4869,15 @@ export class TypesWalker {
 
 		const node = this.#nodeAt(handle);
 
+		if (this.#reader.kind(node) === N_TSImportEqualsDeclaration) {
+			// `import x = require("m")`; `import x = A.B` names no module.
+			const reference = this.#reader.field(node, NODE_B);
+
+			return this.#reader.kind(reference) === N_TSExternalModuleReference
+				? this.#ast.literalString(this.#reader.field(reference, NODE_A))
+				: null;
+		}
+
 		if (this.#reader.kind(node) !== N_ImportDeclaration) {
 			return null;
 		}
@@ -4831,6 +4911,15 @@ export class TypesWalker {
 
 		if (kind === N_ImportDefaultSpecifier) {
 			return this.#builder.intern("default");
+		}
+
+		// `import x = require("m")` binds what `export =` exports.
+		if (
+			kind === N_TSImportEqualsDeclaration &&
+			this.#reader.kind(this.#reader.field(node, NODE_B)) ===
+				N_TSExternalModuleReference
+		) {
+			return this.#builder.intern(EXPORT_ASSIGN);
 		}
 
 		return fallback;
@@ -10044,9 +10133,10 @@ export class TypesWalker {
 			return TYPE_NONE;
 		}
 
+		// A namespace import, or `import x = require()` of such a module.
 		const whole =
 			this.#reader.kind(this.#nodeAt(decl)) ===
-			N_ImportNamespaceSpecifier;
+				N_ImportNamespaceSpecifier || this.#namespaceImports.has(root);
 		const entry = whole
 			? source.types.exportOf(names[1])
 			: (this.#importedEntries.get(root) ?? -1);
@@ -11293,6 +11383,33 @@ export class TypesWalker {
 			case N_ImportDeclaration:
 				this.#declareImports(node);
 				return;
+
+			case N_TSImportEqualsDeclaration:
+				if (
+					reader.kind(reader.field(node, NODE_B)) ===
+					N_TSExternalModuleReference
+				) {
+					const symbol = this.#declaredSymbol(
+						reader.field(node, NODE_A),
+					);
+
+					if (symbol !== -1) {
+						this.#declareBinding(
+							reader.field(node, NODE_A),
+							symbol,
+							EXPORT_ASSIGN,
+						);
+
+						// A module with no `export =` is bound whole.
+						if (!this.#importedEntries.has(symbol)) {
+							this.#namespaceImports.add(symbol);
+						}
+					}
+
+					return;
+				}
+
+				break;
 
 			case N_CatchClause: {
 				const parameter = reader.field(node, NODE_A);
@@ -14537,104 +14654,124 @@ export class TypesWalker {
 
 			if (reader.kind(specifier) === N_ImportNamespaceSpecifier) {
 				this.#namespaceImports.add(symbol);
+				this.#declareBinding(local, symbol, null);
+			} else {
+				this.#declareBinding(
+					local,
+					symbol,
+					builder.stringAt(
+						builder.symbolField(this.#symbolFor(symbol), SY_NAME),
+					),
+				);
 			}
+		}
+	}
 
-			const named = this.#symbolFor(symbol);
-			const type = builder.internType(
-				0,
-				TYS_REFERENCE | TYS_FOREIGN,
-				named + 1,
-				0,
-				0,
+	/**
+	 * Declares one binding of an import as a foreign type, and as what
+	 * the module exports under a name where its buffer was given.
+	 * @param local The identifier node that declares the binding.
+	 * @param symbol The binding's scope symbol ID.
+	 * @param exported The name the module exports it under, `null` for
+	 *      the module as a whole.
+	 * @returns Nothing.
+	 */
+	#declareBinding(
+		local: number,
+		symbol: number,
+		exported: string | null,
+	): void {
+		const builder = this.#builder;
+		const named = this.#symbolFor(symbol);
+		const type = builder.internType(
+			0,
+			TYS_REFERENCE | TYS_FOREIGN,
+			named + 1,
+			0,
+			0,
+		);
+		let value = type;
+		let declared = type;
+
+		/*
+		 * With the buffer of the file the name comes from in hand, the
+		 * binding is what that file exports under the name: the type of
+		 * its value, and for an alias the type it names. A class, an
+		 * interface, or an enum stays the name it is, to be followed
+		 * when a member of it is read.
+		 */
+		const source = this.#sourceOf(named);
+		const entry =
+			source === null || exported === null
+				? -1
+				: source.types.exportOf(exported);
+
+		if (source !== null && entry !== -1) {
+			this.#importedEntries.set(symbol, entry);
+
+			const foreign = source.types.reader;
+			const exportedType = foreign.exportField(entry, EX_TYPE);
+			const shape =
+				exportedType === TYPE_NONE
+					? 0
+					: foreign.typeField(exportedType, TY_SHAPE);
+			const imported = this.#importType(
+				source,
+				foreign.exportField(entry, EX_VALUE),
+				FOREIGN_DEPTH,
 			);
-			let value = type;
-			let declared = type;
 
 			/*
-			 * With the buffer of the file the name comes from in hand, the
-			 * binding is what that file exports under the name: the type of
-			 * its value, and for an alias the type it names. A class, an
-			 * interface, or an enum stays the name it is, to be followed
-			 * when a member of it is read.
+			 * A value brought in as nothing known stays the name. A
+			 * class is its constructor, as it is in the file that
+			 * declares it: the name alone would be read as the type
+			 * it declares, an instance.
 			 */
-			const source = this.#sourceOf(named);
-			const entry =
-				source === null ||
-				reader.kind(specifier) === N_ImportNamespaceSpecifier
-					? -1
-					: source.types.exportOf(
-							builder.stringAt(
-								builder.symbolField(named, SY_NAME),
-							),
-						);
+			if (
+				imported !== TYPE_NONE &&
+				(builder.typeField(imported, TY_SHAPE) & TYS_DEFERRED) === 0
+			) {
+				value = imported;
+			}
 
-			if (source !== null && entry !== -1) {
-				this.#importedEntries.set(symbol, entry);
-
-				const foreign = source.types.reader;
-				const exported = foreign.exportField(entry, EX_TYPE);
-				const shape =
-					exported === TYPE_NONE
-						? 0
-						: foreign.typeField(exported, TY_SHAPE);
-				const imported = this.#importType(
+			if (
+				exportedType !== TYPE_NONE &&
+				foreign.typeField(exportedType, TY_FLAGS) === TYF_ENUM
+			) {
+				// An enum is its type, with nothing to apply it to.
+				declared = this.#importType(
 					source,
-					foreign.exportField(entry, EX_VALUE),
+					exportedType,
+					FOREIGN_DEPTH,
+				);
+			} else if (
+				exportedType !== TYPE_NONE &&
+				((shape & (TYS_CLASS | TYS_INTERFACE)) === 0 ||
+					(shape & TYS_REFERENCE) !== 0)
+			) {
+				const target = this.#importType(
+					source,
+					exportedType,
 					FOREIGN_DEPTH,
 				);
 
-				/*
-				 * A value brought in as nothing known stays the name. A
-				 * class is its constructor, as it is in the file that
-				 * declares it: the name alone would be read as the type
-				 * it declares, an instance.
-				 */
-				if (
-					imported !== TYPE_NONE &&
-					(builder.typeField(imported, TY_SHAPE) & TYS_DEFERRED) === 0
-				) {
-					value = imported;
-				}
-
-				if (
-					exported !== TYPE_NONE &&
-					foreign.typeField(exported, TY_FLAGS) === TYF_ENUM
-				) {
-					// An enum is its type, with nothing to apply it to.
-					declared = this.#importType(
-						source,
-						exported,
-						FOREIGN_DEPTH,
+				if (target !== TYPE_NONE) {
+					declared = target;
+					this.#importedAliases.set(
+						symbol,
+						this.#importList(
+							source,
+							foreign.exportField(entry, EX_PARAMETERS),
+							FOREIGN_DEPTH,
+						),
 					);
-				} else if (
-					exported !== TYPE_NONE &&
-					((shape & (TYS_CLASS | TYS_INTERFACE)) === 0 ||
-						(shape & TYS_REFERENCE) !== 0)
-				) {
-					const target = this.#importType(
-						source,
-						exported,
-						FOREIGN_DEPTH,
-					);
-
-					if (target !== TYPE_NONE) {
-						declared = target;
-						this.#importedAliases.set(
-							symbol,
-							this.#importList(
-								source,
-								foreign.exportField(entry, EX_PARAMETERS),
-								FOREIGN_DEPTH,
-							),
-						);
-					}
 				}
 			}
-
-			builder.setSymbolType(symbol, value);
-			builder.setDeclaredType(symbol, declared);
-			this.#record(local, value);
 		}
+
+		builder.setSymbolType(symbol, value);
+		builder.setDeclaredType(symbol, declared);
+		this.#record(local, value);
 	}
 
 	//-------------------------------------------------------------------------
@@ -16884,52 +17021,195 @@ export class TypesWalker {
 		const specifier = builder.symbolField(symbol, SY_SPECIFIER);
 
 		if (
-			(this.#imports === null && this.#ambients.length === 0) ||
+			(this.#imports === null &&
+				this.#ambients.length === 0 &&
+				this.#augments.length === 0) ||
 			specifier === 0 ||
 			(origin !== TYO_FILE && origin !== TYO_PACKAGE)
 		) {
 			return null;
 		}
 
-		return this.#sourceAt(specifier, origin);
-	}
+		const hidden = this.#partHidden.get(symbol);
 
-	/**
-	 * The type buffer a module specifier means. A name that is no path
-	 * is first an ambient module, where a script given declares one of
-	 * that name: that is where the checker looks before it looks for a
-	 * file. Two scripts that declare it declare one module between them,
-	 * which neither describes, so it is read from nowhere.
-	 * @param text The specifier, as the program writes it.
-	 * @returns The index of what the module exports, `undefined` when
-	 *      nothing given describes it.
-	 */
-	#moduleTypes(text: string): ForeignTypes | undefined {
-		const ambients = this.#ambients;
+		if (hidden !== undefined) {
+			return hidden;
+		}
 
+		const whole = this.#sourceAt(specifier, origin);
+		const module = this.#partsOf(builder.stringAt(specifier - 1));
+
+		// One buffer describes the module, and nothing adds to it.
+		if (module.whole !== undefined && module.parts.length === 1) {
+			return whole;
+		}
+
+		const decl = builder.symbolField(symbol, SY_DECL);
+
+		// The module as a whole is what the one buffer says, or unknown.
 		if (
-			ambients.length !== 0 &&
-			!text.startsWith(".") &&
-			!text.startsWith("/")
+			decl !== 0 &&
+			this.#reader.kind(this.#nodeAt(decl)) === N_ImportNamespaceSpecifier
 		) {
-			let found: ForeignTypes | undefined;
-			let times = 0;
+			return whole;
+		}
 
-			for (let i = 0; i < ambients.length; i++) {
-				const module = ambients[i].modules.get(text);
+		const name = builder.stringAt(builder.symbolField(symbol, SY_NAME));
 
-				if (module !== undefined) {
-					found = module;
-					times++;
+		if (module.whole !== undefined && module.whole.exportOf(name) !== -1) {
+			return whole;
+		}
+
+		// A name one part alone declares is that part's.
+		let found: ForeignTypes | null = null;
+
+		for (let i = 0; i < module.parts.length; i++) {
+			if (module.parts[i].exportOf(name) !== -1) {
+				if (found !== null) {
+					return whole;
 				}
-			}
 
-			if (times !== 0) {
-				return times === 1 ? found : undefined;
+				found = module.parts[i];
 			}
 		}
 
-		return this.#imports?.get(text);
+		if (found === null) {
+			return whole;
+		}
+
+		let source = this.#partSources.get(found);
+
+		if (source === undefined) {
+			source = {
+				types: found,
+				origin,
+				specifier,
+				known: new Map(),
+				hidden: new Map(),
+				others: new Map(),
+				copied: new Map(),
+				rewritten: new Map(),
+				part: true,
+			};
+			this.#partSources.set(found, source);
+		}
+
+		return source;
+	}
+
+	/**
+	 * What a module specifier means: the buffers that say what the
+	 * module exports.
+	 *
+	 * A name that is no path is first an ambient module, where a script
+	 * given declares one of that name: that is where the checker looks
+	 * before it looks for a file. Failing that it is the file whose buffer
+	 * was given. Failing that, where no file was found, it is the ambient
+	 * module whose pattern fits best, `declare module "*.css"`: the one
+	 * with the longest text before its `*`.
+	 *
+	 * Then what adds to it: `declare module "name"` in a file that is a
+	 * module adds to the module of that name, which is found for a name
+	 * that is no path, the only kind two files write the same way.
+	 * @param text The specifier, as the program writes it.
+	 * @returns The buffers.
+	 */
+	#partsOf(text: string): ModuleParts {
+		let module = this.#moduleParts.get(text);
+
+		if (module !== undefined) {
+			return module;
+		}
+
+		const ambients = this.#ambients;
+		const isPath = text.startsWith(".") || text.startsWith("/");
+		const parts: ForeignTypes[] = [];
+
+		if (!isPath) {
+			for (let i = 0; i < ambients.length; i++) {
+				const declared = ambients[i].modules.get(text);
+
+				if (declared !== undefined) {
+					parts.push(declared);
+				}
+			}
+		}
+
+		if (parts.length === 0) {
+			const given = this.#imports?.get(text);
+
+			if (given !== undefined && given !== null) {
+				parts.push(given);
+			} else if (given === undefined) {
+				// No file: the pattern that fits best, if one does.
+				let best: string | null = null;
+				let prefix = -1;
+
+				for (let i = 0; i < ambients.length; i++) {
+					for (const pattern of ambients[i].modules.keys()) {
+						const star = pattern.indexOf("*");
+
+						if (
+							star === -1 ||
+							star !== pattern.lastIndexOf("*") ||
+							text.length < pattern.length - 1 ||
+							!text.startsWith(pattern.slice(0, star)) ||
+							!text.endsWith(pattern.slice(star + 1))
+						) {
+							continue;
+						}
+
+						if (star > prefix) {
+							best = pattern;
+							prefix = star;
+						} else if (star === prefix && pattern !== best) {
+							// Two that fit as well: which one is not settled here.
+							best = null;
+						}
+					}
+				}
+
+				if (best !== null) {
+					for (let i = 0; i < ambients.length; i++) {
+						const declared = ambients[i].modules.get(best);
+
+						if (declared !== undefined) {
+							parts.push(declared);
+						}
+					}
+				}
+			}
+		}
+
+		const whole = parts.length === 1 ? parts[0] : undefined;
+
+		if (!isPath) {
+			for (let i = 0; i < this.#augments.length; i++) {
+				const added = this.#augments[i].modules.get(text);
+
+				if (added !== undefined) {
+					parts.push(added);
+				}
+			}
+		}
+
+		module = { whole, parts };
+		this.#moduleParts.set(text, module);
+
+		return module;
+	}
+
+	/**
+	 * The one type buffer that says what a module exports. Two scripts
+	 * that declare it declare one module between them, which neither
+	 * describes, so as a whole it is read from nowhere: `#sourceOf()`
+	 * reads it name by name.
+	 * @param text The specifier, as the program writes it.
+	 * @returns The index of what the module exports, `undefined` when
+	 *      no one buffer given describes it.
+	 */
+	#moduleTypes(text: string): ForeignTypes | undefined {
+		return this.#partsOf(text).whole;
 	}
 
 	/**
@@ -16958,6 +17238,7 @@ export class TypesWalker {
 							others: new Map(),
 							copied: new Map(),
 							rewritten: new Map(),
+							part: false,
 						};
 			this.#importSources.set(specifier, source);
 		}
@@ -17088,11 +17369,15 @@ export class TypesWalker {
 		const entries = source.types.entries;
 
 		for (let i = 0; i < entries.length; i++) {
-			const value = this.#importType(
-				source,
-				foreign.exportField(entries[i], EX_VALUE),
-				FOREIGN_DEPTH,
-			);
+			const value =
+				foreign.string(foreign.exportField(entries[i], EX_NAME)) ===
+				EXPORT_ASSIGN
+					? TYPE_NONE
+					: this.#importType(
+							source,
+							foreign.exportField(entries[i], EX_VALUE),
+							FOREIGN_DEPTH,
+						);
 
 			if (value !== TYPE_NONE) {
 				names.push(foreign.exportField(entries[i], EX_NAME));
@@ -17183,6 +17468,10 @@ export class TypesWalker {
 
 		source.hidden.set(declared, named);
 		this.#hiddenDeclared.set(named, declared);
+
+		if (source.part) {
+			this.#partHidden.set(named, source);
+		}
 
 		if (source.origin === TYO_GLOBAL) {
 			this.#globalHidden.set(named, source);
@@ -17587,12 +17876,16 @@ export class TypesWalker {
 
 		if (
 			source === null ||
-			this.#reader.kind(this.#nodeAt(decl)) !== N_ImportNamespaceSpecifier
+			(this.#reader.kind(this.#nodeAt(decl)) !==
+				N_ImportNamespaceSpecifier &&
+				!this.#namespaceImports.has(
+					this.#builder.symbolField(symbol, SY_TARGET) - 1,
+				))
 		) {
 			return TYPE_NONE;
 		}
 
-		const entry = source.types.exportOf(name);
+		const entry = name === EXPORT_ASSIGN ? -1 : source.types.exportOf(name);
 
 		return entry === -1
 			? TYPE_NONE
@@ -18803,6 +19096,10 @@ export class TypesWalker {
 				if (known === undefined) {
 					source.hidden.set(declared, named);
 					this.#hiddenDeclared.set(named, declared);
+
+					if (source.part) {
+						this.#partHidden.set(named, source);
+					}
 
 					if (source.origin === TYO_GLOBAL) {
 						this.#globalHidden.set(named, source);

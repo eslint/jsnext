@@ -2050,18 +2050,49 @@ positions of that module's records where the file's own index has
 `0…exportCount`. Everything that reads an imported file reads through
 such an index unchanged. `#moduleTypes()` chooses it: a specifier that is
 no path is an ambient module where **one** of the globals buffers declares
-it, is not known where several do — their declarations merge, as a
-global's do — and only otherwise the buffer `imports` gives. That order is
+it, is read name by name where several do — below — and only otherwise
+the buffer `imports` gives. That order is
 the checker's, which looks for an ambient module before it resolves a
 file. `inferProgramTypes()` keeps to it by never asking its host to
 resolve such a specifier.
 
-What is not read: `export =`, and the names `export * from` and an
-`import` bring into an ambient body from a module the script was not
-given; a pattern such as `"*.css"`, which is listed under that literal
-name and so matches no specifier; and `declare module` in a file that is
-a module, which is an augmentation of another module's exports and writes
-nothing.
+`export = name` is listed as an export named `export=`
+(`EXPORT_ASSIGN`), a name no module can export, with the meanings and
+types of the name it assigns. `import x = require("m")` is an import of
+that name: `#importedName()` answers `export=` for it, and where the
+module's buffer has no such export the binding is the module as a whole,
+which `#namespaceImports` records so that `x.member` reads as
+`ns.member` does. `export *` and a namespace's members skip the name.
+
+**Which buffers a specifier means** is `#partsOf()`, and it answers with
+a whole and a list of parts. The whole is the one buffer that says
+everything of the module: the ambient module of that name where one
+script declares it, else the buffer in `imports`, else — for a specifier
+`imports` has no key for — the pattern that fits best, by the length of
+the text before its `*`, with a tie fitting none. `imports` holding
+`null` is a key: the host resolved the specifier to a file, and a file
+comes before a pattern whether or not its buffer is to hand, which is why
+the native binding is handed those specifiers as a third list. The parts
+are every buffer that declares the module without being the whole of it:
+each script where several declare it, and each module file in `globals`
+with a `declare module` of that name. A module file writes those bodies
+exactly as a script does, under `EXF_MODULE`; that they add to a module
+rather than declare one is the reader's knowledge, from the file's being
+a module.
+
+With parts, a name is read from one buffer: `#sourceOf()` answers the
+whole where it exports the name, else the one part that does, else
+nothing. A part is a `ForeignSource` of its own flagged `part`, so that
+a class it declares without exporting is found in it again
+(`#partHidden`). Nothing merges: an interface the whole and a part both
+declare has the whole's members, and `import * as ns` of a module with
+parts and no whole is not known.
+
+What is not read: the names `export * from` and an `import` bring into
+an ambient body from a module the script was not given; a default,
+named, or namespace import of a module with `export =`; an augmentation
+under a relative specifier, which would need the host's resolution to
+match; and an augmentation in the file that writes it.
 
 As with an imported file, every class and interface the file names from a
 globals buffer is copied into the file's own buffer by `#copyForeign()`,

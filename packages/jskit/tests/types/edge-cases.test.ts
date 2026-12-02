@@ -247,15 +247,23 @@ describe("member lookups", () => {
 });
 
 describe("declarations on the edge", () => {
-	it("treats an import-equals binding as local when referenced as a type", () => {
+	it("treats an import-equals binding as its module's when referenced as a type", () => {
 		const code = `import Api = require("api"); let x: Api; x;`;
 		const fixture = typesOf(code);
 		const use = { type: "Identifier", start: code.lastIndexOf("x;") };
 
-		/*
-		 * `import =` is not modeled as an import, so the name keeps a local
-		 * origin rather than claiming a package it was not read from.
-		 */
+		// `import x = require()` is an import: the name is the module's.
+		expect(fixture.queries.getTypeOrigin(use)).toEqual({
+			kind: "package",
+			specifier: "api",
+		});
+	});
+
+	it("keeps an import-equals of a namespace local", () => {
+		const code = `namespace N { export interface I { a: 1 } } import Alias = N.I; let x: Alias; x;`;
+		const fixture = typesOf(code);
+		const use = { type: "Identifier", start: code.lastIndexOf("x;") };
+
 		expect(fixture.queries.getTypeOrigin(use)).toEqual({
 			kind: "local",
 			specifier: null,

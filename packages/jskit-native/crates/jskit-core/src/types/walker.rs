@@ -491,9 +491,25 @@ struct ForeignSource<'s> {
     /// the file's own use can be reused.
     rewritten: HashMap<u32, u32>,
 
+    /// Whether the buffer is one of several that say what a module
+    /// exports, read for the names it alone declares.
+    part: bool,
+
     /// Whether `known` and `rewritten` are changed over, as they are while
     /// a copy is made from the buffer.
     copying: bool,
+}
+
+/// What a module specifier means.
+#[derive(Clone)]
+struct ModuleParts<'b> {
+    /// The one buffer that says what the module exports, `None` when
+    /// none does or more than one does.
+    whole: Option<&'b ForeignTypes>,
+
+    /// Every buffer that says something of it: that one, or the several,
+    /// and then each that adds to the module.
+    parts: Vec<&'b ForeignTypes>,
 }
 
 /// What the scripts given make of one global name.
@@ -1097,9 +1113,23 @@ pub struct TypesWalker<'a, 'b> {
     /// specifier as the program writes it.
     imports: HashMap<&'b [u16], &'b ForeignTypes>,
 
+    /// The specifiers that mean a file whose buffer is not to hand.
+    files: HashSet<&'b [u16]>,
+
     /// A specifier's string ID plus one to the buffer it names, `None` for
     /// a specifier no buffer was given for.
     import_sources: HashMap<u32, Option<usize>>,
+
+    /// A specifier's string ID plus one to what it means, once asked.
+    module_parts: HashMap<u32, ModuleParts<'b>>,
+
+    /// The source made for each part of a module read name by name, by
+    /// the part's address.
+    part_sources: HashMap<usize, usize>,
+
+    /// Symbol ID of a name one part of a module declares without
+    /// exporting it, to that part: such a name is found nowhere else.
+    part_hidden: HashMap<u32, usize>,
 
     /// The buffers of the scripts whose globals the program can name, as
     /// positions in `sources`, in the order given.
@@ -1261,6 +1291,10 @@ pub struct TypesWalker<'a, 'b> {
     /// module, `declare module "name"`, in the order given.
     ambients: Vec<&'b ForeignTypes>,
 
+    /// The buffers given that are modules and declare a module all the
+    /// same: each adds to what the module of that name exports.
+    augments: Vec<&'b ForeignTypes>,
+
     /// The scope symbols `import * as name` declares.
     namespace_imports: HashSet<u32>,
 
@@ -1355,6 +1389,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         library: Option<&'static ForeignTypes>,
         imports: &'b [(Vec<u16>, ForeignTypes)],
         globals: &'b [ForeignTypes],
+        files: &'b [Vec<u16>],
     ) -> Self {
         let symbol_count = scope_words[SCOPE_H_SYMBOL_COUNT] as usize;
         let mut sources: Vec<ForeignSource<'b>> = library
@@ -1368,16 +1403,23 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 copied: HashMap::new(),
                 rewritten: HashMap::new(),
                 copying: false,
+                part: false,
             })
             .into_iter()
             .collect();
         let mut global_sources: Vec<usize> = Vec::new();
         let mut ambients: Vec<&'b ForeignTypes> = Vec::new();
+        let mut augments: Vec<&'b ForeignTypes> = Vec::new();
 
         // A module's buffer declares no globals and is passed over.
         for types in globals {
-            if !types.is_module() && types.has_modules() {
-                ambients.push(types);
+            // A script declares a module; a module adds to one.
+            if types.has_modules() {
+                if types.is_module() {
+                    augments.push(types);
+                } else {
+                    ambients.push(types);
+                }
             }
 
             // A script's exports, or what a module's `declare global` lists.
@@ -1393,6 +1435,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     copied: HashMap::new(),
                     rewritten: HashMap::new(),
                 copying: false,
+                part: false,
                 });
             }
         }
@@ -1501,13 +1544,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 .iter()
                 .map(|(specifier, types)| (specifier.as_slice(), types))
                 .collect(),
+            files: files.iter().map(Vec::as_slice).collect(),
             import_sources: HashMap::new(),
+            module_parts: HashMap::new(),
+            part_sources: HashMap::new(),
+            part_hidden: HashMap::new(),
             hidden_declared: HashMap::new(),
             imported_aliases: HashMap::new(),
             imported_entries: HashMap::new(),
             exported_at: HashMap::new(),
             conflicts: None,
             ambients,
+            augments,
             namespace_imports: HashSet::new(),
             copying: false,
             namespaces: Vec::new(),
@@ -1748,9 +1796,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         if is_module {
             self.write_global();
-        } else {
-            self.write_ambient();
         }
+
+        // A script declares these modules; a module adds to them.
+        self.write_ambient();
     }
 
     /// The `declare global { }` blocks at the top level of a module:
@@ -1918,6 +1967,27 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     ) {
         let ast = self.ast;
         let declaration = ast.field(statement, NODE_A);
+
+        if ast.kind(statement) == N_TS_EXPORT_ASSIGNMENT {
+            // `export = name` is the module, whole: all the name is.
+            if ast.kind(declaration) == N_IDENTIFIER {
+                let mut symbol = self.resolved_symbol(declaration, RF_VALUE);
+
+                if symbol == -1 {
+                    symbol = self.resolved_symbol(declaration, RF_TYPE);
+                }
+
+                if symbol != -1 {
+                    self.export(
+                        EXPORT_ASSIGN.encode_utf16().collect(),
+                        symbol as u32,
+                        PART_WHOLE,
+                    );
+                }
+            }
+
+            return;
+        }
 
         if ast.kind(statement) == N_EXPORT_ALL_DECLARATION {
             let from = ast.field(statement, NODE_B);
@@ -2196,7 +2266,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             match ast.kind(statement) {
                 N_EXPORT_ALL_DECLARATION
                 | N_EXPORT_NAMED_DECLARATION
-                | N_EXPORT_DEFAULT_DECLARATION => {
+                | N_EXPORT_DEFAULT_DECLARATION
+                | N_TS_EXPORT_ASSIGNMENT => {
                     self.export_statement(statement, &mut stars, &mut star_specifiers);
                 }
                 _ => {
@@ -2518,9 +2589,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let types = self.sources[source].types;
 
             for &j in types.entries() {
-                *times
-                    .entry(types.string(types.export_field(j, EX_NAME)))
-                    .or_insert(0) += 1;
+                let name = types.string(types.export_field(j, EX_NAME));
+
+                // What `export =` exports is no name of the module's.
+                if !is_ascii_name(name, EXPORT_ASSIGN) {
+                    *times.entry(name).or_insert(0) += 1;
+                }
             }
         }
 
@@ -3871,6 +3945,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         let node = self.node_at(handle);
 
+        if self.ast.kind(node) == N_TS_IMPORT_EQUALS_DECLARATION {
+            // `import x = require("m")`; `import x = A.B` names no module.
+            let reference = self.ast.field(node, NODE_B);
+
+            return if self.ast.kind(reference) == N_TS_EXTERNAL_MODULE_REFERENCE {
+                Some(self.ast.literal_string(self.ast.field(reference, NODE_A)))
+            } else {
+                None
+            };
+        }
+
         if self.ast.kind(node) != N_IMPORT_DECLARATION {
             return None;
         }
@@ -3900,6 +3985,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         if kind == N_IMPORT_DEFAULT_SPECIFIER {
             return self.builder.intern_ascii("default");
+        }
+
+        // `import x = require("m")` binds what `export =` exports.
+        if kind == N_TS_IMPORT_EQUALS_DECLARATION
+            && self.ast.kind(self.ast.field(node, NODE_B)) == N_TS_EXTERNAL_MODULE_REFERENCE
+        {
+            return self.builder.intern_ascii(EXPORT_ASSIGN);
         }
 
         fallback
@@ -8459,7 +8551,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return TYPE_NONE;
         };
 
-        let whole = self.ast.kind(self.node_at(decl)) == N_IMPORT_NAMESPACE_SPECIFIER;
+        // A namespace import, or `import x = require()` of such a module.
+        let whole = self.ast.kind(self.node_at(decl)) == N_IMPORT_NAMESPACE_SPECIFIER
+            || self.namespace_imports.contains(&root);
         let types = self.sources[source].types;
         let entry = if whole {
             types.export_of(&names[1])
@@ -9579,6 +9673,26 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             N_IMPORT_DECLARATION => {
                 self.declare_imports(node);
                 return;
+            }
+
+            N_TS_IMPORT_EQUALS_DECLARATION => {
+                if ast.kind(ast.field(node, NODE_B)) == N_TS_EXTERNAL_MODULE_REFERENCE {
+                    let local = ast.field(node, NODE_A);
+                    let symbol = self.declared_symbol(local);
+
+                    if symbol != -1 {
+                        let name: Vec<u16> = EXPORT_ASSIGN.encode_utf16().collect();
+
+                        self.declare_binding(local, symbol as u32, Some(&name));
+
+                        // A module with no `export =` is bound whole.
+                        if !self.imported_entries.contains_key(&(symbol as u32)) {
+                            self.namespace_imports.insert(symbol as u32);
+                        }
+                    }
+
+                    return;
+                }
             }
 
             N_CATCH_CLAUSE => {
@@ -12273,9 +12387,25 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             if ast.kind(specifier) == N_IMPORT_NAMESPACE_SPECIFIER {
                 self.namespace_imports.insert(symbol as u32);
-            }
+                self.declare_binding(local, symbol as u32, None);
+            } else {
+                let named = self.symbol_for(symbol as u32);
+                let name = self
+                    .builder
+                    .string_at(self.builder.symbol_field(named, SY_NAME))
+                    .to_vec();
 
-            let named = self.symbol_for(symbol as u32);
+                self.declare_binding(local, symbol as u32, Some(&name));
+            }
+        }
+    }
+
+    /// Declares one binding of an import as a foreign type, and as what
+    /// the module exports under a name where its buffer was given:
+    /// `exported`, `None` for the module as a whole.
+    fn declare_binding(&mut self, local: u32, symbol: u32, exported: Option<&[u16]>) {
+        {
+            let named = self.symbol_for(symbol);
             let type_id = self
                 .builder
                 .intern_type(0, TYS_REFERENCE | TYS_FOREIGN, named + 1, 0, 0);
@@ -12287,23 +12417,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             // its value, and for an alias the type it names. A class, an
             // interface, or an enum stays the name it is, to be followed
             // when a member of it is read.
-            let found = match self.source_of(named) {
-                Some(source) if ast.kind(specifier) != N_IMPORT_NAMESPACE_SPECIFIER => {
-                    let name = self
-                        .builder
-                        .string_at(self.builder.symbol_field(named, SY_NAME))
-                        .to_vec();
-
-                    self.sources[source]
-                        .types
-                        .export_of(&name)
-                        .map(|entry| (source, entry))
-                }
+            let found = match (self.source_of(named), exported) {
+                (Some(source), Some(name)) => self.sources[source]
+                    .types
+                    .export_of(name)
+                    .map(|entry| (source, entry)),
                 _ => None,
             };
 
             if let Some((source, entry)) = found {
-                self.imported_entries.insert(symbol as u32, entry);
+                self.imported_entries.insert(symbol, entry);
 
                 let foreign = self.sources[source].types;
                 let exported = foreign.export_field(entry, EX_TYPE);
@@ -12341,13 +12464,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         );
 
                         declared = target;
-                        self.imported_aliases.insert(symbol as u32, parameters);
+                        self.imported_aliases.insert(symbol, parameters);
                     }
                 }
             }
 
-            self.builder.set_symbol_type(symbol as u32, value);
-            self.builder.set_declared_type(symbol as u32, declared);
+            self.builder.set_symbol_type(symbol, value);
+            self.builder.set_declared_type(symbol, declared);
             self.record(local, value);
         }
     }
@@ -14341,14 +14464,172 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         let specifier = self.builder.symbol_field(symbol, SY_SPECIFIER);
 
-        if (self.imports.is_empty() && self.ambients.is_empty())
+        if (self.imports.is_empty() && self.ambients.is_empty() && self.augments.is_empty())
             || specifier == 0
             || (origin != TYO_FILE && origin != TYO_PACKAGE)
         {
             return None;
         }
 
-        self.source_at(specifier, origin)
+        if let Some(&hidden) = self.part_hidden.get(&symbol) {
+            return Some(hidden);
+        }
+
+        let whole = self.source_at(specifier, origin);
+
+        if !self.module_parts.contains_key(&specifier) {
+            let module = self.parts_of(self.builder.string_at(specifier - 1));
+
+            self.module_parts.insert(specifier, module);
+        }
+
+        let found: &'b ForeignTypes = {
+            let module = &self.module_parts[&specifier];
+
+            // One buffer describes the module, and nothing adds to it.
+            if module.whole.is_some() && module.parts.len() == 1 {
+                return whole;
+            }
+
+            let decl = self.builder.symbol_field(symbol, SY_DECL);
+
+            // The module as a whole is what the one buffer says, or unknown.
+            if decl != 0 && self.ast.kind(self.node_at(decl)) == N_IMPORT_NAMESPACE_SPECIFIER {
+                return whole;
+            }
+
+            let name = self
+                .builder
+                .string_at(self.builder.symbol_field(symbol, SY_NAME));
+
+            if module
+                .whole
+                .is_some_and(|types| types.export_of(name).is_some())
+            {
+                return whole;
+            }
+
+            // A name one part alone declares is that part's.
+            let mut declaring = module
+                .parts
+                .iter()
+                .copied()
+                .filter(|types| types.export_of(name).is_some());
+
+            match (declaring.next(), declaring.next()) {
+                (Some(types), None) => types,
+                _ => return whole,
+            }
+        };
+        let key = std::ptr::from_ref(found) as usize;
+
+        if let Some(&source) = self.part_sources.get(&key) {
+            return Some(source);
+        }
+
+        self.sources.push(ForeignSource {
+            types: found,
+            origin,
+            specifier,
+            known: HashMap::new(),
+            hidden: HashMap::new(),
+            others: HashMap::new(),
+            copied: HashMap::new(),
+            rewritten: HashMap::new(),
+            copying: false,
+            part: true,
+        });
+        self.part_sources.insert(key, self.sources.len() - 1);
+
+        Some(self.sources.len() - 1)
+    }
+
+    /// What a module specifier means: the buffers that say what the
+    /// module exports.
+    ///
+    /// A name that is no path is first an ambient module, where a script
+    /// given declares one of that name: that is where the checker looks
+    /// before it looks for a file. Failing that it is the file whose buffer
+    /// was given. Failing that, where no file was found, it is the ambient
+    /// module whose pattern fits best, `declare module "*.css"`: the one
+    /// with the longest text before its `*`.
+    ///
+    /// Then what adds to it: `declare module "name"` in a file that is a
+    /// module adds to the module of that name, which is found for a name
+    /// that is no path, the only kind two files write the same way.
+    fn parts_of(&self, text: &[u16]) -> ModuleParts<'b> {
+        let star = u16::from(b'*');
+        let is_path = matches!(
+            text.first(),
+            Some(&unit) if unit == u16::from(b'.') || unit == u16::from(b'/')
+        );
+        let mut parts: Vec<&'b ForeignTypes> = Vec::new();
+
+        if !is_path {
+            for types in &self.ambients {
+                if let Some(declared) = types.module(text) {
+                    parts.push(declared);
+                }
+            }
+        }
+
+        if parts.is_empty() {
+            if let Some(&given) = self.imports.get(text) {
+                parts.push(given);
+            } else if !self.files.contains(text) {
+                // No file: the pattern that fits best, if one does.
+                let mut best: Option<&'b [u16]> = None;
+                let mut prefix: Option<usize> = None;
+
+                for types in &self.ambients {
+                    for pattern in types.module_names() {
+                        let Some(at) = pattern.iter().position(|&unit| unit == star) else {
+                            continue;
+                        };
+
+                        if pattern.iter().rposition(|&unit| unit == star) != Some(at)
+                            || text.len() < pattern.len() - 1
+                            || !text.starts_with(&pattern[..at])
+                            || !text.ends_with(&pattern[at + 1..])
+                        {
+                            continue;
+                        }
+
+                        if prefix.is_none_or(|known| at > known) {
+                            best = Some(pattern);
+                            prefix = Some(at);
+                        } else if prefix == Some(at) && best != Some(pattern) {
+                            // Two that fit as well: which one is not settled here.
+                            best = None;
+                        }
+                    }
+                }
+
+                if let Some(best) = best {
+                    for types in &self.ambients {
+                        if let Some(declared) = types.module(best) {
+                            parts.push(declared);
+                        }
+                    }
+                }
+            }
+        }
+
+        let whole = if parts.len() == 1 {
+            Some(parts[0])
+        } else {
+            None
+        };
+
+        if !is_path {
+            for types in &self.augments {
+                if let Some(added) = types.module(text) {
+                    parts.push(added);
+                }
+            }
+        }
+
+        ModuleParts { whole, parts }
     }
 
     /// The type buffer a module specifier means. A name that is no path
@@ -14357,28 +14638,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// file. Two scripts that declare it declare one module between them,
     /// which neither describes, so it is read from nowhere.
     fn module_types(&self, text: &[u16]) -> Option<&'b ForeignTypes> {
-        let is_path = matches!(
-            text.first(),
-            Some(&unit) if unit == u16::from(b'.') || unit == u16::from(b'/')
-        );
-
-        if !self.ambients.is_empty() && !is_path {
-            let mut found: Option<&'b ForeignTypes> = None;
-            let mut times = 0;
-
-            for types in &self.ambients {
-                if let Some(module) = types.module(text) {
-                    found = Some(module);
-                    times += 1;
-                }
-            }
-
-            if times != 0 {
-                return if times == 1 { found } else { None };
-            }
-        }
-
-        self.imports.get(text).copied()
+        self.parts_of(text).whole
     }
 
     /// The buffer given for a module specifier: the specifier's string ID
@@ -14400,6 +14660,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 copied: HashMap::new(),
                 rewritten: HashMap::new(),
                 copying: false,
+                part: false,
             });
 
             self.sources.len() - 1
@@ -14502,7 +14763,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         // Every member's type first, so that the run is contiguous.
         for &i in types.entries() {
-            let value = self.import_type(source, types.export_field(i, EX_VALUE), FOREIGN_DEPTH);
+            let value = if is_ascii_name(types.string(types.export_field(i, EX_NAME)), EXPORT_ASSIGN)
+            {
+                TYPE_NONE
+            } else {
+                self.import_type(source, types.export_field(i, EX_VALUE), FOREIGN_DEPTH)
+            };
 
             if value != TYPE_NONE {
                 names.push(types.export_field(i, EX_NAME));
@@ -14590,6 +14856,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         if self.sources[source].origin == TYO_GLOBAL {
             self.global_hidden.insert(named, source);
+        }
+
+        if self.sources[source].part {
+            self.part_hidden.insert(named, source);
         }
 
         named
@@ -14914,13 +15184,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return TYPE_NONE;
         };
 
-        if self.ast.kind(self.node_at(decl)) != N_IMPORT_NAMESPACE_SPECIFIER {
+        let target = self.builder.symbol_field(symbol, SY_TARGET);
+
+        if self.ast.kind(self.node_at(decl)) != N_IMPORT_NAMESPACE_SPECIFIER
+            && (target == 0 || !self.namespace_imports.contains(&(target - 1)))
+        {
             return TYPE_NONE;
         }
 
         let types = self.sources[source].types;
 
-        match types.export_of(name) {
+        match types.export_of(name).filter(|_| !is_ascii_name(name, EXPORT_ASSIGN)) {
             Some(entry) => {
                 self.import_type(source, types.export_field(entry, EX_VALUE), FOREIGN_DEPTH)
             }
@@ -15848,6 +16122,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                         self.sources[source].hidden.insert(declared, made);
                         self.hidden_declared.insert(made, declared);
+
+                        if self.sources[source].part {
+                            self.part_hidden.insert(made, source);
+                        }
 
                         if self.sources[source].origin == TYO_GLOBAL {
                             self.global_hidden.insert(made, source);

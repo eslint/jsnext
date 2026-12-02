@@ -34,12 +34,22 @@ pub fn infer_types(
     lib: bool,
     imports: &[(Vec<u16>, ForeignTypes)],
     globals: &[ForeignTypes],
+    files: &[Vec<u16>],
 ) -> Vec<u8> {
     let ast = BinaryAst::new(parse_words, source);
     let mut builder = TypesBuilder::new(scope_words[SCOPE_H_SYMBOL_COUNT] as usize);
     let library = if lib { foreign::lib_types() } else { None };
 
-    TypesWalker::new(&ast, scope_words, &mut builder, library, imports, globals).build();
+    TypesWalker::new(
+        &ast,
+        scope_words,
+        &mut builder,
+        library,
+        imports,
+        globals,
+        files,
+    )
+    .build();
 
     builder.finish()
 }

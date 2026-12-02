@@ -252,6 +252,11 @@ impl ForeignTypes {
         !self.modules.is_empty()
     }
 
+    /// The name of each ambient module the file declares, in no order.
+    pub fn module_names(&self) -> impl Iterator<Item = &[u16]> {
+        self.modules.keys().map(Vec::as_slice)
+    }
+
     /// Reads one field of a type record.
     pub fn type_field(&self, type_id: u32, field: usize) -> u32 {
         self.shared.words[self.shared.words[TYPES_H_TYPES_BASE] as usize + type_id as usize * TYPE_WORDS + field]

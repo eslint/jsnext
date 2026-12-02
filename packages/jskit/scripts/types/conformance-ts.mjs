@@ -77,6 +77,7 @@ import {
 	TYF_VOID,
 	TYPE_INTRINSIC_COUNT,
 	Types,
+	typeExportsOf,
 	TypesBufferReader,
 } from "../../dist/jskit.js";
 
@@ -860,6 +861,7 @@ function gradeBases(names, type, checker, sourceFile) {
 
 			return (
 				names[index] === null ||
+				names[index] === "export=" ||
 				symbol === undefined ||
 				symbol.name === names[index]
 			);
@@ -1588,19 +1590,22 @@ const programBuffers = new Map();
  * @returns `true` for a script.
  */
 function isProgramScript(path) {
-	return !/^\s*(?:import|export)\b/mu.test(fixtures.get(path));
+	// At the start of a line: one inside `declare module { }` is indented.
+	return !/^(?:import|export)\b/mu.test(fixtures.get(path));
 }
 
 /**
- * Whether a program's file declares globals: a script, or a module with
- * a `declare global` block.
+ * Whether a program's file declares globals, or says what a module
+ * exports: a script, or a module with a `declare global` block or a
+ * `declare module`, which adds to another module.
  * @param path The file's path.
- * @returns `true` for a file whose buffer says what some global is.
+ * @returns `true` for a file whose buffer says what some global is, or
+ *      some module.
  */
 function declaresGlobals(path) {
 	return (
 		isProgramScript(path) ||
-		/^\s*declare global\b/mu.test(fixtures.get(path))
+		/^\s*declare (?:global|module)\b/mu.test(fixtures.get(path))
 	);
 }
 
@@ -1878,7 +1883,9 @@ for (const file of [...fixtures.keys(), ...files]) {
 			named === null ||
 			tsNamed === undefined ||
 			tsNamed.startsWith("__") ||
-			named === tsNamed;
+			named === tsNamed ||
+			// What `export =` exports is named for that here.
+			named === "export=";
 
 		/*
 		 * Nor do they compare where the analysis holds a union, or a
@@ -2132,6 +2139,28 @@ for (const file of [...fixtures.keys(), ...files]) {
 	 */
 	if (together !== undefined) {
 		const load = (specifier, importer) => {
+			// A name that is no path is first a module a script declares.
+			if (!/^[./]/u.test(specifier)) {
+				const declaring = together.filter(
+					path =>
+						isProgramScript(path) &&
+						typeExportsOf(programBuffersOf(path).types, specifier)
+							.length > 0,
+				);
+
+				if (declaring.length === 1) {
+					return {
+						id: declaring[0],
+						types: programBuffersOf(declaring[0]).types,
+						module: specifier,
+					};
+				}
+
+				if (declaring.length > 1) {
+					return null;
+				}
+			}
+
 			const path = resolveProgramFile(importer, specifier);
 			return path === null
 				? null

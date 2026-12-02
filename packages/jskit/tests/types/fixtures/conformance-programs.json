@@ -45,5 +45,21 @@
   {
     "main.ts": "export {};\ndeclare global {\n\tconst g: number; const cfg: { debug: boolean }; function load(): Once; let mine: string | number;\n\tinterface Once { o: string } interface Settings { locale: string } interface GBox<T> { value: T; get(): T }\n\tclass Point { x: number; static origin: Point }\n\tnamespace NS { const k: number; interface Inner { v: string } class C { c: 1 } }\n\ttype Alias = string | number; type Many<T> = T[]; enum Color { Red }\n\t/** @deprecated */\n\tconst old: 1;\n\tconst twice: 1; interface Twice { a: 1 } interface Array<T> { extra: T }\n\tconst shared: 1; interface Shared { own: 1 }\n}\ndeclare global { const twice: 2; interface Twice { b: 1 } }\ndeclare const s: Settings; declare const a: Alias; declare const m: Many<string>; declare const inner: NS.Inner;\ndeclare const c: Color; declare const t: Twice; declare const b: GBox<number>; declare const sh: Shared;\ng; cfg.debug; load(); load().o; new Point().x; Point.origin.x; NS.k; new NS.C().c; Color.Red; old; twice; mine;\ns.locale; a; m; inner.v; c; t.a; b.value; b.get(); shared; sh.own; sh.other;\nclass Mine extends Point { z = 1 }\nnew Mine().x; new Mine().z;\nfunction f(p: Settings) { return p.locale; } f(s);\n{ const g = 'shadow'; g; }\n",
     "other.ts": "declare const s: Settings; declare const b: GBox<string>;\ng; cfg.debug; load().o; new Point().x; s.locale; b.value; old; Color.Red; NS.k;\nexport {};\n"
+  },
+  {
+    "main.ts": "import x = require(\"m\"); import f = require(\"fn\"); import ns = require(\"esm\"); import C = require(\"cls\"); import rel = require(\"./file.js\");\ndeclare const o: f.Opts; declare const i: C; declare const n: ns.T;\nx; x.y; f; f(); f.extra; ns; ns.a; C; new C(); new C().c; o; o.deep; i; i.c; n; n.t; rel; rel.z;\nclass Mine extends C { m = 1 }\nnew Mine().c; new Mine().m;\n",
+    "ambient.d.ts": "declare module \"m\" {\n\tconst x: { y: number };\n\texport = x;\n}\ndeclare module \"fn\" {\n\tfunction f(): string;\n\tnamespace f { const extra: 1; interface Opts { deep: 2 } }\n\texport = f;\n}\ndeclare module \"esm\" {\n\texport const a: 1;\n\texport interface T { t: 3 }\n}\ndeclare module \"cls\" {\n\tclass C { c: number }\n\texport = C;\n}\n",
+    "file.d.ts": "declare const z: { z: number };\nexport = z;\n"
+  },
+  {
+    "main.ts": "import css from \"./a.css\"; import { svg } from \"pic.svg\"; import txt from \"x.txt\"; import short from \"x\"; import real from \"./real.js\";\nimport { s, t, Sh, make } from \"split\"; import * as whole from \"split\";\ndeclare const sh: Sh;\ncss; css.a; svg; txt; short; real; s; t; sh; sh.a; sh.b; make(); make().h; whole; whole.s; whole.t;\n",
+    "patterns.d.ts": "declare module \"*.css\" {\n\tconst classes: { a: string };\n\texport default classes;\n}\ndeclare module \"*.svg\" {\n\texport const svg: 1;\n}\ndeclare module \"x*\" {\n\tconst v: 1;\n\texport default v;\n}\ndeclare module \"x.*\" {\n\tconst v: 2;\n\texport default v;\n}\ndeclare module \"*.js\" {\n\tconst v: \"pattern\";\n\texport default v;\n}\ndeclare module \"split\" {\n\texport const s: 1;\n\tinterface Sh { a: 1 }\n}\n",
+    "more.d.ts": "declare module \"split\" {\n\texport const t: 2;\n\tinterface Sh { b: 1 }\n\tclass Hidden { h: 1 }\n\texport function make(): Hidden;\n}\n",
+    "real.ts": "const file = \"file\";\nexport default file;\n"
+  },
+  {
+    "main.ts": "import { base, added, Req, Extra } from \"pkg\"; import * as all from \"pkg\";\ndeclare const r: Req; declare const e: Extra;\nbase; added; r; r.own; r.user; e; e.x; all; all.base; all.added;\n",
+    "base.d.ts": "declare module \"pkg\" {\n\texport const base: 1;\n\texport interface Req { own: number }\n}\n",
+    "adding.ts": "export {};\ndeclare module \"pkg\" {\n\texport const added: 2;\n\tinterface Req { user: string }\n\tinterface Extra { x: boolean }\n}\n"
   }
 ]

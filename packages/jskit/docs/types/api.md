@@ -44,6 +44,9 @@ package, or imported from a file — the same three-way provenance
 
     Resolving a specifier to a file, and inferring that file first, are the
     caller's job. A specifier with no buffer leaves its names as names.
+    A value may be `null`: a file the specifier does resolve to, whose
+    buffer is not to hand. Its names stay names as well, and no pattern
+    of an ambient module, `declare module "*.css"`, stands in for it.
 
     The same option says what a file exports from another file. Given the
     buffer of `./shapes.js`, a file that writes
@@ -156,11 +159,30 @@ package, or imported from a file — the same three-way provenance
     expression. A script that declares one module twice declares it once,
     from both bodies; a name both bodies declare is not typed.
 
-    Not read: a module two of the **buffers** declare, which is typed by
-    neither; `export =` and what `export * from` brings into an ambient
-    module; a pattern, `declare module "*.css"`, which is a module only
-    by that exact name here; and `declare module` inside a module, which
-    adds to another module and declares none.
+    What else such declarations say is read too:
+    - **`export = name`** is what `import x = require("legacy")` binds:
+      the value, the type, and the namespace of that name, whichever it
+      has. The same holds for a file that ends in `export =`, given in
+      `imports`. A module with no `export =` is bound whole, as
+      `import * as x` binds it. A type read this way is named
+      `export=`, as a default export's is named `default`.
+    - **A pattern**, `declare module "*.css"`, stands for every specifier
+      it fits that is no key of `imports` and no module declared by
+      name. Of several that fit, the one with the longest text before
+      the `*` is the module; two that tie leave it unknown.
+    - **A module several buffers declare** is read name by name: a name
+      one of them alone exports is typed by that one. A name two of them
+      export, and the module as a whole — `import * as ns` — are not.
+    - **`declare module "name"` inside a module** adds to that module's
+      exports, and a buffer in `globals` that does is read the same way:
+      beside the module's own buffer, name by name.
+
+    Not read: a default, named, or `import *` import of a module with
+    `export =`; an `export =` of anything but a name; an interface two
+    declarations of a module add members to, which has the members of
+    the module's own buffer alone; a module added to under a relative
+    specifier; and what a module adds to another in the file doing the
+    adding.
 
 ## Several files
 
@@ -244,9 +266,12 @@ What to know before reaching for it:
   common case.
 
 `moduleSpecifiersOf(parsed)` lists the specifiers of a file's `import`
-declarations and its `export … from`, each once and with escapes
-resolved: the keys `imports` is read by, for a host that would write the
-loop itself. `neededModuleSpecifiersOf(parsed, scope)` lists those of
+declarations, its `import x = require()`, and its `export … from` —
+those inside a `declare module "name" { }` body included — each once
+and with escapes resolved: the keys `imports` is read by, for a host
+that would write the loop itself. The loop hands a file `null` for a
+specifier that resolves to a file still being inferred, so that no
+pattern is taken for it. `neededModuleSpecifiersOf(parsed, scope)` lists those of
 them the walk would read a name from, which is what the loop follows.
 
 ## Usage
@@ -757,8 +782,9 @@ mixin(Base)`, answers with the instance type of the class
       declaration's members for an enum declared more than once. A type that is neither a union nor an
       intersection comes back alone.
 
-- **`typeExportsOf(types)`** — what a file exports, from its type buffer
-  alone: for each name, `{ name, valueTypeId, typeId, isValue, isType,
+- **`typeExportsOf(types, module?)`** — what a file exports, from its
+  type buffer alone, or with a name, what the `declare module "name"`
+  of that file exports — none for a module it does not declare: for each name, `{ name, valueTypeId, typeId, isValue, isType,
 isNamespace, isDeprecated, source }`, in source order. A module lists
   what its `export` declarations name, a default export under
   `default`; a script lists the names it declares at its top level.
@@ -810,8 +836,8 @@ isNamespace, isDeprecated, source }`, in source order. A module lists
     read off this file alone, and the second follows the name through
     the buffers the host supplies.
 
-- **`typeStarExportsOf(types)`** — the modules a file exports everything
-  of, `export * from "./a.js"`, whose names the buffer does not list:
+- **`typeStarExportsOf(types, module?)`** — the modules a file, or a
+  module it declares, exports everything of, `export * from "./a.js"`, whose names the buffer does not list:
   those `inferTypes()` was given no buffer for, and those whose own
   buffer has such modules in turn. `typeExportsOf()` lists only names
   the buffer knows, so a file with one of these may export more.
@@ -825,7 +851,9 @@ isNamespace, isDeprecated, source }`, in source order. A module lists
   host supplies `load(specifier, importer)`: it answers
   `{ id, types }` — the file's buffer, and whatever the host knows the
   file by — or `null` for a file it has no buffer for, and is handed
-  that `id` back as the importer of whatever the file writes.
+  that `id` back as the importer of whatever the file writes. For a
+  specifier that names a module a script declares, it answers
+  `{ id, types, module }`: the script, and the module's name in it.
 
     The answer is `{ id, name, export }`: the file the chain ended in,
     the name it exports there, and that buffer's `TypeExport` for it.

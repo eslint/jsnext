@@ -89,6 +89,8 @@ import { libSymbolMembers, libTypes } from "./lib-types.js";
 import { TypesOverlay } from "./types-overlay.js";
 import {
 	EXF_DEPRECATED,
+	EXF_GLOBAL,
+	EXF_MODULE,
 	EXF_TYPE,
 	EXF_VALUE,
 	EX_FLAGS,
@@ -522,6 +524,13 @@ export interface TypeExportFile<Id> {
 
 	/** The file's type buffer, as `inferTypes()` returned it. */
 	types: ArrayBufferLike;
+
+	/**
+	 * The module of that file the specifier means, for a specifier that
+	 * names one the file declares: `"fs"`, for `declare module "fs"`.
+	 * Left out for the file itself.
+	 */
+	module?: string;
 }
 
 /** Where `resolveTypeExport()` followed a name to. */
@@ -559,12 +568,22 @@ const RESOLVE_DEPTH = 32;
  * The type IDs are the listed buffer's own. To ask about one of them,
  * build a `Types` over that file's buffers; the type the importing file
  * recorded for its binding is the one to ask of its own `Types`.
+ *
+ * A script also says what each module it declares exports,
+ * `declare module "name" { }`, and a module what it adds to one. Pass
+ * the module's name to list those.
  * @param types A type buffer returned by `inferTypes()`.
- * @returns The exports, in the order the buffer lists them.
+ * @param module The name of a module the file declares, to list what
+ *      that declaration exports; left out for the file's own exports.
+ * @returns The exports, in the order the buffer lists them; none for a
+ *      module the file does not declare.
  * @throws {TypeError} When the buffer is not a type buffer.
  */
-export function typeExportsOf(types: ArrayBufferLike): TypeExport[] {
-	return listExports(new TypesBufferReader(types));
+export function typeExportsOf(
+	types: ArrayBufferLike,
+	module?: string,
+): TypeExport[] {
+	return listExports(new TypesBufferReader(types), module);
 }
 
 /**
@@ -574,15 +593,21 @@ export function typeExportsOf(types: ArrayBufferLike): TypeExport[] {
  * names they add are not in `typeExportsOf()`, which lists only what the
  * buffer knows.
  * @param types A type buffer returned by `inferTypes()`.
+ * @param module The name of a module the file declares, to list those
+ *      of that declaration; left out for the file's own.
  * @returns The module specifiers, as the program writes them: those
  *      the walk had no buffer for, in source order, then the others.
  * @throws {TypeError} When the buffer is not a type buffer.
  */
-export function typeStarExportsOf(types: ArrayBufferLike): string[] {
+export function typeStarExportsOf(
+	types: ArrayBufferLike,
+	module?: string,
+): string[] {
 	const buffer = new TypesBufferReader(types);
 	const specifiers: string[] = [];
+	const [from, to] = exportRange(buffer, module);
 
-	for (let i = 0; i < buffer.exportCount; i++) {
+	for (let i = from; i < to; i++) {
 		if (buffer.string(buffer.exportField(i, EX_NAME)) === EXPORT_STAR) {
 			specifiers.push(
 				buffer.string(buffer.exportField(i, EX_SOURCE) - 1),
@@ -645,16 +670,20 @@ export function resolveTypeExport<Id>(
 	): ResolvedTypeExport<Id> | null => {
 		const visited = seen.get(file.id) ?? new Set<string>();
 
+		// A file's own names and those of each module it declares, apart.
+		const key =
+			file.module === undefined ? wanted : `${file.module}\n${wanted}`;
+
 		// A cycle of re-exports names nothing.
-		if (depth === 0 || visited.has(wanted)) {
+		if (depth === 0 || visited.has(key)) {
 			return null;
 		}
 
-		visited.add(wanted);
+		visited.add(key);
 		seen.set(file.id, visited);
 
 		const buffer = new TypesBufferReader(file.types);
-		const listed = listExports(buffer);
+		const listed = listExports(buffer, file.module);
 
 		for (let i = 0; i < listed.length; i++) {
 			if (listed[i].name !== wanted) {
@@ -677,7 +706,10 @@ export function resolveTypeExport<Id>(
 		}
 
 		// No name of its own: one of the modules it exports everything of.
-		const stars = wanted === "default" ? [] : typeStarExportsOf(file.types);
+		const stars =
+			wanted === "default"
+				? []
+				: typeStarExportsOf(file.types, file.module);
 
 		for (let i = 0; i < stars.length; i++) {
 			const next = load(stars[i], file.id);
@@ -697,14 +729,57 @@ export function resolveTypeExport<Id>(
 }
 
 /**
- * Lists the exports a reader's buffer holds.
- * @param buffer The reader over the type buffer.
+ * Where the export records of a file, or of a module it declares, sit.
+ * @param buffer The reader over the file's type buffer.
+ * @param module The module's name, `undefined` for the file's own.
+ * @returns The first record's position and the position after the
+ *      last; an empty range for a module the file does not declare.
+ */
+function exportRange(
+	buffer: TypesBufferReader,
+	module: string | undefined,
+): [number, number] {
+	if (module === undefined) {
+		return [0, buffer.exportCount];
+	}
+
+	const end = buffer.exportCount + buffer.ambientCount;
+
+	for (let at = buffer.exportCount; at < end; at++) {
+		if (
+			(buffer.exportField(at, EX_FLAGS) & EXF_MODULE) === 0 ||
+			buffer.string(buffer.exportField(at, EX_NAME)) !== module
+		) {
+			continue;
+		}
+
+		let next = at + 1;
+
+		while (
+			next < end &&
+			(buffer.exportField(next, EX_FLAGS) & (EXF_MODULE | EXF_GLOBAL)) ===
+				0
+		) {
+			next++;
+		}
+
+		return [at + 1, next];
+	}
+
+	return [0, 0];
+}
+
+/**
+ * Lists the exports of a file, or of a module it declares.
+ * @param buffer The reader over the file's type buffer.
+ * @param module The module's name, `undefined` for the file's own.
  * @returns The exports, in the order the buffer lists them.
  */
-function listExports(buffer: TypesBufferReader): TypeExport[] {
+function listExports(buffer: TypesBufferReader, module?: string): TypeExport[] {
 	const exported: TypeExport[] = [];
+	const [from, to] = exportRange(buffer, module);
 
-	for (let i = 0; i < buffer.exportCount; i++) {
+	for (let i = from; i < to; i++) {
 		const flags = buffer.exportField(i, EX_FLAGS);
 		const name = buffer.string(buffer.exportField(i, EX_NAME));
 		const source = buffer.exportField(i, EX_SOURCE);
