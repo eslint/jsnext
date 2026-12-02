@@ -650,8 +650,9 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           a type that extends one declared in a file no buffer was
           given for; for a class whose `extends` the walk has no
           class for; for a name with a declaration whose scope is not
-          known beside another, as one a namespace does not export is;
-          for a
+          known beside another, as one a namespace does not export is
+          unless the namespace is written `declare`, or is inside one
+          that is, and its body has no export list; for a
           key computed from anything but a literal or a well-known
           symbol, and from that too in a file that writes `Symbol` as
           anything but the global; for a spread of a class's instance, of a union, or

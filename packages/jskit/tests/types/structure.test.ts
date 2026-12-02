@@ -350,23 +350,51 @@ twice; both; deep; local; first; second; third;`;
 		expect(propertiesAt(code, "fourth;")).toEqual(["s"]);
 	});
 
+	it("merges what an ambient namespace exports without saying so", () => {
+		const code = `declare namespace N { interface A { a: 1 } const made: A; namespace In { interface C { c1: 1 } } }
+declare namespace N { interface A { b: 2 } namespace In { interface C { c2: 2 } } }
+declare namespace Mixed { interface M { a: 1 } }
+declare namespace Mixed { export interface M { b: 2 } }
+declare namespace One { interface O { a: 1 } interface O { b: 2 } class K { k: 1 } interface K { more: 2 } }
+declare namespace Half { interface H { a: 1 } }
+namespace Half { export interface H { b: 2 } }
+declare const a: N.A; declare const c: N.In.C; declare const m: Mixed.M;
+declare const o: One.O; declare const k: One.K; declare const h: Half.H;
+const read = N.made;
+a; c; m; o; k; h; read;`;
+
+		expect(propertiesAt(code, "a;")).toEqual(["a", "b"]);
+		expect(propertiesAt(code, "read;")).toEqual(["a", "b"]);
+
+		// A namespace inside an ambient one is ambient too.
+		expect(propertiesAt(code, "c;")).toEqual(["c1", "c2"]);
+
+		// One with what another body exports by saying so.
+		expect(propertiesAt(code, "m;")).toEqual(["a", "b"]);
+		expect(propertiesAt(code, "h;")).toEqual(["a", "b"]);
+		expect(propertiesAt(code, "o;")).toEqual(["a", "b"]);
+		expect(propertiesAt(code, "k;")).toEqual(["k", "more"]);
+	});
+
 	it("answers null where a declaration's scope is not known", () => {
 		const code = `namespace N { interface Kept { a: number } export declare const one: Kept; }
 namespace N { interface Kept { b: number } export declare const two: Kept; }
-declare namespace Ambient { interface X { a: 1 } }
-declare namespace Ambient { interface X { b: 1 } }
+declare namespace Listed { interface X { a: 1 } export {}; }
+declare namespace Listed { interface X { b: 1 } }
 declare module "far" { interface Y { a: 1 } }
 interface Y { b: 1 }
 namespace A.B { export interface Z { a: 1 } }
 namespace A.B { export interface Z { b: 1 } }
-declare const x: Ambient.X;
+declare const x: Listed.X;
 declare const y: Y;
 declare const z: A.B.Z;
 const one = N.one;
 one; x; y; z;`;
 
-		// Not exported, which an ambient namespace exports all the same.
+		// Not exported, which is local to the body unless it is ambient.
 		expect(propertiesAt(code, "one;")).toBeNull();
+
+		// An ambient body with an export list exports what the list says.
 		expect(propertiesAt(code, "x;")).toBeNull();
 		expect(propertiesAt(code, "y;")).toBeNull();
 		expect(propertiesAt(code, "z;")).toBeNull();

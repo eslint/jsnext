@@ -22,6 +22,7 @@ import {
 	MODULE_KIND_MASK,
 	MODULE_KIND_SHIFT,
 	NF_CONST,
+	NF_DECLARE,
 	NF_OPTIONAL,
 	NF_STATIC,
 	NODE_C,
@@ -6589,9 +6590,11 @@ export class Types<TNode extends number = number> {
 	 *
 	 * The queries have no scopes to ask, so the scope is read off the
 	 * syntax tree: the block, the `switch`, or the namespace body a
-	 * declaration is written in, or none for the top of the file. It is
-	 * not known for a declaration in a namespace that is not exported
-	 * from it, which an ambient namespace exports all the same, nor in
+	 * declaration is written in, or none for the top of the file. A
+	 * namespace written `declare`, or inside one that is, exports what
+	 * its body declares unasked. It is not known for a declaration that
+	 * any other namespace does not export, since a declaration file's
+	 * are ambient with nothing here to say so, nor in
 	 * `declare global` or `declare module "name"`. A name with such a
 	 * declaration and any other is `null`.
 	 * @returns The record of each declaration to its type's records.
@@ -6652,6 +6655,10 @@ export class Types<TNode extends number = number> {
 		const kinds: number[] = [];
 		const keys: (string | null)[] = [];
 
+		// Whether each is ambient, and exports what it declares unasked.
+		const ambient: boolean[] = [];
+		const implicit: boolean[] = [];
+
 		// The declarations of each name in each scope, and the names in doubt.
 		const scoped = new Map<string, Map<string, number[]>>();
 		const doubted = new Set<string>();
@@ -6667,6 +6674,8 @@ export class Types<TNode extends number = number> {
 				ends.pop();
 				kinds.pop();
 				keys.pop();
+				ambient.pop();
+				implicit.pop();
 			}
 
 			const top = ends.length - 1;
@@ -6685,7 +6694,8 @@ export class Types<TNode extends number = number> {
 				scope =
 					kinds[around] !== N_TSModuleBlock
 						? keys[around]
-						: exported && keys[around] !== null
+						: (exported || implicit[around]) &&
+							  keys[around] !== null
 							? `${keys[around]}|`
 							: null;
 			}
@@ -6738,9 +6748,33 @@ export class Types<TNode extends number = number> {
 				continue;
 			}
 
+			/*
+			 * A namespace written `declare`, or inside one that is, is
+			 * ambient, and an ambient one exports every declaration in its
+			 * body unless the body has an export of its own that is no
+			 * declaration: `export {}`, `export =`.
+			 */
+			let isAmbient = top >= 0 && ambient[top];
+			let isImplicit = top >= 0 && implicit[top];
+
+			if (kind === N_TSModuleDeclaration) {
+				const body = reader.field(node, NODE_B);
+
+				isAmbient ||= (reader.flags(node) & NF_DECLARE) !== 0;
+				isImplicit =
+					isAmbient &&
+					body !== 0 &&
+					reader.kind(body) === N_TSModuleBlock &&
+					!this.#hasExportList(body);
+			} else if (kind !== N_TSModuleBlock) {
+				isImplicit = false;
+			}
+
 			ends.push(reader.end(node));
 			kinds.push(kind);
 			keys.push(key);
+			ambient.push(isAmbient);
+			implicit.push(isImplicit);
 		}
 
 		for (const [name, scopes] of scoped) {
@@ -6804,6 +6838,35 @@ export class Types<TNode extends number = number> {
 		}
 
 		return found;
+	}
+
+	/**
+	 * Whether a namespace's body has an export that is no declaration,
+	 * after which an ambient namespace exports only what says `export`.
+	 * @param body The node index of the namespace's body.
+	 * @returns `true` for a body with `export {}`, `export { a }`,
+	 *      `export * from`, `export default`, or `export =`.
+	 */
+	#hasExportList(body: number): boolean {
+		const reader = this.#reader;
+		const statements = reader.field(body, NODE_A);
+
+		for (let i = 0; i < reader.listSize(statements); i++) {
+			const statement = reader.listItem(statements, i);
+			const kind = reader.kind(statement);
+
+			if (
+				kind === N_ExportAllDeclaration ||
+				kind === N_ExportDefaultDeclaration ||
+				kind === N_TSExportAssignment ||
+				(kind === N_ExportNamedDeclaration &&
+					reader.field(statement, NODE_A) === 0)
+			) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
