@@ -10,6 +10,7 @@ import {
 	inferProgramTypes,
 	inferTypes,
 	moduleSpecifiersOf,
+	neededModuleSpecifiersOf,
 	parse,
 	resolveTypeExport,
 	toAST,
@@ -112,7 +113,95 @@ const lazy = import("./lazy"); import old = require("./old");`,
 	});
 });
 
+describe("the modules a file needs the buffers of", () => {
+	/**
+	 * The specifiers the loop would follow for a program.
+	 * @param code The source text.
+	 * @returns What `neededModuleSpecifiersOf()` lists.
+	 */
+	function needed(code: string): string[] {
+		const parsed = parse(code, { source: true });
+
+		return neededModuleSpecifiersOf(
+			parsed,
+			analyze(parsed, { sourceType: "module" }),
+		);
+	}
+
+	it("are those a name is used from, and every export from", () => {
+		expect(
+			needed(`import used from "./used"; import { unused } from "./unused";
+import "./side"; import * as ns from "./ns"; import * as idle from "./idle";
+import type { T } from "./type"; import { a, b as c } from "./some";
+import { again } from "./used"; import {} from "./empty";
+import { out } from "./out"; import d, { e } from "./mixed";
+export { x } from "./from"; export * from "./star"; export * as all from "./all";
+used; ns.member; let t: T; c; e; export { out };`),
+		).toEqual([
+			"./used",
+			"./ns",
+			"./type",
+			"./some",
+			"./out",
+			"./mixed",
+			"./from",
+			"./star",
+			"./all",
+		]);
+	});
+
+	it("are none where nothing is used", () => {
+		expect(needed(`import a from "./a"; import "./b";`)).toEqual([]);
+		expect(needed(`const a = 1;`)).toEqual([]);
+	});
+
+	it("are read with the text a buffer does not carry", () => {
+		const code = `import a from "./a"; a;`;
+		const parsed = parse(code);
+
+		expect(
+			neededModuleSpecifiersOf(
+				parsed,
+				analyze(parsed, { sourceType: "module" }),
+				code,
+			),
+		).toEqual(["./a"]);
+	});
+});
+
 describe("a program's files, inferred in the order their imports need", () => {
+	it("reads only the files a name is used from", () => {
+		const imports = Array.from(
+			{ length: 50 },
+			(unused, i) => `import { n${i} } from "./f${i}";`,
+		).join("\n");
+		const all: Record<string, string> = {
+			"/main.ts": `${imports}\nimport "./side";\nn7;`,
+			"/side.ts": `export {};`,
+		};
+
+		for (let i = 0; i < 50; i++) {
+			all[`/f${i}.ts`] = `export const n${i} = ${i};`;
+		}
+
+		const asked: string[] = [];
+		const { host, read } = hostOf(all, {
+			resolve(specifier) {
+				asked.push(specifier);
+
+				return `/${specifier.slice(2)}.ts`;
+			},
+		});
+		const files = inferProgramTypes(["/main.ts"], host);
+
+		expect(asked).toEqual(["./f7"]);
+		expect(read).toEqual(["/main.ts", "/f7.ts"]);
+		expect([...files.get("/main.ts")!.imports]).toEqual([
+			["./f7", "/f7.ts"],
+		]);
+		expect(statements(files.get("/main.ts")!)).toEqual(["7"]);
+	});
+
 	const sources = {
 		"/main.ts": `import { make } from "./far"; import { Root } from "./root"; import { gone } from "./gone"; import fs from "node:fs";
 make().own; make().inherited; new Root().inherited; gone; fs;`,
@@ -352,7 +441,7 @@ import { own } from "other"; version; later; own;`,
 		const main = files.get("/main.ts") as ProgramFile<string>;
 
 		expect(statements(main)).toEqual(["string", "string", "true"]);
-		expect(Array.from(new Set(asked))).toEqual(["other"]);
+		expect(asked).toEqual(["other"]);
 		expect(Array.from(main.imports)).toEqual([["other", "/other.ts"]]);
 		expect(files.has("/pkg.ts")).toBe(false);
 	});
