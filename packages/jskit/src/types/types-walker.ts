@@ -278,6 +278,7 @@ import {
 	EXPORT_STAR,
 	EX_PARAMETERS,
 	EXF_DEPRECATED,
+	EXF_GLOBAL,
 	EXF_MODULE,
 	EXF_TYPE,
 	EXF_VALUE,
@@ -2102,9 +2103,12 @@ export class TypesWalker {
 				this.#ambients.push(globals[i]);
 			}
 
-			if (!globals[i].isModule) {
+			// A script's exports, or what a module's `declare global` lists.
+			const declared = globals[i].globals;
+
+			if (declared !== null) {
 				this.#globals.push({
-					types: globals[i],
+					types: declared,
 					origin: TYO_GLOBAL,
 					specifier: 0,
 					known: new Map(),
@@ -2383,8 +2387,41 @@ export class TypesWalker {
 
 		this.#exportStars(stars, starSpecifiers);
 
-		if (!isModule) {
+		if (isModule) {
+			this.#writeGlobal();
+		} else {
 			this.#writeAmbient();
+		}
+	}
+
+	/**
+	 * Lists the globals a module declares, `declare global { }`, after
+	 * the module's own exports: one record that says globals follow, then
+	 * what every such block declares, as a script's globals are listed.
+	 * @returns Nothing.
+	 */
+	#writeGlobal(): void {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const list = reader.field(reader.root, NODE_A);
+		const size = reader.listSize(list);
+		const nodes: number[] = [];
+
+		for (let i = 0; i < size; i++) {
+			const statement = reader.listItem(list, i);
+
+			if (
+				reader.kind(statement) === N_TSModuleDeclaration &&
+				reader.kind(reader.field(statement, NODE_A)) !== N_Literal &&
+				this.#ast.isGlobalModule(statement)
+			) {
+				nodes.push(statement);
+			}
+		}
+
+		if (nodes.length !== 0) {
+			builder.markAmbient(builder.intern("global"), EXF_GLOBAL);
+			this.#exportSection(nodes);
 		}
 	}
 
@@ -2878,7 +2915,10 @@ export class TypesWalker {
 					EX_FLAGS,
 				);
 
-				whole &&= (flags & EXF_NAMESPACE) === 0;
+				// A part that says nothing of the name leaves it unknown.
+				whole &&=
+					(flags & EXF_NAMESPACE) === 0 &&
+					(flags & (EXF_VALUE | EXF_TYPE)) !== 0;
 
 				if ((flags & EXF_VALUE) !== 0) {
 					value = parts[i];
@@ -11075,7 +11115,8 @@ export class TypesWalker {
 
 				// A namespace inside an ambient module is ambient too.
 				if (
-					reader.kind(id) === N_Literal &&
+					(reader.kind(id) === N_Literal ||
+						this.#ast.isGlobalModule(node)) &&
 					(reader.flags(node) & NF_DECLARE) !== 0
 				) {
 					this.#eachNamespaceStatement(node, statement => {

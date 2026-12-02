@@ -14,6 +14,7 @@
 import { TypesBufferReader } from "./types-buffer-reader.js";
 import {
 	EXF_DEPRECATED,
+	EXF_GLOBAL,
 	EXF_MODULE,
 	EX_FLAGS,
 	EX_NAME,
@@ -60,6 +61,15 @@ export class ForeignTypes {
 	 * index of an ambient module itself.
 	 */
 	readonly modules: ReadonlyMap<string, ForeignTypes>;
+
+	/**
+	 * The globals the file declares, indexed as exports are: the file's
+	 * own index for a script, whose exports are its globals, and for a
+	 * module an index of what its `declare global` blocks declare.
+	 * `null` for a module with none, and for the index of an ambient
+	 * module.
+	 */
+	readonly globals: ForeignTypes | null;
 
 	/**
 	 * The index of the file the records are in, for the index of an
@@ -130,6 +140,9 @@ export class ForeignTypes {
 				(reader.exportField(i, EX_FLAGS) & EXF_DEPRECATED) !== 0;
 		}
 
+		let globals: ForeignTypes | null =
+			whole === null && !this.isModule ? this : null;
+
 		// Each ambient module: the records from its name to the next one.
 		if (whole === null) {
 			const count = reader.exportCount + reader.ambientCount;
@@ -140,9 +153,15 @@ export class ForeignTypes {
 
 				while (
 					next < count &&
-					(reader.exportField(next, EX_FLAGS) & EXF_MODULE) === 0
+					(reader.exportField(next, EX_FLAGS) &
+						(EXF_MODULE | EXF_GLOBAL)) ===
+						0
 				) {
 					next++;
+				}
+
+				if ((reader.exportField(at, EX_FLAGS) & EXF_GLOBAL) !== 0) {
+					globals = new ForeignTypes(buffer, this, at + 1, next);
 				}
 
 				if ((reader.exportField(at, EX_FLAGS) & EXF_MODULE) !== 0) {
@@ -158,6 +177,7 @@ export class ForeignTypes {
 
 		this.entries = entries;
 		this.modules = modules;
+		this.globals = globals;
 		this.hasDeprecatedExports = deprecated;
 	}
 

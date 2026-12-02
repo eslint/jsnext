@@ -67,7 +67,7 @@ package, or imported from a file — the same three-way provenance
     });
     ```
 
-    Only a **script** declares globals this way — a file with no `import`
+    A **script** declares globals this way — a file with no `import`
     and no `export` at its top level, which is most `.d.ts` files that
     are not a module's own. Every type buffer says which kind of file it
     was written for (`TYPES_F_MODULE` in the header's flags word), so a
@@ -101,10 +101,16 @@ package, or imported from a file — the same three-way provenance
     its parts: a function declared in two files, a namespace, an enum, an
     interface with type parameters.
 
-    Two things are deliberately not read. A name the standard library
-    declares is the library's, whatever a script adds to it. And
-    `declare global { }` inside a module is not a script's declaration
-    and is not in any buffer's globals.
+    A **module** declares globals too, in `declare global { }`, and its
+    buffer says what they are apart from what it exports. Pass it in
+    `globals` as a script's is passed, and those names — and only those,
+    never the module's own top-level names — are read from it, merging
+    with what the other buffers declare by the same rules. A name two
+    `declare global` blocks of one module declare is not typed.
+
+    One thing is deliberately not read. A name the standard library
+    declares is the library's, whatever a script or a `declare global`
+    adds to it.
 
     A global keeps its name in the buffer that names it: `origin` is
     `"global"`, as it is for a name nothing declares. A class or an

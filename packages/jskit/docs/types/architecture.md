@@ -1926,8 +1926,8 @@ What had to be added is the one bit that tells the two kinds of file
 apart, since a module's exports section looks the same and means something
 else. The walk sets `TYPES_F_MODULE` in the header's flags word for a file
 with an `import` or an `export` at its top level, and a buffer that
-carries it contributes no globals. A host can therefore pass every buffer
-in reach.
+carries it contributes no globals but those it declares in
+`declare global`, below. A host can therefore pass every buffer in reach.
 
 A name is read from the **one** buffer that declares it:
 
@@ -1979,8 +1979,20 @@ list them all. The class comes first among the parts, since it is the
 declaration with a constructor to copy beside it.
 
 The standard library is asked first, so a script that adds to `Array`
-changes nothing here. `declare global` inside a module is not in a
-script's exports and is not read.
+changes nothing here.
+
+A module declares globals in `declare global { }`, which are none of its
+exports. `#writeGlobal()` lists them the way an
+[ambient module](#ambient-modules)'s exports are listed — after the file's
+own, behind one record flagged `EXF_GLOBAL`, counted by
+`TYPES_H_AMBIENT_COUNT` — and `ForeignTypes.globals` is the index of
+them: the file's own index for a script, an index over those records for
+a module, `null` for a module with no such block. The walk makes its
+global sources from that and nothing else changes: a module's globals
+merge with a script's by the rules above. Every block of one module is
+listed behind the one record. Each block has a scope of its own, so a
+name two of them declare is listed once with no meaning bit, and
+`#globalNamed()` reads such a name from nowhere, alone or as a part.
 
 #### Ambient modules
 

@@ -523,6 +523,57 @@ if (binding === null) {
 		);
 	});
 
+	test("inferTypes parity: the globals a module declares", () => {
+		const augment = jskit.parse(
+			[
+				"export const own = 1; const hiddenInModule = 2;",
+				"declare global {",
+				"	interface Settings { locale: string } interface Once { o: string } interface Fresh { f: boolean }",
+				"	const config: { debug: boolean }; function load(): Once;",
+				"	class Point { x: number; static origin: Point }",
+				"	namespace NS { const k: number; interface Inner { v: string } namespace deep { const d: 1 } }",
+				"	type Alias = string | number; type Many<T> = T[];",
+				"	interface Array<T> { extraOnArray: T }",
+				"}",
+				"declare global { interface Fresh { g: 1 } const again: 2; }",
+				"declare namespace global { const notGlobal: 1 }",
+			].join("\n"),
+		);
+		const script = jskit.parse(
+			"interface Settings { theme: string }\ninterface Fresh { h: 1 }",
+		);
+		const using = jskit.parse(
+			[
+				"declare const s: Settings; declare const f: Fresh; declare const one: Once; declare const a: Alias;",
+				"declare const m: Many<string>; declare const inner: NS.Inner;",
+				"s.theme; s.locale; f.f; f.g; f.h; one.o; config.debug; load().o; new Point().x; Point.origin.x;",
+				"NS.k; NS.deep.d; inner.v; a; m; again; own; hiddenInModule; notGlobal; [1].extraOnArray;",
+				"class Mine extends Point { z = 1 } new Mine().x;",
+				"export function make(): Once { return null!; } export { Mine };",
+			].join("\n"),
+		);
+		const first = jskit.inferTypes(augment, jskit.analyze(augment));
+		const second = jskit.inferTypes(script, jskit.analyze(script));
+		const scope = jskit.analyze(using);
+
+		assertParity(() => jskit.inferTypes(augment, jskit.analyze(augment)));
+		assertParity(() =>
+			jskit.inferTypes(augment, jskit.analyze(augment), { lib: false }),
+		);
+		assertParity(() =>
+			jskit.inferTypes(augment, jskit.analyze(augment), {
+				globals: [second],
+			}),
+		);
+
+		for (const globals of [[first], [first, second], [second, first]]) {
+			assertParity(() => jskit.inferTypes(using, scope, { globals }));
+			assertParity(() =>
+				jskit.inferTypes(using, scope, { globals, lib: false }),
+			);
+		}
+	});
+
 	test("parse errors carry ParseError fields", () => {
 		assert.throws(
 			() => jskit.parse("const ="),

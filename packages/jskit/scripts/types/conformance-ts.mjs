@@ -1592,6 +1592,19 @@ function isProgramScript(path) {
 }
 
 /**
+ * Whether a program's file declares globals: a script, or a module with
+ * a `declare global` block.
+ * @param path The file's path.
+ * @returns `true` for a file whose buffer says what some global is.
+ */
+function declaresGlobals(path) {
+	return (
+		isProgramScript(path) ||
+		/^\s*declare global\b/mu.test(fixtures.get(path))
+	);
+}
+
+/**
  * The parse and type buffers of a program's file, inferred as
  * `inferProgramTypes()` infers it: after the files it imports, with their
  * type buffers, and with those of the program's scripts for the globals
@@ -1617,7 +1630,7 @@ function programBuffersOf(path) {
 				}),
 			};
 		},
-		globals: programFiles.get(path).filter(isProgramScript),
+		globals: programFiles.get(path).filter(declaresGlobals),
 		cache: programBuffers,
 	}).get(path);
 }

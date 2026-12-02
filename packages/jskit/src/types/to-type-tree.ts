@@ -18,6 +18,7 @@ import {
 	EX_NAME,
 	EX_PARAMETERS,
 	EXF_DEPRECATED,
+	EXF_GLOBAL,
 	EXF_MODULE,
 	EXF_TYPE,
 	EXF_VALUE,
@@ -357,6 +358,13 @@ export interface TypeTree {
 	 */
 	modules: { name: string; exports: TypeTreeExport[] }[];
 
+	/**
+	 * Every global a module declares, `declare global { }`, in source
+	 * order. Empty for a module that declares none, and for a script,
+	 * whose globals are its `exports`.
+	 */
+	globals: TypeTreeExport[];
+
 	/** Every scope symbol with a recorded type, in symbol order. */
 	symbols: TypeTreeSymbol[];
 
@@ -546,19 +554,27 @@ export function toTypeTree(
 
 	const modules: { name: string; exports: TypeTreeExport[] }[] = [];
 
+	const globals: TypeTreeExport[] = [];
+	let listed = exported;
+
 	for (let i = 0; i < buffer.exportCount + buffer.ambientCount; i++) {
-		if ((buffer.exportField(i, EX_FLAGS) & EXF_MODULE) !== 0) {
+		const flags = buffer.exportField(i, EX_FLAGS);
+
+		if ((flags & EXF_MODULE) !== 0) {
+			listed = [];
 			modules.push({
 				name: buffer.string(buffer.exportField(i, EX_NAME)),
-				exports: [],
+				exports: listed,
 			});
 			continue;
 		}
 
-		(i < buffer.exportCount
-			? exported
-			: modules[modules.length - 1].exports
-		).push({
+		if ((flags & EXF_GLOBAL) !== 0) {
+			listed = globals;
+			continue;
+		}
+
+		listed.push({
 			name: buffer.string(buffer.exportField(i, EX_NAME)),
 			value: buffer.exportField(i, EX_VALUE),
 			type: buffer.exportField(i, EX_TYPE),
@@ -601,6 +617,7 @@ export function toTypeTree(
 		types: typeList,
 		exports: exported,
 		modules,
+		globals,
 		symbols,
 		nodes,
 		deprecated,

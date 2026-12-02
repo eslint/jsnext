@@ -1375,10 +1375,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 ambients.push(types);
             }
 
-            if !types.is_module() {
+            // A script's exports, or what a module's `declare global` lists.
+            if let Some(declared) = types.globals() {
                 global_sources.push(sources.len());
                 sources.push(ForeignSource {
-                    types,
+                    types: declared,
                     origin: TYO_GLOBAL,
                     specifier: 0,
                     known: HashMap::new(),
@@ -1738,8 +1739,35 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         self.export_stars(&stars, &star_specifiers);
 
-        if !is_module {
+        if is_module {
+            self.write_global();
+        } else {
             self.write_ambient();
+        }
+    }
+
+    /// Lists the globals a module declares, `declare global { }`, after
+    /// the module's own exports: one record that says globals follow, then
+    /// what every such block declares, as a script's globals are listed.
+    fn write_global(&mut self) {
+        let ast = self.ast;
+        let list = ast.field(ast.root, NODE_A);
+        let size = ast.raw_list_size(list);
+        let nodes: Vec<u32> = (0..size)
+            .map(|i| ast.raw_list_item(list, i))
+            .filter(|&statement| {
+                ast.kind(statement) == N_TS_MODULE_DECLARATION
+                    && ast.kind(ast.field(statement, NODE_A)) != N_LITERAL
+                    && ast.is_global_module(statement)
+            })
+            .collect();
+
+        if !nodes.is_empty() {
+            let name: Vec<u16> = "global".encode_utf16().collect();
+            let id = self.builder.intern(&name);
+
+            self.builder.mark_ambient(id, EXF_GLOBAL);
+            self.export_section(&nodes);
         }
     }
 
@@ -2154,7 +2182,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 None => 0,
             };
 
-            whole &= (flags & EXF_NAMESPACE) == 0;
+            // A part that says nothing of the name leaves it unknown.
+            whole &= (flags & EXF_NAMESPACE) == 0 && (flags & (EXF_VALUE | EXF_TYPE)) != 0;
 
             if (flags & EXF_VALUE) != 0 {
                 value = Some(part);
@@ -9367,7 +9396,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 }
 
                 // A namespace inside an ambient module is ambient too.
-                if ast.kind(ast.field(node, NODE_A)) == N_LITERAL
+                if (ast.kind(ast.field(node, NODE_A)) == N_LITERAL || ast.is_global_module(node))
                     && (ast.flags(node) & NF_DECLARE) != 0
                 {
                     for (statement, _) in self.namespace_statements(node) {
