@@ -232,7 +232,17 @@ byMember; byIndex; byOther; byMissing;`;
 
 		expect(
 			propertiesOf(code, "byMember", "byIndex", "byOther", "byMissing"),
-		).toEqual([["x"], ["x"], null, null]);
+		).toEqual([null, null, null, null]);
+
+		// A symbol a name holds is no symbol of its own, and makes an index.
+		expect(
+			propertiesOf(
+				`declare const held: symbol; const byName = { [held]: 1, x: 1 }; const spread = { ...(held ? { k: 1 } : {}), y: 1 };
+byName; spread;`,
+				"byName",
+				"spread",
+			),
+		).toEqual([["x"], null]);
 	});
 
 	it("lists an index signature written with no type", () => {

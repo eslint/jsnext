@@ -1321,7 +1321,7 @@ describe("type operators", () => {
 
 	it("types unique symbol as a symbol of its own", () => {
 		const code =
-			"declare const a: unique symbol; declare const b: unique symbol; [a, b]; a;";
+			"declare const a: unique symbol; declare const b: unique symbol; [a, b]; a; const made = Symbol(); const named = Symbol.for('n'); let loose = Symbol(); const copy = a; let kept = made; made; named; loose; copy; kept;";
 		const parsed = parse(code, { source: true });
 		const queries = new Types(
 			inferTypes(parsed, analyze(parsed, { sourceType: "module" })),
@@ -1332,9 +1332,29 @@ describe("type operators", () => {
 
 		expect(queries.isTypeOf(use, "symbol")).toBe(true);
 		expect(queries.typeToString(use)).toBe("unique symbol");
-		expect(statementTypes(code)["[a, b]"]).toBe(
-			"(unique symbol | unique symbol)[]",
-		);
+
+		// Kept anywhere but the name it was made for, it is a `symbol`.
+		expect(statementTypes(code)).toEqual({
+			"[a, b]": "symbol[]",
+			a: "unique symbol",
+			made: "unique symbol",
+			named: "unique symbol",
+			loose: "symbol",
+			copy: "symbol",
+			kept: "symbol",
+		});
+	});
+
+	it("takes a symbol for one of its own only where the global makes it", () => {
+		expect(
+			statementTypes(
+				"function inner() { const Symbol = () => 1; const local = Symbol(); local; } const fromNew = String(1); fromNew; const other = Symbol.keyFor(Symbol.iterator); other;",
+			),
+		).toEqual({
+			local: "number",
+			fromNew: "string",
+			other: "string | undefined",
+		});
 	});
 });
 
