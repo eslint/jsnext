@@ -114,6 +114,38 @@ package, or imported from a file — the same three-way provenance
     its members, without the script's buffer in hand. A file that
     imports from one that uses globals should be given the same list.
 
+    A script declares **modules** too, and those are read from the same
+    buffers: a package with no types of its own that a project describes
+    in a `.d.ts`.
+
+    ```ts
+    // shims.d.ts, a script
+    declare module "legacy" {
+    	export function open(path: string): Handle;
+    	interface Handle {
+    		close(): void;
+    	}
+    }
+
+    // with that buffer in `globals`
+    import { open } from "legacy";
+    open("x"); // Handle
+    ```
+
+    A specifier that is no path is looked up among those declarations
+    first, and in `imports` only when none of the buffers declares it,
+    which is the order the checker looks in. The body exports what a
+    module's would, and every declaration besides where it has no
+    `export { }`, `export * from`, `export =`, or `export default` of an
+    expression. A script that declares one module twice declares it once,
+    from both bodies; a name both bodies declare is not typed.
+
+    Not read: a module two of the **buffers** declare, which is typed by
+    neither; `export =` and what `export * from` brings into an ambient
+    module; a pattern, `declare module "*.css"`, which is a module only
+    by that exact name here; and `declare module` inside a module, which
+    adds to another module and declares none.
+
 ## Several files
 
 `inferTypes()` reads one file. A name it imports is typed only when the
@@ -160,6 +192,9 @@ options, and where a file lives out of the toolkit:
 - **`globals`** — the files whose globals every file can name, for
   `inferTypes()`'s option of the same name. Each is inferred before any
   other file, in the order given, with the globals of those before it.
+  A specifier that names an ambient module one of them declares is
+  never handed to `resolve()`, and is in no file's `imports`: it means
+  the declaration, whatever file there may be.
 - **`lib`** — `inferTypes()`'s option, for every file.
 - **`cache`** — a `Map` of the files inferred so far. A file found there
   is not read again and every file inferred is added, so a map kept
@@ -789,8 +824,8 @@ isNamespace, isDeprecated, source }`, in source order. A module lists
   the layout.
 
 - **`toTypeTree(types, parsed, scope)`** — a plain JSON tree: every type
-  with its flags spelled out, every exported name, every typed symbol by
-  name, every typed node by position, every identifier that names
+  with its flags spelled out, every exported name, every ambient module
+  with what it exports, every typed symbol by name, every typed node by position, every identifier that names
   something deprecated, every call with a resolved signature. For debugging and golden files, not for consumption.
 
 - The layout constants (`TYPES_H_*`, `TY_*`, `TM_*`, `SY_*`, `NT_*`), the

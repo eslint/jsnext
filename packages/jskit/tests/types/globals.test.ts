@@ -11,7 +11,11 @@ import {
 	inferTypes,
 	parse,
 	toAST,
+	toTypeTree,
 	Types,
+	EXF_MODULE,
+	EX_FLAGS,
+	EX_NAME,
 	TYPES_F_MODULE,
 	TYPES_H_FLAGS,
 	TypesBufferReader,
@@ -602,6 +606,269 @@ describe("what a file that uses globals exports", () => {
 			"new Mine().z => number",
 			"new Mine().y => number",
 		]);
+	});
+});
+
+describe("an ambient module a script declares", () => {
+	/** A script that declares modules, and one global. */
+	const MODULES = `declare module "pkg" {
+	export const version: string;
+	function make(): Options;
+	interface Options { depth: number; nested: Options }
+	enum Kind { A, B }
+	namespace ns { const inner: boolean; namespace deep { const d: 1 } }
+	class Box<T> { value: T; static of(): Box<number> }
+	type Id = string | number;
+	type Many<T> = T[];
+}
+declare module "def" { export default class D { n: number } export function f(): D; }
+declare module "explicit" { const hidden: number; const shown: string; export { shown }; export function g(): 1; }
+declare module "expression" { const d: number; function unlisted(): 1; export default d; }
+declare module "assigned" { const x: { y: number }; export = x; }
+declare module "starred" { const kept: 1; export * from "elsewhere"; }
+declare module "bare";
+declare const globalThing: number;`;
+
+	it("is what a name imported from it is read from", () => {
+		expect(
+			statements(
+				`import { version, make, Options, Kind, ns, Box, Id, Many } from "pkg";
+import * as all from "pkg";
+declare const o: Options; declare const b: Box<string>; declare const id: Id; declare const many: Many<boolean>;
+version; make(); make().depth; o.nested.nested.depth; Kind.A; ns.inner; ns.deep.d;
+b.value; Box.of().value; new Box<number>().value; id; many; all.version; all.make().depth;
+class Mine extends Box<string> { z = 1 }
+new Mine().value; globalThing;`,
+				{ globals: [typesOf(MODULES)] },
+			),
+		).toEqual([
+			"version => string",
+			"make() => Options",
+			"make().depth => number",
+			"o.nested.nested.depth => number",
+			"Kind.A => Kind.A",
+			"ns.inner => boolean",
+			"ns.deep.d => 1",
+			"b.value => string",
+			"Box.of().value => number",
+			"new Box<number>().value => number",
+			"id => Id",
+			"many => Many<boolean>",
+			"all.version => string",
+			"all.make().depth => number",
+			"new Mine().value => string",
+			"globalThing => number",
+		]);
+	});
+
+	it("exports every declaration, unless it says what it exports", () => {
+		expect(
+			statements(
+				`import D, { f } from "def"; import { shown, hidden, g } from "explicit";
+import d, { unlisted } from "expression"; import { x } from "assigned"; import { kept } from "starred";
+import bare, { any } from "bare";
+new D().n; f().n; shown; hidden; g(); d; unlisted; x; kept; bare; any;`,
+				{ globals: [typesOf(MODULES)] },
+			),
+		).toEqual([
+			"new D().n => number",
+			"f().n => number",
+			"shown => string",
+			"hidden => hidden",
+			"g() => 1",
+			"d => number",
+			"unlisted => unlisted",
+			"x => x",
+			"kept => kept",
+			"bare => default",
+			"any => any",
+		]);
+	});
+
+	it("is not known without the script, and is no global", () => {
+		expect(
+			statements(`import { version } from "pkg"; version; pkg; make;`),
+		).toEqual(["version => version", "pkg => unknown", "make => unknown"]);
+		expect(
+			statements(`pkg; make; version; Options;`, {
+				globals: [typesOf(MODULES)],
+			}),
+		).toEqual([
+			"pkg => unknown",
+			"make => unknown",
+			"version => unknown",
+			"Options => unknown",
+		]);
+	});
+
+	it("is read before a file given for the same name, and never for a path", () => {
+		const file = typesOf(
+			`export const version = 1; export const only = 2;`,
+		);
+		const path = typesOf(
+			`declare module "./pkg" { export const version: string }`,
+		);
+
+		expect(
+			statements(
+				`import { version, only } from "pkg"; import { version as there } from "./pkg";
+version; only; there;`,
+				{
+					imports: { pkg: file, "./pkg": file },
+					globals: [typesOf(MODULES), path],
+				},
+			),
+		).toEqual(["version => string", "only => only", "there => 1"]);
+	});
+
+	it("is one module from every declaration of it in a script", () => {
+		const twice =
+			typesOf(`declare module "twice" { export const first: 1; interface Shared { a: 1 } function over(a: string): string; }
+declare module "twice" { export const second: 2; interface Shared { b: 2 } function over(a: number): number; }`);
+
+		expect(
+			statements(
+				`import { first, second, Shared, over } from "twice";
+declare const shared: Shared;
+first; second; shared.a; over;`,
+				{ globals: [twice] },
+			),
+		).toEqual([
+			"first => 1",
+			"second => 2",
+			"shared.a => unknown",
+			"over => over",
+		]);
+	});
+
+	it("is read from no script where two declare it", () => {
+		const one = typesOf(`declare module "split" { export const s: 1 }`);
+		const two = typesOf(`declare module "split" { export const t: 2 }
+declare module "whole" { export const w: 3 }`);
+
+		expect(
+			statements(
+				`import { s, t } from "split"; import { w } from "whole"; s; t; w;`,
+				{
+					imports: { split: typesOf(`export const s = 1;`) },
+					globals: [one, two],
+				},
+			),
+		).toEqual(["s => s", "t => t", "w => 3"]);
+	});
+
+	it("is read by the script that declares it, and by one after it", () => {
+		expect(
+			statements(
+				`declare const made: import("pkg").Options;
+declare module "pkg" { interface Options { depth: number } }
+declare module "user" { import { Options } from "pkg"; const o: Options; }
+made;`,
+			),
+		).toEqual(['made => import("pkg").Options']);
+
+		const user = typesOf(
+			`declare module "user" { import { Options } from "pkg"; export const o: Options; export { Options } }`,
+			{ globals: [typesOf(MODULES)] },
+		);
+
+		expect(
+			statements(`import { o } from "user"; o; o.depth;`, {
+				globals: [typesOf(MODULES), user],
+			}),
+		).toEqual(["o => Options", "o.depth => number"]);
+	});
+
+	it("is exported again by a module, as a file's exports are", () => {
+		const helper = typesOf(
+			`export { make as again } from "pkg"; export * from "def"; export * as whole from "pkg";
+import { Box } from "pkg"; export { Box };`,
+			{ globals: [typesOf(MODULES)] },
+		);
+
+		expect(
+			statements(
+				`import D, { again, f, whole, Box } from "./helper";
+again().depth; f().n; whole.version; D; new Box<string>().value;`,
+				{ imports: { "./helper": helper } },
+			),
+		).toEqual([
+			"again().depth => number",
+			"f().n => number",
+			"whole.version => string",
+			"D => default",
+			"new Box<string>().value => string",
+		]);
+	});
+
+	it("is listed after the script's own exports, which it is none of", () => {
+		const buffer = typesOf(MODULES);
+		const reader = new TypesBufferReader(buffer);
+		const names: string[] = [];
+
+		for (let i = 0; i < reader.ambientCount; i++) {
+			const entry = reader.exportCount + i;
+
+			if ((reader.exportField(entry, EX_FLAGS) & EXF_MODULE) !== 0) {
+				names.push(reader.string(reader.exportField(entry, EX_NAME)));
+			}
+		}
+
+		expect(typeExportsOf(buffer).map(found => found.name)).toEqual([
+			"globalThing",
+		]);
+		expect(names).toEqual([
+			"pkg",
+			"def",
+			"explicit",
+			"expression",
+			"assigned",
+			"starred",
+			"bare",
+		]);
+		expect(() =>
+			reader.exportField(
+				reader.exportCount + reader.ambientCount,
+				EX_NAME,
+			),
+		).toThrow(RangeError);
+
+		const parsed = parse(
+			`declare module "a" { const one: 1; type T = string; }
+declare module "b";
+declare const g: 1;`,
+			{ source: true },
+		);
+		const scope = analyze(parsed, { sourceType: "module" });
+		const tree = toTypeTree(inferTypes(parsed, scope), parsed, scope);
+
+		expect(tree.exports.map(found => found.name)).toEqual(["g"]);
+		expect(
+			tree.modules.map(module => [
+				module.name,
+				module.exports.map(found => [
+					found.name,
+					found.meaning,
+					found.deprecated,
+				]),
+			]),
+		).toEqual([
+			[
+				"a",
+				[
+					["one", ["value"], false],
+					["T", ["type"], false],
+				],
+			],
+			["b", []],
+		]);
+
+		// A module declares none: `declare module` there adds to another.
+		expect(
+			new TypesBufferReader(
+				typesOf(`export {}; declare module "pkg" { const a: 1 }`),
+			).ambientCount,
+		).toBe(0);
 	});
 });
 

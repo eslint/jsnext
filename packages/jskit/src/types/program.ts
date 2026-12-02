@@ -56,7 +56,9 @@ export interface ProgramFile<Id> {
 	/**
 	 * Each module specifier the file writes that the host resolved to a
 	 * file it could read, as written, to that file. This is the lookup
-	 * `resolveTypeExport()` takes.
+	 * `resolveTypeExport()` takes. A specifier that names an ambient
+	 * module one of the host's `globals` declares is not here: it means
+	 * that declaration, and no file.
 	 */
 	imports: ReadonlyMap<string, Id>;
 }
@@ -68,6 +70,8 @@ export interface ProgramHost<Id> {
 	/**
 	 * Says which file a module specifier means.
 	 * @param specifier The specifier as the importing file writes it.
+	 *      One that names an ambient module a file of `globals`
+	 *      declares, `declare module "name"`, is never asked about.
 	 * @param importer The file that writes it.
 	 * @returns The file, or `null` for a module to leave alone: one that
 	 *      is no file, or one the caller does not want followed.
@@ -179,6 +183,8 @@ interface Frame<Id> {
  * @param files The files inferred so far, which this adds to.
  * @param missing The files the host could not read, which this adds to.
  * @param globals The type buffers to give each file as its globals.
+ * @param ambient The names of the ambient modules those declare, which
+ *      no file is looked up for.
  * @param infer `inferTypes()`.
  * @returns Nothing.
  */
@@ -188,6 +194,7 @@ export function inferFile<Id>(
 	files: Map<Id, ProgramFile<Id>>,
 	missing: Set<Id>,
 	globals: readonly ArrayBufferLike[],
+	ambient: ReadonlySet<string>,
 	infer: (
 		parsed: ArrayBufferLike,
 		scope: ArrayBufferLike,
@@ -240,7 +247,11 @@ export function inferFile<Id>(
 
 		if (frame.at < frame.specifiers.length) {
 			const specifier = frame.specifiers[frame.at];
-			const target = host.resolve(specifier, frame.id);
+
+			// An ambient module is its declaration, whatever file there is.
+			const target = ambient.has(specifier)
+				? null
+				: host.resolve(specifier, frame.id);
 
 			/*
 			 * A file that is still open imports this one, directly or

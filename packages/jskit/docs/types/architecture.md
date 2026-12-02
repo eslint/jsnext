@@ -1348,7 +1348,7 @@ indexes into their own record sections; optional ID fields store `id + 1` so
 
 ### Layout
 
-Little-endian 32-bit words throughout. The header is 28 words
+Little-endian 32-bit words throughout. The header is 29 words
 (`TYPES_H_*`); two words are reserved for a future imports section (see
 [Future affordances](#future-affordances)). The flags word has one bit,
 `TYPES_F_MODULE`: the file has an `import` or an `export` at its top
@@ -1356,7 +1356,7 @@ level, so its exports section lists what it exports and not
 [globals](#globals-from-other-files).
 
 ```text
-header          28 words                  TYPES_H_*
+header          29 words                  TYPES_H_*
 types           TYPE_WORDS (8) each       flags, shape, symbol+1, data0,
                                           data1, memberFirst, memberCount,
                                           node handle
@@ -1371,7 +1371,9 @@ node-type index NODE_TYPE_WORDS (2) each  sorted (handle, type ID) pairs
 exports         EXPORT_WORDS (7) each     name, value type, declared type,
                                           a generic alias's type parameters,
                                           EXF_* flags, the module it comes
-                                          from, its name there
+                                          from, its name there; then
+                                          TYPES_H_AMBIENT_COUNT more, for
+                                          the ambient modules it declares
 type index      TYPE_PARAMETERS_WORDS (6) sorted by type ID: the type's
                 each                      type parameters, a function's
                                           parameter markers, the order its
@@ -1979,6 +1981,51 @@ declaration with a constructor to copy beside it.
 The standard library is asked first, so a script that adds to `Array`
 changes nothing here. `declare global` inside a module is not in a
 script's exports and is not read.
+
+#### Ambient modules
+
+A script declares modules as well as globals: `declare module "name" { }`
+at its top level. What such a module exports is no export of the script's,
+so it is written **after** them, in the same section and the same record:
+`#writeAmbient()` writes one record flagged `EXF_MODULE` whose name is the
+module's, then the module's exports, then the next module.
+`TYPES_H_EXPORT_COUNT` goes on counting the script's own exports and
+`TYPES_H_AMBIENT_COUNT` counts the rest, so everything that lists a
+file's exports — `typeExportsOf()`, the globals lookup, `export *` — reads
+exactly what it read before, and a buffer with no ambient module differs
+from one written without the feature by a header word.
+
+The exports of a body are listed by the code that lists a module's,
+`#exportStatement()`, with one rule on top: in an ambient module every
+declaration is exported unless the body has an `export { }`, an
+`export * from`, an `export =`, or an `export default` of an expression,
+and that is decided per body, as the checker decides it. The names listed
+so far are kept per module, so two modules can export one name.
+
+A script that declares a module twice has two bodies and two scopes, and
+the module is listed once from both. A name both bodies declare is two
+scope symbols whose declarations the checker merges; no record here
+describes the result, so the name is listed with no meaning bit and no
+type: "not known".
+
+The reading side is `ForeignTypes.modules`: for each `EXF_MODULE` record,
+an index of its own over the same buffer, whose `entries` are the
+positions of that module's records where the file's own index has
+`0…exportCount`. Everything that reads an imported file reads through
+such an index unchanged. `#moduleTypes()` chooses it: a specifier that is
+no path is an ambient module where **one** of the globals buffers declares
+it, is not known where several do — their declarations merge, as a
+global's do — and only otherwise the buffer `imports` gives. That order is
+the checker's, which looks for an ambient module before it resolves a
+file. `inferProgramTypes()` keeps to it by never asking its host to
+resolve such a specifier.
+
+What is not read: `export =`, and the names `export * from` and an
+`import` bring into an ambient body from a module the script was not
+given; a pattern such as `"*.css"`, which is listed under that literal
+name and so matches no specifier; and `declare module` in a file that is
+a module, which is an augmentation of another module's exports and writes
+nothing.
 
 As with an imported file, every class and interface the file names from a
 globals buffer is copied into the file's own buffer by `#copyForeign()`,

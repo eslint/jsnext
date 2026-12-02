@@ -434,6 +434,95 @@ if (binding === null) {
 		}
 	});
 
+	test("inferTypes parity: the ambient modules a script declares", () => {
+		const one = jskit.parse(
+			[
+				'declare module "pkg" {',
+				"	export const version: string; function make(): Options;",
+				"	interface Options { depth: number; nested: Options }",
+				"	enum Kind { A, B } namespace ns { const inner: boolean; namespace deep { const d: 1 } }",
+				"	class Box<T> { value: T; static of(): Box<number> }",
+				"	type Id = string | number; type Many<T> = T[];",
+				"}",
+				'declare module "def" { export default class D { n: number } export function f(): D; }',
+				'declare module "explicit" { const hidden: number; const shown: string; export { shown }; export function g(): 1; }',
+				'declare module "expression" { const d: number; function unlisted(): 1; export default d; }',
+				'declare module "assigned" { const x: { y: number }; export = x; }',
+				'declare module "starred" { const kept: 1; export * from "elsewhere"; export * as ns from "pkg"; export { version } from "pkg"; }',
+				'declare module "twice" { export const first: 1; interface Shared { a: 1 } function over(a: string): string; }',
+				'declare module "twice" { export const second: 2; interface Shared { b: 2 } function over(a: number): number; }',
+				'declare module "bare";',
+				'declare module "split" { export const s: 1 }',
+				'module "undeclared" { export const u: 1 }',
+				'declare const made: import("pkg").Options;',
+				"declare const globalThing: number; /** @deprecated */ declare const old: 1;",
+			].join("\n"),
+		);
+		const two = jskit.parse(
+			'declare module "split" { export const t: 2 }\ndeclare module "user" { import { Options } from "pkg"; export const o: Options; export { Options } }',
+		);
+		const using = jskit.parse(
+			[
+				'import { version, make, Options, Kind, ns, Box, Id, Many } from "pkg"; import * as all from "pkg";',
+				'import D, { f } from "def"; import { shown, hidden, g } from "explicit";',
+				'import d, { unlisted } from "expression"; import { x } from "assigned"; import { kept, ns as inner } from "starred";',
+				'import { first, second, Shared, over } from "twice"; import bare from "bare"; import { s, t } from "split";',
+				'import { o } from "user"; import { u } from "undeclared"; import { there } from "./pkg";',
+				"declare const opts: Options; declare const b: Box<string>; declare const id: Id; declare const many: Many<boolean>;",
+				"declare const shared: Shared;",
+				"version; make(); make().depth; opts.nested.nested.depth; Kind.A; ns.inner; ns.deep.d;",
+				"b.value; Box.of().value; new Box<number>().value; id; many; all; all.version; all.make().depth;",
+				"new D().n; f().n; shown; hidden; g(); d; unlisted; x; kept; inner; first; second; shared.a; over;",
+				"bare; s; t; o; o.depth; u; there; globalThing; old;",
+				"class Mine extends Box<string> { z = 1 } new Mine().value;",
+				'export { make as again } from "pkg"; export * from "def"; export * as whole from "pkg"; export { Box, D };',
+			].join("\n"),
+		);
+		const first = jskit.inferTypes(one, jskit.analyze(one));
+		const scope = jskit.analyze(using);
+		const file = jskit.parse(
+			"export const version = 1; export const there = 2;",
+		);
+		const imports = {
+			pkg: jskit.inferTypes(file, jskit.analyze(file)),
+			"./pkg": jskit.inferTypes(file, jskit.analyze(file)),
+		};
+
+		assertParity(() => jskit.inferTypes(one, jskit.analyze(one)));
+		assertParity(() =>
+			jskit.inferTypes(one, jskit.analyze(one), { lib: false }),
+		);
+
+		const second = jskit.inferTypes(two, jskit.analyze(two), {
+			globals: [first],
+		});
+
+		assertParity(() =>
+			jskit.inferTypes(two, jskit.analyze(two), { globals: [first] }),
+		);
+
+		for (const globals of [[first], [first, second], [second, first], []]) {
+			assertParity(() => jskit.inferTypes(using, scope, { globals }));
+			assertParity(() =>
+				jskit.inferTypes(using, scope, { globals, imports }),
+			);
+			assertParity(() =>
+				jskit.inferTypes(using, scope, { globals, lib: false }),
+			);
+		}
+
+		const exporting = jskit.inferTypes(using, scope, { globals: [first] });
+		const importing = jskit.parse(
+			'import { again, f, whole, Box, D } from "./a"; again().depth; f().n; whole.version; new Box<string>().value; new D().n;',
+		);
+
+		assertParity(() =>
+			jskit.inferTypes(importing, jskit.analyze(importing), {
+				imports: { "./a": exporting },
+			}),
+		);
+	});
+
 	test("parse errors carry ParseError fields", () => {
 		assert.throws(
 			() => jskit.parse("const ="),

@@ -107,8 +107,18 @@ export const TYPES_H_DEPRECATED_COUNT = 25;
 export const TYPES_H_CALLS_BASE = 26;
 export const TYPES_H_CALL_COUNT = 27;
 
+/*
+ * How many records follow the file's own exports in the exports section:
+ * what it declares for other modules, which is no export of its own. A
+ * record with `EXF_MODULE` names an ambient module, and the records
+ * after it, up to the next such record, are what that module exports.
+ * `TYPES_H_EXPORT_COUNT` counts none of them, so a reader that lists a
+ * file's exports never sees one.
+ */
+export const TYPES_H_AMBIENT_COUNT = 28;
+
 /** How many words the header occupies. */
-export const TYPES_HEADER_WORDS = 28;
+export const TYPES_HEADER_WORDS = 29;
 
 /**
  * A bit of the header's flags word: the file is a module, one with an
@@ -312,6 +322,16 @@ export const EXF_TYPE = 4;
  * which says "neither" where no bit at all says "not known".
  */
 export const EXF_NAMESPACE = 8;
+
+/**
+ * The record exports nothing itself. It names an ambient module a script
+ * declares, `declare module "name"`, by the module's name, and the
+ * records after it are what that module exports. It is found only among
+ * the records past the file's own exports. A module the script declares
+ * more than once is named once, and what its declarations disagree
+ * about carries no meaning bit: "not known".
+ */
+export const EXF_MODULE = 16;
 
 /*
  * A generic type's parameters are type records of their own, and nothing

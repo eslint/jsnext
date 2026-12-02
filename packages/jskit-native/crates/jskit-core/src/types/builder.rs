@@ -30,6 +30,10 @@ pub struct TypesBuilder {
     /// Export records, `EXPORT_WORDS` words each, in source order.
     exports: Vec<u32>,
 
+    /// How many of those records are the file's own exports, `None` while
+    /// every one is: the rest are what it declares for other modules.
+    own_exports: Option<usize>,
+
     /// The header's flags word: `TYPES_F_*` bits.
     flags: u32,
 
@@ -75,6 +79,7 @@ impl TypesBuilder {
             pool: vec![0],
             node_types: Vec::with_capacity(1024),
             exports: Vec::new(),
+            own_exports: None,
             flags: 0,
             deprecated: BTreeSet::new(),
             calls: BTreeMap::new(),
@@ -385,6 +390,17 @@ impl TypesBuilder {
         (self.exports.len() / EXPORT_WORDS - 1) as u32
     }
 
+    /// Starts the records of something the file declares for other
+    /// modules: every export listed from here to the next such call
+    /// belongs to it, and none is an export of the file's own.
+    pub fn mark_ambient(&mut self, name: u32, flags: u32) -> u32 {
+        if self.own_exports.is_none() {
+            self.own_exports = Some(self.exports.len() / EXPORT_WORDS);
+        }
+
+        self.add_export(name, TYPE_NONE, TYPE_NONE, 0, flags, 0, 0)
+    }
+
     /// Reads one field of an export listed so far.
     pub fn export_field(&self, index: u32, field: usize) -> u32 {
         self.exports[index as usize * EXPORT_WORDS + field]
@@ -617,7 +633,11 @@ impl TypesBuilder {
         out[TYPES_H_IMPORTS_BASE] = 0;
         out[TYPES_H_IMPORT_COUNT] = 0;
         out[TYPES_H_EXPORTS_BASE] = exports_base as u32;
-        out[TYPES_H_EXPORT_COUNT] = (self.exports.len() / EXPORT_WORDS) as u32;
+        let listed = self.exports.len() / EXPORT_WORDS;
+        let own = self.own_exports.unwrap_or(listed);
+
+        out[TYPES_H_EXPORT_COUNT] = own as u32;
+        out[TYPES_H_AMBIENT_COUNT] = (listed - own) as u32;
         out[TYPES_H_PARAMETERS_BASE] = parameters_base as u32;
         out[TYPES_H_PARAMETER_COUNT] = self.indexed.len() as u32;
         out[TYPES_H_DEPRECATED_BASE] = deprecated_base as u32;

@@ -18,6 +18,7 @@ import {
 	EX_NAME,
 	EX_PARAMETERS,
 	EXF_DEPRECATED,
+	EXF_MODULE,
 	EXF_TYPE,
 	EXF_VALUE,
 	EX_FLAGS,
@@ -349,6 +350,13 @@ export interface TypeTree {
 	/** Every name the file exports, in source order. */
 	exports: TypeTreeExport[];
 
+	/**
+	 * Every ambient module the file declares, `declare module "name"`,
+	 * with what the module exports, in source order. Empty for a file
+	 * that declares none.
+	 */
+	modules: { name: string; exports: TypeTreeExport[] }[];
+
 	/** Every scope symbol with a recorded type, in symbol order. */
 	symbols: TypeTreeSymbol[];
 
@@ -536,8 +544,21 @@ export function toTypeTree(
 
 	const exported: TypeTreeExport[] = [];
 
-	for (let i = 0; i < buffer.exportCount; i++) {
-		exported.push({
+	const modules: { name: string; exports: TypeTreeExport[] }[] = [];
+
+	for (let i = 0; i < buffer.exportCount + buffer.ambientCount; i++) {
+		if ((buffer.exportField(i, EX_FLAGS) & EXF_MODULE) !== 0) {
+			modules.push({
+				name: buffer.string(buffer.exportField(i, EX_NAME)),
+				exports: [],
+			});
+			continue;
+		}
+
+		(i < buffer.exportCount
+			? exported
+			: modules[modules.length - 1].exports
+		).push({
 			name: buffer.string(buffer.exportField(i, EX_NAME)),
 			value: buffer.exportField(i, EX_VALUE),
 			type: buffer.exportField(i, EX_TYPE),
@@ -579,6 +600,7 @@ export function toTypeTree(
 	return {
 		types: typeList,
 		exports: exported,
+		modules,
 		symbols,
 		nodes,
 		deprecated,

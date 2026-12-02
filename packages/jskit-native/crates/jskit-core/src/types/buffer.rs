@@ -58,7 +58,14 @@ pub const TYPES_H_DEPRECATED_COUNT: usize = 25;
 pub const TYPES_H_CALLS_BASE: usize = 26;
 pub const TYPES_H_CALL_COUNT: usize = 27;
 
-pub const TYPES_HEADER_WORDS: usize = 28;
+/// How many records follow the file's own exports in the exports
+/// section: what it declares for other modules, which is no export of its
+/// own. A record with `EXF_MODULE` names an ambient module, and the
+/// records after it, up to the next such record, are what that module
+/// exports. `TYPES_H_EXPORT_COUNT` counts none of them.
+pub const TYPES_H_AMBIENT_COUNT: usize = 28;
+
+pub const TYPES_HEADER_WORDS: usize = 29;
 
 /// Words per resolved call. Entries are sorted by node handle.
 pub const RESOLVED_CALL_WORDS: usize = 2;
@@ -115,6 +122,11 @@ pub const EXF_TYPE: u32 = 4;
 /// both settled: one that holds only types carries this bit and neither
 /// of those, which says "neither" where no bit at all says "not known".
 pub const EXF_NAMESPACE: u32 = 8;
+
+/// The record exports nothing itself. It names an ambient module a script
+/// declares, `declare module "name"`, by the module's name, and the
+/// records after it are what that module exports.
+pub const EXF_MODULE: u32 = 16;
 
 /// Words per type record.
 pub const TYPE_WORDS: usize = 8;

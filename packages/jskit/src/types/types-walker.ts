@@ -278,6 +278,7 @@ import {
 	EXPORT_STAR,
 	EX_PARAMETERS,
 	EXF_DEPRECATED,
+	EXF_MODULE,
 	EXF_TYPE,
 	EXF_VALUE,
 	EX_FLAGS,
@@ -1416,6 +1417,12 @@ export class TypesWalker {
 	readonly #globals: ForeignSource[] = [];
 
 	/**
+	 * The type buffers of the scripts given that declare an ambient
+	 * module, `declare module "name"`, in the order given.
+	 */
+	readonly #ambients: ForeignTypes[] = [];
+
+	/**
 	 * A name to what the buffers of `#globals` make of it, `null` for a
 	 * name none declares.
 	 */
@@ -1829,13 +1836,19 @@ export class TypesWalker {
 	#defaultExport = TYPE_NONE;
 
 	/** The names already listed as exports. */
-	readonly #exported = new Set<string>();
+	#exported = new Set<string>();
 
 	/**
 	 * Each name the file exports from a symbol of its own, to where its
 	 * export is listed and to that symbol.
 	 */
-	readonly #exportedAt = new Map<string, [number, number]>();
+	#exportedAt = new Map<string, [number, number]>();
+
+	/**
+	 * The names two declarations of the ambient module being listed
+	 * declare apart, `null` while the file's own exports are listed.
+	 */
+	#conflicts: Set<string> | null = null;
 
 	/** The scope symbols `import * as name` declares. */
 	readonly #namespaceImports = new Set<number>();
@@ -2085,6 +2098,10 @@ export class TypesWalker {
 		this.#imports = imports;
 
 		for (let i = 0; i < globals.length; i++) {
+			if (!globals[i].isModule && globals[i].modules.size !== 0) {
+				this.#ambients.push(globals[i]);
+			}
+
 			if (!globals[i].isModule) {
 				this.#globals.push({
 					types: globals[i],
@@ -2357,166 +2374,350 @@ export class TypesWalker {
 		for (let i = 0; i < size; i++) {
 			const statement = reader.listItem(list, i);
 
-			if (!isModule) {
+			if (isModule) {
+				this.#exportStatement(statement, stars, starSpecifiers);
+			} else {
 				this.#exportDeclared(statement);
-				continue;
+			}
+		}
+
+		this.#exportStars(stars, starSpecifiers);
+
+		if (!isModule) {
+			this.#writeAmbient();
+		}
+	}
+
+	/**
+	 * Lists what one statement of a module exports, where it is an
+	 * `export` of some kind.
+	 * @param statement The statement's node index.
+	 * @param stars Each `export * from` with a buffer so far, added to.
+	 * @param starSpecifiers The specifier each of them names, as a string
+	 *      ID plus one, added to.
+	 * @returns Nothing.
+	 */
+	#exportStatement(
+		statement: number,
+		stars: ForeignSource[],
+		starSpecifiers: number[],
+	): void {
+		const reader = this.#reader;
+		const declaration = reader.field(statement, NODE_A);
+
+		if (reader.kind(statement) === N_ExportAllDeclaration) {
+			const from = reader.field(statement, NODE_B);
+			const source = this.#sourceNamed(from);
+			const specifier =
+				this.#builder.intern(this.#ast.literalString(from)) + 1;
+
+			if (declaration === 0) {
+				if (source === null) {
+					// Names only the other file's buffer could list.
+					this.#exportStar(specifier);
+				} else {
+					stars.push(source);
+					starSpecifiers.push(specifier);
+				}
+
+				return;
 			}
 
-			const declaration = reader.field(statement, NODE_A);
+			// `export * as ns` exports one name: the other file, whole.
+			const name =
+				reader.kind(declaration) === N_Identifier
+					? this.#ast.name(declaration)
+					: this.#ast.literalString(declaration);
 
-			if (reader.kind(statement) === N_ExportAllDeclaration) {
-				const from = reader.field(statement, NODE_B);
-				const source = this.#sourceNamed(from);
-				const specifier =
-					this.#builder.intern(this.#ast.literalString(from)) + 1;
+			if (source === null) {
+				this.#exportForeign(
+					name,
+					specifier,
+					this.#builder.intern(EXPORT_STAR) + 1,
+					EXF_VALUE | EXF_NAMESPACE,
+				);
+			} else {
+				this.#exportNamespace(name, source, specifier);
+			}
 
-				if (declaration === 0) {
-					if (source === null) {
-						// Names only the other file's buffer could list.
-						this.#exportStar(specifier);
-					} else {
-						stars.push(source);
-						starSpecifiers.push(specifier);
-					}
+			return;
+		}
 
+		if (reader.kind(statement) === N_ExportDefaultDeclaration) {
+			const kind = reader.kind(declaration);
+			let symbol = -1;
+
+			let part = PART_WHOLE;
+
+			if (kind === N_Identifier) {
+				symbol = this.#resolvedSymbol(declaration, RF_VALUE);
+
+				// A name that is no value may be a type's.
+				if (symbol === -1) {
+					symbol = this.#resolvedSymbol(declaration, RF_TYPE);
+				}
+			} else if (
+				(kind === N_FunctionDeclaration ||
+					kind === N_TSDeclareFunction ||
+					kind === N_ClassDeclaration) &&
+				reader.field(declaration, NODE_A) !== 0
+			) {
+				symbol = this.#declaredSymbol(
+					reader.field(declaration, NODE_A),
+				);
+				part =
+					kind === N_ClassDeclaration
+						? EXF_VALUE | EXF_TYPE
+						: EXF_VALUE;
+			}
+
+			if (symbol !== -1) {
+				this.#export("default", symbol, part);
+			} else if (!this.#exported.has("default")) {
+				this.#exported.add("default");
+
+				let meaning = EXF_VALUE;
+
+				if (kind === N_ClassDeclaration) {
+					meaning = EXF_VALUE | EXF_TYPE;
+				} else if (kind === N_TSInterfaceDeclaration) {
+					meaning = EXF_TYPE;
+				} else if (kind === N_Identifier) {
+					// A name no scope declares is a global, or nothing.
+					meaning = this.#libMeaning(this.#ast.name(declaration));
+				}
+
+				this.#builder.addExport(
+					this.#builder.intern("default"),
+					// What a file exports by default is not a module's it declares.
+					this.#conflicts === null ? this.#defaultExport : TYPE_NONE,
+					TYPE_NONE,
+					0,
+					meaning,
+					0,
+					0,
+				);
+			}
+		} else if (reader.kind(statement) !== N_ExportNamedDeclaration) {
+			return;
+		} else if (declaration !== 0) {
+			this.#exportDeclared(declaration);
+		} else if (reader.field(statement, NODE_C) === 0) {
+			// With a source, the names are another file's to describe.
+			const specifiers = reader.field(statement, NODE_B);
+			const count = reader.listSize(specifiers);
+
+			for (let j = 0; j < count; j++) {
+				const specifier = reader.listItem(specifiers, j);
+				const local = reader.field(specifier, NODE_A);
+				const exported = reader.field(specifier, NODE_B);
+
+				if (reader.kind(local) !== N_Identifier) {
 					continue;
 				}
 
-				// `export * as ns` exports one name: the other file, whole.
-				const name =
-					reader.kind(declaration) === N_Identifier
-						? this.#ast.name(declaration)
-						: this.#ast.literalString(declaration);
+				const symbol = this.#resolvedSymbol(local, RF_VALUE);
 
-				if (source === null) {
-					this.#exportForeign(
-						name,
-						specifier,
-						this.#builder.intern(EXPORT_STAR) + 1,
-						EXF_VALUE | EXF_NAMESPACE,
+				if (symbol !== -1) {
+					this.#export(
+						reader.kind(exported) === N_Identifier
+							? this.#ast.name(exported)
+							: this.#ast.literalString(exported),
+						symbol,
+						PART_WHOLE,
 					);
-				} else {
-					this.#exportNamespace(name, source, specifier);
 				}
+			}
+		} else {
+			const from = reader.field(statement, NODE_C);
+			const source = this.#sourceNamed(from);
+			const module =
+				this.#builder.intern(this.#ast.literalString(from)) + 1;
+			const specifiers = reader.field(statement, NODE_B);
+			const count = reader.listSize(specifiers);
 
+			for (let j = 0; j < count; j++) {
+				const specifier = reader.listItem(specifiers, j);
+				const local = reader.field(specifier, NODE_A);
+				const exported = reader.field(specifier, NODE_B);
+				const there =
+					reader.kind(local) === N_Identifier
+						? this.#ast.name(local)
+						: this.#ast.literalString(local);
+				const here =
+					reader.kind(exported) === N_Identifier
+						? this.#ast.name(exported)
+						: this.#ast.literalString(exported);
+				const entry =
+					source === null ? -1 : source.types.exportOf(there);
+				const name = this.#builder.intern(there) + 1;
+
+				if (source !== null && entry !== -1) {
+					this.#reexport(here, source, entry, module, name);
+				} else {
+					// The other file's to describe, and not described.
+					this.#exportForeign(here, module, name, 0);
+				}
+			}
+		}
+	}
+
+	/**
+	 * Lists what each ambient module a script declares exports,
+	 * `declare module "name"`, after the script's own exports: a record
+	 * that names the module, then its exports as a module's are listed.
+	 * A module declared more than once is listed once, from every
+	 * declaration.
+	 * @returns Nothing.
+	 */
+	#writeAmbient(): void {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const list = reader.field(reader.root, NODE_A);
+		const size = reader.listSize(list);
+
+		// Each module's declarations by its name, in the order first written.
+		const declared = new Map<string, number[]>();
+
+		for (let i = 0; i < size; i++) {
+			const statement = reader.listItem(list, i);
+
+			if (
+				reader.kind(statement) !== N_TSModuleDeclaration ||
+				reader.kind(reader.field(statement, NODE_A)) !== N_Literal ||
+				(reader.flags(statement) & NF_DECLARE) === 0
+			) {
 				continue;
 			}
 
-			if (reader.kind(statement) === N_ExportDefaultDeclaration) {
-				const kind = reader.kind(declaration);
-				let symbol = -1;
+			const name = this.#ast.literalString(
+				reader.field(statement, NODE_A),
+			);
+			const nodes = declared.get(name);
 
-				let part = PART_WHOLE;
-
-				if (kind === N_Identifier) {
-					symbol = this.#resolvedSymbol(declaration, RF_VALUE);
-
-					// A name that is no value may be a type's.
-					if (symbol === -1) {
-						symbol = this.#resolvedSymbol(declaration, RF_TYPE);
-					}
-				} else if (
-					(kind === N_FunctionDeclaration ||
-						kind === N_TSDeclareFunction ||
-						kind === N_ClassDeclaration) &&
-					reader.field(declaration, NODE_A) !== 0
-				) {
-					symbol = this.#declaredSymbol(
-						reader.field(declaration, NODE_A),
-					);
-					part =
-						kind === N_ClassDeclaration
-							? EXF_VALUE | EXF_TYPE
-							: EXF_VALUE;
-				}
-
-				if (symbol !== -1) {
-					this.#export("default", symbol, part);
-				} else if (!this.#exported.has("default")) {
-					this.#exported.add("default");
-
-					let meaning = EXF_VALUE;
-
-					if (kind === N_ClassDeclaration) {
-						meaning = EXF_VALUE | EXF_TYPE;
-					} else if (kind === N_TSInterfaceDeclaration) {
-						meaning = EXF_TYPE;
-					} else if (kind === N_Identifier) {
-						// A name no scope declares is a global, or nothing.
-						meaning = this.#libMeaning(this.#ast.name(declaration));
-					}
-
-					this.#builder.addExport(
-						this.#builder.intern("default"),
-						this.#defaultExport,
-						TYPE_NONE,
-						0,
-						meaning,
-						0,
-						0,
-					);
-				}
-			} else if (reader.kind(statement) !== N_ExportNamedDeclaration) {
-				continue;
-			} else if (declaration !== 0) {
-				this.#exportDeclared(declaration);
-			} else if (reader.field(statement, NODE_C) === 0) {
-				// With a source, the names are another file's to describe.
-				const specifiers = reader.field(statement, NODE_B);
-				const count = reader.listSize(specifiers);
-
-				for (let j = 0; j < count; j++) {
-					const specifier = reader.listItem(specifiers, j);
-					const local = reader.field(specifier, NODE_A);
-					const exported = reader.field(specifier, NODE_B);
-
-					if (reader.kind(local) !== N_Identifier) {
-						continue;
-					}
-
-					const symbol = this.#resolvedSymbol(local, RF_VALUE);
-
-					if (symbol !== -1) {
-						this.#export(
-							reader.kind(exported) === N_Identifier
-								? this.#ast.name(exported)
-								: this.#ast.literalString(exported),
-							symbol,
-							PART_WHOLE,
-						);
-					}
-				}
+			if (nodes === undefined) {
+				declared.set(name, [statement]);
 			} else {
-				const from = reader.field(statement, NODE_C);
-				const source = this.#sourceNamed(from);
-				const module =
-					this.#builder.intern(this.#ast.literalString(from)) + 1;
-				const specifiers = reader.field(statement, NODE_B);
-				const count = reader.listSize(specifiers);
+				nodes.push(statement);
+			}
+		}
 
-				for (let j = 0; j < count; j++) {
-					const specifier = reader.listItem(specifiers, j);
-					const local = reader.field(specifier, NODE_A);
-					const exported = reader.field(specifier, NODE_B);
-					const there =
-						reader.kind(local) === N_Identifier
-							? this.#ast.name(local)
-							: this.#ast.literalString(local);
-					const here =
-						reader.kind(exported) === N_Identifier
-							? this.#ast.name(exported)
-							: this.#ast.literalString(exported);
-					const entry =
-						source === null ? -1 : source.types.exportOf(there);
-					const name = this.#builder.intern(there) + 1;
+		for (const [name, nodes] of declared) {
+			builder.markAmbient(builder.intern(name), EXF_MODULE);
+			this.#exportSection(nodes);
+		}
+	}
 
-					if (source !== null && entry !== -1) {
-						this.#reexport(here, source, entry, module, name);
-					} else {
-						// The other file's to describe, and not described.
-						this.#exportForeign(here, module, name, 0);
-					}
+	/**
+	 * Lists what the bodies of one ambient module's declarations export,
+	 * with a list of names of their own. Each declaration has its own
+	 * scope, so a name two of them declare is two symbols whose
+	 * declarations merge: it is listed once and says nothing, "not
+	 * known".
+	 * @param nodes The `TSModuleDeclaration` nodes.
+	 * @returns Nothing.
+	 */
+	#exportSection(nodes: number[]): void {
+		const builder = this.#builder;
+		const exported = this.#exported;
+		const exportedAt = this.#exportedAt;
+		const conflicts = new Set<string>();
+
+		this.#exported = new Set();
+		this.#exportedAt = new Map();
+		this.#conflicts = conflicts;
+
+		for (let i = 0; i < nodes.length; i++) {
+			this.#exportBody(nodes[i]);
+		}
+
+		for (const name of conflicts) {
+			const listed = this.#exportedAt.get(name);
+
+			if (listed !== undefined) {
+				builder.patchExport(listed[0], EX_VALUE, TYPE_NONE);
+				builder.patchExport(listed[0], EX_TYPE, TYPE_NONE);
+				builder.patchExport(listed[0], EX_PARAMETERS, 0);
+				builder.patchExport(listed[0], EX_FLAGS, 0);
+			}
+		}
+
+		this.#exported = exported;
+		this.#exportedAt = exportedAt;
+		this.#conflicts = null;
+	}
+
+	/**
+	 * Lists what the body of an ambient module's declaration exports. It
+	 * exports as a module does, and one thing more: where it has no
+	 * `export { }`, `export * from`, `export =`, or `export default` of
+	 * an expression, every declaration in it is exported, with `export`
+	 * or without.
+	 * @param node The `TSModuleDeclaration` node's index.
+	 * @returns Nothing.
+	 */
+	#exportBody(node: number): void {
+		const reader = this.#reader;
+		const body = reader.field(node, NODE_B);
+
+		// `declare module "name";` says only that the module exists.
+		if (body === 0 || reader.kind(body) !== N_TSModuleBlock) {
+			return;
+		}
+
+		const list = reader.field(body, NODE_A);
+		const size = reader.listSize(list);
+		let every = true;
+
+		for (let i = 0; i < size && every; i++) {
+			const statement = reader.listItem(list, i);
+			const declaration = reader.field(statement, NODE_A);
+
+			switch (reader.kind(statement)) {
+				case N_ExportAllDeclaration:
+				case N_TSExportAssignment:
+					every = false;
+					break;
+
+				case N_ExportNamedDeclaration:
+					every = declaration !== 0;
+					break;
+
+				case N_ExportDefaultDeclaration: {
+					const kind = reader.kind(declaration);
+
+					every =
+						kind === N_FunctionDeclaration ||
+						kind === N_TSDeclareFunction ||
+						kind === N_ClassDeclaration ||
+						kind === N_TSInterfaceDeclaration;
+					break;
 				}
+
+				default:
+					break;
+			}
+		}
+
+		const stars: ForeignSource[] = [];
+		const starSpecifiers: number[] = [];
+
+		for (let i = 0; i < size; i++) {
+			const statement = reader.listItem(list, i);
+
+			switch (reader.kind(statement)) {
+				case N_ExportAllDeclaration:
+				case N_ExportNamedDeclaration:
+				case N_ExportDefaultDeclaration:
+					this.#exportStatement(statement, stars, starSpecifiers);
+					break;
+
+				default:
+					if (every) {
+						this.#exportDeclared(statement);
+					}
+
+					break;
 			}
 		}
 
@@ -2816,9 +3017,12 @@ export class TypesWalker {
 
 		for (let i = 0; i < stars.length; i++) {
 			const foreign = stars[i].types.reader;
+			const entries = stars[i].types.entries;
 
-			for (let j = 0; j < foreign.exportCount; j++) {
-				const name = foreign.string(foreign.exportField(j, EX_NAME));
+			for (let j = 0; j < entries.length; j++) {
+				const name = foreign.string(
+					foreign.exportField(entries[j], EX_NAME),
+				);
 
 				times.set(name, (times.get(name) ?? 0) + 1);
 			}
@@ -2826,10 +3030,13 @@ export class TypesWalker {
 
 		for (let i = 0; i < stars.length; i++) {
 			const foreign = stars[i].types.reader;
+			const entries = stars[i].types.entries;
 			let open = false;
 
-			for (let j = 0; j < foreign.exportCount; j++) {
-				const name = foreign.string(foreign.exportField(j, EX_NAME));
+			for (let j = 0; j < entries.length; j++) {
+				const name = foreign.string(
+					foreign.exportField(entries[j], EX_NAME),
+				);
 
 				if (name === EXPORT_STAR) {
 					open = true;
@@ -2837,7 +3044,7 @@ export class TypesWalker {
 					this.#reexport(
 						name,
 						stars[i],
-						j,
+						entries[j],
 						specifiers[i],
 						this.#builder.intern(name) + 1,
 					);
@@ -3195,6 +3402,8 @@ export class TypesWalker {
 
 			if (listed !== undefined && listed[1] === symbol) {
 				this.#exportMore(listed[0], symbol, part);
+			} else if (this.#conflicts !== null) {
+				this.#conflicts.add(name);
 			}
 
 			return;
@@ -10864,6 +11073,18 @@ export class TypesWalker {
 					this.#builder.setSymbolType(symbol, type);
 				}
 
+				// A namespace inside an ambient module is ambient too.
+				if (
+					reader.kind(id) === N_Literal &&
+					(reader.flags(node) & NF_DECLARE) !== 0
+				) {
+					this.#eachNamespaceStatement(node, statement => {
+						if (reader.kind(statement) === N_TSModuleDeclaration) {
+							this.#ambientNamespaces.add(statement);
+						}
+					});
+				}
+
 				if (symbol !== -1) {
 					const ambient =
 						(reader.flags(node) & NF_DECLARE) !== 0 ||
@@ -16508,7 +16729,7 @@ export class TypesWalker {
 		const specifier = builder.symbolField(symbol, SY_SPECIFIER);
 
 		if (
-			this.#imports === null ||
+			(this.#imports === null && this.#ambients.length === 0) ||
 			specifier === 0 ||
 			(origin !== TYO_FILE && origin !== TYO_PACKAGE)
 		) {
@@ -16516,6 +16737,44 @@ export class TypesWalker {
 		}
 
 		return this.#sourceAt(specifier, origin);
+	}
+
+	/**
+	 * The type buffer a module specifier means. A name that is no path
+	 * is first an ambient module, where a script given declares one of
+	 * that name: that is where the checker looks before it looks for a
+	 * file. Two scripts that declare it declare one module between them,
+	 * which neither describes, so it is read from nowhere.
+	 * @param text The specifier, as the program writes it.
+	 * @returns The index of what the module exports, `undefined` when
+	 *      nothing given describes it.
+	 */
+	#moduleTypes(text: string): ForeignTypes | undefined {
+		const ambients = this.#ambients;
+
+		if (
+			ambients.length !== 0 &&
+			!text.startsWith(".") &&
+			!text.startsWith("/")
+		) {
+			let found: ForeignTypes | undefined;
+			let times = 0;
+
+			for (let i = 0; i < ambients.length; i++) {
+				const module = ambients[i].modules.get(text);
+
+				if (module !== undefined) {
+					found = module;
+					times++;
+				}
+			}
+
+			if (times !== 0) {
+				return times === 1 ? found : undefined;
+			}
+		}
+
+		return this.#imports?.get(text);
 	}
 
 	/**
@@ -16528,7 +16787,7 @@ export class TypesWalker {
 		let source = this.#importSources.get(specifier);
 
 		if (source === undefined) {
-			const types = this.#imports?.get(
+			const types = this.#moduleTypes(
 				this.#builder.stringAt(specifier - 1),
 			);
 
@@ -16561,7 +16820,7 @@ export class TypesWalker {
 	#sourceNamed(node: number): ForeignSource | null {
 		const text = this.#ast.literalString(node);
 
-		if (this.#imports === null || !this.#imports.has(text)) {
+		if (this.#moduleTypes(text) === undefined) {
 			return null;
 		}
 
@@ -16671,15 +16930,17 @@ export class TypesWalker {
 		this.#copying = true;
 
 		// Every member's type first, so that the run is contiguous.
-		for (let i = 0; i < foreign.exportCount; i++) {
+		const entries = source.types.entries;
+
+		for (let i = 0; i < entries.length; i++) {
 			const value = this.#importType(
 				source,
-				foreign.exportField(i, EX_VALUE),
+				foreign.exportField(entries[i], EX_VALUE),
 				FOREIGN_DEPTH,
 			);
 
 			if (value !== TYPE_NONE) {
-				names.push(foreign.exportField(i, EX_NAME));
+				names.push(foreign.exportField(entries[i], EX_NAME));
 				types.push(value);
 			}
 		}

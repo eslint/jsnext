@@ -328,6 +328,35 @@ describe("the globals of a program", () => {
 		]);
 	});
 
+	it("declare modules no file is looked up for", () => {
+		const asked: string[] = [];
+		const { host } = hostOf(
+			{
+				"/ambient.d.ts": `declare module "pkg" { export const version: string }`,
+				"/second.d.ts": `declare module "later" { export { version } from "pkg"; }`,
+				"/main.ts": `import { version } from "pkg"; import { version as later } from "later";
+import { own } from "other"; version; later; own;`,
+				"/pkg.ts": `export const version = 1;`,
+				"/other.ts": `export const own = true;`,
+			},
+			{
+				globals: ["/ambient.d.ts", "/second.d.ts"],
+				resolve(specifier) {
+					asked.push(specifier);
+
+					return `/${specifier}.ts`;
+				},
+			},
+		);
+		const files = inferProgramTypes(["/main.ts"], host);
+		const main = files.get("/main.ts") as ProgramFile<string>;
+
+		expect(statements(main)).toEqual(["string", "string", "true"]);
+		expect(Array.from(new Set(asked))).toEqual(["other"]);
+		expect(Array.from(main.imports)).toEqual([["other", "/other.ts"]]);
+		expect(files.has("/pkg.ts")).toBe(false);
+	});
+
 	it("are not known without them", () => {
 		const files = inferProgramTypes(["/main.ts"], hostOf(sources).host);
 
