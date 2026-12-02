@@ -260,6 +260,30 @@ hidden(); hidden().secret; hidden().next().secret; hidden().box; hidden().box.va
 		]);
 	});
 
+	it("is followed by the queries to the copy the walk made", () => {
+		const code = `import { hidden, inner } from "./b"; hidden(); inner();`;
+		const parsed = parse(code, { source: true });
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" }), {
+				imports: { "./b": typesOf(exporting) },
+			}),
+			parsed,
+		);
+		const [hidden, inner] = toAST(parsed)
+			.body.slice(1)
+			.map(
+				statement =>
+					(statement as { expression: unknown }).expression as never,
+			);
+
+		expect(queries.getPropertyNames(hidden)).toEqual([
+			"secret",
+			"next",
+			"box",
+		]);
+		expect(queries.getPropertyNames(inner)).toEqual(["depth", "twin"]);
+	});
+
 	it("is not the export that has its name", () => {
 		const code = `import { make, Local } from "./b"; declare const local: Local;
 make(); make().inner; make().outer; local.outer; local.inner;`;

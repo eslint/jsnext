@@ -178,8 +178,10 @@ describe("a global a script declares, when its buffer is given", () => {
 		]);
 	});
 
-	it("stays a name to a reader that is not given the script", () => {
-		const code = `declare const wide: Wide; wide; wide.extra;`;
+	it("is followed by a reader that is not given the script", () => {
+		const code = `declare const wide: Wide; declare const box: GBox<string>; declare const far: NS.Hidden;
+class Mine extends Point { z = 1; }
+wide; box; far; new Mine(); nothing;`;
 		const parsed = parse(code, { source: true });
 		const types = inferTypes(
 			parsed,
@@ -187,13 +189,44 @@ describe("a global a script declares, when its buffer is given", () => {
 			{ globals: [typesOf(AMBIENT)] },
 		);
 		const queries = new Types(types, parsed);
-		const wide = code.indexOf("wide;");
-		const reference = { type: "Identifier", start: wide, end: wide + 4 };
+		const [wide, box, far, mine, nothing] = toAST(parsed)
+			.body.filter(statement => statement.type === "ExpressionStatement")
+			.map(statement => statement.expression as never);
 
-		// What the walk read is recorded; the name itself leads nowhere.
-		expect(queries.typeToString(reference)).toBe("Wide");
-		expect(queries.getPropertyNames(reference)).toBeNull();
-		expect(queries.isTypeOf(reference, "object")).toBe(false);
+		/*
+		 * The walk copied what the name declares into the file's own
+		 * buffer, and the queries follow the name to the copy.
+		 */
+		expect(queries.typeToString(wide)).toBe("Wide");
+		expect(queries.getPropertyNames(wide)).toEqual([
+			"extra",
+			"area",
+			"name",
+		]);
+		expect(queries.isTypeOf(wide, "object")).toBe(true);
+		expect(
+			queries
+				.getBaseTypeIds(wide)
+				?.map(base => queries.typeToStringById(base)),
+		).toEqual(["Shape"]);
+
+		// With the type arguments the name is written with.
+		expect(queries.getPropertyNames(box)).toEqual(["value", "get"]);
+		expect(
+			queries
+				.getTypeArgumentIds(box)
+				?.map(argument => queries.typeToStringById(argument)),
+		).toEqual(["string"]);
+		expect(
+			queries.typeToStringById(queries.getPropertyTypeId(box, "value")),
+		).toBe("string");
+
+		// A class the script declares inside a namespace, and a base.
+		expect(queries.getPropertyNames(far)).toEqual(["h"]);
+		expect(queries.getPropertyNames(mine)).toEqual(["z", "x", "y", "dist"]);
+
+		// A name no script declares still leads nowhere.
+		expect(queries.getPropertyNames(nothing)).toBeNull();
 	});
 });
 

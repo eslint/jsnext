@@ -1953,11 +1953,13 @@ module is not in a script's exports and is not read.
 As with an imported file, every class and interface the file names from a
 globals buffer is copied into the file's own buffer by `#copyForeign()`,
 which is what lets a file that imports `class Mine extends Point` read
-`Point`'s members with no globals of its own. The `Types` queries do not
-follow a `global` name into that copy: they follow a name through its
-scope symbol, and a global has none. So the walk's answers at each node
-are in the buffer, and a structural query about a global type answers
-"not known".
+`Point`'s members with no globals of its own. The `Types` queries follow
+a `global` name into that copy too. A name a scope of the file declares
+is followed through its scope symbol; a global has none, and neither has
+a class another file declares without exporting it, so for a symbol of
+origin `global`, `file`, or `package` with no scope symbol the queries
+find the record that carries the symbol — indexed once, on the first such
+question. A name nothing was copied for is still "not known".
 
 ### The standard library
 
