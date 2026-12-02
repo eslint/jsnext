@@ -143,8 +143,9 @@ package, or imported from a file — the same three-way provenance
     `null` where what is added is more than names — an index signature,
     a base, other type parameters — and for a primitive whose boxing
     interface a script adds to. A member that is added has a name only:
-    its type is read where the program reads the member. A file that
-    adds to the library in its own text does not read that back.
+    its type is read where the program reads the member. A module
+    that adds to the library in its own `declare global` reads a member
+    it adds; a script that does, at its top level, does not.
 
     A **module** declares globals too, in `declare global { }`, and its
     buffer says what they are apart from what it exports. Pass it in
@@ -158,14 +159,17 @@ package, or imported from a file — the same three-way provenance
     typed as any other file given the module's buffer types it. Three
     things bound that. A name the standard library declares, or a buffer
     in `globals`, is theirs to describe, and the module's own part of it
-    is not added. A value is read as it is declared, with no narrowing.
+    is read one way only: a member the module's block adds to an
+    interface of theirs — `interface Settings { mine: 1 }` beside a
+    script's `Settings`, or `interface Array<T> { last(): T }` — is
+    read through a reference to that interface, for its type arguments,
+    where no other declaration has a member of the name and the block
+    writes the same type parameters. `Types` does not list it, and a
+    primitive does not read what the block adds to its boxing interface.
+    A value is read as it is declared, with no narrowing.
     And a name inside a namespace, or a class after `extends`, written
     before the block is read as one before any later declaration of the
     file is: not at all.
-
-    One thing is deliberately not read. A name the standard library
-    declares is the library's, whatever a script or a `declare global`
-    adds to it.
 
     A global keeps its name in the buffer that names it: `origin` is
     `"global"`, as it is for a name nothing declares. A class or an

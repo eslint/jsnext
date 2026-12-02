@@ -711,6 +711,30 @@ if (binding === null) {
 		}
 	});
 
+	test("inferTypes parity: what a module adds to a global another file declares", () => {
+		const typesOf = (code, options) => {
+			const parsed = jskit.parse(code);
+
+			return jskit.inferTypes(parsed, jskit.analyze(parsed), options);
+		};
+		const script = typesOf(
+			"interface Settings { theirs: 2; both: 1 }\ninterface GBox<T> { value: T }\ninterface Other<U> { o: U }\ninterface One { a: 1 }",
+		);
+		const second = typesOf("interface One { b: 2 }");
+		const code =
+			"export {};\ndeclare global {\n\tinterface Settings { mine: 1; both: 2;\n/** @deprecated */ gone: 3 }\n\tinterface GBox<T> { extra: T[]; pair(): [T, T] }\n\tinterface Other<T> { renamed: T }\n\tinterface Array<T> { mine: T; concat(x: 1): 1 }\n\tinterface Promise<T> { done: T }\n\tinterface One { c: 3 }\n\tinterface Alone { x: 1 }\n}\ndeclare const settings: Settings; declare const box: GBox<string>; declare const other: Other<number>;\ndeclare const a: Array<string>; declare const p: Promise<number>; declare const one: One; declare const alone: Alone;\nsettings.mine; settings.theirs; settings.both; settings.gone; box.extra; box.pair(); box.value; other.renamed; other.o;\na.mine; [1].mine; a.length; a.concat; p.done; one.a; one.b; one.c; alone.x;";
+
+		for (const globals of [
+			[script, second],
+			[second, script],
+			[script],
+			[],
+		]) {
+			assertParity(() => typesOf(code, { globals }));
+			assertParity(() => typesOf(code, { globals, lib: false }));
+		}
+	});
+
 	test("inferTypes parity: a function several scripts declare", () => {
 		const typesOf = (code, options) => {
 			const parsed = jskit.parse(code);
