@@ -262,6 +262,89 @@ if (binding === null) {
 		);
 	});
 
+	test("inferTypes parity: a global another file declares", () => {
+		const ambient = jskit.parse(
+			[
+				"interface Shape { area(): number; name: string }",
+				"interface Wide extends Shape { extra: boolean }",
+				"interface GBox<T> { value: T; get(): T }",
+				"declare class Point { x: number; static origin: Point; dist(other: Point): number }",
+				"declare class Late extends Point { late: string }",
+				"declare const config: { debug: boolean; level: number };",
+				"declare function load(path: string): Promise<string>;",
+				"type Id = string | number; type Many<T> = T[];",
+				"declare enum Color { Red, Green }",
+				"declare namespace NS { interface Inner { v: string } class Hidden { h: number } const made: Hidden }",
+				"declare const hid: NS.Hidden;",
+				"interface Outer extends NS.Inner { o: 1 }",
+			].join("\n"),
+		);
+		const twice = jskit.parse(
+			"interface Shape { more: 1 } declare const only: 2;",
+		);
+		const module = jskit.parse(
+			"export interface Wide { nope: 1 } export const config = 1;",
+		);
+		const using = jskit.parse(
+			[
+				"declare const shape: Shape; declare const wide: Wide; declare const box: GBox<string>;",
+				"declare const id: Id; declare const many: Many<string>; declare const color: Color;",
+				"declare const inner: NS.Inner; declare const far: NS.Hidden;",
+				"class Mine extends Point { z = 1; } interface Deep extends Wide { deep: 1 }",
+				"declare const deep: Deep;",
+				"shape.area(); wide.extra; wide.name; box.get(); id; many; color; Color.Red;",
+				"inner.v; far.h; NS.made.h; hid.h; config.debug; load('x'); only;",
+				"new Point().x; Point.origin.dist(new Point()); new Mine().x; new Late().late;",
+				"deep.name; nothing; Math.PI;",
+				"declare const outer: Outer; outer.o; outer.v;",
+				"export function make(): Wide { return null!; }",
+				"export { Mine }; export default config;",
+			].join("\n"),
+		);
+		const first = jskit.inferTypes(ambient, jskit.analyze(ambient));
+		const second = jskit.inferTypes(twice, jskit.analyze(twice));
+		const third = jskit.inferTypes(module, jskit.analyze(module));
+		const scope = jskit.analyze(using);
+
+		// A module's buffer says it is one; a script's does not.
+		assertParity(() => jskit.inferTypes(module, jskit.analyze(module)));
+		assertParity(() => jskit.inferTypes(ambient, jskit.analyze(ambient)));
+
+		for (const globals of [
+			[first],
+			[first, second],
+			[third, first],
+			[third],
+		]) {
+			assertParity(() => jskit.inferTypes(using, scope, { globals }));
+			assertParity(() =>
+				jskit.inferTypes(using, scope, { globals, lib: false }),
+			);
+		}
+
+		const exporting = jskit.inferTypes(using, scope, { globals: [first] });
+		const importing = jskit.parse(
+			'import { make, Mine } from "./a"; make().extra; new Mine().x; new Mine().z;',
+		);
+
+		for (const globals of [[first], []]) {
+			assertParity(() =>
+				jskit.inferTypes(importing, jskit.analyze(importing), {
+					imports: { "./a": exporting },
+					globals,
+				}),
+			);
+		}
+
+		assert.throws(
+			() =>
+				jskit.inferTypes(using, scope, {
+					globals: [new ArrayBuffer(8)],
+				}),
+			/not a type buffer/u,
+		);
+	});
+
 	test("parse errors carry ParseError fields", () => {
 		assert.throws(
 			() => jskit.parse("const ="),

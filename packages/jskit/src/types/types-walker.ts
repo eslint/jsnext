@@ -1385,6 +1385,25 @@ export class TypesWalker {
 	readonly #importSources = new Map<number, ForeignSource | null>();
 
 	/**
+	 * The type buffers of the scripts whose globals the program can name,
+	 * in the order given; empty when none were given.
+	 */
+	readonly #globals: ForeignSource[] = [];
+
+	/**
+	 * A name to the one buffer of `#globals` that declares it, `null` for
+	 * a name none declares or more than one does.
+	 */
+	readonly #globalSources = new Map<string, ForeignSource | null>();
+
+	/**
+	 * Symbol ID of a name a buffer of `#globals` declares without making
+	 * it a global, to that buffer. A global is found by its name; one of
+	 * these can only be found here.
+	 */
+	readonly #globalHidden = new Map<number, ForeignSource>();
+
+	/**
 	 * Symbol ID of a name another buffer declares without exporting it, to
 	 * the type ID it declares there. An exported name is found among the
 	 * buffer's exports; one of these can only be found here.
@@ -2027,6 +2046,8 @@ export class TypesWalker {
 	 * @param library The standard library's types, `null` to read without.
 	 * @param imports The type buffers of the files the program imports, by
 	 *      module specifier, `null` for none.
+	 * @param globals The type buffers of the files whose globals the
+	 *      program can name. A module's declares none and is passed over.
 	 */
 	constructor(
 		reader: AstReader,
@@ -2034,8 +2055,24 @@ export class TypesWalker {
 		builder: TypesBuilder,
 		library: ForeignTypes | null,
 		imports: ReadonlyMap<string, ForeignTypes> | null,
+		globals: readonly ForeignTypes[] = [],
 	) {
 		this.#imports = imports;
+
+		for (let i = 0; i < globals.length; i++) {
+			if (!globals[i].isModule) {
+				this.#globals.push({
+					types: globals[i],
+					origin: TYO_GLOBAL,
+					specifier: 0,
+					known: new Map(),
+					hidden: new Map(),
+					others: new Map(),
+					copied: new Map(),
+					rewritten: new Map(),
+				});
+			}
+		}
 		this.#reader = reader;
 		this.#ast = new BinaryAst(reader);
 		this.#scope = scope;
@@ -2158,7 +2195,7 @@ export class TypesWalker {
 	 * @returns Nothing.
 	 */
 	#copyForeign(): void {
-		if (this.#imports === null) {
+		if (this.#imports === null && this.#globals.length === 0) {
 			return;
 		}
 
@@ -2183,7 +2220,9 @@ export class TypesWalker {
 			const symbol = symbols[i];
 			const origin = builder.symbolField(symbol, SY_ORIGIN);
 			const source =
-				origin === TYO_FILE || origin === TYO_PACKAGE
+				origin === TYO_FILE ||
+				origin === TYO_PACKAGE ||
+				origin === TYO_GLOBAL
 					? this.#sourceOf(symbol)
 					: null;
 
@@ -2269,6 +2308,10 @@ export class TypesWalker {
 				default:
 					break;
 			}
+		}
+
+		if (isModule) {
+			this.#builder.markModule();
 		}
 
 		// Each `export * from` with a buffer, to list after the named exports.
@@ -2501,22 +2544,94 @@ export class TypesWalker {
 	 * standard library declares it: `Promise` is a value and a type,
 	 * `PromiseLike` a type.
 	 * @param name The name.
-	 * @returns The `EXF_*` bits the library's buffer lists for it, `0`
-	 *      for a name it does not declare.
+	 * @returns The `EXF_*` bits the library's buffer lists for it, or
+	 *      those of the one script given that declares it; `0` for a name
+	 *      neither declares.
 	 */
 	#libMeaning(name: string): number {
+		const source = this.#ambientSource(name);
+
+		return source === null
+			? 0
+			: source.types.reader.exportField(
+					source.types.exportOf(name),
+					EX_FLAGS,
+				) &
+					(EXF_VALUE | EXF_TYPE | EXF_NAMESPACE);
+	}
+
+	/**
+	 * The buffer that declares a global: the standard library's for a
+	 * name it declares, and failing that the buffer of the one script
+	 * given that does.
+	 * @param name The global's name.
+	 * @returns The source, `null` for a name neither declares.
+	 */
+	#ambientSource(name: string): ForeignSource | null {
 		const library = this.#library;
 
-		if (library === null) {
-			return 0;
+		return library !== null && library.types.exportOf(name) !== -1
+			? library
+			: this.#globalSource(name);
+	}
+
+	/**
+	 * The buffer of the one script given that declares a global. A name
+	 * two of them declare is one whose declarations merge, which no one
+	 * buffer describes, so it is found in neither.
+	 * @param name The global's name.
+	 * @returns The source, `null` for a name none declares or more than
+	 *      one does.
+	 */
+	#globalSource(name: string): ForeignSource | null {
+		const globals = this.#globals;
+
+		if (globals.length === 0) {
+			return null;
 		}
 
-		const entry = library.types.exportOf(name);
+		let source = this.#globalSources.get(name);
 
-		return entry === -1
-			? 0
-			: library.types.reader.exportField(entry, EX_FLAGS) &
-					(EXF_VALUE | EXF_TYPE | EXF_NAMESPACE);
+		if (source === undefined) {
+			source = null;
+
+			for (let i = 0; i < globals.length; i++) {
+				if (globals[i].types.exportOf(name) !== -1) {
+					if (source !== null) {
+						source = null;
+						break;
+					}
+
+					source = globals[i];
+				}
+			}
+
+			this.#globalSources.set(name, source);
+		}
+
+		return source;
+	}
+
+	/**
+	 * Our symbol for a class or an interface a script given declares as a
+	 * global.
+	 * @param name The name.
+	 * @returns The symbol ID, `-1` when no one script declares a class or
+	 *      an interface of that name.
+	 */
+	#globalRecordSymbol(name: string): number {
+		const source = this.#globalSource(name);
+
+		return source === null ||
+			this.#foreignDeclared(source, name) === TYPE_NONE
+			? -1
+			: this.#builder.internSymbol(
+					this.#builder.intern(name),
+					TYO_GLOBAL,
+					0,
+					0,
+					0,
+				);
 	}
 
 	/**
@@ -9220,7 +9335,17 @@ export class TypesWalker {
 				} else if (name === "ReadonlyArray") {
 					shape |= TYS_ARRAY | TYS_READONLY;
 				}
+			} else if ((symbol = this.#globalRecordSymbol(name)) !== -1) {
+				// A class or an interface a script given declares.
 			} else {
+				// An alias or an enum one declares is what its name names.
+				const aliased =
+					args.length === 0 ? this.#globalAliased(name) : TYPE_NONE;
+
+				if (aliased !== TYPE_NONE) {
+					return aliased;
+				}
+
 				symbol = builder.internSymbol(
 					builder.intern(name),
 					TYO_GLOBAL,
@@ -9340,20 +9465,20 @@ export class TypesWalker {
 	 *      type, or it takes type arguments and is no class or interface.
 	 */
 	#libraryQualified(typeName: number, args: number[], node: number): number {
-		const source = this.#library;
 		const names = this.#qualifiedNames(typeName);
+		const source =
+			names.length === 0 ? null : this.#ambientSource(names[0]);
 
-		if (source === null || names.length === 0) {
+		if (source === null) {
 			return TYPE_NONE;
 		}
 
-		const entry = source.types.exportOf(names[0]);
-
 		return this.#foreignQualified(
 			source,
-			entry === -1
-				? TYPE_NONE
-				: source.types.reader.exportField(entry, EX_TYPE),
+			source.types.reader.exportField(
+				source.types.exportOf(names[0]),
+				EX_TYPE,
+			),
 			names,
 			1,
 			args,
@@ -12306,7 +12431,10 @@ export class TypesWalker {
 							: this.#heritageReference(superClass, argsNode),
 					]);
 				}
-			} else if (this.#namesLibType(this.#ast.name(superClass))) {
+			} else if (
+				this.#namesLibType(this.#ast.name(superClass)) ||
+				this.#globalRecordSymbol(this.#ast.name(superClass)) !== -1
+			) {
 				heritage = builder.poolList([
 					this.#heritageReference(
 						superClass,
@@ -13016,7 +13144,7 @@ export class TypesWalker {
 			symbol = this.#symbolFor(resolved);
 		} else if (this.#namesLibType(name)) {
 			symbol = this.#libSymbol(name);
-		} else {
+		} else if ((symbol = this.#globalRecordSymbol(name)) === -1) {
 			symbol = builder.internSymbol(
 				builder.intern(name),
 				TYO_GLOBAL,
@@ -16193,6 +16321,15 @@ export class TypesWalker {
 			return this.#library;
 		}
 
+		if (origin === TYO_GLOBAL) {
+			return (
+				this.#globalHidden.get(symbol) ??
+				this.#globalSource(
+					builder.stringAt(builder.symbolField(symbol, SY_NAME)),
+				)
+			);
+		}
+
 		const specifier = builder.symbolField(symbol, SY_SPECIFIER);
 
 		if (
@@ -16456,6 +16593,10 @@ export class TypesWalker {
 		source.hidden.set(declared, named);
 		this.#hiddenDeclared.set(named, declared);
 
+		if (source.origin === TYO_GLOBAL) {
+			this.#globalHidden.set(named, source);
+		}
+
 		return named;
 	}
 
@@ -16718,28 +16859,50 @@ export class TypesWalker {
 	}
 
 	/**
-	 * The type of a global value the standard library declares: `Math`,
-	 * `JSON`, `parseInt`.
+	 * The type of a global value the standard library declares, `Math`,
+	 * `JSON`, `parseInt`, or that a script given does.
 	 * @param name The global's name.
-	 * @returns The type ID, `TYPE_NONE` when the library declares no such
+	 * @returns The type ID, `TYPE_NONE` when neither declares such a
 	 *      value.
 	 */
 	#globalValue(name: string): number {
-		const source = this.#library;
+		const source = this.#ambientSource(name);
+
+		return source === null
+			? TYPE_NONE
+			: this.#importType(
+					source,
+					source.types.reader.exportField(
+						source.types.exportOf(name),
+						EX_VALUE,
+					),
+					FOREIGN_DEPTH,
+				);
+	}
+
+	/**
+	 * What a global names that is no class and no interface, where a
+	 * script given declares it: the type an alias stands for, or an enum.
+	 * @param name The global's name.
+	 * @returns The type ID, `TYPE_NONE` when no one script declares such
+	 *      a type, or the alias takes type arguments.
+	 */
+	#globalAliased(name: string): number {
+		const source = this.#globalSource(name);
 
 		if (source === null) {
 			return TYPE_NONE;
 		}
 
+		const reader = source.types.reader;
 		const entry = source.types.exportOf(name);
+		const declared = reader.exportField(entry, EX_TYPE);
 
-		return entry === -1
+		return declared === TYPE_NONE ||
+			reader.exportField(entry, EX_PARAMETERS) !== 0 ||
+			(reader.typeField(declared, TY_SHAPE) & TYS_NAMESPACE) !== 0
 			? TYPE_NONE
-			: this.#importType(
-					source,
-					source.types.reader.exportField(entry, EX_VALUE),
-					FOREIGN_DEPTH,
-				);
+			: this.#importType(source, declared, FOREIGN_DEPTH);
 	}
 
 	/**
@@ -17730,6 +17893,10 @@ export class TypesWalker {
 				if (known === undefined) {
 					source.hidden.set(declared, named);
 					this.#hiddenDeclared.set(named, declared);
+
+					if (source.origin === TYO_GLOBAL) {
+						this.#globalHidden.set(named, source);
+					}
 				}
 			} else {
 				named = builder.internSymbol(

@@ -268,8 +268,10 @@ Every symbol records where its name came from, the split
   declares its own
   `Promise` resolves locally and never reaches this table — which is
   precisely what makes `isAwaitable()`'s nominal check provenance-safe.
-- **`global`** — unresolved and unknown; the reference is also marked
-  `TYS_UNRESOLVED` and claims nothing.
+- **`global`** — unresolved, and either unknown — the reference is then
+  also marked `TYS_UNRESOLVED` and claims nothing — or a class or an
+  interface that [a script whose buffer was given](#globals-from-other-files)
+  declares, which is the name with no such mark.
 
 ### Expressions
 
@@ -1345,7 +1347,10 @@ indexes into their own record sections; optional ID fields store `id + 1` so
 
 Little-endian 32-bit words throughout. The header is 28 words
 (`TYPES_H_*`); two words are reserved for a future imports section (see
-[Future affordances](#future-affordances)).
+[Future affordances](#future-affordances)). The flags word has one bit,
+`TYPES_F_MODULE`: the file has an `import` or an `export` at its top
+level, so its exports section lists what it exports and not
+[globals](#globals-from-other-files).
 
 ```text
 header          28 words                  TYPES_H_*
@@ -1874,6 +1879,56 @@ argument; and a default export of an expression the file's walk could not
 type. Two files
 that import each other cannot both have the other's buffer first, and the
 one inferred first sees names.
+
+### Globals from other files
+
+`inferTypes()`'s `globals` option is a list of type buffers, and a name
+that resolves to nothing in the program is looked up in them after the
+standard library. A buffer already lists what its file declares at the top
+level: a script's exports section _is_ its globals, which is how the
+library's own buffer is written. So nothing new is stored for this, and a
+globals buffer is read by the same code that reads the library's and an
+imported file's — a `ForeignSource` whose origin is `global` and whose
+specifier is none.
+
+What had to be added is the one bit that tells the two kinds of file
+apart, since a module's exports section looks the same and means something
+else. The walk sets `TYPES_F_MODULE` in the header's flags word for a file
+with an `import` or an `export` at its top level, and a buffer that
+carries it contributes no globals. A host can therefore pass every buffer
+in reach.
+
+A name is read from the **one** buffer that declares it:
+
+- A value, `config`, `load()`, is the type the buffer exports for it,
+  brought in as an imported value is.
+- A class or an interface in a type position, an `extends` clause, or
+  after `new` is a reference to a symbol of origin `global` with the
+  name and nothing else — the symbol an unresolved name has always had,
+  now without `TYS_UNRESOLVED`. The walk follows it by looking the name
+  up again, so a member read through it is typed.
+- An alias or an enum in a type position is what its name names, brought
+  in whole: `Id` is `string | number`. An alias that takes type
+  arguments is not read and stays unresolved.
+- A namespace's types are reached by qualified name, `NS.Inner`, the way
+  the library's `Intl.DateTimeFormat` is.
+
+A name declared by two of the buffers is read from neither. Declarations
+of one global merge across scripts — interfaces add members, functions add
+overloads — and what a single buffer says of a merged name is true of a
+part of it only; the lookup counts the buffers that export the name and
+answers for exactly one. The standard library is asked first, so a script
+that adds to `Array` changes nothing here. `declare global` inside a
+module is not in a script's exports and is not read.
+
+As with an imported file, every class and interface the file names from a
+globals buffer is copied into the file's own buffer by `#copyForeign()`,
+which is what lets a file that imports `class Mine extends Point` read
+`Point`'s members with no globals of its own. The `Types` queries do not
+follow a `global` name into that copy: they follow a name through its
+scope symbol, and a global has none. So the walk's answers at each node
+are in the buffer, and a structural query about a global type answers
+"not known".
 
 ### The standard library
 

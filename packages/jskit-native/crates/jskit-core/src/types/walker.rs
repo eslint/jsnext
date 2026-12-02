@@ -1081,6 +1081,15 @@ pub struct TypesWalker<'a, 'b> {
     /// a specifier no buffer was given for.
     import_sources: HashMap<u32, Option<usize>>,
 
+    /// The buffers of the scripts whose globals the program can name, as
+    /// positions in `sources`, in the order given.
+    globals: Vec<usize>,
+
+    /// Symbol ID of a name one of those buffers declares without making
+    /// it a global, to that buffer. A global is found by its name; one of
+    /// these can only be found here.
+    global_hidden: HashMap<u32, usize>,
+
     /// Symbol ID of a name another buffer declares without exporting it,
     /// to the type ID it declares there. An exported name is found among
     /// the buffer's exports; one of these can only be found here.
@@ -1312,8 +1321,41 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         builder: &'b mut TypesBuilder,
         library: Option<&'static ForeignTypes>,
         imports: &'b [(Vec<u16>, ForeignTypes)],
+        globals: &'b [ForeignTypes],
     ) -> Self {
         let symbol_count = scope_words[SCOPE_H_SYMBOL_COUNT] as usize;
+        let mut sources: Vec<ForeignSource<'b>> = library
+            .map(|types| ForeignSource {
+                types,
+                origin: TYO_LIB,
+                specifier: 0,
+                known: HashMap::new(),
+                hidden: HashMap::new(),
+                others: HashMap::new(),
+                copied: HashMap::new(),
+                rewritten: HashMap::new(),
+            })
+            .into_iter()
+            .collect();
+        let mut global_sources: Vec<usize> = Vec::new();
+
+        // A module's buffer declares no globals and is passed over.
+        for types in globals {
+            if !types.is_module() {
+                global_sources.push(sources.len());
+                sources.push(ForeignSource {
+                    types,
+                    origin: TYO_GLOBAL,
+                    specifier: 0,
+                    known: HashMap::new(),
+                    hidden: HashMap::new(),
+                    others: HashMap::new(),
+                    copied: HashMap::new(),
+                    rewritten: HashMap::new(),
+                });
+            }
+        }
+
         let mut symbol_of_ident: HashMap<u32, u32> = HashMap::new();
         let mut canonical: Vec<u32> = (0..symbol_count as u32).collect();
 
@@ -1409,19 +1451,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             called_node: 0,
             called_predicate: TYPE_NONE,
             called_this: false,
-            sources: library
-                .map(|types| ForeignSource {
-                    types,
-                    origin: TYO_LIB,
-                    specifier: 0,
-                    known: HashMap::new(),
-                    hidden: HashMap::new(),
-                    others: HashMap::new(),
-                    copied: HashMap::new(),
-                    rewritten: HashMap::new(),
-                })
-                .into_iter()
-                .collect(),
+            sources,
+            globals: global_sources,
+            global_hidden: HashMap::new(),
             library: library.map(|_| 0),
             imports: imports
                 .iter()
@@ -1547,7 +1579,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// binding declares its copy, and any other name is the symbol the
     /// copy carries.
     fn copy_foreign(&mut self) {
-        if self.imports.is_empty() {
+        if self.imports.is_empty() && self.globals.is_empty() {
             return;
         }
 
@@ -1568,7 +1600,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         for symbol in named {
             let origin = self.builder.symbol_field(symbol, SY_ORIGIN);
 
-            if origin != TYO_FILE && origin != TYO_PACKAGE {
+            if origin != TYO_FILE && origin != TYO_PACKAGE && origin != TYO_GLOBAL {
                 continue;
             }
 
@@ -1641,6 +1673,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     | N_TS_IMPORT_EQUALS_DECLARATION
             )
         });
+
+        if is_module {
+            self.builder.mark_module();
+        }
 
         // Each `export * from` with a buffer, to list after the named exports.
         let mut stars: Vec<usize> = Vec::new();
@@ -1837,10 +1873,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     }
 
     /// What a name no scope of the file declares means, where the standard
-    /// library declares it: the bits the library's buffer lists for it,
-    /// `0` for a name it does not declare.
+    /// library declares it: the bits the library's buffer lists for it, or
+    /// those of the one script given that declares it; `0` for a name
+    /// neither declares.
     fn lib_meaning(&self, name: &[u16]) -> u32 {
-        let Some(source) = self.library else {
+        let Some(source) = self.ambient_source(name) else {
             return 0;
         };
         let types = self.sources[source].types;
@@ -1851,6 +1888,76 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
             None => 0,
         }
+    }
+
+    /// The buffer that declares a global: the standard library's for a
+    /// name it declares, and failing that the buffer of the one script
+    /// given that does. `None` for a name neither declares.
+    fn ambient_source(&self, name: &[u16]) -> Option<usize> {
+        match self.library {
+            Some(library) if self.sources[library].types.export_of(name).is_some() => {
+                Some(library)
+            }
+            _ => self.global_source(name),
+        }
+    }
+
+    /// The buffer of the one script given that declares a global. A name
+    /// two of them declare is one whose declarations merge, which no one
+    /// buffer describes, so it is found in neither.
+    fn global_source(&self, name: &[u16]) -> Option<usize> {
+        let mut found: Option<usize> = None;
+
+        for &source in &self.globals {
+            if self.sources[source].types.export_of(name).is_some() {
+                if found.is_some() {
+                    return None;
+                }
+
+                found = Some(source);
+            }
+        }
+
+        found
+    }
+
+    /// Our symbol for a class or an interface a script given declares as
+    /// a global, `None` when no one script declares a class or an
+    /// interface of that name.
+    fn global_record_symbol(&mut self, name: &[u16]) -> Option<u32> {
+        let source = self.global_source(name)?;
+
+        if self.foreign_declared(source, name) == TYPE_NONE {
+            return None;
+        }
+
+        let name_id = self.builder.intern(name);
+
+        Some(self.builder.intern_symbol(name_id, TYO_GLOBAL, 0, 0, 0))
+    }
+
+    /// What a global names that is no class and no interface, where a
+    /// script given declares it: the type an alias stands for, or an enum.
+    /// `TYPE_NONE` when no one script declares such a type, or the alias
+    /// takes type arguments.
+    fn global_aliased(&mut self, name: &[u16]) -> u32 {
+        let Some(source) = self.global_source(name) else {
+            return TYPE_NONE;
+        };
+        let types = self.sources[source].types;
+        let Some(entry) = types.export_of(name) else {
+            return TYPE_NONE;
+        };
+        let declared = types.export_field(entry, EX_TYPE);
+
+        if declared == TYPE_NONE
+            || types.export_field(entry, EX_PARAMETERS) != 0
+            || (types.type_field(declared, TY_SHAPE) & TYS_NAMESPACE) != 0
+        {
+            return TYPE_NONE;
+        }
+
+        self.import_type(source, declared, FOREIGN_DEPTH)
     }
 
     /// Lists what `export * from` exports: every name of the other file
@@ -7613,7 +7720,21 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 } else if is_ascii_name(&name_units, "ReadonlyArray") {
                     shape |= TYS_ARRAY | TYS_READONLY;
                 }
+            } else if let Some(global) = self.global_record_symbol(&name_units) {
+                // A class or an interface a script given declares.
+                symbol = global;
             } else {
+                // An alias or an enum one declares is what its name names.
+                let aliased = if args.is_empty() {
+                    self.global_aliased(&name_units)
+                } else {
+                    TYPE_NONE
+                };
+
+                if aliased != TYPE_NONE {
+                    return aliased;
+                }
+
                 let name_id = self.builder.intern(&name_units);
 
                 symbol = self.builder.intern_symbol(name_id, TYO_GLOBAL, 0, 0, 0);
@@ -7768,14 +7889,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// type arguments and is no class or interface.
     fn library_qualified(&mut self, type_name: u32, args: &[u32], node: u32) -> u32 {
         let names = self.qualified_names(type_name);
-        let Some(source) = self.library else {
-            return TYPE_NONE;
-        };
 
         if names.is_empty() {
             return TYPE_NONE;
         }
 
+        let Some(source) = self.ambient_source(&names[0]) else {
+            return TYPE_NONE;
+        };
         let types = self.sources[source].types;
         let start = types
             .export_of(&names[0])
@@ -10319,7 +10440,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                     heritage = self.builder.pool_list(&[base]);
                 }
-            } else if self.names_lib_type(&ast.name(super_class)) {
+            } else if self.names_lib_type(&ast.name(super_class))
+                || self.global_record_symbol(&ast.name(super_class)).is_some()
+            {
                 let base = self.heritage_reference(super_class, ast.field(node, NODE_E));
 
                 heritage = self.builder.pool_list(&[base]);
@@ -10876,6 +10999,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let name_id = self.builder.intern(&name_units);
 
             symbol = self.builder.intern_symbol(name_id, TYO_LIB, 0, 0, 0);
+        } else if let Some(global) = self.global_record_symbol(&name_units) {
+            symbol = global;
         } else {
             let name_id = self.builder.intern(&name_units);
 
@@ -13651,6 +13776,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.library;
         }
 
+        if origin == TYO_GLOBAL {
+            if let Some(&hidden) = self.global_hidden.get(&symbol) {
+                return Some(hidden);
+            }
+
+            return self.global_source(
+                self.builder
+                    .string_at(self.builder.symbol_field(symbol, SY_NAME)),
+            );
+        }
+
         let specifier = self.builder.symbol_field(symbol, SY_SPECIFIER);
 
         if self.imports.is_empty()
@@ -13873,6 +14009,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         self.sources[source].hidden.insert(declared, named);
         self.hidden_declared.insert(named, declared);
+
+        if self.sources[source].origin == TYO_GLOBAL {
+            self.global_hidden.insert(named, source);
+        }
 
         named
     }
@@ -14102,11 +14242,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
     }
 
-    /// The type of a global value the standard library declares: `Math`,
-    /// `JSON`, `parseInt`. `TYPE_NONE` when the library declares no such
-    /// value.
+    /// The type of a global value the standard library declares, `Math`,
+    /// `JSON`, `parseInt`, or that a script given does. `TYPE_NONE` when
+    /// neither declares such a value.
     fn global_value(&mut self, name: &[u16]) -> u32 {
-        let Some(source) = self.library else {
+        let Some(source) = self.ambient_source(name) else {
             return TYPE_NONE;
         };
         let types = self.sources[source].types;
@@ -14931,6 +15071,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                         self.sources[source].hidden.insert(declared, made);
                         self.hidden_declared.insert(made, declared);
+
+                        if self.sources[source].origin == TYO_GLOBAL {
+                            self.global_hidden.insert(made, source);
+                        }
+
                         made
                     }
                 };

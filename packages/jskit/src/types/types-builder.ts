@@ -48,6 +48,7 @@ import {
 	TYPES_H_CALL_COUNT,
 	TYPES_H_DEPRECATED_BASE,
 	TYPES_H_DEPRECATED_COUNT,
+	TYPES_F_MODULE,
 	TYPES_H_FLAGS,
 	TYPES_H_IMPORTS_BASE,
 	TYPES_H_IMPORT_COUNT,
@@ -320,6 +321,9 @@ export class TypesBuilder {
 
 	/** Export records, `EXPORT_WORDS` words each, in source order. */
 	readonly #exports = new WordList(16);
+
+	/** The header's flags word: `TYPES_F_*` bits. */
+	#flags = 0;
 
 	/** The handle of every identifier that names something deprecated. */
 	readonly #deprecated = new Set<number>();
@@ -702,6 +706,15 @@ export class TypesBuilder {
 	}
 
 	/**
+	 * Notes that the file is a module: what its exports section lists is
+	 * what it exports, and none of it is a global.
+	 * @returns Nothing.
+	 */
+	markModule(): void {
+		this.#flags |= TYPES_F_MODULE;
+	}
+
+	/**
 	 * Lists a name the file exports.
 	 * @param name The string ID of the name it is exported under.
 	 * @param value The type ID of its value, `TYPE_NONE` for none.
@@ -1048,7 +1061,7 @@ export class TypesBuilder {
 
 		out[TYPES_H_MAGIC] = TYPES_BUFFER_MAGIC;
 		out[TYPES_H_VERSION] = TYPES_BUFFER_VERSION;
-		out[TYPES_H_FLAGS] = 0;
+		out[TYPES_H_FLAGS] = this.#flags;
 		out[TYPES_H_TYPE_COUNT] = typeCount;
 		out[TYPES_H_MEMBER_COUNT] = memberCount;
 		out[TYPES_H_SYMBOL_COUNT] = symbolCount;
