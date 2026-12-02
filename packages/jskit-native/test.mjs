@@ -711,6 +711,27 @@ if (binding === null) {
 		}
 	});
 
+	test("inferTypes parity: a function several scripts declare", () => {
+		const typesOf = (code, options) => {
+			const parsed = jskit.parse(code);
+
+			return jskit.inferTypes(parsed, jskit.analyze(parsed), options);
+		};
+		const one = typesOf(
+			'declare function f(a: string): string;\ndeclare function g(a: string): 1;\ndeclare function g(a: boolean): 2;\ndeclare function h(): void; declare const k: number;\ndeclare function v(a: string): string;\ndeclare function wide(a: string | number): "first";\ndeclare function lit(a: "x"): 1;\ninterface I { m(a: string): 1; n(a: string | number): "one"; p: 1; q(a: "k"): 1 }\ninterface G<T> { m(a: T): T }\ninterface Array<T> { concat(x: boolean): "mine"; indexOf(x: string, y: string, z: string): "three" }\ndeclare class K { m(a: string): 1 }',
+		);
+		const two = typesOf(
+			'declare function f(a: number): number;\ndeclare function g(a: number): 3;\ninterface h { x: 1 }\ndeclare function k(): void;\ndeclare namespace v { const x: 1 }\ndeclare function wide(a: number): "second";\ndeclare function lit(a: string): 2;\ninterface I { m(a: number): 2; n(a: number): "two"; p: 2; q(a: string): 2 }\ninterface G<T> { m(a: T, b: T): T[] }\ninterface K { m(a: number): 2 }',
+		);
+		const using =
+			'f(1); f("a"); f; g(1); g(true); g("s"); h(); k; v("a"); f(null as any); wide(1); wide("s"); lit("x"); lit;\ndeclare const i: I; i.m(1); i.m("s"); i.n(1); i.n("s"); i.p; i.q("k");\ndeclare const gg: G<string>; gg.m("a"); gg.m("a", "b"); [1].concat(true); [1].concat; [1].indexOf("a", "b", "c"); [1].indexOf(1);\nnew K().m(1);';
+
+		for (const globals of [[one, two], [two, one], [one], [two]]) {
+			assertParity(() => typesOf(using, { globals }));
+			assertParity(() => typesOf(using, { globals, lib: false }));
+		}
+	});
+
 	test("inferTypes parity: what a script adds to the standard library", () => {
 		const typesOf = (code, options) => {
 			const parsed = jskit.parse(code);

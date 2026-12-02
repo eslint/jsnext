@@ -512,7 +512,8 @@ over; over.m; over.p; over.q; indexed; indexed.i; indexed.j; called; called.c; s
 		// A member one declaration has is read all the same.
 		expect(statements(code, { globals })).toEqual([
 			"over => Over",
-			"over.m => unknown",
+			// A method two of them have has the signatures of both.
+			"over.m => { (string): string; (number): number; }",
 			"over.p => 1",
 			"over.q => 2",
 			"indexed => Indexed",
@@ -550,8 +551,9 @@ gen; gen.g; gen.h; twice; twice("a"); Spread; Spread.one; color; alias; again;`,
 			"gen => GenM<string>",
 			"gen.g => string",
 			"gen.h => string",
-			"twice => unknown",
-			'twice("a") => unknown',
+			// A function two scripts declare has the signatures of both.
+			"twice => { (string): string; (number): number; }",
+			'twice("a") => string',
 			"Spread => unknown",
 			"Spread.one => unknown",
 			"color => Color",
@@ -744,6 +746,90 @@ a; e; d; m; r; (1); "x"; set; Math;`;
 				[indexed],
 			),
 		).toEqual([null, null, null]);
+	});
+});
+
+describe("a function several scripts declare", () => {
+	const one = typesOf(
+		'declare function f(a: string): string;\ndeclare function g(a: string): 1;\ndeclare function g(a: boolean): 2;\ndeclare function h(): void; declare const k: number;\ndeclare function v(a: string): string;\ndeclare function wide(a: string | number): "first";\ndeclare function lit(a: "x"): 1;\ninterface I { m(a: string): 1; n(a: string | number): "one"; p: 1; q(a: "k"): 1 }\ninterface G<T> { m(a: T): T }\ninterface Array<T> { concat(x: boolean): "mine"; indexOf(x: string, y: string, z: string): "three" }\ndeclare class K { m(a: string): 1 }',
+	);
+	const two = typesOf(
+		'declare function f(a: number): number;\ndeclare function g(a: number): 3;\ninterface h { x: 1 }\ndeclare function k(): void;\ndeclare namespace v { const x: 1 }\ndeclare function wide(a: number): "second";\ndeclare function lit(a: string): 2;\ninterface I { m(a: number): 2; n(a: number): "two"; p: 2; q(a: string): 2 }\ninterface G<T> { m(a: T, b: T): T[] }\ninterface K { m(a: number): 2 }',
+	);
+	const using =
+		'f(1); f("a"); f; g(1); g(true); g("s"); h(); k; v("a"); f(null as any); wide(1); wide("s"); lit("x"); lit;\ndeclare const i: I; i.m(1); i.m("s"); i.n(1); i.n("s"); i.p; i.q("k");\ndeclare const gg: G<string>; gg.m("a"); gg.m("a", "b"); [1].concat(true); [1].concat; [1].indexOf("a", "b", "c"); [1].indexOf(1);\nnew K().m(1);';
+
+	it("has the signatures of each, a later script's tried first", () => {
+		expect(statements(using, { globals: [one, two] })).toEqual([
+			"f(1) => number",
+			'f("a") => string',
+			"f => { (string): string; (number): number; }",
+			"g(1) => 3",
+			"g(true) => 2",
+			'g("s") => 1',
+			// A function beside an interface is the one buffer's.
+			"h() => void",
+			// A function and a constant are no one thing.
+			"k => unknown",
+			// Neither are a function and a namespace.
+			'v("a") => unknown',
+			// An argument that fits two signatures picks neither.
+			"f(null as any) => unknown",
+			// The later declaration's signature is tried first.
+			'wide(1) => "second"',
+			'wide("s") => "first"',
+			// One with a literal parameter is tried before any, by its text.
+			'lit("x") => unknown',
+			"lit => unknown",
+			// A method two declarations of an interface have is overloaded.
+			"i.m(1) => 2",
+			'i.m("s") => 1',
+			'i.n(1) => "two"',
+			'i.n("s") => "one"',
+			// A property two of them have is not.
+			"i.p => unknown",
+			'i.q("k") => unknown',
+			'gg.m("a") => string',
+			'gg.m("a", "b") => string[]',
+			// So is a method a script adds to one the library declares.
+			'[1].concat(true) => "mine"',
+			'[1].concat => { (ConcatArray<number>[]): number[]; ((number | ConcatArray<number>)[]): number[]; (boolean): "mine"; }',
+			'[1].indexOf("a", "b", "c") => "three"',
+			"[1].indexOf(1) => number",
+			// A class's method and an interface's are not read as one.
+			"new K().m(1) => unknown",
+		]);
+	});
+
+	it("tries them the other way about where the scripts are", () => {
+		const found = statements(using, { globals: [two, one] });
+
+		expect(found.slice(0, 3)).toEqual([
+			"f(1) => number",
+			'f("a") => string',
+			"f => { (number): number; (string): string; }",
+		]);
+		expect(found.slice(10, 12)).toEqual([
+			'wide(1) => "first"',
+			'wide("s") => "first"',
+		]);
+		expect(found.slice(16, 18)).toEqual([
+			'i.n(1) => "one"',
+			'i.n("s") => "one"',
+		]);
+	});
+
+	it("is the one script's where one alone is given", () => {
+		expect(
+			statements(`f(1); f; wide(1); [1].concat(true);`, {
+				globals: [two],
+			}),
+		).toEqual([
+			"f(1) => number",
+			"f => (number) => number",
+			'wide(1) => "second"',
+			"[1].concat(true) => number[]",
+		]);
 	});
 });
 

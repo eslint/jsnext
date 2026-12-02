@@ -100,20 +100,39 @@ package, or imported from a file — the same three-way provenance
     // with both buffers in `globals`, a `Settings` has `theme` and `locale`
     ```
 
-    A member two of the declarations have — an overload, or one property
-    written twice — is not typed, and neither is a member two of them
+    A **function** several buffers declare is one function with the
+    signatures of each, and so is a method two declarations of an
+    interface have. A call tries a later buffer's signatures before an
+    earlier one's, as the checker does, so the buffers are to be given
+    in the order the program has their files in:
+
+    ```ts
+    // a.d.ts
+    declare function parse(text: string): Tree;
+    // b.d.ts
+    declare function parse(bytes: Uint8Array): Tree;
+    // with both buffers in `globals`, `parse("x")` is a `Tree`
+    ```
+
+    The checker tries a signature with a parameter written as a literal
+    — `on(event: "close")` — before every other, and only the
+    declaration's own text says which those are, so a function or a
+    method that has one in any buffer is not typed. Neither is a method
+    a class declares in one buffer and an interface in another, a
+    property two of the declarations write, or a member two of them
     inherit with different types. Every other merge is typed by none of
-    its parts: a function declared in two files, a namespace, an enum,
-    and declarations whose type parameters differ in count or in name.
+    its parts: a function beside a constant, a namespace, an enum, and
+    declarations whose type parameters differ in count or in name.
 
     A buffer may **add to an interface of the standard library**,
     `interface Array<T> { last(): T | undefined }`, and a member it adds
     is read wherever a member of that interface is: `[1].last()` is
     `number | undefined`, and `"x".shout()` is whatever a script's
     `interface String` says. The declaration has to write the library's
-    own type parameters, as the checker requires. A member the library's
-    declaration has as well — an overload added to `concat` — is not
-    typed, and neither is one two buffers add. A member that is added
+    own type parameters, as the checker requires. A method the library's
+    declaration has as well — an overload added to `concat` — has the
+    library's signatures and the buffer's, the buffer's tried first, on
+    the terms a function several buffers declare has its own. A member that is added
     and marked `@deprecated` is reported as any other is.
 
     `Types` reads a library type from the library's buffer, so it lists
