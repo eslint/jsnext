@@ -761,6 +761,39 @@ if (binding === null) {
 		assertParity(() => typesOf(code));
 	});
 
+	test("inferTypes parity: what another file adds to an interface of a module", () => {
+		const typesOf = (code, options) => {
+			const parsed = jskit.parse(code);
+
+			return jskit.inferTypes(parsed, jskit.analyze(parsed), options);
+		};
+		const file = typesOf(
+			"export interface Request { url: string; send(a: string): 1 }\nexport interface Box<T> { value: T }\nexport interface Base { b: 1 }\nexport interface Derived extends Base { d: 2 }\nexport class Kls { k: number; m(a: string): 1 }\nexport declare function make(): Request;\nexport interface Other<U> { o: U }",
+		);
+		const ambient = typesOf(
+			'declare module "pkg" {\nexport interface Request { url: string; send(a: string): 1 }\nexport interface Box<T> { value: T }\nexport interface Base { b: 1 }\nexport interface Derived extends Base { d: 2 }\nexport class Kls { k: number; m(a: string): 1 }\nexport function make(): Request;\nexport interface Other<U> { o: U }\n}',
+		);
+		const augment = typesOf(
+			'export {};\ndeclare module "pkg" { interface Request { user: string; send(a: number): 2 } interface Box<T> { more: T[] } interface Base { extra: 3 } interface Kls { added: 1; m(a: number): 2 } interface Other<T> { renamed: T } interface Fresh { f: 1 } }',
+		);
+		const script = typesOf(
+			'declare module "pkg" { interface Request { fromScript: 4 } }',
+		);
+		const code =
+			'import { Request, Box, Derived, Kls, make, Other, Fresh } from "pkg";\ndeclare const r: Request; declare const b: Box<string>; declare const d: Derived; declare const o: Other<number>; declare const f: Fresh;\nr.url; r.user; r.send("a"); r.send(1); b.value; b.more; d.d; d.b; d.extra; new Kls().k; new Kls().added; new Kls().m(1);\nmake().user; o.o; o.renamed; f.f; r; b;';
+
+		for (const options of [
+			{ globals: [augment], imports: { pkg: file } },
+			{ globals: [augment, script], imports: { pkg: file } },
+			{ globals: [ambient, augment] },
+			{ globals: [augment, ambient, script] },
+			{ imports: { pkg: file } },
+			{ globals: [augment] },
+		]) {
+			assertParity(() => typesOf(code, options));
+		}
+	});
+
 	test("inferTypes parity: a function several scripts declare", () => {
 		const typesOf = (code, options) => {
 			const parsed = jskit.parse(code);
