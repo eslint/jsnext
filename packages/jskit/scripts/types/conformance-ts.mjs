@@ -953,12 +953,14 @@ function declaredHeritage(type) {
  * checker has it.
  * @param keys The key type of each signature the analysis lists, after
  *      `readonly` where it is.
+ * @param types The type of each, where it is a primitive or a union of
+ *      them, and `null` for any other.
  * @param type The checker's type.
  * @param checker The type checker.
  * @param sourceFile The file the claim was made about.
  * @returns `"agree"`, `"disagree"`, or `"skip"`.
  */
-function gradeIndexes(keys, type, checker, sourceFile) {
+function gradeIndexes(keys, types, type, checker, sourceFile) {
 	if ((type.flags & UNSETTLED) !== 0) {
 		return "skip";
 	}
@@ -974,10 +976,30 @@ function gradeIndexes(keys, type, checker, sourceFile) {
 				`${info.isReadonly ? "readonly " : ""}${checker.typeToString(info.keyType)}`,
 		);
 
-	return expected.length === keys.length &&
-		expected.every(key => keys.includes(key))
-		? "agree"
-		: "disagree";
+	if (
+		expected.length !== keys.length ||
+		!expected.every(key => keys.includes(key))
+	) {
+		return "disagree";
+	}
+
+	// A type the analysis gives a signature is the checker's, in any order.
+	for (const info of checker.getIndexInfosOfType(
+		checker.getApparentType(type),
+	)) {
+		const key = `${info.isReadonly ? "readonly " : ""}${checker.typeToString(info.keyType)}`;
+		const claimed = types[keys.indexOf(key)];
+
+		if (
+			claimed !== null &&
+			claimed.split(" | ").sort().join() !==
+				checker.typeToString(info.type).split(" | ").sort().join()
+		) {
+			return "disagree";
+		}
+	}
+
+	return "agree";
 }
 
 /**
@@ -1979,8 +2001,22 @@ for (const file of [...fixtures.keys(), ...files]) {
 					`${index.readonly ? "readonly " : ""}${queries.typeToStringById(index.keyTypeId)}`,
 			);
 
+			// Only a union of primitives is written one way by both.
+			const made = indexes.map(index => {
+				const text =
+					index.typeId === 0
+						? ""
+						: queries.typeToStringById(index.typeId);
+
+				return /^(?:string|number|bigint|boolean)(?: | (?:string|number|bigint|boolean))*$/u.test(
+					text,
+				)
+					? text
+					: null;
+			});
+
 			record(
-				gradeIndexes(keys, tsType, checker, sourceFile),
+				gradeIndexes(keys, made, tsType, checker, sourceFile),
 				detail(`indexes[${keys}]`),
 			);
 		}

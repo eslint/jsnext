@@ -710,9 +710,18 @@ mixin(Base)`, answers with the instance type of the class
           for, the library's `PropertyKey` among them. An array is read by number, so
           `readonly string[]` answers with one readonly signature from
           `number` to `string`. An object literal has one for a key
-          computed from no literal, `{ [text]: 1 }`, with `TYPE_NONE`
-          for its `typeId`, since the checker makes that type of every
-          property's; it is listed for a literal that initializes a
+          computed from no literal, `{ [text]: 1 }`. The checker makes
+          its type of the properties', each one widened, and a
+          string's is made of them all: `string | number` for
+          `{ [text]: 1, a: "s" }`, a union made here. That is answered
+          where every property is a string, a number, a bigint, or a
+          boolean — a literal written as the value, or a name, a
+          member, a call, or a template of one of those types — and
+          the `typeId` is `TYPE_NONE` for a literal with any other
+          property, a member under a symbol, or a name whose type is
+          a literal, and for a signature keyed by a number or a
+          symbol, which only some properties type. The signature is
+          listed for a literal that initializes a
           variable with no annotation, which is known not to be read
           as constant. A literal that is one spread and nothing else,
           `{ ...indexed }`, has the signatures of what it spreads,
