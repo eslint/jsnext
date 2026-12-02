@@ -85,7 +85,9 @@ export interface InferTypesOptions {
 	 * `"lodash"`. A name imported from one of them is typed by what that
 	 * file's buffer exports under it; a name imported from a file with no
 	 * buffer here stays a name. Which file a specifier means is the
-	 * caller's to resolve.
+	 * caller's to resolve. A specifier that is no path and names an
+	 * ambient module one of `globals` declares is read from that
+	 * declaration instead, whatever is here.
 	 */
 	imports?: Readonly<Record<string, ArrayBufferLike>>;
 
@@ -101,6 +103,12 @@ export interface InferTypesOptions {
 	 * two of them make the same kind of thing is typed by neither, since
 	 * no one buffer describes what the declarations merge into. Which
 	 * files are in reach is the caller's to decide.
+	 *
+	 * A script also declares modules, `declare module "name" { }`, and a
+	 * name the program imports from `"name"` is typed by what that
+	 * declaration exports. Two of the buffers that declare the same
+	 * module declare one module between them, and it is read from
+	 * neither.
 	 */
 	globals?: readonly ArrayBufferLike[];
 }
@@ -272,21 +280,38 @@ export function inferProgramTypes<Id>(
 	const files = host.cache ?? new Map<Id, ProgramFile<Id>>();
 	const missing = new Set<Id>();
 	const globals: ArrayBuffer[] = [];
+	const ambient = new Set<string>();
 
 	if (host.globals !== undefined) {
 		for (const id of host.globals) {
-			inferFile(id, host, files, missing, globals.slice(), inferTypes);
+			inferFile(
+				id,
+				host,
+				files,
+				missing,
+				globals.slice(),
+				ambient,
+				inferTypes,
+			);
 
 			const file = files.get(id);
 
 			if (file !== undefined) {
 				globals.push(file.types);
+
+				const declared = globalTypes([file.types])[0];
+
+				if (!declared.isModule) {
+					for (const name of declared.modules.keys()) {
+						ambient.add(name);
+					}
+				}
 			}
 		}
 	}
 
 	for (const id of entries) {
-		inferFile(id, host, files, missing, globals, inferTypes);
+		inferFile(id, host, files, missing, globals, ambient, inferTypes);
 	}
 
 	return files;

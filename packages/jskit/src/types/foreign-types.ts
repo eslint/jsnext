@@ -14,6 +14,7 @@
 import { TypesBufferReader } from "./types-buffer-reader.js";
 import {
 	EXF_DEPRECATED,
+	EXF_MODULE,
 	EX_FLAGS,
 	EX_NAME,
 	TMF_INDEX_NUMBER,
@@ -35,6 +36,10 @@ import {
 
 /**
  * A type buffer, indexed for reading from another file's walk.
+ *
+ * A script's buffer also says what each ambient module it declares
+ * exports. Those are read the way a file's own exports are, each through
+ * an index of its own over the same buffer: `modules`.
  */
 export class ForeignTypes {
 	/** The reader over the buffer. */
@@ -42,6 +47,25 @@ export class ForeignTypes {
 
 	/** Exported name to the position of its export record. */
 	readonly #exports = new Map<string, number>();
+
+	/**
+	 * The positions of the export records indexed here, in order: the
+	 * file's own exports, or those of one ambient module it declares.
+	 */
+	readonly entries: readonly number[];
+
+	/**
+	 * What each ambient module the file declares exports, by the
+	 * module's name. Empty for a file that declares none, and for the
+	 * index of an ambient module itself.
+	 */
+	readonly modules: ReadonlyMap<string, ForeignTypes>;
+
+	/**
+	 * The index of the file the records are in, for the index of an
+	 * ambient module; `null` for the file's own.
+	 */
+	readonly #whole: ForeignTypes | null;
 
 	/** Whether any name the file exports is marked `@deprecated`. */
 	readonly hasDeprecatedExports: boolean;
@@ -70,23 +94,70 @@ export class ForeignTypes {
 	/**
 	 * Indexes a type buffer's exports.
 	 * @param buffer The type buffer.
+	 * @param whole The index of the whole file, to index what one
+	 *      ambient module it declares exports; left out for the file's
+	 *      own exports.
+	 * @param first The position of the module's first record.
+	 * @param end The position after its last.
 	 * @throws {TypeError} When the buffer is not a type buffer this version
 	 *      reads.
 	 */
-	constructor(buffer: ArrayBufferLike) {
-		const reader = new TypesBufferReader(buffer);
+	constructor(
+		buffer: ArrayBufferLike,
+		whole: ForeignTypes | null = null,
+		first = 0,
+		end = 0,
+	) {
+		const reader =
+			whole === null ? new TypesBufferReader(buffer) : whole.reader;
+		const entries: number[] = [];
+		const modules = new Map<string, ForeignTypes>();
 
 		this.reader = reader;
+		this.#whole = whole;
 		this.isModule = (reader.words[TYPES_H_FLAGS] & TYPES_F_MODULE) !== 0;
 
 		let deprecated = false;
 
-		for (let i = 0; i < reader.exportCount; i++) {
+		for (
+			let i = first;
+			i < (whole === null ? reader.exportCount : end);
+			i++
+		) {
+			entries.push(i);
 			this.#exports.set(reader.string(reader.exportField(i, EX_NAME)), i);
 			deprecated ||=
 				(reader.exportField(i, EX_FLAGS) & EXF_DEPRECATED) !== 0;
 		}
 
+		// Each ambient module: the records from its name to the next one.
+		if (whole === null) {
+			const count = reader.exportCount + reader.ambientCount;
+			let at = reader.exportCount;
+
+			while (at < count) {
+				let next = at + 1;
+
+				while (
+					next < count &&
+					(reader.exportField(next, EX_FLAGS) & EXF_MODULE) === 0
+				) {
+					next++;
+				}
+
+				if ((reader.exportField(at, EX_FLAGS) & EXF_MODULE) !== 0) {
+					modules.set(
+						reader.string(reader.exportField(at, EX_NAME)),
+						new ForeignTypes(buffer, this, at + 1, next),
+					);
+				}
+
+				at = next;
+			}
+		}
+
+		this.entries = entries;
+		this.modules = modules;
 		this.hasDeprecatedExports = deprecated;
 	}
 
@@ -125,6 +196,10 @@ export class ForeignTypes {
 	 *      the symbol, `-1` when none does.
 	 */
 	recordOf(symbol: number): number {
+		if (this.#whole !== null) {
+			return this.#whole.recordOf(symbol);
+		}
+
 		let records = this.#records;
 
 		if (records === undefined) {
@@ -160,6 +235,10 @@ export class ForeignTypes {
 	 *      the buffer declares.
 	 */
 	constructorOf(instance: number): number {
+		if (this.#whole !== null) {
+			return this.#whole.constructorOf(instance);
+		}
+
 		let constructors = this.#constructors;
 
 		if (constructors === undefined) {
@@ -194,6 +273,10 @@ export class ForeignTypes {
 	 *      of that name. An index signature has no name and is never it.
 	 */
 	memberOf(type: number, name: string): number {
+		if (this.#whole !== null) {
+			return this.#whole.memberOf(type, name);
+		}
+
 		let names = this.#members.get(type);
 
 		if (names === undefined) {

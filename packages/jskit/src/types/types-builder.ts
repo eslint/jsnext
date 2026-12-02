@@ -79,6 +79,7 @@ import {
 	EX_SOURCE_NAME,
 	EX_TYPE,
 	EX_VALUE,
+	TYPES_H_AMBIENT_COUNT,
 	TYPES_H_EXPORTS_BASE,
 	TYPES_H_EXPORT_COUNT,
 	TP_CALL,
@@ -321,6 +322,12 @@ export class TypesBuilder {
 
 	/** Export records, `EXPORT_WORDS` words each, in source order. */
 	readonly #exports = new WordList(16);
+
+	/**
+	 * How many of those records are the file's own exports, `-1` while
+	 * every one is: the rest are what it declares for other modules.
+	 */
+	#ownExports = -1;
 
 	/** The header's flags word: `TYPES_F_*` bits. */
 	#flags = 0;
@@ -752,6 +759,22 @@ export class TypesBuilder {
 	}
 
 	/**
+	 * Starts the records of something the file declares for other
+	 * modules: every export listed from here to the next such call
+	 * belongs to it, and none is an export of the file's own.
+	 * @param name The string ID of the name it is declared under.
+	 * @param flags The `EXF_*` bit that says what it is.
+	 * @returns The position of the record that names it.
+	 */
+	markAmbient(name: number, flags: number): number {
+		if (this.#ownExports === -1) {
+			this.#ownExports = this.#exports.length / EXPORT_WORDS;
+		}
+
+		return this.addExport(name, TYPE_NONE, TYPE_NONE, 0, flags, 0, 0);
+	}
+
+	/**
 	 * Reads one field of an export listed so far.
 	 * @param index The export's position.
 	 * @param field The `EX_*` field index.
@@ -1080,7 +1103,14 @@ export class TypesBuilder {
 		out[TYPES_H_IMPORTS_BASE] = 0;
 		out[TYPES_H_IMPORT_COUNT] = 0;
 		out[TYPES_H_EXPORTS_BASE] = exportsBase;
-		out[TYPES_H_EXPORT_COUNT] = this.#exports.length / EXPORT_WORDS;
+		out[TYPES_H_EXPORT_COUNT] =
+			this.#ownExports === -1
+				? this.#exports.length / EXPORT_WORDS
+				: this.#ownExports;
+		out[TYPES_H_AMBIENT_COUNT] =
+			this.#ownExports === -1
+				? 0
+				: this.#exports.length / EXPORT_WORDS - this.#ownExports;
 		out[TYPES_H_PARAMETERS_BASE] = parametersBase;
 		out[TYPES_H_PARAMETER_COUNT] = generics.length;
 		out[TYPES_H_DEPRECATED_BASE] = deprecatedBase;

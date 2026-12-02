@@ -18,6 +18,7 @@ import {
 	TYPES_BUFFER_MAGIC,
 	TYPES_BUFFER_VERSION,
 	TYPES_H_DECLARED_TYPES_BASE,
+	TYPES_H_AMBIENT_COUNT,
 	TYPES_H_CALLS_BASE,
 	TYPES_H_CALL_COUNT,
 	TYPES_H_DEPRECATED_BASE,
@@ -81,6 +82,13 @@ export class TypesBufferReader {
 
 	/** How many names the file exports. */
 	readonly exportCount: number;
+
+	/**
+	 * How many records follow those: what the file declares for other
+	 * modules. They are read by position as the exports are, from
+	 * `exportCount` on.
+	 */
+	readonly ambientCount: number;
 
 	/** Word index of the export records. */
 	readonly #exportsBase: number;
@@ -162,6 +170,7 @@ export class TypesBufferReader {
 		this.scopeSymbolCount = words[TYPES_H_SYMBOL_TYPES_COUNT];
 		this.nodeTypeCount = words[TYPES_H_NODE_TYPE_COUNT];
 		this.exportCount = words[TYPES_H_EXPORT_COUNT];
+		this.ambientCount = words[TYPES_H_AMBIENT_COUNT];
 		this.deprecatedCount = words[TYPES_H_DEPRECATED_COUNT];
 		this.#deprecatedBase = words[TYPES_H_DEPRECATED_BASE];
 		this.resolvedCallCount = words[TYPES_H_CALL_COUNT];
@@ -290,13 +299,15 @@ export class TypesBufferReader {
 
 	/**
 	 * Reads one field of an export record.
-	 * @param entry The export's position, in source order.
+	 * @param entry The export's position, in source order: below
+	 *      `exportCount` for an export of the file's own, and from there
+	 *      on for a record of what it declares for other modules.
 	 * @param field One of the `EX_*` fields.
 	 * @returns The word.
 	 * @throws {RangeError} When the position is out of range.
 	 */
 	exportField(entry: number, field: number): number {
-		if (entry < 0 || entry >= this.exportCount) {
+		if (entry < 0 || entry >= this.exportCount + this.ambientCount) {
 			throw new RangeError(`There is no export ${entry}.`);
 		}
 

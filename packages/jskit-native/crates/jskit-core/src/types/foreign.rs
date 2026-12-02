@@ -8,7 +8,7 @@
 //! everything the walk asks of it goes through here.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use super::buffer::*;
 
@@ -17,19 +17,14 @@ use super::buffer::*;
 /// of `scripts/types/generate-lib.mjs`.
 const LIB_TYPES: &str = include_str!("lib_types.b64");
 
-/// A type buffer, indexed for reading from another file's walk.
-pub struct ForeignTypes {
+/// What every index over one buffer reads: the buffer, and what is
+/// worked out of the whole of it.
+struct Shared {
     /// The words of the whole buffer.
     words: Vec<u32>,
 
     /// Every string in the buffer, decoded, by ID.
     strings: Vec<Vec<u16>>,
-
-    /// Exported name to the position of its export record.
-    exports: HashMap<Vec<u16>, u32>,
-
-    /// Whether any name the file exports is marked `@deprecated`.
-    pub has_deprecated_exports: bool,
 
     /// Type ID to the member ID each of its member names has.
     members: HashMap<u32, HashMap<Vec<u16>, u32>>,
@@ -39,6 +34,31 @@ pub struct ForeignTypes {
 
     /// Type ID of a class's instances to the class's constructor.
     constructors: HashMap<u32, u32>,
+}
+
+/// A type buffer, indexed for reading from another file's walk.
+///
+/// A script's buffer also says what each ambient module it declares
+/// exports. Those are read the way a file's own exports are, each through
+/// an index of its own over the same buffer: `module()`.
+pub struct ForeignTypes {
+    /// The buffer, which the index of each ambient module shares.
+    shared: Arc<Shared>,
+
+    /// Exported name to the position of its export record.
+    exports: HashMap<Vec<u16>, u32>,
+
+    /// The positions of the export records indexed here, in order: the
+    /// file's own exports, or those of one ambient module it declares.
+    entries: Vec<u32>,
+
+    /// What each ambient module the file declares exports, by the
+    /// module's name. Empty for a file that declares none, and for the
+    /// index of an ambient module itself.
+    modules: HashMap<Vec<u16>, ForeignTypes>,
+
+    /// Whether any name indexed here is marked `@deprecated`.
+    pub has_deprecated_exports: bool,
 }
 
 impl ForeignTypes {
@@ -76,25 +96,27 @@ impl ForeignTypes {
         }
 
         let mut foreign = ForeignTypes {
-            words,
-            strings,
+            shared: Arc::new(Shared {
+                words,
+                strings,
+                members: HashMap::new(),
+                records: HashMap::new(),
+                constructors: HashMap::new(),
+            }),
             exports: HashMap::new(),
+            entries: Vec::new(),
+            modules: HashMap::new(),
             has_deprecated_exports: false,
-            members: HashMap::new(),
-            records: HashMap::new(),
-            constructors: HashMap::new(),
         };
 
-        for entry in 0..foreign.export_count() {
-            let name = foreign.string(foreign.export_field(entry, EX_NAME)).to_vec();
+        foreign.index(0, foreign.export_count());
 
-            foreign.exports.insert(name, entry);
-            foreign.has_deprecated_exports |=
-                (foreign.export_field(entry, EX_FLAGS) & EXF_DEPRECATED) != 0;
-        }
+        let mut members: HashMap<u32, HashMap<Vec<u16>, u32>> = HashMap::new();
+        let mut records: HashMap<u32, u32> = HashMap::new();
+        let mut constructors: HashMap<u32, u32> = HashMap::new();
 
         // Every type's member names, once: one buffer serves every file.
-        for type_id in 0..foreign.words[TYPES_H_TYPE_COUNT] {
+        for type_id in 0..foreign.shared.words[TYPES_H_TYPE_COUNT] {
             let first = foreign.type_field(type_id, TY_MEMBER_FIRST);
             let count = foreign.type_field(type_id, TY_MEMBER_COUNT);
             let shape = foreign.type_field(type_id, TY_SHAPE);
@@ -104,13 +126,13 @@ impl ForeignTypes {
                 && (shape & (TYS_CLASS | TYS_INTERFACE)) != 0
                 && (shape & TYS_REFERENCE) == 0
             {
-                foreign.records.entry(named - 1).or_insert(type_id);
+                records.entry(named - 1).or_insert(type_id);
             }
 
             if named != 0 && (shape & TYS_CONSTRUCTOR) != 0 {
                 let made = foreign.type_field(type_id, TY_DATA1);
 
-                foreign.constructors.entry(made).or_insert(type_id);
+                constructors.entry(made).or_insert(type_id);
             }
 
             if count == 0 {
@@ -132,32 +154,96 @@ impl ForeignTypes {
                     .or_insert(member);
             }
 
-            foreign.members.insert(type_id, names);
+            members.insert(type_id, names);
+        }
+
+        // No index of an ambient module holds the buffer yet.
+        let shared = Arc::get_mut(&mut foreign.shared)?;
+
+        shared.members = members;
+        shared.records = records;
+        shared.constructors = constructors;
+
+        // Each ambient module: the records from its name to the next one.
+        let count = foreign.export_count() + foreign.shared.words[TYPES_H_AMBIENT_COUNT];
+        let mut at = foreign.export_count();
+
+        while at < count {
+            let mut next = at + 1;
+
+            while next < count && (foreign.export_field(next, EX_FLAGS) & EXF_MODULE) == 0 {
+                next += 1;
+            }
+
+            if (foreign.export_field(at, EX_FLAGS) & EXF_MODULE) != 0 {
+                let mut module = ForeignTypes {
+                    shared: Arc::clone(&foreign.shared),
+                    exports: HashMap::new(),
+                    entries: Vec::new(),
+                    modules: HashMap::new(),
+                    has_deprecated_exports: false,
+                };
+
+                module.index(at + 1, next);
+                foreign
+                    .modules
+                    .insert(foreign.string(foreign.export_field(at, EX_NAME)).to_vec(), module);
+            }
+
+            at = next;
         }
 
         Some(foreign)
     }
 
+    /// Indexes the export records from one position up to another.
+    fn index(&mut self, first: u32, end: u32) {
+        for entry in first..end {
+            let name = self.string(self.export_field(entry, EX_NAME)).to_vec();
+
+            self.entries.push(entry);
+            self.exports.insert(name, entry);
+            self.has_deprecated_exports |=
+                (self.export_field(entry, EX_FLAGS) & EXF_DEPRECATED) != 0;
+        }
+    }
+
+    /// The positions of the export records indexed here, in order.
+    pub fn entries(&self) -> &[u32] {
+        &self.entries
+    }
+
+    /// What an ambient module the file declares exports, `None` when it
+    /// declares no module of that name.
+    pub fn module(&self, name: &[u16]) -> Option<&ForeignTypes> {
+        self.modules.get(name)
+    }
+
+    /// Whether the file declares any ambient module.
+    pub fn has_modules(&self) -> bool {
+        !self.modules.is_empty()
+    }
+
     /// Reads one field of a type record.
     pub fn type_field(&self, type_id: u32, field: usize) -> u32 {
-        self.words[self.words[TYPES_H_TYPES_BASE] as usize + type_id as usize * TYPE_WORDS + field]
+        self.shared.words[self.shared.words[TYPES_H_TYPES_BASE] as usize + type_id as usize * TYPE_WORDS + field]
     }
 
     /// Reads one field of a member record.
     pub fn member_field(&self, member: u32, field: usize) -> u32 {
-        self.words
-            [self.words[TYPES_H_MEMBERS_BASE] as usize + member as usize * MEMBER_WORDS + field]
+        self.shared.words
+            [self.shared.words[TYPES_H_MEMBERS_BASE] as usize + member as usize * MEMBER_WORDS + field]
     }
 
     /// Reads one field of a symbol record.
     pub fn symbol_field(&self, symbol: u32, field: usize) -> u32 {
-        self.words
-            [self.words[TYPES_H_SYMBOLS_BASE] as usize + symbol as usize * TYPE_SYMBOL_WORDS + field]
+        self.shared.words
+            [self.shared.words[TYPES_H_SYMBOLS_BASE] as usize + symbol as usize * TYPE_SYMBOL_WORDS + field]
     }
 
     /// The type a scope symbol declares.
     pub fn declared_type(&self, symbol: u32) -> u32 {
-        self.words[self.words[TYPES_H_DECLARED_TYPES_BASE] as usize + symbol as usize]
+        self.shared.words[self.shared.words[TYPES_H_DECLARED_TYPES_BASE] as usize + symbol as usize]
     }
 
     /// The items of a pooled list, empty for handle `0`.
@@ -166,31 +252,31 @@ impl ForeignTypes {
             return Vec::new();
         }
 
-        let base = self.words[TYPES_H_POOL_BASE] as usize + handle as usize;
-        let count = self.words[base] as usize;
+        let base = self.shared.words[TYPES_H_POOL_BASE] as usize + handle as usize;
+        let count = self.shared.words[base] as usize;
 
-        self.words[base + 1..base + 1 + count].to_vec()
+        self.shared.words[base + 1..base + 1 + count].to_vec()
     }
 
     /// A string, by ID.
     pub fn string(&self, id: u32) -> &[u16] {
-        &self.strings[id as usize]
+        &self.shared.strings[id as usize]
     }
 
     /// Whether the file is a module, whose exports are what it exports;
     /// a script's are the globals it declares.
     pub fn is_module(&self) -> bool {
-        (self.words[TYPES_H_FLAGS] & TYPES_F_MODULE) != 0
+        (self.shared.words[TYPES_H_FLAGS] & TYPES_F_MODULE) != 0
     }
 
     /// How many names the file exports.
     pub fn export_count(&self) -> u32 {
-        self.words[TYPES_H_EXPORT_COUNT]
+        self.shared.words[TYPES_H_EXPORT_COUNT]
     }
 
     /// Reads one field of an export record.
     pub fn export_field(&self, entry: u32, field: usize) -> u32 {
-        self.words[self.words[TYPES_H_EXPORTS_BASE] as usize + entry as usize * EXPORT_WORDS + field]
+        self.shared.words[self.shared.words[TYPES_H_EXPORTS_BASE] as usize + entry as usize * EXPORT_WORDS + field]
     }
 
     /// Whether the file marks a name it exports `@deprecated`: it exports
@@ -217,20 +303,20 @@ impl ForeignTypes {
     /// record for a name that has none, which is a type the file copied
     /// from another to export it again.
     pub fn record_of(&self, symbol: u32) -> Option<u32> {
-        self.records.get(&symbol).copied()
+        self.shared.records.get(&symbol).copied()
     }
 
     /// The constructor of a class: what the class is as a value, which
     /// holds its static members. `None` when the type is no class the
     /// buffer declares.
     pub fn constructor_of(&self, instance: u32) -> Option<u32> {
-        self.constructors.get(&instance).copied()
+        self.shared.constructors.get(&instance).copied()
     }
 
     /// The member of a type that has a name, among the type's own members.
     /// An index signature has no name and is never it.
     pub fn member_of(&self, type_id: u32, name: &[u16]) -> Option<u32> {
-        self.members.get(&type_id)?.get(name).copied()
+        self.shared.members.get(&type_id)?.get(name).copied()
     }
 
     /// The pool handle of the type parameters named for a generic function,
@@ -269,23 +355,23 @@ impl ForeignTypes {
     /// One field of a type's entry in the type index, by binary search
     /// over the sorted entries; `0` for a type with no entry.
     fn indexed(&self, type_id: u32, field: usize) -> u32 {
-        let base = self.words[TYPES_H_PARAMETERS_BASE] as usize;
-        let count = self.words[TYPES_H_PARAMETER_COUNT] as usize;
+        let base = self.shared.words[TYPES_H_PARAMETERS_BASE] as usize;
+        let count = self.shared.words[TYPES_H_PARAMETER_COUNT] as usize;
         let mut low = 0;
         let mut high = count;
 
         while low < high {
             let mid = (low + high) / 2;
 
-            if self.words[base + mid * TYPE_PARAMETERS_WORDS + TP_TYPE] < type_id {
+            if self.shared.words[base + mid * TYPE_PARAMETERS_WORDS + TP_TYPE] < type_id {
                 low = mid + 1;
             } else {
                 high = mid;
             }
         }
 
-        if low < count && self.words[base + low * TYPE_PARAMETERS_WORDS + TP_TYPE] == type_id {
-            self.words[base + low * TYPE_PARAMETERS_WORDS + field]
+        if low < count && self.shared.words[base + low * TYPE_PARAMETERS_WORDS + TP_TYPE] == type_id {
+            self.shared.words[base + low * TYPE_PARAMETERS_WORDS + field]
         } else {
             0
         }
