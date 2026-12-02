@@ -91,6 +91,83 @@ package, or imported from a file — the same three-way provenance
     since a reader is not handed the script's buffer. A file that imports
     from one that uses globals should be given the same list.
 
+## Several files
+
+`inferTypes()` reads one file. A name it imports is typed only when the
+buffer of the file it comes from is in `imports`, so a program of several
+files is inferred in an order: each file after the files it imports.
+`inferProgramTypes(entries, host)` is that loop.
+
+```js
+import { parse, analyze, inferProgramTypes, Types } from "@eslint/jskit";
+
+const files = inferProgramTypes(["/src/main.ts"], {
+	// Which file a specifier means. `null` leaves the module alone.
+	resolve(specifier, importer) {
+		return specifier.startsWith(".")
+			? resolveRelative(specifier, importer)
+			: null;
+	},
+
+	// A file's buffers. `null` for a file that cannot be read.
+	read(id) {
+		const parsed = parse(readFileSync(id, "utf8"));
+
+		return { parsed, scope: analyze(parsed) };
+	},
+});
+
+const main = files.get("/src/main.ts");
+const queries = new Types(main.types, main.parsed);
+```
+
+It reads no file system and parses nothing. Everything it knows about the
+outside it asks the host, which is what keeps module resolution, parse
+options, and where a file lives out of the toolkit:
+
+- **`resolve(specifier, importer)`** — the file a specifier means, as any
+  value the host identifies files by, or `null`. Returning `null` is how
+  a host bounds the work: for a package, past a depth, outside a
+  directory. The importing file is still inferred, and the name stays a
+  name.
+- **`read(id)`** — `{ parsed, scope }` for a file, and `text` for a parse
+  buffer that cannot reach its source, or `null`. The host parses, since
+  `jsx`, `dialect`, and `sourceType` are read off a file's name and only
+  the host knows it.
+- **`globals`** — the files whose globals every file can name, for
+  `inferTypes()`'s option of the same name. Each is inferred before any
+  other file, in the order given, with the globals of those before it.
+- **`lib`** — `inferTypes()`'s option, for every file.
+- **`cache`** — a `Map` of the files inferred so far. A file found there
+  is not read again and every file inferred is added, so a map kept
+  between calls makes each file's work happen once per process. It holds
+  for one `lib` and one list of `globals`.
+
+The result is a `Map` from each file to `{ parsed, scope, types,
+imports }`, entries and everything they reach, each after the files it
+imports. `imports` maps each specifier the file writes to the file the
+host resolved it to, which is the lookup `resolveTypeExport()` follows a
+name by.
+
+What to know before reaching for it:
+
+- **It follows every import before it infers the file**, used or not.
+  The walk takes its buffers up front and cannot ask for one halfway.
+  Pointing `resolve` at a package's declaration files therefore reads
+  everything those files import. Start with relative imports only, and
+  add packages where a rule needs them.
+- **Two files that import each other cannot both go second.** The one
+  reached first is inferred without the other's buffer; which that is
+  turns on the order of the entries.
+- **A package that declares itself with `declare module "name"`** has no
+  file a specifier resolves to, and is not read. `@types/node` is the
+  common case.
+
+`moduleSpecifiersOf(parsed)` lists the specifiers of a file's `import`
+declarations and its `export … from`, each once and with escapes
+resolved: the keys `imports` is read by, for a host that would write the
+loop itself.
+
 ## Usage
 
 ```js

@@ -35,9 +35,10 @@
  * One more list is graded with them:
  * `tests/types/fixtures/conformance-programs.json`, programs of several
  * files each. There the imports are resolved on both sides. The checker
- * is given the whole program, and each file's analysis is given the type
- * buffers of the files it imports, so what a file says of a type another
- * file declares is graded as everything else is, and so is what
+ * is given the whole program, and `inferProgramTypes()` gives each file's
+ * analysis the type buffers of the files it imports and of the program's
+ * scripts, whose top-level names are its globals. So what a file says of
+ * a type another file declares is graded as everything else is, and so is what
  * `resolveTypeExport()` finds for each name a file imports, against
  * `getAliasedSymbol()`.
  */
@@ -48,6 +49,7 @@ import { fileURLToPath } from "node:url";
 import {
 	analyze,
 	AstReader,
+	inferProgramTypes,
 	inferTypes,
 	NODE_KIND_NAMES,
 	NT_NODE,
@@ -1576,7 +1578,7 @@ function resolveProgramFile(importer, specifier) {
 	return null;
 }
 
-/** The type buffer of each program file, `null` while it is being made. */
+/** Every program file inferred so far, by path. */
 const programBuffers = new Map();
 
 /**
@@ -1590,56 +1592,34 @@ function isProgramScript(path) {
 }
 
 /**
- * The parse and type buffers of a program's file, the type buffer made
- * with those of the files it imports, each made the same way first, and
- * with those of the program's scripts for the globals they declare.
+ * The parse and type buffers of a program's file, inferred as
+ * `inferProgramTypes()` infers it: after the files it imports, with their
+ * type buffers, and with those of the program's scripts for the globals
+ * they declare.
  * @param path The file's path.
- * @returns The buffers, or `null` for a file that imports itself through
- *      others, which is given without that import.
+ * @returns The buffers.
  */
 function programBuffersOf(path) {
-	if (programBuffers.has(path)) {
-		return programBuffers.get(path);
-	}
+	return inferProgramTypes([path], {
+		resolve: (specifier, importer) =>
+			resolveProgramFile(importer, specifier),
+		read(id) {
+			const code = fixtures.get(id);
+			const jsx = /\.tsx$/u.test(id);
+			const parsed = parse(code, { sourceType: "module", jsx });
 
-	programBuffers.set(path, null);
-
-	const code = fixtures.get(path);
-	const jsx = /\.tsx$/u.test(path);
-	const parsed = parse(code, { sourceType: "module", jsx });
-	const scope = analyze(parsed, { sourceType: "module", dialect: "ts", jsx });
-	const imports = {};
-
-	for (const [, specifier] of code.matchAll(
-		/\b(?:from|import)\s*\(?\s*["']([^"']+)["']/gu,
-	)) {
-		const imported = resolveProgramFile(path, specifier);
-		const given = imported === null ? null : programBuffersOf(imported);
-
-		if (given !== null) {
-			imports[specifier] = given.types;
-		}
-	}
-
-	/*
-	 * A script is made with no globals but the library's, so that two of
-	 * them never wait on each other; what it says of another script's
-	 * names is then nothing, which is less than the checker says.
-	 */
-	const globals = isProgramScript(path)
-		? []
-		: programFiles
-				.get(path)
-				.filter(isProgramScript)
-				.map(script => programBuffersOf(script).types);
-	const made = {
-		parsed,
-		types: inferTypes(parsed, scope, { imports, globals }),
-	};
-
-	programBuffers.set(path, made);
-
-	return made;
+			return {
+				parsed,
+				scope: analyze(parsed, {
+					sourceType: "module",
+					dialect: "ts",
+					jsx,
+				}),
+			};
+		},
+		globals: programFiles.get(path).filter(isProgramScript),
+		cache: programBuffers,
+	}).get(path);
 }
 
 const uncachedFileExists = host.fileExists.bind(host);
@@ -2140,9 +2120,9 @@ for (const file of [...fixtures.keys(), ...files]) {
 	if (together !== undefined) {
 		const load = (specifier, importer) => {
 			const path = resolveProgramFile(importer, specifier);
-			const made = path === null ? null : programBuffersOf(path);
-
-			return made === null ? null : { id: path, types: made.types };
+			return path === null
+				? null
+				: { id: path, types: programBuffersOf(path).types };
 		};
 
 		for (const statement of sourceFile.statements) {

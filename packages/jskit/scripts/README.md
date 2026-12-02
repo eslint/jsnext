@@ -79,9 +79,10 @@ declared twice gets checked.
 What the analysis says _across_ files is graded from a second list,
 `tests/types/fixtures/conformance-programs.json`: programs of several files
 each, graded with the first on every run. There the imports are resolved on
-both sides. The checker is given the whole program, and each file's
-`inferTypes()` is given the type buffers of the files it imports, built the
-same way first. Every claim a file makes is then graded as usual, which now
+both sides. The checker is given the whole program, and
+`inferProgramTypes()` gives each file's `inferTypes()` the type buffers of
+the files it imports, built the same way first, and of the program's
+scripts, whose top-level names are its globals. Every claim a file makes is then graded as usual, which now
 includes the type arguments of an imported type, the members and bases of a
 class another file declares, and an imported class used as a value. Each
 name a file imports is also followed with `resolveTypeExport()` and held

@@ -20,6 +20,8 @@ import { AstReader, native, supplySource } from "../parse/index.js";
 import { ScopeBufferReader } from "../scope/index.js";
 import { ForeignTypes } from "./foreign-types.js";
 import { libTypes } from "./lib-types.js";
+import { inferFile } from "./program.js";
+import type { ProgramFile, ProgramHost } from "./program.js";
 import { TypesBuilder } from "./types-builder.js";
 import { TypesWalker } from "./types-walker.js";
 
@@ -41,6 +43,8 @@ export type {
 	TypeOrigin,
 	TypePredicate,
 } from "./types.js";
+export { moduleSpecifiersOf } from "./program.js";
+export type { ProgramFile, ProgramHost, ProgramSource } from "./program.js";
 export { toTypeTree } from "./to-type-tree.js";
 export type {
 	TypeTree,
@@ -230,4 +234,58 @@ export function inferTypes(
 	).build();
 
 	return builder.finish();
+}
+
+/**
+ * Infers the types of a program's files, each after the files it imports.
+ *
+ * `inferTypes()` types a name a file imports only when it is handed the
+ * type buffer of the file the name comes from, so several files have to
+ * be inferred in an order. This is that loop: starting at each entry, it
+ * asks the host which file every module specifier means and for that
+ * file's buffers, infers the files a file imports before the file, and
+ * hands each the buffers of those. It reads no file system and parses
+ * nothing; a host that resolves nothing gets its entries inferred alone.
+ *
+ * The whole of a file's imports is followed before the file is inferred,
+ * whether or not the program goes on to use what they export: the walk
+ * takes its buffers up front. `resolve` answering `null` is how a host
+ * bounds that, and `cache` is how it pays for a file once.
+ *
+ * Two files that import each other cannot both go second. The one
+ * reached first is inferred without the other's buffer, so which names it
+ * leaves as names turns on the order of the entries.
+ * @param entries The files to infer.
+ * @param host Which file a specifier means, and what a file's buffers
+ *      are.
+ * @returns Every file inferred, entries and what they reach alike, each
+ *      after the files it imports: `host.cache` itself when one is
+ *      given. A file the host could not read is absent.
+ * @throws {TypeError} When `inferTypes()` does, for any file.
+ */
+export function inferProgramTypes<Id>(
+	entries: Iterable<Id>,
+	host: ProgramHost<Id>,
+): Map<Id, ProgramFile<Id>> {
+	const files = host.cache ?? new Map<Id, ProgramFile<Id>>();
+	const missing = new Set<Id>();
+	const globals: ArrayBuffer[] = [];
+
+	if (host.globals !== undefined) {
+		for (const id of host.globals) {
+			inferFile(id, host, files, missing, globals.slice(), inferTypes);
+
+			const file = files.get(id);
+
+			if (file !== undefined) {
+				globals.push(file.types);
+			}
+		}
+	}
+
+	for (const id of entries) {
+		inferFile(id, host, files, missing, globals, inferTypes);
+	}
+
+	return files;
 }
