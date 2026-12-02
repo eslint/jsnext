@@ -535,11 +535,19 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       an assertion and its type has no literal in it, since the checker
       widens a literal that is the argument's own and nothing here
       says which is; and only for a type parameter with no constraint.
+      One literal is the argument's own for certain, the one written
+      there, and it widens as the checker has it: `log("a")` answers
+      `(string) => void`, and so do a number, a bigint, and a boolean
+      by their own types. That is read for a parameter typed as the
+      type parameter and nothing more, declared in this file without
+      `const`, which the return type does not mention, and where
+      every other argument for the same type parameter is another
+      such literal or a value of the widened type.
       A call a `?.` may stop short answers the same way, returning
       the call's type with the `undefined` the `?.` adds. Where a
       type parameter a parameter mentions is still not known — one
       behind a union, a rest parameter, or a callback, or handed a
-      literal — and where a parameter's type mentions one inside an
+      name whose type is a literal — and where a parameter's type mentions one inside an
       intersection, a conditional or mapped type, a generic callback,
       or an object type that is called, the answer is the signature as declared, which
       still mentions its type parameters. So is the answer for a

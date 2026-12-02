@@ -21,6 +21,7 @@ import {
 	MODULE_GLOBAL,
 	MODULE_KIND_MASK,
 	MODULE_KIND_SHIFT,
+	NF_CONST,
 	NF_OPTIONAL,
 	NF_STATIC,
 	NODE_C,
@@ -57,6 +58,7 @@ import {
 	N_FunctionDeclaration,
 	N_FunctionExpression,
 	N_Identifier,
+	N_Literal,
 	N_MemberExpression,
 	N_MethodDefinition,
 	N_NewExpression,
@@ -7518,7 +7520,9 @@ export class Types<TNode extends number = number> {
 	 * or an assertion, whose type is what it is; a candidate with no
 	 * literal in it, which there is nothing to widen in; and a type
 	 * parameter with no constraint. Two candidates for one type parameter
-	 * have to be one type.
+	 * have to be one type. One literal it does widen: a string, a number,
+	 * a bigint, or a boolean written as the argument, where
+	 * `#widensLiterals()` says the checker would.
 	 * @param signature The signature's type ID.
 	 * @param call The node index of the call or the `new`.
 	 * @param own The signature's type parameters.
@@ -7543,7 +7547,44 @@ export class Types<TNode extends number = number> {
 		const size = reader.listSize(args);
 		const known = from.length;
 
+		// The type parameters read off a literal, and what each widened to.
+		const widened: number[] = [];
+		const bases: number[] = [];
+
 		for (let i = 0; i < declared.length; i++) {
+			const argument = i < size ? reader.listItem(args, i) : 0;
+			const kind = argument === 0 ? 0 : reader.kind(argument);
+			const again = widened.indexOf(declared[i]);
+
+			/*
+			 * Another candidate for a type parameter a literal gave has to
+			 * be the type the literal widened to: `string | number` beside
+			 * `"a"` would make it something else.
+			 */
+			if (again !== -1) {
+				if (
+					argument !== 0 &&
+					this.#candidate(argument, kind) !== bases[again]
+				) {
+					return false;
+				}
+
+				continue;
+			}
+
+			if (
+				widened.length !== 0 &&
+				this.#substituted(
+					declared[i],
+					widened,
+					[],
+					[],
+					LOOKUP_DEPTH,
+				) === UNSUBSTITUTED
+			) {
+				return false;
+			}
+
 			// A parameter that mentions nothing unknown says nothing new.
 			if (
 				this.#substituted(declared[i], own, from, to, LOOKUP_DEPTH) !==
@@ -7552,8 +7593,26 @@ export class Types<TNode extends number = number> {
 				continue;
 			}
 
-			const argument = i < size ? reader.listItem(args, i) : 0;
-			const kind = argument === 0 ? 0 : reader.kind(argument);
+			// A literal that is the argument's own widens: `string` for `"a"`.
+			if (
+				kind === N_Literal &&
+				this.#parameterMarker(signature, i) !== PARAMETER_REST &&
+				this.#widensLiterals(signature, declared[i], own)
+			) {
+				const base = this.#candidate(argument, kind);
+
+				if (
+					base === TYPE_NONE ||
+					!this.#unify(declared[i], base, from, to, LOOKUP_DEPTH)
+				) {
+					return false;
+				}
+
+				widened.push(declared[i]);
+				bases.push(base);
+
+				continue;
+			}
 
 			if (
 				this.#parameterMarker(signature, i) === PARAMETER_REST ||
@@ -7613,6 +7672,79 @@ export class Types<TNode extends number = number> {
 		}
 
 		return true;
+	}
+
+	/**
+	 * What an argument offers a type parameter that widens literals: the
+	 * type a literal written there widens to, and the type of a name, a
+	 * member, a call, or an assertion as it is.
+	 * @param argument The argument's node index.
+	 * @param kind Its kind.
+	 * @returns The resolved type's ID, or `TYPE_NONE` for any other
+	 *      argument, a literal that is no string, number, bigint, or
+	 *      boolean, and a type nothing is known of.
+	 */
+	#candidate(argument: number, kind: number): number {
+		const buffer = this.#buffer;
+		const written = this.#resolved(
+			buffer.typeOfNode(typeNodeHandle(this.#reader, argument)),
+		);
+
+		if (kind !== N_Literal) {
+			return kind === N_Identifier ||
+				kind === N_MemberExpression ||
+				kind === N_CallExpression ||
+				kind === N_NewExpression ||
+				kind === N_TSAsExpression ||
+				kind === N_TSNonNullExpression
+				? written
+				: TYPE_NONE;
+		}
+
+		const flags =
+			written === TYPE_NONE ? 0 : buffer.typeField(written, TY_FLAGS);
+		const base =
+			(flags & TYF_LITERAL) === 0 ||
+			(flags & (TYF_ENUM_LITERAL | TYF_UNIQUE_SYMBOL)) !== 0
+				? TYPE_NONE
+				: this.#literalBase(written);
+
+		return base === written ? TYPE_NONE : base;
+	}
+
+	/**
+	 * Whether the checker widens a literal handed to a parameter: one
+	 * typed as a type parameter of the signature and nothing more, which
+	 * has no constraint, is not declared `const`, and is no part of what
+	 * the signature returns. A type parameter the return type mentions
+	 * keeps the literal where it stands there alone, and is read off the
+	 * call's type or not at all.
+	 * @param signature The signature's type ID.
+	 * @param parameter The parameter's declared type.
+	 * @param own The signature's type parameters.
+	 * @returns `true` when `"a"` there makes the type parameter `string`.
+	 */
+	#widensLiterals(
+		signature: number,
+		parameter: number,
+		own: readonly number[],
+	): boolean {
+		const buffer = this.#buffer;
+		const handle = buffer.typeField(parameter, TY_NODE);
+		const returns = buffer.typeField(signature, TY_DATA1);
+
+		return (
+			buffer.typeField(parameter, TY_FLAGS) === TYF_TYPE_PARAMETER &&
+			own.indexOf(parameter) !== -1 &&
+			buffer.typeField(parameter, TY_DATA0) === TYPE_NONE &&
+			handle !== 0 &&
+			(this.#reader.flags(typeNodeAtHandle(this.#reader, handle)) &
+				NF_CONST) ===
+				0 &&
+			returns !== TYPE_NONE &&
+			this.#substituted(returns, own, [], [], LOOKUP_DEPTH) !==
+				UNSUBSTITUTED
+		);
 	}
 
 	/**

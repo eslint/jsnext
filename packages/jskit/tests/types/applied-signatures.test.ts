@@ -316,6 +316,109 @@ plain(s);`;
 		]);
 	});
 
+	it("widens a literal written as the argument", () => {
+		const code = `declare function log<T>(x: T): void;
+declare function pair<T>(a: T, b: T): void;
+declare function two<A, B>(a: A, b: B): void;
+declare function wrap<T>(x: T): T[];
+declare function either<T>(x: T): T | undefined;
+declare function kept<const T>(x: T): void;
+declare function bound<T extends string>(x: T): void;
+declare function list<T>(xs: T[]): void;
+declare function maybe<T>(x: T | undefined): void;
+declare function mixed<T>(x: T, xs: T[]): void;
+declare const s: string; declare const k: "a"; declare const sn: string | number;
+log("a");
+log(1);
+log(true);
+log(1n);
+log(("a"));
+pair("a", "b");
+pair("a", s);
+two("a", 1);
+wrap("a");
+log(null);
+log(-1);
+log(/re/u);
+log("a" as const);
+pair("a", 1);
+pair("a", k);
+pair("a", sn);
+either("a");
+kept("a");
+bound("a");
+list(["a"]);
+maybe("a");
+mixed("a", [s]);`;
+
+		expect(
+			signaturesOf(
+				code,
+				'log("a")',
+				"log(1)",
+				"log(true)",
+				"log(1n)",
+				'log(("a"))',
+				'pair("a", "b")',
+				'pair("a", s)',
+				'two("a", 1)',
+				'wrap("a")',
+			),
+		).toEqual([
+			"(string) => void",
+			"(number) => void",
+			"(boolean) => void",
+			"(bigint) => void",
+			"(string) => void",
+			"(string, string) => void",
+			"(string, string) => void",
+			"(string, number) => void",
+
+			// Read off the type the call has.
+			"(string) => string[]",
+		]);
+
+		expect(
+			signaturesOf(
+				code,
+				"log(null)",
+				"log(-1)",
+				"log(/re/u)",
+				'log("a" as const)',
+				'pair("a", 1)',
+				'pair("a", k)',
+				'pair("a", sn)',
+				'either("a")',
+				'kept("a")',
+				'bound("a")',
+				'list(["a"])',
+				'maybe("a")',
+				'mixed("a", [s])',
+			),
+		).toEqual([
+			// No string, number, bigint, or boolean written there.
+			"(T) => void",
+			"(T) => void",
+			"(T) => void",
+			"(T) => void",
+
+			// Another candidate that is not what the literal widens to.
+			"(T, T) => void",
+			"(T, T) => void",
+			"(T, T) => void",
+
+			// A type parameter the checker may keep the literal for.
+			"(T) => T | undefined",
+			"(T) => void",
+			"(T) => void",
+
+			// And one that is not the whole of the parameter's type.
+			"(T[]) => void",
+			"(T | undefined) => void",
+			"(T, T[]) => void",
+		]);
+	});
+
 	it("reads a type parameter off the type arguments a call writes", () => {
 		const code = `declare function log<T>(x: T): void;
 declare function two<A, B>(a: A, b: B): void;
@@ -358,8 +461,6 @@ enum Color { Red }
 declare const s: string; declare const ns: number[]; declare const k: "a";
 declare const t: true; declare const key: unique symbol;
 log(k);
-log("written");
-log(1);
 log(t);
 log(Color.Red);
 log(key);
@@ -379,8 +480,6 @@ two(s, [1]);`;
 			signaturesOf(
 				code,
 				"log(k)",
-				'log("written")',
-				"log(1)",
 				"log(t)",
 				"log(Color.Red)",
 				"log(key)",
@@ -397,9 +496,7 @@ two(s, [1]);`;
 				"two(s, [1])",
 			),
 		).toEqual([
-			// A literal may be the argument's own, which the checker widens.
-			"(T) => void",
-			"(T) => void",
+			// A literal may be the name's own, which the checker widens.
 			"(T) => void",
 			"(T) => void",
 			"(T) => void",
