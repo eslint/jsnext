@@ -41,5 +41,9 @@
   {
     "main.ts": "import { old, fresh, Gone, ns, sameLine } from \"marked\";\ndeclare const g: Gone;\nold(); old; fresh; g; g.a; ns.inner; ns.keep; sameLine();\n",
     "marked.d.ts": "declare module \"marked\" {\n\t/** @deprecated */\n\texport function old(): void;\n\texport const fresh: 1;\n\t/** @deprecated */\n\tinterface Gone { a: 1 }\n\tnamespace ns {\n\t\t/** @deprecated */\n\t\tconst inner: 1;\n\t\tconst keep: 2;\n\t}\n}\ndeclare module \"marked\" { /** @deprecated */ export function sameLine(): void; }\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare global {\n\tconst g: number; const cfg: { debug: boolean }; function load(): Once; let mine: string | number;\n\tinterface Once { o: string } interface Settings { locale: string } interface GBox<T> { value: T; get(): T }\n\tclass Point { x: number; static origin: Point }\n\tnamespace NS { const k: number; interface Inner { v: string } class C { c: 1 } }\n\ttype Alias = string | number; type Many<T> = T[]; enum Color { Red }\n\t/** @deprecated */\n\tconst old: 1;\n\tconst twice: 1; interface Twice { a: 1 } interface Array<T> { extra: T }\n\tconst shared: 1; interface Shared { own: 1 }\n}\ndeclare global { const twice: 2; interface Twice { b: 1 } }\ndeclare const s: Settings; declare const a: Alias; declare const m: Many<string>; declare const inner: NS.Inner;\ndeclare const c: Color; declare const t: Twice; declare const b: GBox<number>; declare const sh: Shared;\ng; cfg.debug; load(); load().o; new Point().x; Point.origin.x; NS.k; new NS.C().c; Color.Red; old; twice; mine;\ns.locale; a; m; inner.v; c; t.a; b.value; b.get(); shared; sh.own; sh.other;\nclass Mine extends Point { z = 1 }\nnew Mine().x; new Mine().z;\nfunction f(p: Settings) { return p.locale; } f(s);\n{ const g = 'shadow'; g; }\n",
+    "other.ts": "declare const s: Settings; declare const b: GBox<string>;\ng; cfg.debug; load().o; new Point().x; s.locale; b.value; old; Color.Red; NS.k;\nexport {};\n"
   }
 ]

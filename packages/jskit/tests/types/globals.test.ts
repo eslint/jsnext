@@ -1044,6 +1044,90 @@ new Mine().x;`,
 		).toEqual(["f.f => unknown", "f.h => unknown"]);
 	});
 
+	/** A module that uses the globals it declares. */
+	const OWN = `export {};
+declare global {
+	const g: number; const cfg: { debug: boolean }; function load(): Once; let mine: string | number;
+	interface Once { o: string } interface Settings { locale: string } interface GBox<T> { value: T; get(): T }
+	class Point { x: number; static origin: Point }
+	namespace NS { const k: number; interface Inner { v: string } class C { c: 1 } }
+	type Alias = string | number; type Many<T> = T[]; enum Color { Red }
+	/** @deprecated */
+	const old: 1;
+	const twice: 1; interface Twice { a: 1 } interface Array<T> { extra: T }
+	const shared: 1; interface Shared { own: 1 }
+}
+declare global { const twice: 2; interface Twice { b: 1 } }
+declare const s: Settings; declare const a: Alias; declare const m: Many<string>; declare const inner: NS.Inner;
+declare const c: Color; declare const t: Twice; declare const b: GBox<number>; declare const sh: Shared;
+g; cfg.debug; load(); load().o; new Point().x; Point.origin.x; NS.k; new NS.C().c; Color.Red; old; twice; mine;
+s.locale; a; m; inner.v; c; t.a; b.value; b.get(); shared; sh.own; sh.other;
+class Mine extends Point { z = 1 }
+new Mine().x; new Mine().z;
+function f(p: Settings) { return p.locale; } f(s);
+{ const g = 'shadow'; g; }`;
+
+	it("are read in the module itself, as another file reads them", () => {
+		expect(statements(OWN)).toEqual([
+			"g => number",
+			"cfg.debug => boolean",
+			"load() => Once",
+			"load().o => string",
+			"new Point().x => number",
+			"Point.origin.x => number",
+			"NS.k => number",
+			"new NS.C().c => 1",
+			"Color.Red => Color.Red",
+			"old => 1",
+			// Two blocks declare it, each in a scope of its own.
+			"twice => unknown",
+			"mine => string | number",
+			"s.locale => string",
+			"a => Alias",
+			"m => Many<string>",
+			"inner.v => string",
+			"c => Color",
+			"t.a => unknown",
+			"b.value => number",
+			"b.get() => number",
+			"shared => 1",
+			"sh.own => 1",
+			"sh.other => unknown",
+			"new Mine().x => number",
+			"new Mine().z => number",
+			"f(s) => string",
+			'g => "shadow"',
+		]);
+		expect(deprecatedUses(OWN)).toEqual(["old"]);
+	});
+
+	it("are another buffer's to describe where one declares the name too", () => {
+		// What the script says of it, and nothing of the module's own part.
+		expect(
+			statements(OWN, {
+				globals: [
+					typesOf(
+						`declare const shared: 2; interface Shared { other: 2 }`,
+					),
+				],
+			}).filter(line => /^sh/u.test(line)),
+		).toEqual(["shared => 2", "sh.own => unknown", "sh.other => 2"]);
+	});
+
+	it("are read no earlier than a later declaration of the file is", () => {
+		expect(
+			statements(`declare const early: Late; early.l; declare const deep: NS.Inner; deep.v; export {};
+declare global { interface Late { l: 1 } namespace NS { interface Inner { v: 1 } } }
+declare const late: NS.Inner; late.v;`),
+		).toEqual(["early.l => 1", "deep.v => unknown", "late.v => 1"]);
+	});
+
+	it("are a script's own names in a script, which has no such block", () => {
+		expect(
+			statements(`declare global { const inScript: 1 } inScript;`),
+		).toEqual(["inScript => unknown"]);
+	});
+
 	it("are listed after the module's exports, which they are none of", () => {
 		const parsed = parse(AUGMENT, { source: true });
 		const scope = analyze(parsed, { sourceType: "module" });
