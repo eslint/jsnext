@@ -61,5 +61,10 @@
     "main.ts": "import { base, added, Req, Extra } from \"pkg\"; import * as all from \"pkg\";\ndeclare const r: Req; declare const e: Extra;\nbase; added; r; r.own; r.user; e; e.x; all; all.base; all.added;\n",
     "base.d.ts": "declare module \"pkg\" {\n\texport const base: 1;\n\texport interface Req { own: number }\n}\n",
     "adding.ts": "export {};\ndeclare module \"pkg\" {\n\texport const added: 2;\n\tinterface Req { user: string }\n\tinterface Extra { x: boolean }\n}\n"
+  },
+  {
+    "main.ts": "declare const b: Box<number>; declare const p: Pair<string, boolean>; declare const def: Defaulted; declare const tw: Twice<1>;\nclass Mine extends Kls<number> { z = 1 }\nfunction through<T>(x: Box<T>) { return x.extra; }\nb; b.value; b.extra; b.list; b.own; b.base; p; p.first; p.second; p.swap(); p.swap().second;\nnew Kls<string>(\"a\"); new Kls<string>(\"a\").k; new Kls<string>(\"a\").added; new Mine(1); new Mine(1).added; new Mine(1).k; new Mine(1).z;\ndef; def.d; def.e; tw; tw.one; tw.two; tw.three; through(b);\n",
+    "one.d.ts": "interface Base<B> { base: B }\ninterface Box<T> extends Base<T> { value: T; own: string }\ninterface Pair<A, B> { first: A }\ndeclare class Kls<T> { k: T; constructor(k: T); }\ninterface Defaulted<T = string> { d: T }\ninterface Twice<T> { one: T } interface Twice<T> { two: T }\n",
+    "two.d.ts": "interface Box<T> { extra: T | null; list: T[] }\ninterface Pair<A, B> { second: B; swap(): Pair<B, A> }\ninterface Kls<T> extends Iterable<T> { added: T[] }\ninterface Defaulted<T = string> { e: T }\ninterface Twice<T> { three: T }\n"
   }
 ]

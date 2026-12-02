@@ -83,8 +83,10 @@ package, or imported from a file — the same three-way provenance
     merges are read. A name one buffer makes a value and another a type —
     `interface Store` here, `declare const Store: …` there — is each of
     them. And a class or an interface that **several** buffers declare has
-    the members of every declaration, provided none of the declarations
-    takes type parameters:
+    the members of every declaration, provided each of the declarations
+    writes the same type parameters, which is what the checker asks of
+    them — `Box<T>` in two files is one `Box`, and a member of either
+    is read for the type arguments the name is written with:
 
     ```ts
     // a.d.ts
@@ -101,8 +103,8 @@ package, or imported from a file — the same three-way provenance
     A member two of the declarations have — an overload, or one property
     written twice — is not typed, and neither is a member two of them
     inherit with different types. Every other merge is typed by none of
-    its parts: a function declared in two files, a namespace, an enum, an
-    interface with type parameters.
+    its parts: a function declared in two files, a namespace, an enum,
+    and declarations whose type parameters differ in count or in name.
 
     A **module** declares globals too, in `declare global { }`, and its
     buffer says what they are apart from what it exports. Pass it in

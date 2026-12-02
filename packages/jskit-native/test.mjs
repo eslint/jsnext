@@ -683,6 +683,34 @@ if (binding === null) {
 		assertParity(() => typesOf(matching, { globals, imports, lib: false }));
 	});
 
+	test("inferTypes parity: a generic global several scripts declare", () => {
+		const typesOf = (code, options) => {
+			const parsed = jskit.parse(code);
+
+			return jskit.inferTypes(parsed, jskit.analyze(parsed), options);
+		};
+		const one = typesOf(
+			"interface Base<B> { base: B }\ninterface Box<T> extends Base<T> { value: T; own: string }\ninterface Pair<A, B> { first: A }\ndeclare class Kls<T> { k: T; constructor(k: T); }\ninterface Diff<T> { a: T }\ninterface Defaulted<T = string> { d: T }\ninterface Twice<T> { one: T } interface Twice<T> { two: T }\ninterface Odd<T> { o1: T } interface Odd<O> { o2: O }\ninterface Renamed<T> { r1: T }\ninterface Plain { p: 1 }",
+		);
+		const two = typesOf(
+			"interface Box<T> { extra: T | null; list: T[] }\ninterface Pair<A, B> { second: B; swap(): Pair<B, A> }\ninterface Kls<T> extends Iterable<T> { added: T[] }\ninterface Diff<T, U> { b: U }\ninterface Renamed<R> { r2: R }\ninterface Defaulted<T = string> { e: T }\ninterface Twice<T> { three: T }\ninterface Odd<T> { o3: T }\ninterface Plain<T> { q: T }",
+		);
+		const using =
+			'declare const b: Box<number>; declare const p: Pair<string, boolean>; declare const d: Diff<number>;\ndeclare const def: Defaulted; declare const tw: Twice<1>; declare const plain: Plain; declare let bare: Box; declare const odd: Odd<1>; declare const re: Renamed<1>;\nclass Mine extends Kls<number> { z = 1 }\nfunction through<T>(x: Box<T>) { return x.extra; }\nb.value; b.extra; b.list; b.own; b.base; p.first; p.second; p.swap(); p.swap().second;\nnew Kls<string>("a").k; new Kls<string>("a").added; new Mine(1).added; new Mine(1).k;\ndef.d; def.e; tw.one; tw.two; tw.three; through(b);\nd.a; d.b; plain.p; plain.q; bare.value; odd.o1; odd.o3; re.r1; re.r2;\nb; p; new Mine(1); tw;\nexport function boxed(): Box<string> { return null!; }\nexport { Mine };';
+		const importing =
+			'import { boxed, Mine } from "./a"; boxed().value; boxed().extra; boxed().list; new Mine(1).added; new Mine(1).z;';
+
+		for (const globals of [[one, two], [two, one], [one], [two]]) {
+			assertParity(() => typesOf(using, { globals }));
+			assertParity(() => typesOf(using, { globals, lib: false }));
+
+			const imports = { "./a": typesOf(using, { globals }) };
+
+			assertParity(() => typesOf(importing, { imports, globals }));
+			assertParity(() => typesOf(importing, { imports }));
+		}
+	});
+
 	test("parse errors carry ParseError fields", () => {
 		assert.throws(
 			() => jskit.parse("const ="),

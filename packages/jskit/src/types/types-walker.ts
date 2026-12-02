@@ -3078,10 +3078,10 @@ export class TypesWalker {
 	 * What the scripts given make of a global. One script's declarations
 	 * are what its buffer says. Those of several merge, and this reads
 	 * the two merges that leave every part whole: a value one script
-	 * declares for a type another does, and classes and interfaces
-	 * without type parameters, whose members add up. A namespace, a
-	 * function declared twice, an enum, and a generic interface merge
-	 * into something no one buffer describes, and are not read.
+	 * declares for a type another does, and classes and interfaces with
+	 * the same type parameters each, whose members add up. A namespace, a
+	 * function declared twice, and an enum merge into something no one
+	 * buffer describes, and are not read.
 	 * @param name The global's name.
 	 * @returns What it is, `null` for a name no script declares.
 	 */
@@ -3137,14 +3137,48 @@ export class TypesWalker {
 				}
 			}
 
+			let shared: string[] | null = null;
+
 			// Several declarations of a type merge as records do.
 			for (let i = 0; i < types.length && types.length > 1; i++) {
 				const reader = types[i].types.reader;
 				const declared = this.#foreignDeclared(types[i], name);
+				const run =
+					declared === TYPE_NONE
+						? []
+						: reader.listItems(reader.typeParameters(declared));
+				const names: string[] = [];
+				let same = declared !== TYPE_NONE;
 
-				whole &&=
-					declared !== TYPE_NONE &&
-					reader.listCount(reader.typeParameters(declared)) === 0;
+				/*
+				 * Each writes the type parameters the others write, by
+				 * name: the checker merges no others.
+				 */
+				for (let j = 1; j < run.length; j++) {
+					const text = reader.string(
+						reader.symbolField(
+							reader.typeField(run[j], TY_SYMBOL) - 1,
+							SY_NAME,
+						),
+					);
+
+					if (j <= run[0]) {
+						names.push(text);
+					} else {
+						same &&= names[(j - 1) % run[0]] === text;
+					}
+				}
+
+				if (shared !== null) {
+					same &&= shared.length === names.length;
+
+					for (let j = 0; same && j < names.length; j++) {
+						same = shared[j] === names[j];
+					}
+				}
+
+				whole &&= same;
+				shared = names;
 
 				// The class is the declaration the others add to.
 				if (
@@ -17667,6 +17701,7 @@ export class TypesWalker {
 		 */
 		const pieces = this.#mergedPieces(parts, source, id);
 		const kept: number[] = [];
+		const swaps: number[][] = [];
 		let inexact = pieces.length < parts.length;
 
 		for (let p = 0; p < pieces.length; p++) {
@@ -17678,6 +17713,19 @@ export class TypesWalker {
 			const saved = piece.known;
 
 			piece.known = piece.rewritten;
+
+			// A later declaration's type parameters are the first's.
+			const theirs =
+				p === 0 || own.length === 0
+					? []
+					: this.#importedParameters(piece, pieces[p][1]);
+			const ours: number[] = [];
+
+			for (let i = 0; i < theirs.length; i++) {
+				ours.push(own[1 + (i % own[0])]);
+			}
+
+			swaps.push(theirs, ours);
 
 			for (let i = 0; i < bases.length; i++) {
 				let base = bases[i];
@@ -17719,7 +17767,14 @@ export class TypesWalker {
 					part.symbolField(baseSymbol - 1, SY_ORIGIN) === TYO_LIB
 				) {
 					// A base of the standard library's is a name any file reads.
-					kept.push(this.#importType(piece, base, FOREIGN_DEPTH));
+					kept.push(
+						this.#instantiate(
+							this.#importType(piece, base, FOREIGN_DEPTH),
+							theirs,
+							ours,
+							MEMBER_LOOKUP_DEPTH,
+						),
+					);
 				} else {
 					inexact = true;
 				}
@@ -17744,10 +17799,15 @@ export class TypesWalker {
 			for (let i = 0; i < count; i++) {
 				members.push(p, first + i);
 				types.push(
-					this.#importType(
-						piece,
-						part.memberField(first + i, TM_TYPE),
-						FOREIGN_DEPTH,
+					this.#instantiate(
+						this.#importType(
+							piece,
+							part.memberField(first + i, TM_TYPE),
+							FOREIGN_DEPTH,
+						),
+						swaps[p * 2],
+						swaps[p * 2 + 1],
+						MEMBER_LOOKUP_DEPTH,
 					),
 				);
 			}
@@ -18010,18 +18070,34 @@ export class TypesWalker {
 
 		if (source === null) {
 			/*
-			 * A global several scripts declare takes no type arguments,
-			 * so its member is read as it is declared.
+			 * A global several scripts declare: its member, in terms of
+			 * the first declaration's type parameters, for the
+			 * reference's type arguments.
 			 */
 			const parts = this.#mergedGlobal(symbol);
 
-			return parts.length === 0
-				? TYPE_NONE
-				: this.#mergedGlobalMember(
-						parts,
-						builder.stringAt(builder.symbolField(symbol, SY_NAME)),
-						name,
-						depth,
+			if (parts.length === 0) {
+				return TYPE_NONE;
+			}
+
+			const global = builder.stringAt(
+				builder.symbolField(symbol, SY_NAME),
+			);
+			const member = this.#mergedGlobalMember(
+				parts,
+				global,
+				name,
+				depth,
+				parts[0],
+			);
+
+			return member < TYPE_INTRINSIC_COUNT
+				? member
+				: this.#applyForeign(
+						parts[0],
+						this.#foreignDeclared(parts[0], global),
+						builder.typeField(reference, TY_DATA0),
+						member,
 					);
 		}
 
@@ -18127,7 +18203,70 @@ export class TypesWalker {
 			),
 			name,
 			depth,
+			source,
 		);
+	}
+
+	/**
+	 * The type parameters of a class or interface another buffer holds,
+	 * brought into this one.
+	 * @param source The buffer.
+	 * @param declared The class's or interface's type ID in that buffer.
+	 * @returns The type IDs in this buffer: those of each declaration in
+	 *      turn, each as many as the first.
+	 */
+	#importedParameters(source: ForeignSource, declared: number): number[] {
+		const reader = source.types.reader;
+		const run = reader.listItems(reader.typeParameters(declared));
+		const parameters: number[] = [];
+
+		for (let i = 1; i < run.length; i++) {
+			parameters.push(this.#importType(source, run[i], FOREIGN_DEPTH));
+		}
+
+		return parameters;
+	}
+
+	/**
+	 * Rewrites a type read from one declaration of a generic global for
+	 * another's type parameters: each script's `T` of `Box<T>` is a
+	 * record of its own buffer, and they are one parameter by position.
+	 * @param owner The buffer the type was read from.
+	 * @param toward The buffer whose type parameters it is to mention.
+	 * @param global The global's name.
+	 * @param found The type ID, in this buffer, to rewrite.
+	 * @returns The type ID.
+	 */
+	#reparametered(
+		owner: ForeignSource,
+		toward: ForeignSource,
+		global: string,
+		found: number,
+	): number {
+		if (owner === toward || found < TYPE_INTRINSIC_COUNT) {
+			return found;
+		}
+
+		const from = this.#importedParameters(
+			owner,
+			this.#foreignDeclared(owner, global),
+		);
+
+		if (from.length === 0) {
+			return found;
+		}
+
+		const reader = toward.types.reader;
+		const declared = this.#foreignDeclared(toward, global);
+		const arity = reader.listItems(reader.typeParameters(declared))[0];
+		const parameters = this.#importedParameters(toward, declared);
+		const to: number[] = [];
+
+		for (let i = 0; i < from.length; i++) {
+			to.push(parameters[i % arity]);
+		}
+
+		return this.#instantiate(found, from, to, MEMBER_LOOKUP_DEPTH);
 	}
 
 	/**
@@ -18141,6 +18280,8 @@ export class TypesWalker {
 	 * @param global The global's name.
 	 * @param name The member's name.
 	 * @param depth How many bases remain to follow.
+	 * @param toward The one of them whose type parameters the type is to
+	 *      mention.
 	 * @returns The type ID in this buffer, `TYPE_NONE` when no member of
 	 *      that name is in reach or its type is not known.
 	 */
@@ -18149,6 +18290,7 @@ export class TypesWalker {
 		global: string,
 		name: string,
 		depth: number,
+		toward: ForeignSource,
 	): number {
 		let owner = -1;
 
@@ -18168,22 +18310,32 @@ export class TypesWalker {
 		}
 
 		if (owner !== -1) {
-			return this.#partMember(
+			return this.#reparametered(
 				parts[owner],
-				this.#foreignDeclared(parts[owner], global),
-				name,
-				depth,
+				toward,
+				global,
+				this.#partMember(
+					parts[owner],
+					this.#foreignDeclared(parts[owner], global),
+					name,
+					depth,
+				),
 			);
 		}
 
 		let found = TYPE_NONE;
 
 		for (let i = 0; i < parts.length; i++) {
-			const inherited = this.#partMember(
+			const inherited = this.#reparametered(
 				parts[i],
-				this.#foreignDeclared(parts[i], global),
-				name,
-				depth,
+				toward,
+				global,
+				this.#partMember(
+					parts[i],
+					this.#foreignDeclared(parts[i], global),
+					name,
+					depth,
+				),
 			);
 
 			if (inherited === TYPE_NONE) {

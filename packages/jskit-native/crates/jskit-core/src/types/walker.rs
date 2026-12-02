@@ -2403,14 +2403,39 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         // Several declarations of a type merge as records do.
         if types.len() > 1 {
+            let mut shared: Option<Vec<&[u16]>> = None;
+
             for i in 0..types.len() {
                 let foreign = self.sources[types[i]].types;
                 let declared = self.foreign_declared(types[i], name);
+                let run = if declared == TYPE_NONE {
+                    Vec::new()
+                } else {
+                    foreign.list_items(foreign.type_parameters(declared))
+                };
+                let mut names: Vec<&[u16]> = Vec::new();
+                let mut same = declared != TYPE_NONE;
 
-                whole &= declared != TYPE_NONE
-                    && foreign
-                        .list_items(foreign.type_parameters(declared))
-                        .is_empty();
+                // Each writes the type parameters the others write, by
+                // name: the checker merges no others.
+                for j in 1..run.len() {
+                    let text = foreign.string(
+                        foreign.symbol_field(foreign.type_field(run[j], TY_SYMBOL) - 1, SY_NAME),
+                    );
+
+                    if j <= run[0] as usize {
+                        names.push(text);
+                    } else {
+                        same &= names[(j - 1) % run[0] as usize] == text;
+                    }
+                }
+
+                if let Some(known) = &shared {
+                    same &= *known == names;
+                }
+
+                whole &= same;
+                shared = Some(names);
 
                 // The class is the declaration the others add to.
                 if i != 0
@@ -15003,12 +15028,25 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // as not listing every member.
         let pieces = self.merged_pieces(&parts, source, id);
         let mut kept: Vec<u32> = Vec::new();
+        let mut swaps: Vec<(Vec<u32>, Vec<u32>)> = Vec::new();
         let mut inexact = pieces.len() < parts.len();
 
-        for &(piece, record) in &pieces {
+        for (p, &(piece, record)) in pieces.iter().enumerate() {
             let part = self.sources[piece].types;
             let bases = part.list_items(part.type_field(record, TY_DATA0));
             let entered = self.enter_copy(piece);
+
+            // A later declaration's type parameters are the first's.
+            let theirs = if p == 0 || own.is_empty() {
+                Vec::new()
+            } else {
+                self.imported_parameters(piece, record)
+            };
+            let mut ours: Vec<u32> = Vec::new();
+
+            for i in 0..theirs.len() {
+                ours.push(own[1 + i % (own[0] as usize)]);
+            }
 
             for &written in &bases {
                 let mut base = written;
@@ -15047,31 +15085,38 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 {
                     // A base of the standard library's is a name any file
                     // reads.
-                    kept.push(self.import_type(piece, base, FOREIGN_DEPTH));
+                    let named = self.import_type(piece, base, FOREIGN_DEPTH);
+
+                    kept.push(self.instantiate(named, &theirs, &ours, MEMBER_LOOKUP_DEPTH));
                 } else {
                     inexact = true;
                 }
             }
 
             self.leave_copy(piece, entered);
+            swaps.push((theirs, ours));
         }
 
         // Every member's type first, so that the run is contiguous.
         let mut members: Vec<(usize, u32)> = Vec::new();
         let mut member_types: Vec<u32> = Vec::new();
 
-        for &(piece, record) in &pieces {
+        for (p, &(piece, record)) in pieces.iter().enumerate() {
             let part = self.sources[piece].types;
             let first = part.type_field(record, TY_MEMBER_FIRST);
             let count = part.type_field(record, TY_MEMBER_COUNT);
             let entered = self.enter_copy(piece);
 
             for i in 0..count {
+                let brought =
+                    self.import_type(piece, part.member_field(first + i, TM_TYPE), FOREIGN_DEPTH);
+
                 members.push((piece, first + i));
-                member_types.push(self.import_type(
-                    piece,
-                    part.member_field(first + i, TM_TYPE),
-                    FOREIGN_DEPTH,
+                member_types.push(self.instantiate(
+                    brought,
+                    &swaps[p].0,
+                    &swaps[p].1,
+                    MEMBER_LOOKUP_DEPTH,
                 ));
             }
 
@@ -15247,15 +15292,25 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             .string_at(self.builder.symbol_field(symbol, SY_NAME))
             .to_vec();
         let Some(source) = self.source_of(symbol) else {
-            // A global several scripts declare takes no type arguments,
-            // so its member is read as it is declared.
+            // A global several scripts declare: its member, in terms of
+            // the first declaration's type parameters, for the
+            // reference's type arguments.
             let parts = self.merged_global(symbol);
 
-            return if parts.is_empty() {
-                TYPE_NONE
-            } else {
-                self.merged_global_member(&parts, &declared_name, name, depth)
-            };
+            if parts.is_empty() {
+                return TYPE_NONE;
+            }
+
+            let member = self.merged_global_member(&parts, &declared_name, name, depth, parts[0]);
+
+            if member < TYPE_INTRINSIC_COUNT {
+                return member;
+            }
+
+            let declared = self.foreign_declared(parts[0], &declared_name);
+            let args = self.builder.type_field(reference, TY_DATA0);
+
+            return self.apply_foreign(parts[0], declared, args, member);
         };
         let declared = match self.hidden_declared.get(&symbol) {
             Some(&hidden) => hidden,
@@ -15322,7 +15377,50 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             .string(types.symbol_field(types.type_field(declared, TY_SYMBOL) - 1, SY_NAME))
             .to_vec();
 
-        self.merged_global_member(&parts, &global, name, depth)
+        self.merged_global_member(&parts, &global, name, depth, source)
+    }
+
+    /// The type parameters of a class or interface another buffer holds,
+    /// brought into this one: those of each declaration in turn, each as
+    /// many as the first.
+    fn imported_parameters(&mut self, source: usize, declared: u32) -> Vec<u32> {
+        let types = self.sources[source].types;
+        let run = types.list_items(types.type_parameters(declared));
+        let mut parameters: Vec<u32> = Vec::new();
+
+        for i in 1..run.len() {
+            parameters.push(self.import_type(source, run[i], FOREIGN_DEPTH));
+        }
+
+        parameters
+    }
+
+    /// Rewrites a type read from one declaration of a generic global for
+    /// another's type parameters: each script's `T` of `Box<T>` is a
+    /// record of its own buffer, and they are one parameter by position.
+    fn reparametered(&mut self, owner: usize, toward: usize, global: &[u16], found: u32) -> u32 {
+        if owner == toward || found < TYPE_INTRINSIC_COUNT {
+            return found;
+        }
+
+        let owner_declared = self.foreign_declared(owner, global);
+        let from = self.imported_parameters(owner, owner_declared);
+
+        if from.is_empty() {
+            return found;
+        }
+
+        let types = self.sources[toward].types;
+        let declared = self.foreign_declared(toward, global);
+        let arity = types.list_items(types.type_parameters(declared))[0] as usize;
+        let parameters = self.imported_parameters(toward, declared);
+        let mut to: Vec<u32> = Vec::new();
+
+        for i in 0..from.len() {
+            to.push(parameters[i % arity]);
+        }
+
+        self.instantiate(found, &from, &to, MEMBER_LOOKUP_DEPTH)
     }
 
     /// The type of a member of a global class or interface several
@@ -15337,6 +15435,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         global: &[u16],
         name: &[u16],
         depth: u32,
+        toward: usize,
     ) -> u32 {
         let mut owner: Option<usize> = None;
 
@@ -15354,15 +15453,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         if let Some(part) = owner {
             let declared = self.foreign_declared(part, global);
+            let member = self.part_member(part, declared, name, depth);
 
-            return self.part_member(part, declared, name, depth);
+            return self.reparametered(part, toward, global, member);
         }
 
         let mut found = TYPE_NONE;
 
         for &part in parts {
             let declared = self.foreign_declared(part, global);
-            let inherited = self.part_member(part, declared, name, depth);
+            let member = self.part_member(part, declared, name, depth);
+            let inherited = self.reparametered(part, toward, global, member);
 
             if inherited == TYPE_NONE {
                 continue;

@@ -1962,8 +1962,13 @@ what, if anything, they make between them:
   `interface Store` beside `declare const Store` — are read apart: the
   value from the one buffer that makes the name a value, the type from
   the one that makes it a type.
-- **Several classes and interfaces** merge into one type where none of
-  them takes type parameters. There is no one record to follow then, so
+- **Several classes and interfaces** merge into one type where each
+  writes the same type parameters, by name: the checker reports any
+  others and what it makes of them is not reproduced. Each part's `T`
+  is still a record of its own buffer, so a type read from one part is
+  rewritten by position for the part it is wanted in terms of —
+  `#reparametered()` — before the reference's arguments are applied to
+  it; a default is the first part's. There is no one record to follow, so
   the name has no source: `#sourceOf()` answers nothing, which keeps
   every reader of a single record quiet — index signatures, call
   signatures, heritage — and the two that matter ask for the parts
@@ -1972,11 +1977,11 @@ what, if anything, they make between them:
   overload or a repeat and is not read, and one that none has is read
   through the bases of each, where all that inherit it agree. And
   `#copyDeclared()` makes one record for all the parts, whichever part
-  it is asked for, so a base `interface Wide extends Merged` names inside
-  one script is the whole type too.
-- **Anything else** — a function declared twice, a namespace, an enum, a
-  generic interface, whose parts each write type parameters of their own —
-  is read from none of them.
+  it is asked for, with the first part's type parameters, so a base
+  `interface Wide extends Merged` names inside one script is the whole
+  type too.
+- **Anything else** — a function declared twice, a namespace, an enum,
+  declarations whose type parameters differ — is read from none of them.
 
 The copy lists every member where the parts add up: no member name twice,
 at most one index signature, and no part after the first that is called
