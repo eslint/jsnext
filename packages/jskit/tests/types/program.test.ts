@@ -1,0 +1,340 @@
+/**
+ * @fileoverview A program of several files: `inferProgramTypes()` infers
+ * each file after the files it imports, asking a host which file a
+ * specifier means and what a file's buffers are.
+ */
+
+import { describe, expect, it } from "vitest";
+import {
+	analyze,
+	inferProgramTypes,
+	inferTypes,
+	moduleSpecifiersOf,
+	parse,
+	resolveTypeExport,
+	toAST,
+	Types,
+	type ProgramFile,
+	type ProgramHost,
+} from "../../src/index.js";
+
+/**
+ * A host over files held in memory, which notes what it is asked.
+ * @param sources Each file's text, by path. A specifier `./x` means the
+ *      file `/x.ts`.
+ * @param more What else the host says.
+ * @returns The host, and the paths it was asked to read, in order.
+ */
+function hostOf(
+	sources: Record<string, string>,
+	more: Partial<ProgramHost<string>> = {},
+): { host: ProgramHost<string>; read: string[] } {
+	const read: string[] = [];
+
+	return {
+		read,
+		host: {
+			resolve(specifier) {
+				return specifier.startsWith("./")
+					? `/${specifier.slice(2)}.ts`
+					: null;
+			},
+			read(id) {
+				read.push(id);
+
+				if (!(id in sources)) {
+					return null;
+				}
+
+				const parsed = parse(sources[id], { source: true });
+
+				return {
+					parsed,
+					scope: analyze(parsed, { sourceType: "module" }),
+				};
+			},
+			...more,
+		},
+	};
+}
+
+/**
+ * The type of every expression statement in a file, in source order.
+ * @param file The file, inferred.
+ * @returns One entry for each statement: its own text, without its
+ *      semicolon, then what `typeToString()` answers for the expression.
+ */
+function statements(file: ProgramFile<string>): string[] {
+	const queries = new Types(file.types, file.parsed);
+	const found: string[] = [];
+
+	for (const statement of toAST(file.parsed).body) {
+		if (statement.type === "ExpressionStatement") {
+			found.push(queries.typeToString(statement.expression as never));
+		}
+	}
+
+	return found;
+}
+
+describe("the modules a file reads names from", () => {
+	it("are those of its imports and of its exports from", () => {
+		const parsed = parse(
+			`import a from "./a"; import type { B } from './b'; import "./side";
+export { c } from "./c"; export * from "./d"; export * as e from "./e";
+import again from "./a"; export const own = 1; export { own as other };
+import escaped from "./with\\u0041";
+const lazy = import("./lazy"); import old = require("./old");`,
+			{ source: true },
+		);
+
+		expect(moduleSpecifiersOf(parsed)).toEqual([
+			"./a",
+			"./b",
+			"./side",
+			"./c",
+			"./d",
+			"./e",
+			"./withA",
+		]);
+	});
+
+	it("are none for a script", () => {
+		expect(
+			moduleSpecifiersOf(parse(`const a = 1;`, { source: true })),
+		).toEqual([]);
+	});
+
+	it("are read with the text a buffer does not carry", () => {
+		const code = `import a from "./a";`;
+
+		expect(moduleSpecifiersOf(parse(code), code)).toEqual(["./a"]);
+	});
+});
+
+describe("a program's files, inferred in the order their imports need", () => {
+	const sources = {
+		"/main.ts": `import { make } from "./far"; import { Root } from "./root"; import { gone } from "./gone"; import fs from "node:fs";
+make().own; make().inherited; new Root().inherited; gone; fs;`,
+		"/far.ts": `import { Root } from "./root"; export class Far extends Root { own = 1; } export function make(): Far { return new Far(); }`,
+		"/root.ts": `export class Root { inherited = "a"; }`,
+	};
+
+	it("gives each file the buffers of the files it imports", () => {
+		const { host, read } = hostOf(sources);
+		const files = inferProgramTypes(["/main.ts"], host);
+
+		expect([...files.keys()]).toEqual(["/root.ts", "/far.ts", "/main.ts"]);
+		expect(statements(files.get("/main.ts")!)).toEqual([
+			"number",
+			"string",
+			"string",
+			"gone",
+			"default",
+		]);
+
+		// Each file is read once, however many files import it.
+		expect(read).toEqual(["/main.ts", "/far.ts", "/root.ts", "/gone.ts"]);
+	});
+
+	it("says which file each specifier was resolved to", () => {
+		const { host } = hostOf(sources);
+		const files = inferProgramTypes(["/main.ts"], host);
+		const main = files.get("/main.ts")!;
+
+		expect([...main.imports]).toEqual([
+			["./far", "/far.ts"],
+			["./root", "/root.ts"],
+		]);
+
+		// Which is the lookup `resolveTypeExport()` follows a name by.
+		const found = resolveTypeExport(
+			(specifier, importer) => {
+				const id = files.get(importer)!.imports.get(specifier);
+
+				return id === undefined
+					? null
+					: { id, types: files.get(id)!.types };
+			},
+			"./far",
+			"make",
+			"/main.ts",
+		);
+
+		expect(found?.id).toBe("/far.ts");
+		expect(found?.export.isValue).toBe(true);
+	});
+
+	it("writes what inferTypes() writes, given the same buffers", () => {
+		const { host } = hostOf(sources);
+		const files = inferProgramTypes(["/main.ts"], host);
+		const far = files.get("/far.ts")!;
+		const alone = inferTypes(far.parsed, far.scope, {
+			imports: { "./root": files.get("/root.ts")!.types },
+		});
+
+		expect(Buffer.from(far.types).equals(Buffer.from(alone))).toBe(true);
+	});
+
+	it("infers every entry, and nothing an entry does not reach", () => {
+		const { host } = hostOf({
+			...sources,
+			"/apart.ts": `export const a = 1;`,
+		});
+
+		expect([
+			...inferProgramTypes(
+				["/far.ts", "/root.ts", "/far.ts"],
+				host,
+			).keys(),
+		]).toEqual(["/root.ts", "/far.ts"]);
+		expect([...inferProgramTypes([], host).keys()]).toEqual([]);
+		expect([...inferProgramTypes(["/nowhere.ts"], host).keys()]).toEqual(
+			[],
+		);
+	});
+
+	it("stops where the host resolves nothing", () => {
+		const { host, read } = hostOf(sources, { resolve: () => null });
+		const files = inferProgramTypes(["/main.ts"], host);
+
+		expect(read).toEqual(["/main.ts"]);
+		expect(statements(files.get("/main.ts")!)).toEqual([
+			"unknown",
+			"unknown",
+			"unknown",
+			"gone",
+			"default",
+		]);
+		expect(files.get("/main.ts")!.imports.size).toBe(0);
+	});
+
+	it("hands each file its text and the lib option", () => {
+		const code = `export const size = Math.PI; size;`;
+		const files = inferProgramTypes(["/a.ts"], {
+			resolve: () => null,
+			read() {
+				const parsed = parse(code);
+
+				return {
+					parsed,
+					scope: analyze(parsed, { sourceType: "module" }),
+					text: code,
+				};
+			},
+			lib: false,
+		});
+
+		expect(statements(files.get("/a.ts")!)).toEqual(["unknown"]);
+	});
+});
+
+describe("files that import each other", () => {
+	const sources = {
+		"/a.ts": `import { b } from "./b"; export const a = 1; b;`,
+		"/b.ts": `import { a } from "./a"; export const b = "b"; a;`,
+		"/self.ts": `import * as me from "./self"; export const one = 1; me.one;`,
+	};
+
+	it("are inferred once each, the first without the other", () => {
+		const { host, read } = hostOf(sources);
+		const files = inferProgramTypes(["/a.ts", "/self.ts"], host);
+
+		expect([...files.keys()]).toEqual(["/b.ts", "/a.ts", "/self.ts"]);
+		expect(read).toEqual(["/a.ts", "/b.ts", "/self.ts"]);
+
+		// The one inferred first reads a name; the other reads a type.
+		expect(statements(files.get("/b.ts")!)).toEqual(["a"]);
+		expect(statements(files.get("/a.ts")!)).toEqual(['"b"']);
+		expect(statements(files.get("/self.ts")!)).toEqual(["unknown"]);
+
+		// Both are still told which file the specifier means.
+		expect(files.get("/b.ts")!.imports.get("./a")).toBe("/a.ts");
+		expect(files.get("/self.ts")!.imports.get("./self")).toBe("/self.ts");
+	});
+
+	it("are followed however long the chain", () => {
+		const chain: Record<string, string> = {};
+		const length = 5000;
+
+		for (let i = 0; i < length; i++) {
+			chain[`/f${i}.ts`] =
+				i === length - 1
+					? `export const v = 1;`
+					: `export { v } from "./f${i + 1}";`;
+		}
+
+		chain["/top.ts"] = `import { v } from "./f0"; v;`;
+
+		const files = inferProgramTypes(["/top.ts"], hostOf(chain).host);
+
+		expect(files.size).toBe(length + 1);
+		expect(statements(files.get("/top.ts")!)).toEqual(["1"]);
+	});
+});
+
+describe("what a host keeps between calls", () => {
+	const sources = {
+		"/main.ts": `import { limit } from "./util"; limit;`,
+		"/other.ts": `import { limit } from "./util"; limit;`,
+		"/util.ts": `export const limit = 10;`,
+	};
+
+	it("is not read or inferred again", () => {
+		const cache = new Map<string, ProgramFile<string>>();
+		const { host, read } = hostOf(sources, { cache });
+		const first = inferProgramTypes(["/main.ts"], host);
+
+		expect(first).toBe(cache);
+		expect(read).toEqual(["/main.ts", "/util.ts"]);
+
+		const util = cache.get("/util.ts")!;
+		const second = inferProgramTypes(["/other.ts", "/main.ts"], host);
+
+		expect(read).toEqual(["/main.ts", "/util.ts", "/other.ts"]);
+		expect(second.get("/util.ts")).toBe(util);
+		expect(statements(second.get("/other.ts")!)).toEqual(["10"]);
+	});
+});
+
+describe("the globals of a program", () => {
+	const sources = {
+		"/main.ts": `import { make } from "./far"; make().name; config.debug; second;`,
+		"/far.ts": `export function make(): Shape { return null!; }`,
+		"/ambient.ts": `interface Shape { name: string } declare const config: { debug: boolean };`,
+		"/more.ts": `declare const second: Shape["name"]; declare const viaFirst: Shape;`,
+		"/module.ts": `export const config = 1;`,
+	};
+
+	it("are given to every file", () => {
+		const { host, read } = hostOf(sources, {
+			globals: ["/ambient.ts", "/more.ts", "/module.ts", "/absent.ts"],
+		});
+		const files = inferProgramTypes(["/main.ts"], host);
+
+		// The globals first, in the order given.
+		expect(read).toEqual([
+			"/ambient.ts",
+			"/more.ts",
+			"/module.ts",
+			"/absent.ts",
+			"/main.ts",
+			"/far.ts",
+		]);
+		expect(statements(files.get("/main.ts")!)).toEqual([
+			"string",
+			"boolean",
+			"string",
+		]);
+	});
+
+	it("are not known without them", () => {
+		const files = inferProgramTypes(["/main.ts"], hostOf(sources).host);
+
+		expect(statements(files.get("/main.ts")!)).toEqual([
+			"unknown",
+			"unknown",
+			"unknown",
+		]);
+	});
+});

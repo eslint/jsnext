@@ -93,7 +93,8 @@ types-overlay.ts       that reader, plus the types a query keeps beside it
 types.ts               the classification queries, keyed by node or NodeRef
 to-type-tree.ts        the JSON debugging view
 handles.ts             the handle arithmetic, in both directions
-index.ts               inferTypes() and the re-exports
+program.ts             a program's files, followed in dependency order
+index.ts               inferTypes(), inferProgramTypes(), the re-exports
 ```
 
 The Rust implementation
@@ -103,7 +104,9 @@ and `foreign.rs` with `lib_types.b64` for the library's buffer —
 and must write byte-identical buffers;
 `packages/jskit-native/tools/diff-types.mjs` is the check. The reading half
 (`Types`, `TypesBufferReader`, `toTypeTree()`) stays TypeScript only, the
-same split every other analysis uses.
+same split every other analysis uses. So does `inferProgramTypes()`, which
+produces no buffer of its own: it calls `inferTypes()` once per file, and
+that call is native wherever the binding is built.
 
 ## The walk
 
@@ -1879,6 +1882,32 @@ argument; and a default export of an expression the file's walk could not
 type. Two files
 that import each other cannot both have the other's buffer first, and the
 one inferred first sees names.
+
+### A program's files in order
+
+`inferProgramTypes()` in `program.ts` is the loop a host would otherwise
+write around `imports`: a depth-first walk of the import graph, post-order,
+so that a file is inferred after everything it imports. It is not a second
+analysis and adds nothing to the format — `inferTypes()` is called once
+per file with the buffers already made, and writes what it would have
+written given those buffers by hand, which a test holds it to.
+
+Three decisions keep it that small:
+
+- **The host resolves and reads.** Which file a specifier means is module
+  resolution, and what a file's buffers are depends on parse options read
+  off its name. Both stay outside: `resolve()` and `read()` are the only
+  two questions asked, and the loop never sees a path or a file system.
+- **Buffers are built up front, not on demand.** The walk cannot stop
+  halfway to ask for a buffer — in the native implementation that would be
+  a call back across the Node-API boundary mid-walk — so every import of
+  a file is followed before the file is inferred. `resolve()` answering
+  `null` is the bound, and a `cache` map is the memo.
+- **A cycle is broken where it is found.** A file still open when it is
+  imported again is skipped, and the importing file is inferred without
+  that buffer, exactly as a host with no buffer for it would have it. The
+  graph is walked with an explicit stack, so a chain of imports thousands
+  of files long does not exhaust the call stack.
 
 ### Globals from other files
 
