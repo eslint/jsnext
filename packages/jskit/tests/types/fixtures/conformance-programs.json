@@ -81,5 +81,10 @@
     "main.ts": "export {};\nf(1); f(\"a\"); f; g(1); g(true); g(\"s\"); wide(1); wide(\"s\");\ndeclare const i: I; i.m(1); i.m(\"s\"); i.n(1); i.n(\"s\"); i.m; i.n;\ndeclare const gg: G<string>; gg.m(\"a\"); gg.m(\"a\", \"b\");\n[1].concat(true); [1].concat([2]); [1].indexOf(\"a\", \"b\", \"c\"); [1].indexOf(1);\n",
     "b.d.ts": "declare function f(a: number): number;\ndeclare function g(a: number): 3;\ndeclare function wide(a: number): \"second\";\ninterface I { m(a: number): 2; n(a: number): \"two\" }\ninterface G<T> { m(a: T, b: T): T[] }\n",
     "a.d.ts": "declare function f(a: string): string;\ndeclare function g(a: string): 1;\ndeclare function g(a: boolean): 2;\ndeclare function wide(a: string | number): \"first\";\ninterface I { m(a: string): 1; n(a: string | number): \"one\" }\ninterface G<T> { m(a: T): T }\ninterface Array<T> { concat(x: boolean): \"mine\"; indexOf(x: string, y: string, z: string): \"three\" }\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare global {\n\tinterface Settings { mine: 1;\n/** @deprecated */ gone: 3 }\n\tinterface GBox<T> { extra: T[]; pair(): [T, T] }\n\tinterface Array<T> { mine: T; concat(x: 1): 1 }\n\tinterface Promise<T> { done: T }\n\tinterface One { c: 3 }\n\tinterface Alone { x: 1 }\n}\ndeclare const settings: Settings; declare const box: GBox<string>;\ndeclare const a: Array<string>; declare const p: Promise<number>; declare const one: One; declare const alone: Alone;\nsettings.mine; settings.theirs; settings.gone; box.extra; box.pair(); box.value;\na.mine; [1].mine; a.length; p.done; one.a; one.b; one.c; alone.x;\n",
+    "script.d.ts": "interface Settings { theirs: 2 }\ninterface GBox<T> { value: T }\ninterface One { a: 1 }\n",
+    "second.d.ts": "interface One { b: 2 }\n"
   }
 ]

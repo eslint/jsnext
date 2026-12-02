@@ -2064,6 +2064,16 @@ scope buffer holds no reference to it, so nothing here could say which
 assignments reach a use, and reading it as declared is what a file
 given this one's buffer does.
 
+A name the library or a buffer declares keeps its foreign symbol, so the
+block's own interface of that name is one more part of it that no source
+holds. `#namedMember()` asks `#ownAddedMember()` before it asks the
+foreign buffers: a member the block's interface has itself, which no
+other declaration has or inherits, is the block's, read with
+`#applied()` for the reference's type arguments as a local interface's
+is. The block has to write the type parameters the others write, and a
+member another declaration has too is not read from either, here or in
+the buffers.
+
 #### Ambient modules
 
 A script declares modules as well as globals: `declare module "name" { }`

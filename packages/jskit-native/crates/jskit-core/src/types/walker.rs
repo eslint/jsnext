@@ -1919,6 +1919,100 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
     }
 
+    /// The type of a member the file's own `declare global` block adds to
+    /// an interface the standard library or a script given declares, for
+    /// the type arguments of the reference it is read through. The
+    /// declarations merge, so a member the block alone declares is the
+    /// block's, and one the others have too is an overload or a repeat
+    /// and is not read: `TYPE_NONE`. `None` for a member the file does
+    /// not add.
+    fn own_added_member(
+        &mut self,
+        reference: u32,
+        symbol: u32,
+        name: &[u16],
+        depth: u32,
+    ) -> Option<u32> {
+        let origin = self.builder.symbol_field(symbol, SY_ORIGIN);
+
+        if origin != TYO_LIB && origin != TYO_GLOBAL {
+            return None;
+        }
+
+        let global = self.builder.string_at(self.builder.symbol_field(symbol, SY_NAME)).to_vec();
+        let part = match self.own_globals.as_ref()?.get(&global) {
+            Some(&part) if part != -1 => part as u32,
+            _ => return None,
+        };
+        let declared = self.builder.declared_type(part);
+        let name_id = self.builder.string_id(name);
+
+        if declared == TYPE_NONE
+            || name_id == -1
+            || (self.builder.type_field(declared, TY_SHAPE)
+                & (TYS_INTERFACE | TYS_CLASS | TYS_REFERENCE))
+                != TYS_INTERFACE
+        {
+            return None;
+        }
+
+        let first = self.builder.type_field(declared, TY_MEMBER_FIRST);
+        let count = self.builder.type_field(declared, TY_MEMBER_COUNT);
+        let has = (0..count).any(|i| {
+            i64::from(self.builder.member_field(first + i, TM_NAME)) == name_id
+                && (self.builder.member_field(first + i, TM_FLAGS)
+                    & (TMF_INDEX_STRING | TMF_INDEX_NUMBER))
+                    == 0
+        });
+
+        if !has {
+            return None;
+        }
+
+        // The declaration the block adds to, or the first of them.
+        let source = match self.source_of(symbol) {
+            Some(source) => Some(source),
+            None => self.global_named(&global).and_then(|named| named.types.first().copied()),
+        };
+        let Some(source) = source else {
+            return Some(TYPE_NONE);
+        };
+        let theirs = self.foreign_declared(source, &global);
+
+        if theirs == TYPE_NONE {
+            return Some(TYPE_NONE);
+        }
+
+        let node = self.node_at(self.builder.type_field(declared, TY_NODE));
+        let parameters = self.parameter_types(self.type_parameters(node));
+
+        // The checker merges only declarations that write one list.
+        match self.parameter_names(source, theirs) {
+            Some(names) if names.len() == parameters.len() => {
+                for (i, &parameter) in parameters.iter().enumerate() {
+                    let text = self.builder.string_at(self.builder.symbol_field(
+                        self.builder.type_field(parameter, TY_SYMBOL) - 1,
+                        SY_NAME,
+                    ));
+
+                    if text != names[i] {
+                        return Some(TYPE_NONE);
+                    }
+                }
+            }
+            _ => return Some(TYPE_NONE),
+        }
+
+        // One the others have as well is not this declaration's alone.
+        if self.foreign_reference_member(reference, symbol, name, depth) != TYPE_NONE {
+            return Some(TYPE_NONE);
+        }
+
+        let found = self.member_type(declared, name, depth - 1);
+
+        Some(self.applied(reference, part, found))
+    }
+
     /// The identifier node of each name a statement declares at its own
     /// level: a variable's, where it is a plain identifier, a function's, a
     /// class's, a type's, a namespace's.
@@ -7150,6 +7244,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 || (self.builder.symbol_field(symbol - 1, SY_ORIGIN) != TYO_LOCAL
                     && !self.imported_aliases.contains_key(&(target - 1)))
             {
+                // What the file's own `declare global` adds comes first.
+                if let Some(added) = self.own_added_member(type_id, symbol - 1, name, depth) {
+                    return added;
+                }
+
                 return self.foreign_reference_member(type_id, symbol - 1, name, depth);
             }
 

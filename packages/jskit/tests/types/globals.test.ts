@@ -749,6 +749,65 @@ a; e; d; m; r; (1); "x"; set; Math;`;
 	});
 });
 
+describe("what a module adds to a global another file declares", () => {
+	const script = typesOf(
+		"interface Settings { theirs: 2; both: 1 }\ninterface GBox<T> { value: T }\ninterface Other<U> { o: U }\ninterface One { a: 1 }",
+	);
+	const second = typesOf("interface One { b: 2 }");
+	const code =
+		"export {};\ndeclare global {\n\tinterface Settings { mine: 1; both: 2;\n/** @deprecated */ gone: 3 }\n\tinterface GBox<T> { extra: T[]; pair(): [T, T] }\n\tinterface Other<T> { renamed: T }\n\tinterface Array<T> { mine: T; concat(x: 1): 1 }\n\tinterface Promise<T> { done: T }\n\tinterface One { c: 3 }\n\tinterface Alone { x: 1 }\n}\ndeclare const settings: Settings; declare const box: GBox<string>; declare const other: Other<number>;\ndeclare const a: Array<string>; declare const p: Promise<number>; declare const one: One; declare const alone: Alone;\nsettings.mine; settings.theirs; settings.both; settings.gone; box.extra; box.pair(); box.value; other.renamed; other.o;\na.mine; [1].mine; a.length; a.concat; p.done; one.a; one.b; one.c; alone.x;";
+
+	it("is read in the module, beside what the others declare", () => {
+		expect(statements(code, { globals: [script, second] })).toEqual([
+			"settings.mine => 1",
+			"settings.theirs => 2",
+			// A member both declare is a repeat, or an overload.
+			"settings.both => unknown",
+			"settings.gone => 3",
+			"box.extra => string[]",
+			"box.pair() => [string, string]",
+			"box.value => string",
+			// Other type parameters are no declaration of the same interface.
+			"other.renamed => unknown",
+			"other.o => number",
+			// The standard library's interfaces are added to the same way.
+			"a.mine => string",
+			"[1].mine => number",
+			"a.length => number",
+			"a.concat => unknown",
+			"p.done => number",
+			// Two scripts and the module make one interface.
+			"one.a => 1",
+			"one.b => 2",
+			"one.c => 3",
+			"alone.x => 1",
+		]);
+	});
+
+	it("is deprecated where the module says so", () => {
+		expect(deprecatedUses(code, { globals: [script] })).toEqual(["gone"]);
+	});
+
+	it("is the module's alone where no other file is given", () => {
+		expect(
+			statements(code, { lib: false }).filter(
+				text => !text.endsWith("unknown"),
+			),
+		).toEqual([
+			"settings.mine => 1",
+			"settings.both => 2",
+			"settings.gone => 3",
+			"box.extra => string[]",
+			"box.pair() => [string, string]",
+			"other.renamed => number",
+			// A name of the library's is not the file's, whoever reads it.
+			"a.length => number",
+			"one.c => 3",
+			"alone.x => 1",
+		]);
+	});
+});
+
 describe("a function several scripts declare", () => {
 	const one = typesOf(
 		'declare function f(a: string): string;\ndeclare function g(a: string): 1;\ndeclare function g(a: boolean): 2;\ndeclare function h(): void; declare const k: number;\ndeclare function v(a: string): string;\ndeclare function wide(a: string | number): "first";\ndeclare function lit(a: "x"): 1;\ninterface I { m(a: string): 1; n(a: string | number): "one"; p: 1; q(a: "k"): 1 }\ninterface G<T> { m(a: T): T }\ninterface Array<T> { concat(x: boolean): "mine"; indexOf(x: string, y: string, z: string): "three" }\ndeclare class K { m(a: string): 1 }',
@@ -1691,7 +1750,7 @@ function f(p: Settings) { return p.locale; } f(s);
 					),
 				],
 			}).filter(line => /^sh/u.test(line)),
-		).toEqual(["shared => 2", "sh.own => unknown", "sh.other => 2"]);
+		).toEqual(["shared => 2", "sh.own => 1", "sh.other => 2"]);
 	});
 
 	it("are read no earlier than a later declaration of the file is", () => {

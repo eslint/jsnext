@@ -2528,6 +2528,31 @@ export class TypesWalker {
 	 *      not declare, or two of them do.
 	 */
 	#ownGlobal(name: string): number {
+		const own = this.#ownGlobalNames();
+
+		if (own === null) {
+			return -1;
+		}
+
+		const symbol = own.get(name);
+
+		return symbol === undefined ||
+			symbol === -1 ||
+			isWellKnownLibType(name) ||
+			(this.#library !== null &&
+				this.#library.types.exportOf(name) !== -1) ||
+			this.#globalNamed(name) !== null
+			? -1
+			: symbol;
+	}
+
+	/**
+	 * Every name the file's `declare global` blocks declare, whoever
+	 * else declares it.
+	 * @returns Each name's scope symbol ID, `-1` for one two blocks
+	 *      declare; `null` for a file with no such block.
+	 */
+	#ownGlobalNames(): Map<string, number> | null {
 		let own = this.#ownGlobals;
 
 		if (own === undefined) {
@@ -2556,20 +2581,124 @@ export class TypesWalker {
 			this.#ownGlobals = own;
 		}
 
-		if (own === null) {
-			return -1;
+		return own;
+	}
+
+	/**
+	 * The type of a member the file's own `declare global` block adds to
+	 * an interface the standard library or a script given declares. The
+	 * declarations merge, so a member the block alone declares is the
+	 * block's, and one the others have too is an overload or a repeat
+	 * and is not read.
+	 * @param reference The type ID of the reference the member is read
+	 *      through.
+	 * @param symbol Our symbol ID for the name it references.
+	 * @param name The member's name.
+	 * @param depth How many bases remain to follow.
+	 * @returns The type ID, for the reference's type arguments;
+	 *      `TYPE_NONE` for a member that is added and not read, and
+	 *      `undefined` for one the file does not add.
+	 */
+	#ownAddedMember(
+		reference: number,
+		symbol: number,
+		name: string,
+		depth: number,
+	): number | undefined {
+		const builder = this.#builder;
+		const origin = builder.symbolField(symbol, SY_ORIGIN);
+		const own = this.#ownGlobalNames();
+
+		if (own === null || (origin !== TYO_LIB && origin !== TYO_GLOBAL)) {
+			return undefined;
 		}
 
-		const symbol = own.get(name);
+		const global = builder.stringAt(builder.symbolField(symbol, SY_NAME));
+		const part = own.get(global);
 
-		return symbol === undefined ||
-			symbol === -1 ||
-			isWellKnownLibType(name) ||
-			(this.#library !== null &&
-				this.#library.types.exportOf(name) !== -1) ||
-			this.#globalNamed(name) !== null
-			? -1
-			: symbol;
+		if (part === undefined || part === -1) {
+			return undefined;
+		}
+
+		const declared = builder.declaredType(part);
+		const nameId = builder.stringId(name);
+
+		if (
+			declared === TYPE_NONE ||
+			nameId === -1 ||
+			(builder.typeField(declared, TY_SHAPE) &
+				(TYS_INTERFACE | TYS_CLASS | TYS_REFERENCE)) !==
+				TYS_INTERFACE
+		) {
+			return undefined;
+		}
+
+		const first = builder.typeField(declared, TY_MEMBER_FIRST);
+		const count = builder.typeField(declared, TY_MEMBER_COUNT);
+		let has = false;
+
+		for (let i = 0; i < count && !has; i++) {
+			has =
+				builder.memberField(first + i, TM_NAME) === nameId &&
+				(builder.memberField(first + i, TM_FLAGS) &
+					(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) ===
+					0;
+		}
+
+		if (!has) {
+			return undefined;
+		}
+
+		// The declaration the block adds to, or the first of them.
+		const source =
+			this.#sourceOf(symbol) ?? this.#globalNamed(global)?.types[0];
+		const theirs =
+			source === undefined
+				? TYPE_NONE
+				: this.#foreignDeclared(source, global);
+
+		if (source === undefined || theirs === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		const parameters = this.#parameterTypes(
+			this.#typeParameters(
+				this.#nodeAt(builder.typeField(declared, TY_NODE)),
+			),
+		);
+		const names = this.#parameterNames(source, theirs);
+
+		// The checker merges only declarations that write one list.
+		if (names === null || names.length !== parameters.length) {
+			return TYPE_NONE;
+		}
+
+		for (let i = 0; i < parameters.length; i++) {
+			if (
+				builder.stringAt(
+					builder.symbolField(
+						builder.typeField(parameters[i], TY_SYMBOL) - 1,
+						SY_NAME,
+					),
+				) !== names[i]
+			) {
+				return TYPE_NONE;
+			}
+		}
+
+		// One the others have as well is not this declaration's alone.
+		if (
+			this.#foreignReferenceMember(reference, symbol, name, depth) !==
+			TYPE_NONE
+		) {
+			return TYPE_NONE;
+		}
+
+		return this.#applied(
+			reference,
+			part,
+			this.#memberType(declared, name, depth - 1),
+		);
 	}
 
 	/**
@@ -8537,6 +8666,18 @@ export class TypesWalker {
 				(builder.symbolField(symbol - 1, SY_ORIGIN) !== TYO_LOCAL &&
 					!this.#importedAliases.has(target - 1))
 			) {
+				// What the file's own `declare global` adds comes first.
+				const added = this.#ownAddedMember(
+					type,
+					symbol - 1,
+					name,
+					depth,
+				);
+
+				if (added !== undefined) {
+					return added;
+				}
+
 				return this.#foreignReferenceMember(
 					type,
 					symbol - 1,
