@@ -575,6 +575,71 @@ gen; gen.g; gen.h; twice; twice("a"); Spread; Spread.one; color; alias; again;`,
 	});
 });
 
+describe("what a script adds to the standard library", () => {
+	const adding = typesOf(
+		'interface Array<T> { added: T; last(): T | undefined; concat(x: 1): 1; twice: 1 }\ninterface ReadonlyArray<T> { r: T }\ninterface String { shout(): string }\ninterface Number { n: 5 }\ninterface Math { extra: 2 }\ninterface JSON { more: 3 }\ninterface Map<K, V> { first: V; pair(): [K, V] }\ninterface Promise<T> { done: T }\ninterface TypeError { name: "TypeError"; code: 1 }\ninterface Set<Item> { renamed: Item }\ninterface RegExp { /** @deprecated */ old: 1 }',
+	);
+	const module = typesOf(
+		"export {};\ndeclare global { interface Array<T> { twice: 2; viaModule: T[] } interface Date { stamp(): number } }",
+	);
+	const using =
+		'declare const a: Array<number>; declare const s: string; declare const ro: readonly string[];\ndeclare const p: Promise<string>; declare const e: TypeError; declare const set: Set<number>;\nclass List extends Array<string> {}\na.added; [1].added; a.last(); ro.r; "x".shout(); s.shout(); (1).n; Math.extra; JSON.more;\nnew Map<string, number>().first; new Map<string, number>().pair(); p.done; new List().added;\ne.name; e.code; e.message; a.viaModule; new Date().stamp();\na.length; a.includes; s.length; Math.PI;\na.concat; a.twice; set.renamed; /x/.old;';
+
+	it("is a member of the library's interface, for its type arguments", () => {
+		expect(statements(using, { globals: [adding, module] })).toEqual([
+			"a.added => number",
+			"[1].added => number",
+			"a.last() => number | undefined",
+			"ro.r => string",
+			'"x".shout() => string',
+			"s.shout() => string",
+			"(1).n => 5",
+			"Math.extra => 2",
+			"JSON.more => 3",
+			"new Map<string, number>().first => number",
+			"new Map<string, number>().pair() => [string, number]",
+			"p.done => string",
+			"new List().added => string",
+			'e.name => "TypeError"',
+			"e.code => 1",
+			"e.message => string",
+			"a.viaModule => number[]",
+			"new Date().stamp() => number",
+			"a.length => number",
+			"a.includes => (number, number | undefined) => boolean",
+			"s.length => number",
+			"Math.PI => number",
+			"a.concat => unknown",
+			"a.twice => unknown",
+			"set.renamed => unknown",
+			"/x/.old => 1",
+		]);
+	});
+
+	it("is not read without the script", () => {
+		expect(
+			statements(`declare const a: Array<number>; a.added; a.length;`),
+		).toEqual(["a.added => unknown", "a.length => number"]);
+	});
+
+	it("is not read where the library is not", () => {
+		expect(
+			statements(`declare const a: Array<number>; a.added; Math.extra;`, {
+				globals: [adding],
+				lib: false,
+			}),
+		).toEqual(["a.added => unknown", "Math.extra => unknown"]);
+	});
+
+	it("is not yet marked deprecated where the script says so", () => {
+		expect(
+			deprecatedUses(`/x/.old; /x/.source; [1].added;`, {
+				globals: [adding],
+			}),
+		).toEqual([]);
+	});
+});
+
 describe("a generic global several scripts declare", () => {
 	const one = typesOf(
 		"interface Base<B> { base: B }\ninterface Box<T> extends Base<T> { value: T; own: string }\ninterface Pair<A, B> { first: A }\ndeclare class Kls<T> { k: T; constructor(k: T); }\ninterface Diff<T> { a: T }\ninterface Defaulted<T = string> { d: T }\ninterface Twice<T> { one: T } interface Twice<T> { two: T }\ninterface Odd<T> { o1: T } interface Odd<O> { o2: O }\ninterface Renamed<T> { r1: T }\ninterface Plain { p: 1 }",

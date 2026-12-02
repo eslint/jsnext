@@ -711,6 +711,34 @@ if (binding === null) {
 		}
 	});
 
+	test("inferTypes parity: what a script adds to the standard library", () => {
+		const typesOf = (code, options) => {
+			const parsed = jskit.parse(code);
+
+			return jskit.inferTypes(parsed, jskit.analyze(parsed), options);
+		};
+		const adding = typesOf(
+			'interface Array<T> { added: T; last(): T | undefined; concat(x: 1): 1; twice: 1 }\ninterface ReadonlyArray<T> { r: T }\ninterface String { shout(): string }\ninterface Number { n: 5 }\ninterface Math { extra: 2 }\ninterface JSON { more: 3 }\ninterface Map<K, V> { first: V; pair(): [K, V] }\ninterface Promise<T> { done: T }\ninterface TypeError { name: "TypeError"; code: 1 }\ninterface Set<Item> { renamed: Item }\ninterface RegExp { /** @deprecated */ old: 1 }',
+		);
+		const module = typesOf(
+			"export {};\ndeclare global { interface Array<T> { twice: 2; viaModule: T[] } interface Date { stamp(): number } }",
+		);
+		const using =
+			'declare const a: Array<number>; declare const s: string; declare const ro: readonly string[];\ndeclare const p: Promise<string>; declare const e: TypeError; declare const set: Set<number>;\nclass List extends Array<string> {}\na.added; [1].added; a.last(); ro.r; "x".shout(); s.shout(); (1).n; Math.extra; JSON.more;\nnew Map<string, number>().first; new Map<string, number>().pair(); p.done; new List().added;\ne.name; e.code; e.message; a.viaModule; new Date().stamp();\na.length; a.includes; s.length; Math.PI;\na.concat; a.twice; set.renamed; /x/.old;';
+
+		for (const globals of [
+			[adding, module],
+			[module, adding],
+			[adding],
+			[module],
+		]) {
+			assertParity(() => typesOf(using, { globals }));
+			assertParity(() => typesOf(using, { globals, lib: false }));
+		}
+
+		assertParity(() => typesOf(using));
+	});
+
 	test("parse errors carry ParseError fields", () => {
 		assert.throws(
 			() => jskit.parse("const ="),

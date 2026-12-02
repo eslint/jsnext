@@ -106,6 +106,20 @@ package, or imported from a file — the same three-way provenance
     its parts: a function declared in two files, a namespace, an enum,
     and declarations whose type parameters differ in count or in name.
 
+    A buffer may **add to an interface of the standard library**,
+    `interface Array<T> { last(): T | undefined }`, and a member it adds
+    is read wherever a member of that interface is: `[1].last()` is
+    `number | undefined`, and `"x".shout()` is whatever a script's
+    `interface String` says. The declaration has to write the library's
+    own type parameters, as the checker requires. A member the library's
+    declaration has as well — an overload added to `concat` — is not
+    typed, and neither is one two buffers add. Only member reads see
+    what is added: `Types` lists a library type's properties, its
+    signatures, and its index signatures from the library alone; a
+    `@deprecated` on a member that is added is not reported; and a
+    file that adds to the library in its own text does not read that
+    back.
+
     A **module** declares globals too, in `declare global { }`, and its
     buffer says what they are apart from what it exports. Pass it in
     `globals` as a script's is passed, and those names — and only those,
