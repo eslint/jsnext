@@ -119,6 +119,49 @@ function statements(code: string, options: InferTypesOptions = {}): string[] {
 	return found;
 }
 
+/**
+ * The names a program uses that are marked deprecated, in source order.
+ * @param code The source text.
+ * @param options How the types are inferred.
+ * @returns The name of each identifier `isDeprecated()` answers for.
+ */
+function deprecatedUses(
+	code: string,
+	options: InferTypesOptions = {},
+): string[] {
+	const parsed = parse(code, { source: true });
+	const types = inferTypes(
+		parsed,
+		analyze(parsed, { sourceType: "module" }),
+		options,
+	);
+	const queries = new Types(types, parsed);
+	const found: string[] = [];
+
+	(function visit(value: unknown): void {
+		if (value === null || typeof value !== "object") {
+			return;
+		}
+
+		if (Array.isArray(value)) {
+			value.forEach(visit);
+			return;
+		}
+
+		const node = value as { type?: string; name?: string };
+
+		if (node.type === "Identifier" && queries.isDeprecated(node as never)) {
+			found.push(String(node.name));
+		}
+
+		for (const key of Object.keys(node)) {
+			visit((node as Record<string, unknown>)[key]);
+		}
+	})(toAST(parsed));
+
+	return found;
+}
+
 describe("a global a script declares, when its buffer is given", () => {
 	it("is what the script says of it", () => {
 		expect(statements(USING, { globals: [typesOf(AMBIENT)] })).toEqual([
@@ -869,6 +912,63 @@ declare const g: 1;`,
 				typesOf(`export {}; declare module "pkg" { const a: 1 }`),
 			).ambientCount,
 		).toBe(0);
+	});
+});
+
+describe("what an ambient module marks deprecated", () => {
+	/** A doc comment marks the declaration on the lines after it. */
+	const MARKED = `declare module "m" {
+	/** @deprecated */
+	export function old(): void;
+	export const fresh: 1;
+	/** @deprecated */
+	interface Gone { a: 1 }
+	namespace ns {
+		/** @deprecated */
+		const inner: 1;
+		const keep: 2;
+	}
+}`;
+
+	it("is deprecated where a file imports it", () => {
+		expect(
+			deprecatedUses(
+				`import { old, fresh, Gone, ns } from "m";
+old(); fresh; let g: Gone; ns.inner; ns.keep;`,
+				{ globals: [typesOf(MARKED)] },
+			),
+		).toEqual(["old", "Gone", "inner"]);
+	});
+
+	it("is listed so in the module's exports", () => {
+		const parsed = parse(MARKED, { source: true });
+		const scope = analyze(parsed, { sourceType: "module" });
+		const tree = toTypeTree(inferTypes(parsed, scope), parsed, scope);
+
+		expect(
+			tree.modules[0].exports.map(found => [
+				found.name,
+				found.deprecated,
+			]),
+		).toEqual([
+			["old", true],
+			["fresh", false],
+			["Gone", true],
+			["ns", false],
+		]);
+	});
+
+	it("is not for a comment on the line of the token before", () => {
+		// The checker reads that comment as the brace's, not the function's.
+		expect(
+			deprecatedUses(`import { old } from "m"; old();`, {
+				globals: [
+					typesOf(
+						`declare module "m" { /** @deprecated */ export function old(): void; }`,
+					),
+				],
+			}),
+		).toEqual([]);
 	});
 });
 
