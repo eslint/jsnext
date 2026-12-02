@@ -96,8 +96,9 @@ export interface InferTypesOptions {
 	 * project's ambient declarations, a package's `declare const $`. A
 	 * name no scope of the program declares, and the standard library
 	 * does not either, is typed by what the one buffer here that declares
-	 * it says. Only a script declares globals this way — a file with no
-	 * `import` and no `export` — so a module's buffer is passed over. A
+	 * it says. A script declares globals this way — a file with no
+	 * `import` and no `export` — and a module only in `declare global`,
+	 * so nothing else a module's buffer holds is read here. A
 	 * class or an interface several of the buffers declare has the
 	 * members of each, where none takes type parameters; any other name
 	 * two of them make the same kind of thing is typed by neither, since

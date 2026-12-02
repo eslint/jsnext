@@ -111,7 +111,8 @@ export const TYPES_H_CALL_COUNT = 27;
  * How many records follow the file's own exports in the exports section:
  * what it declares for other modules, which is no export of its own. A
  * record with `EXF_MODULE` names an ambient module, and the records
- * after it, up to the next such record, are what that module exports.
+ * after it, up to the next such record, are what that module exports;
+ * one with `EXF_GLOBAL` starts the globals a module declares.
  * `TYPES_H_EXPORT_COUNT` counts none of them, so a reader that lists a
  * file's exports never sees one.
  */
@@ -332,6 +333,15 @@ export const EXF_NAMESPACE = 8;
  * about carries no meaning bit: "not known".
  */
 export const EXF_MODULE = 16;
+
+/**
+ * The record exports nothing itself. The records after it are the
+ * globals a module declares, `declare global { }`, listed as a script's
+ * exports list its globals. Like `EXF_MODULE` it is found only among the
+ * records past the file's own exports, and at most once: every
+ * `declare global` of the file is listed behind the one record.
+ */
+export const EXF_GLOBAL = 32;
 
 /*
  * A generic type's parameters are type records of their own, and nothing

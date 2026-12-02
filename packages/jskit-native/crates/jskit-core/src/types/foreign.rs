@@ -57,6 +57,11 @@ pub struct ForeignTypes {
     /// index of an ambient module itself.
     modules: HashMap<Vec<u16>, ForeignTypes>,
 
+    /// What a module's `declare global` blocks declare, indexed as
+    /// exports are; `None` for a module with none, and for a script,
+    /// whose own exports are its globals.
+    declared_globals: Option<Box<ForeignTypes>>,
+
     /// Whether any name indexed here is marked `@deprecated`.
     pub has_deprecated_exports: bool,
 }
@@ -106,6 +111,7 @@ impl ForeignTypes {
             exports: HashMap::new(),
             entries: Vec::new(),
             modules: HashMap::new(),
+            declared_globals: None,
             has_deprecated_exports: false,
         };
 
@@ -171,23 +177,33 @@ impl ForeignTypes {
         while at < count {
             let mut next = at + 1;
 
-            while next < count && (foreign.export_field(next, EX_FLAGS) & EXF_MODULE) == 0 {
+            while next < count
+                && (foreign.export_field(next, EX_FLAGS) & (EXF_MODULE | EXF_GLOBAL)) == 0
+            {
                 next += 1;
             }
 
-            if (foreign.export_field(at, EX_FLAGS) & EXF_MODULE) != 0 {
+            let flags = foreign.export_field(at, EX_FLAGS);
+
+            if (flags & (EXF_MODULE | EXF_GLOBAL)) != 0 {
                 let mut module = ForeignTypes {
                     shared: Arc::clone(&foreign.shared),
                     exports: HashMap::new(),
                     entries: Vec::new(),
                     modules: HashMap::new(),
+                    declared_globals: None,
                     has_deprecated_exports: false,
                 };
 
                 module.index(at + 1, next);
-                foreign
-                    .modules
-                    .insert(foreign.string(foreign.export_field(at, EX_NAME)).to_vec(), module);
+
+                if (flags & EXF_GLOBAL) != 0 {
+                    foreign.declared_globals = Some(Box::new(module));
+                } else {
+                    foreign
+                        .modules
+                        .insert(foreign.string(foreign.export_field(at, EX_NAME)).to_vec(), module);
+                }
             }
 
             at = next;
@@ -217,6 +233,18 @@ impl ForeignTypes {
     /// declares no module of that name.
     pub fn module(&self, name: &[u16]) -> Option<&ForeignTypes> {
         self.modules.get(name)
+    }
+
+    /// The globals the file declares, indexed as exports are: the
+    /// file's own index for a script, whose exports are its globals, and
+    /// for a module an index of what its `declare global` blocks declare;
+    /// `None` for a module with none.
+    pub fn globals(&self) -> Option<&ForeignTypes> {
+        if self.is_module() {
+            self.declared_globals.as_deref()
+        } else {
+            Some(self)
+        }
     }
 
     /// Whether the file declares any ambient module.

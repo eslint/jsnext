@@ -128,6 +128,11 @@ pub const EXF_NAMESPACE: u32 = 8;
 /// records after it are what that module exports.
 pub const EXF_MODULE: u32 = 16;
 
+/// The record exports nothing itself. The records after it are the
+/// globals a module declares, `declare global { }`, listed as a script's
+/// exports list its globals.
+pub const EXF_GLOBAL: u32 = 32;
+
 /// Words per type record.
 pub const TYPE_WORDS: usize = 8;
 pub const TY_FLAGS: usize = 0;

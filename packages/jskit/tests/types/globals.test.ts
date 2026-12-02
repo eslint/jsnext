@@ -277,7 +277,7 @@ describe("which name a global is read for", () => {
 		]);
 	});
 
-	it("is not one a module exports", () => {
+	it("is not one a module exports, whatever globals it declares", () => {
 		const module = typesOf(
 			`export interface Shape { nope: 1 } export const config = 1; export class Point { p = 1; }`,
 		);
@@ -868,6 +868,115 @@ declare const g: 1;`,
 			new TypesBufferReader(
 				typesOf(`export {}; declare module "pkg" { const a: 1 }`),
 			).ambientCount,
+		).toBe(0);
+	});
+});
+
+describe("the globals a module declares", () => {
+	/** A module that adds to the global scope. */
+	const AUGMENT = `export const own = 1;
+const hiddenInModule = 2;
+declare global {
+	interface Settings { locale: string }
+	interface Once { o: string }
+	interface Fresh { f: boolean }
+	const config: { debug: boolean };
+	function load(): Once;
+	class Point { x: number; static origin: Point }
+	namespace NS { const k: number; interface Inner { v: string } }
+	type Alias = string | number;
+	type Many<T> = T[];
+}
+declare global { interface Fresh { g: 1 } const again: 2; }`;
+
+	it("are read as a script's are, and its own names are not", () => {
+		expect(
+			statements(
+				`declare const one: Once; declare const a: Alias; declare const m: Many<string>; declare const inner: NS.Inner;
+one.o; config.debug; load().o; new Point().x; Point.origin.x; NS.k; inner.v; a; m; again;
+own; hiddenInModule;
+class Mine extends Point { z = 1 }
+new Mine().x;`,
+				{ globals: [typesOf(AUGMENT)] },
+			),
+		).toEqual([
+			"one.o => string",
+			"config.debug => boolean",
+			"load().o => string",
+			"new Point().x => number",
+			"Point.origin.x => number",
+			"NS.k => number",
+			"inner.v => string",
+			"a => string | number",
+			"m => string[]",
+			"again => 2",
+			"own => unknown",
+			"hiddenInModule => unknown",
+			"new Mine().x => number",
+		]);
+	});
+
+	it("merge with what a script declares", () => {
+		const script = typesOf(`interface Settings { theme: string }`);
+
+		expect(
+			statements(`declare const s: Settings; s.theme; s.locale;`, {
+				globals: [script, typesOf(AUGMENT)],
+			}),
+		).toEqual(["s.theme => string", "s.locale => string"]);
+	});
+
+	it("are not known where two blocks of the module declare one name", () => {
+		expect(
+			statements(`declare const f: Fresh; f.f; f.g;`, {
+				globals: [typesOf(AUGMENT)],
+			}),
+		).toEqual(["f.f => unknown", "f.g => unknown"]);
+
+		// Nor where another file declares it too: a part says nothing.
+		expect(
+			statements(`declare const f: Fresh; f.f; f.h;`, {
+				globals: [
+					typesOf(AUGMENT),
+					typesOf(`interface Fresh { h: 1 }`),
+				],
+			}),
+		).toEqual(["f.f => unknown", "f.h => unknown"]);
+	});
+
+	it("are listed after the module's exports, which they are none of", () => {
+		const parsed = parse(AUGMENT, { source: true });
+		const scope = analyze(parsed, { sourceType: "module" });
+		const buffer = inferTypes(parsed, scope);
+		const tree = toTypeTree(buffer, parsed, scope);
+
+		expect(typeExportsOf(buffer).map(found => found.name)).toEqual(["own"]);
+		expect(tree.modules).toEqual([]);
+		expect(tree.globals.map(found => [found.name, found.meaning])).toEqual([
+			["Settings", ["type"]],
+			["Once", ["type"]],
+			["Fresh", []],
+			["config", ["value"]],
+			["load", ["value"]],
+			["Point", ["value", "type"]],
+			["NS", ["value", "namespace"]],
+			["Alias", ["type"]],
+			["Many", ["type"]],
+			["again", ["value"]],
+		]);
+
+		// A module with no such block lists none, and neither does a script.
+		expect(
+			toTypeTree(
+				typesOf(`export const a = 1;`),
+				parse(`export const a = 1;`, { source: true }),
+				analyze(parse(`export const a = 1;`, { source: true }), {
+					sourceType: "module",
+				}),
+			).globals,
+		).toEqual([]);
+		expect(
+			new TypesBufferReader(typesOf(`declare const a: 1;`)).ambientCount,
 		).toBe(0);
 	});
 });
