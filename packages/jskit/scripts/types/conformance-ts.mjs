@@ -329,6 +329,55 @@ function mergedElsewhere(type, sourceFile) {
 	);
 }
 
+/** A file of the standard library, by its path. */
+const LIBRARY_FILE = /[\\/]lib[\\/]lib\.[^\\/]+\.d\.ts$/u;
+
+/**
+ * The paths of the files whose buffers the queries over the file under
+ * test were given as globals.
+ */
+let globalFiles = new Set();
+
+/**
+ * The names of the members the program's scripts add to a type of the
+ * standard library. The library the checker reads may be a later one
+ * than the analysis's copy, so such a type's list is graded by these:
+ * each has to be listed, and nothing the checker does not list.
+ * @param type The checker's type.
+ * @param sourceFile The file the claim was made about.
+ * @returns The names, or `null` for a type no script given adds to,
+ *      and for one the file under test declares part of itself.
+ */
+function addedByGlobals(type, sourceFile) {
+	const declarations = (type.target ?? type).symbol?.declarations;
+
+	if (
+		declarations === undefined ||
+		declarations.some(
+			declaration => declaration.getSourceFile() === sourceFile,
+		) ||
+		!declarations.some(declaration =>
+			LIBRARY_FILE.test(declaration.getSourceFile().fileName),
+		)
+	) {
+		return null;
+	}
+
+	const added = declarations.filter(
+		declaration =>
+			globalFiles.has(declaration.getSourceFile().fileName) &&
+			ts.isInterfaceDeclaration(declaration),
+	);
+
+	return added.length === 0
+		? null
+		: added.flatMap(declaration =>
+				declaration.members
+					.filter(member => member.name !== undefined)
+					.map(member => member.name.getText()),
+			);
+}
+
 /**
  * Whether a union was written with a name another file declares too: an
  * alias the checker reads from the first declaration it met, which may
@@ -607,9 +656,6 @@ const BOXED =
 	ts.TypeFlags.BigIntLike |
 	ts.TypeFlags.ESSymbolLike;
 
-/** A file of the standard library, by its path. */
-const LIBRARY_FILE = /[\\/]lib[\\/]lib\.[^\\/]+\.d\.ts$/u;
-
 /**
  * Whether the structure the checker reads a type's members from is more
  * than the analysis has: part of it merged in from another file. A
@@ -782,6 +828,17 @@ function gradeProperties(names, type, checker, sourceFile) {
 	// Unresolved to the checker, or narrowed away: nothing to compare.
 	if ((type.flags & UNSETTLED) !== 0) {
 		return "skip";
+	}
+
+	const added = addedByGlobals(type, sourceFile);
+
+	if (added !== null) {
+		const listed = checker.getPropertiesOfType(type).map(propertyName);
+
+		return added.every(name => names.includes(name)) &&
+			names.every(name => listed.includes(name))
+			? "agree"
+			: "disagree";
 	}
 
 	// A type parameter's properties are its constraint's.
@@ -1755,7 +1812,17 @@ for (const file of [...fixtures.keys(), ...files]) {
 			({ parsed, types } = programBuffersOf(file));
 		}
 
-		queries = new Types(types, parsed);
+		const globals =
+			together === undefined
+				? []
+				: together.filter(
+						path => path !== file && declaresGlobals(path),
+					);
+
+		globalFiles = new Set(globals);
+		queries = new Types(types, parsed, {
+			globals: globals.map(path => programBuffersOf(path).types),
+		});
 		buffer = new TypesBufferReader(types);
 		ast = new AstReader(parsed);
 	} catch (error) {

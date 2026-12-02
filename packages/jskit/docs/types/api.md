@@ -113,12 +113,19 @@ package, or imported from a file — the same three-way provenance
     `interface String` says. The declaration has to write the library's
     own type parameters, as the checker requires. A member the library's
     declaration has as well — an overload added to `concat` — is not
-    typed, and neither is one two buffers add. Only member reads see
-    what is added: `Types` lists a library type's properties, its
-    signatures, and its index signatures from the library alone; a
-    `@deprecated` on a member that is added is not reported; and a
-    file that adds to the library in its own text does not read that
-    back.
+    typed, and neither is one two buffers add. A member that is added
+    and marked `@deprecated` is reported as any other is.
+
+    `Types` reads a library type from the library's buffer, so it lists
+    what is added only where it is told of the same buffers:
+    `new Types(types, parsed, { globals })`. `getPropertyNames()` then
+    lists each member a script adds after the library's own and before
+    those of the interface's bases, as the checker does, and answers
+    `null` where what is added is more than names — an index signature,
+    a base, other type parameters — and for a primitive whose boxing
+    interface a script adds to. A member that is added has a name only:
+    its type is read where the program reads the member. A file that
+    adds to the library in its own text does not read that back.
 
     A **module** declares globals too, in `declare global { }`, and its
     buffer says what they are apart from what it exports. Pass it in

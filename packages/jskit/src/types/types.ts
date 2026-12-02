@@ -83,6 +83,7 @@ import {
 } from "../parse/index.js";
 import { type NodeRef } from "../scope/index.js";
 import { typeNodeAtHandle, typeNodeHandle } from "./handles.js";
+import { ForeignTypes } from "./foreign-types.js";
 import { TypesBufferReader } from "./types-buffer-reader.js";
 import { boxedTypes } from "./boxed-types.js";
 import { libSymbolMembers, libTypes } from "./lib-types.js";
@@ -852,6 +853,15 @@ export interface TypesOptions {
 	 * defers on, which `typeToString()` spells as the program wrote it.
 	 */
 	text?: string;
+
+	/**
+	 * The type buffers `inferTypes()` was given as `globals` when it made
+	 * the buffer asked about. A script among them may add to an interface
+	 * of the standard library, `interface Array<T> { last(): T }`, and
+	 * the list of such a type's properties has what it adds only where
+	 * the buffers are given here too.
+	 */
+	globals?: ArrayBufferLike[];
 }
 
 /**
@@ -894,6 +904,39 @@ function needsBrackets(text: string): boolean {
 }
 
 /**
+ * The names of the type parameters a class or an interface is declared
+ * with.
+ * @param reader The reader over the buffer that holds it.
+ * @param declared The record's type ID.
+ * @returns The names, `null` where two declarations write different
+ *      ones.
+ */
+function parameterNamesOf(
+	reader: TypesBufferReader,
+	declared: number,
+): string[] | null {
+	const run = reader.listItems(reader.typeParameters(declared));
+	const names: string[] = [];
+
+	for (let i = 1; i < run.length; i++) {
+		const text = reader.string(
+			reader.symbolField(
+				reader.typeField(run[i], TY_SYMBOL) - 1,
+				SY_NAME,
+			),
+		);
+
+		if (i <= run[0]) {
+			names.push(text);
+		} else if (names[(i - 1) % run[0]] !== text) {
+			return null;
+		}
+	}
+
+	return names;
+}
+
+/**
  * Classification queries over one program's type buffer.
  *
  * The parse buffer must be the one `inferTypes()` ran over: node references
@@ -909,6 +952,9 @@ export class Types<TNode extends number = number> {
 
 	/** The reader over the parse buffer. */
 	readonly #reader: AstReader;
+
+	/** The globals each buffer given as one declares, indexed. */
+	readonly #globals: ForeignTypes[] = [];
 
 	/** Typed nodes by start offset, built on the first `NodeRef` query. */
 	#handlesByStart: Map<number, number[]> | null = null;
@@ -1011,6 +1057,108 @@ export class Types<TNode extends number = number> {
 
 		this.#buffer = new TypesOverlay(types);
 		this.#reader = new AstReader(parsed);
+
+		const globals = options.globals ?? [];
+
+		for (let i = 0; i < globals.length; i++) {
+			const declared = new ForeignTypes(globals[i]).globals;
+
+			if (declared !== null) {
+				this.#globals.push(declared);
+			}
+		}
+	}
+
+	/**
+	 * The interfaces the buffers given as globals declare under a name
+	 * of the standard library's, each of which adds to the library's.
+	 * @param name The name.
+	 * @returns Each buffer's index with the record's type ID in it.
+	 */
+	#addedTo(name: string): [ForeignTypes, number][] {
+		const found: [ForeignTypes, number][] = [];
+
+		for (let i = 0; i < this.#globals.length; i++) {
+			const entry = this.#globals[i].exportOf(name);
+			const declared =
+				entry === -1
+					? TYPE_NONE
+					: this.#globals[i].reader.exportField(entry, EX_TYPE);
+
+			if (
+				declared !== TYPE_NONE &&
+				(this.#globals[i].reader.typeField(declared, TY_SHAPE) &
+					(TYS_INTERFACE | TYS_CLASS | TYS_REFERENCE)) ===
+					TYS_INTERFACE
+			) {
+				found.push([this.#globals[i], declared]);
+			}
+		}
+
+		return found;
+	}
+
+	/**
+	 * The names of the members the buffers given as globals add to an
+	 * interface of the standard library.
+	 * @param name The interface's name.
+	 * @param record Its record's type ID in the library's buffer.
+	 * @returns The names, or `null` where what is added is not all
+	 *      named: an index signature, a call signature, a base, or a
+	 *      declaration with other type parameters than the library's.
+	 */
+	#addedNames(name: string, record: number): string[] | null {
+		const added = this.#addedTo(name);
+		const names: string[] = [];
+
+		if (added.length === 0) {
+			return names;
+		}
+
+		const library = libTypes();
+		const entry = library.exportOf(name);
+
+		// A type inside a namespace is no global of that name.
+		if (
+			entry === -1 ||
+			library.reader.exportField(entry, EX_TYPE) !== record
+		) {
+			return names;
+		}
+
+		const ours = parameterNamesOf(library.reader, record);
+
+		for (let i = 0; i < added.length; i++) {
+			const [source, declared] = added[i];
+			const reader = source.reader;
+			const theirs = parameterNamesOf(reader, declared);
+			const first = reader.typeField(declared, TY_MEMBER_FIRST);
+			const count = reader.typeField(declared, TY_MEMBER_COUNT);
+
+			if (
+				reader.typeField(declared, TY_SHAPE) !== TYS_INTERFACE ||
+				reader.listCount(reader.typeField(declared, TY_DATA0)) !== 0 ||
+				ours === null ||
+				theirs === null ||
+				ours.join() !== theirs.join()
+			) {
+				return null;
+			}
+
+			for (let member = first; member < first + count; member++) {
+				if (
+					(reader.memberField(member, TM_FLAGS) &
+						(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !==
+					0
+				) {
+					return null;
+				}
+
+				names.push(reader.string(reader.memberField(member, TM_NAME)));
+			}
+		}
+
+		return names;
 	}
 
 	//-------------------------------------------------------------------------
@@ -3488,7 +3636,10 @@ export class Types<TNode extends number = number> {
 		// Filled by the same pass over the program that finds what is apart.
 		this.#isDeclaredApart(type);
 
-		if (this.#augmentedNames.has(BOX_INTERFACES[box])) {
+		if (
+			this.#augmentedNames.has(BOX_INTERFACES[box]) ||
+			this.#addedTo(BOX_INTERFACES[box]).length !== 0
+		) {
 			return type;
 		}
 
@@ -3859,7 +4010,9 @@ export class Types<TNode extends number = number> {
 		// What every object has, and every function, is the library's.
 		if (
 			this.#declaredNames.has("Object") ||
-			this.#declaredNames.has("Function")
+			this.#declaredNames.has("Function") ||
+			this.#addedTo("Object").length !== 0 ||
+			this.#addedTo("Function").length !== 0
 		) {
 			return null;
 		}
@@ -6137,6 +6290,27 @@ export class Types<TNode extends number = number> {
 
 			for (let i = 0; i < symbols.length; i++) {
 				names.push(symbols[i]);
+			}
+
+			// What a script adds comes before what a base has.
+			const added =
+				symbol === 0 || this.#globals.length === 0
+					? []
+					: this.#addedNames(
+							reader.string(
+								reader.symbolField(symbol - 1, SY_NAME),
+							),
+							record,
+						);
+
+			if (added === null) {
+				return false;
+			}
+
+			for (let i = 0; i < added.length; i++) {
+				if (names.indexOf(added[i]) === -1) {
+					names.push(added[i]);
+				}
 			}
 
 			for (let i = 0; i < reader.listCount(bases); i++) {

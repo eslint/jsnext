@@ -577,7 +577,7 @@ gen; gen.g; gen.h; twice; twice("a"); Spread; Spread.one; color; alias; again;`,
 
 describe("what a script adds to the standard library", () => {
 	const adding = typesOf(
-		'interface Array<T> { added: T; last(): T | undefined; concat(x: 1): 1; twice: 1 }\ninterface ReadonlyArray<T> { r: T }\ninterface String { shout(): string }\ninterface Number { n: 5 }\ninterface Math { extra: 2 }\ninterface JSON { more: 3 }\ninterface Map<K, V> { first: V; pair(): [K, V] }\ninterface Promise<T> { done: T }\ninterface TypeError { name: "TypeError"; code: 1 }\ninterface Set<Item> { renamed: Item }\ninterface RegExp { /** @deprecated */ old: 1 }',
+		'interface Array<T> { added: T; last(): T | undefined; concat(x: 1): 1; twice: 1 }\ninterface ReadonlyArray<T> { r: T }\ninterface String { shout(): string }\ninterface Number { n: 5 }\ninterface Math { extra: 2 }\ninterface JSON { more: 3 }\ninterface Map<K, V> { first: V; pair(): [K, V] }\ninterface Promise<T> { done: T }\ninterface TypeError { name: "TypeError"; code: 1 }\ninterface Set<Item> { renamed: Item }\ninterface RegExp {\n/** @deprecated */ old: 1 }',
 	);
 	const module = typesOf(
 		"export {};\ndeclare global { interface Array<T> { twice: 2; viaModule: T[] } interface Date { stamp(): number } }",
@@ -631,12 +631,119 @@ describe("what a script adds to the standard library", () => {
 		).toEqual(["a.added => unknown", "Math.extra => unknown"]);
 	});
 
-	it("is not yet marked deprecated where the script says so", () => {
+	it("is deprecated where the script says so", () => {
 		expect(
 			deprecatedUses(`/x/.old; /x/.source; [1].added;`, {
 				globals: [adding],
 			}),
-		).toEqual([]);
+		).toEqual(["old"]);
+	});
+
+	/**
+	 * The names `getPropertyNames()` lists for each expression statement.
+	 * @param code The source text.
+	 * @param globals The buffers given as globals, to both.
+	 * @param told Whether the queries are given them too.
+	 * @returns The names past the library's own, or `null`.
+	 */
+	function listed(
+		code: string,
+		globals: ArrayBuffer[],
+		told = true,
+	): (string[] | null)[] {
+		const parsed = parse(code, { source: true });
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" }), {
+				globals,
+			}),
+			parsed,
+			told ? { globals } : {},
+		);
+		const plain = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" })),
+			parsed,
+		);
+		const found: (string[] | null)[] = [];
+
+		for (const statement of toAST(parsed).body) {
+			if (statement.type === "ExpressionStatement") {
+				const names = queries.getPropertyNames(statement.expression);
+				const known =
+					plain.getPropertyNames(statement.expression) ?? [];
+
+				found.push(
+					names === null
+						? null
+						: names.filter(name => !known.includes(name)),
+				);
+			}
+		}
+
+		return found;
+	}
+
+	it("is listed among the interface's properties, given the script", () => {
+		const using = `declare const a: Array<number>; declare const e: TypeError; declare const d: Date;
+declare const m: Map<string, number>; declare const set: Set<number>; declare const r: RegExp;
+a; e; d; m; r; (1); "x"; set; Math;`;
+
+		expect(listed(using, [adding, module])).toEqual([
+			["added", "last", "twice", "viaModule"],
+			["code"],
+			["stamp"],
+			["first", "pair"],
+			["old"],
+			// A primitive's members are not listed where a script adds any.
+			null,
+			null,
+			// Other type parameters are another interface's.
+			null,
+			["extra"],
+		]);
+		expect(listed(using, [adding, module], false)).toEqual([
+			[],
+			[],
+			[],
+			[],
+			[],
+			[],
+			[],
+			[],
+			[],
+		]);
+	});
+
+	it("is listed before what a base of the interface has", () => {
+		const parsed = parse(`declare const e: TypeError; e;`, {
+			source: true,
+		});
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" }), {
+				globals: [adding],
+			}),
+			parsed,
+			{ globals: [adding] },
+		);
+		const statement = toAST(parsed).body[1];
+
+		expect(
+			statement.type === "ExpressionStatement"
+				? queries.getPropertyNames(statement.expression)
+				: null,
+		).toEqual(["name", "code", "message", "stack", "cause"]);
+	});
+
+	it("is not listed where it is no plain member", () => {
+		const indexed = typesOf(
+			"interface Date { [key: string]: unknown }\ninterface RegExp extends Date { x: 1 }\ninterface Object { everywhere: 1 }",
+		);
+
+		expect(
+			listed(
+				`declare const d: Date; declare const r: RegExp; declare const u: { a: 1 } | { a: 2 }; d; r; u;`,
+				[indexed],
+			),
+		).toEqual([null, null, null]);
 	});
 });
 

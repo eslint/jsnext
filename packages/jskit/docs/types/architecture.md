@@ -2006,9 +2006,17 @@ add, or one the library declares too, is an overload or a repeat, and is
 not read from either. `#libraryAdded` keeps the buffers that add to each
 interface, so a walk given no globals pays one comparison a lookup.
 
-The queries know none of this: a library type's property list, call and
-index signatures, and flags are read from the library's buffer, which
-no script's additions are in.
+The queries read a library type's property list, call and index
+signatures, and flags from the library's buffer, which no script's
+additions are in. `Types` takes the same buffers as its own `globals`
+option for that reason, and `#libMembersOf()` adds to each record's
+names those of the interfaces the buffers declare under the record's
+name — after the record's own, before its bases', where the checker
+lists them. `#addedNames()` answers `null`, and so the whole list does,
+for an addition with an index signature, a base, or type parameters
+named otherwise; a primitive whose boxing interface is added to, and a
+union read through what `Object` and `Function` have where either is
+added to, are not listed at all.
 
 A module declares globals in `declare global { }`, which are none of its
 exports. `#writeGlobal()` lists them the way an
