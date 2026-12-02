@@ -546,9 +546,10 @@ gen; gen.g; gen.h; twice; twice("a"); Spread; Spread.one; color; alias; again;`,
 				{ globals },
 			),
 		).toEqual([
+			// Type parameters are no bar: each takes as many.
 			"gen => GenM<string>",
-			"gen.g => unknown",
-			"gen.h => unknown",
+			"gen.g => string",
+			"gen.h => string",
 			"twice => unknown",
 			'twice("a") => unknown',
 			"Spread => unknown",
@@ -571,6 +572,113 @@ gen; gen.g; gen.h; twice; twice("a"); Spread; Spread.one; color; alias; again;`,
 			"wider().b => number",
 			"wider().w => boolean",
 		]);
+	});
+});
+
+describe("a generic global several scripts declare", () => {
+	const one = typesOf(
+		"interface Base<B> { base: B }\ninterface Box<T> extends Base<T> { value: T; own: string }\ninterface Pair<A, B> { first: A }\ndeclare class Kls<T> { k: T; constructor(k: T); }\ninterface Diff<T> { a: T }\ninterface Defaulted<T = string> { d: T }\ninterface Twice<T> { one: T } interface Twice<T> { two: T }\ninterface Odd<T> { o1: T } interface Odd<O> { o2: O }\ninterface Renamed<T> { r1: T }\ninterface Plain { p: 1 }",
+	);
+	const two = typesOf(
+		"interface Box<T> { extra: T | null; list: T[] }\ninterface Pair<A, B> { second: B; swap(): Pair<B, A> }\ninterface Kls<T> extends Iterable<T> { added: T[] }\ninterface Diff<T, U> { b: U }\ninterface Renamed<R> { r2: R }\ninterface Defaulted<T = string> { e: T }\ninterface Twice<T> { three: T }\ninterface Odd<T> { o3: T }\ninterface Plain<T> { q: T }",
+	);
+	const using =
+		'declare const b: Box<number>; declare const p: Pair<string, boolean>; declare const d: Diff<number>;\ndeclare const def: Defaulted; declare const tw: Twice<1>; declare const plain: Plain; declare let bare: Box; declare const odd: Odd<1>; declare const re: Renamed<1>;\nclass Mine extends Kls<number> { z = 1 }\nfunction through<T>(x: Box<T>) { return x.extra; }\nb.value; b.extra; b.list; b.own; b.base; p.first; p.second; p.swap(); p.swap().second;\nnew Kls<string>("a").k; new Kls<string>("a").added; new Mine(1).added; new Mine(1).k;\ndef.d; def.e; tw.one; tw.two; tw.three; through(b);\nd.a; d.b; plain.p; plain.q; bare.value; odd.o1; odd.o3; re.r1; re.r2;\nb; p; new Mine(1); tw;\nexport function boxed(): Box<string> { return null!; }\nexport { Mine };';
+	const expected = [
+		"b.value => number",
+		// Each buffer has a `T` of its own, and they are one parameter.
+		"b.extra => number | null",
+		"b.list => number[]",
+		"b.own => string",
+		"b.base => number",
+		"p.first => string",
+		"p.second => boolean",
+		"p.swap() => Pair<boolean, string>",
+		"p.swap().second => string",
+		'new Kls<string>("a").k => string',
+		'new Kls<string>("a").added => string[]',
+		"new Mine(1).added => number[]",
+		"new Mine(1).k => number",
+		// A default is the first declaration's.
+		"def.d => string",
+		"def.e => string",
+		// Two declarations in one script, and one in another.
+		"tw.one => 1",
+		"tw.two => 1",
+		"tw.three => 1",
+		"through(b) => number | null",
+		// Declarations with other type parameters are not one type.
+		"d.a => unknown",
+		"d.b => unknown",
+		"plain.p => unknown",
+		"plain.q => unknown",
+		"bare.value => unknown",
+		"odd.o1 => unknown",
+		"odd.o3 => unknown",
+		"re.r1 => unknown",
+		"re.r2 => unknown",
+		"b => Box<number>",
+		"p => Pair<string, boolean>",
+		"new Mine(1) => Mine",
+		"tw => Twice<1>",
+	];
+
+	it("has every declaration's members, for the type arguments given", () => {
+		expect(statements(using, { globals: [one, two] })).toEqual(expected);
+	});
+
+	it("is the same whichever script comes first", () => {
+		expect(statements(using, { globals: [two, one] })).toEqual(expected);
+	});
+
+	it("is copied with the first declaration's type parameters", () => {
+		const parsed = parse(using, { source: true });
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" }), {
+				globals: [one, two],
+			}),
+			parsed,
+		);
+		const listed = toAST(parsed)
+			.body.filter(statement => statement.type === "ExpressionStatement")
+			.slice(-4)
+			.map(statement =>
+				queries.getPropertyNames(statement.expression as never),
+			);
+
+		expect(listed).toEqual([
+			// A base written with type arguments is not copied.
+			null,
+			["first", "second", "swap"],
+			["z", "k", "added", "[Symbol.iterator]"],
+			["one", "two", "three"],
+		]);
+	});
+
+	it("is one type to a file that imports it from another", () => {
+		const globals = [one, two];
+		const imports = { "./a": typesOf(using, { globals }) };
+
+		expect(
+			statements(
+				`import { boxed, Mine } from "./a"; boxed().value; boxed().extra; boxed().list; new Mine(1).added; new Mine(1).z;`,
+				{ imports, globals },
+			),
+		).toEqual([
+			"boxed().value => string",
+			"boxed().extra => string | null",
+			"boxed().list => string[]",
+			"new Mine(1).added => number[]",
+			"new Mine(1).z => number",
+		]);
+
+		// Without the scripts, what the file copied is all there is.
+		expect(
+			statements(
+				`import { Mine } from "./a"; new Mine(1).added; new Mine(1).k;`,
+				{ imports },
+			),
+		).toEqual(["new Mine(1).added => number[]", "new Mine(1).k => number"]);
 	});
 });
 
