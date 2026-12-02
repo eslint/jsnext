@@ -1521,7 +1521,12 @@ checker's rule for whether a namespace exists at run time. The walk reads
 it off the namespace's declarations as the checker does: an interface, a
 type alias, an import, an `import =` that is not exported, and a
 namespace of only those add nothing, and any other statement makes it a
-value. A name that is a namespace carries `EXF_NAMESPACE`, and that bit
+value. A list of exported names, `export { a }`, makes it one where a name
+in the list is: each is looked up among the statements around the list,
+in the nearest block that declares it, out through every namespace the
+list is inside to the top of the file. A name only types declare there
+adds nothing, and a name nothing declares is taken for a value, as the
+checker takes it. A name that is a namespace carries `EXF_NAMESPACE`, and that bit
 says the other two are settled — so a namespace of types alone carries it
 and neither of them, "neither", which no bit at all could not say. An
 interface and a namespace of one name is a type, and a value too when the
@@ -1537,8 +1542,7 @@ cases are left there on purpose:
 
 - a name that comes from a file no buffer was given for, which is listed
   with its source and nothing known of it;
-- a namespace that exports names by a list, `export { a }`, since what
-  the list names may be anything, and one declared with no block;
+- a namespace declared with no block;
 - a default export of a name nothing the walk can see declares.
 
 `typeExportsOf()` reads the section from a type buffer alone, which is

@@ -478,6 +478,12 @@ const APPLIED_ALIAS_DEPTH = 4;
 /** How deep a member lookup follows references and heritage before giving up. */
 const MEMBER_LOOKUP_DEPTH = 8;
 
+/**
+ * How many namespaces inside one another are read to say whether one holds
+ * a value.
+ */
+const MODULE_STATE_DEPTH = 16;
+
 /** A read found a member marked `@deprecated`. */
 const MARK_DEPRECATED = 1;
 
@@ -3115,7 +3121,11 @@ export class TypesWalker {
 
 		for (let i = 0; i < namespaces.length && state !== 1; i++) {
 			if (namespaces[i].symbol === symbol) {
-				const next = this.#moduleState(namespaces[i].node);
+				const next = this.#moduleState(
+					namespaces[i].node,
+					this.#scopesAround(namespaces[i].node),
+					MODULE_STATE_DEPTH,
+				);
 
 				state = next === 0 ? state : next;
 			}
@@ -3125,60 +3135,278 @@ export class TypesWalker {
 	}
 
 	/**
-	 * Whether anything one namespace declaration holds is a value, as
-	 * the checker decides whether the namespace is one: an interface, a
-	 * type alias, an import, and a namespace of only those are not, and
-	 * every other statement is.
+	 * The statement lists a namespace declaration is written inside:
+	 * the body of each namespace around it, innermost first, and then the
+	 * program's.
 	 * @param node The `TSModuleDeclaration` node's index.
-	 * @returns `1`, `0`, or `-1` for a declaration that does not say: one
-	 *      with no block, or one that exports names by a list, which may
-	 *      name anything.
+	 * @returns The list handles.
 	 */
-	#moduleState(node: number): number {
+	#scopesAround(node: number): number[] {
+		const reader = this.#reader;
+		const namespaces = this.#namespaces;
+		const around: number[] = [];
+
+		for (let i = 0; i < namespaces.length; i++) {
+			const other = namespaces[i].node;
+			const body = reader.field(other, NODE_B);
+
+			if (
+				other !== node &&
+				reader.start(other) <= reader.start(node) &&
+				reader.end(other) >= reader.end(node) &&
+				body !== 0 &&
+				reader.kind(body) === N_TSModuleBlock
+			) {
+				around.push(other);
+			}
+		}
+
+		// Innermost first: the one that starts last.
+		around.sort((a, b) => reader.start(b) - reader.start(a));
+
+		const lists = around.map(other =>
+			reader.field(reader.field(other, NODE_B), NODE_A),
+		);
+
+		lists.push(reader.field(reader.root, NODE_A));
+
+		return lists;
+	}
+
+	/**
+	 * Whether anything one declaration of a namespace holds is a value,
+	 * as the checker decides whether a namespace exists at run time: an
+	 * interface, a type alias, an import, and a namespace of only those
+	 * are not, and every other statement is. A list of exported names,
+	 * `export { a }`, is one where a name in it is.
+	 * @param node The `TSModuleDeclaration` node's index.
+	 * @param around The statement lists the declaration is inside,
+	 *      innermost first.
+	 * @param depth How many namespaces deep to read.
+	 * @returns `1`, `0`, or `-1` for a declaration that does not say:
+	 *      one with no block.
+	 */
+	#moduleState(
+		node: number,
+		around: readonly number[],
+		depth: number,
+	): number {
 		const reader = this.#reader;
 		const body = reader.field(node, NODE_B);
 
-		if (body === 0 || reader.kind(body) !== N_TSModuleBlock) {
+		if (
+			body === 0 ||
+			reader.kind(body) !== N_TSModuleBlock ||
+			depth === 0
+		) {
 			return -1;
 		}
 
 		const list = reader.field(body, NODE_A);
 		const size = reader.listSize(list);
+		const scopes = [list].concat(around);
 		let state = 0;
 
 		for (let i = 0; i < size && state !== 1; i++) {
-			let statement = reader.listItem(list, i);
+			const written = reader.listItem(list, i);
+			let statement = written;
 			let exported = false;
-			let next = 1;
 
 			if (reader.kind(statement) === N_ExportNamedDeclaration) {
 				statement = reader.field(statement, NODE_A);
 				exported = true;
 			}
 
-			switch (statement === 0 ? 0 : reader.kind(statement)) {
-				case 0:
-					next = -1;
-					break;
-				case N_TSInterfaceDeclaration:
-				case N_TSTypeAliasDeclaration:
-				case N_ImportDeclaration:
-					next = 0;
-					break;
-				case N_TSImportEqualsDeclaration:
-					next = exported ? 1 : 0;
-					break;
-				case N_TSModuleDeclaration:
-					next = this.#moduleState(statement);
-					break;
-				default:
-					break;
+			const next =
+				statement === 0
+					? this.#exportListState(written, scopes, depth)
+					: this.#statementState(statement, exported, scopes, depth);
+
+			state = next === 0 ? state : next;
+		}
+
+		return state;
+	}
+
+	/**
+	 * Whether one statement of a namespace is a value.
+	 * @param statement The statement's node index, with any `export`
+	 *      taken off.
+	 * @param exported Whether it had one.
+	 * @param scopes The statement lists it is inside, innermost first.
+	 * @param depth How many namespaces deep to read.
+	 * @returns `1`, `0`, or `-1`.
+	 */
+	#statementState(
+		statement: number,
+		exported: boolean,
+		scopes: readonly number[],
+		depth: number,
+	): number {
+		switch (this.#reader.kind(statement)) {
+			case N_TSInterfaceDeclaration:
+			case N_TSTypeAliasDeclaration:
+			case N_ImportDeclaration:
+				return 0;
+			case N_TSImportEqualsDeclaration:
+				return exported ? 1 : 0;
+			case N_TSModuleDeclaration:
+				return this.#moduleState(statement, scopes, depth - 1);
+			default:
+				return 1;
+		}
+	}
+
+	/**
+	 * Whether a list of exported names in a namespace, `export { a }`,
+	 * names a value. The checker looks each name up among the statements
+	 * around the list, in the nearest block that declares it: a name
+	 * that only types declare there is no value, and a name nothing
+	 * declares may be one.
+	 * @param node The `ExportNamedDeclaration` node's index.
+	 * @param scopes The statement lists it is inside, innermost first.
+	 * @param depth How many namespaces deep to read.
+	 * @returns `1`, `0`, or `-1`.
+	 */
+	#exportListState(
+		node: number,
+		scopes: readonly number[],
+		depth: number,
+	): number {
+		const reader = this.#reader;
+		const specifiers = reader.field(node, NODE_B);
+		const size = reader.listSize(specifiers);
+		let state = 0;
+
+		// `export { a } from "b"` is no declaration of a namespace's.
+		if (reader.field(node, NODE_C) !== 0) {
+			return -1;
+		}
+
+		for (let i = 0; i < size; i++) {
+			const local = reader.field(reader.listItem(specifiers, i), NODE_A);
+			const next =
+				reader.kind(local) === N_Identifier
+					? this.#namedState(this.#ast.name(local), scopes, depth)
+					: 1;
+
+			if (next === 1) {
+				return 1;
 			}
 
 			state = next === 0 ? state : next;
 		}
 
 		return state;
+	}
+
+	/**
+	 * Whether a name a namespace exports by a list is a value, by what
+	 * declares it in the nearest block that does.
+	 * @param name The name.
+	 * @param scopes The statement lists to look in, innermost first.
+	 * @param depth How many namespaces deep to read.
+	 * @returns `1`, `0`, or `-1`; `1` for a name nothing declares.
+	 */
+	#namedState(
+		name: string,
+		scopes: readonly number[],
+		depth: number,
+	): number {
+		const reader = this.#reader;
+
+		for (let i = 0; i < scopes.length; i++) {
+			const size = reader.listSize(scopes[i]);
+			let found = false;
+			let state = 0;
+
+			for (let j = 0; j < size; j++) {
+				let statement = reader.listItem(scopes[i], j);
+				let exported = false;
+
+				if (reader.kind(statement) === N_ExportNamedDeclaration) {
+					statement = reader.field(statement, NODE_A);
+					exported = true;
+				}
+
+				if (statement === 0 || !this.#declaresName(statement, name)) {
+					continue;
+				}
+
+				// An `import =` that is named again is a value.
+				const next =
+					reader.kind(statement) === N_TSImportEqualsDeclaration
+						? 1
+						: this.#statementState(
+								statement,
+								exported,
+								scopes.slice(i),
+								depth,
+							);
+
+				if (next === 1) {
+					return 1;
+				}
+
+				found = true;
+				state = next === 0 ? state : next;
+			}
+
+			if (found) {
+				return state;
+			}
+		}
+
+		return 1;
+	}
+
+	/**
+	 * Whether a statement declares a name: a variable, a function, a
+	 * class, an interface, a type alias, an enum, a namespace, or an
+	 * `import =` of that name.
+	 * @param statement The statement's node index.
+	 * @param name The name.
+	 * @returns `true` when it does.
+	 */
+	#declaresName(statement: number, name: string): boolean {
+		const reader = this.#reader;
+		const first = reader.field(statement, NODE_A);
+
+		switch (reader.kind(statement)) {
+			case N_VariableDeclaration: {
+				const size = reader.listSize(first);
+
+				for (let i = 0; i < size; i++) {
+					const id = reader.field(reader.listItem(first, i), NODE_A);
+
+					if (
+						reader.kind(id) === N_Identifier &&
+						this.#ast.name(id) === name
+					) {
+						return true;
+					}
+				}
+
+				return false;
+			}
+
+			case N_FunctionDeclaration:
+			case N_TSDeclareFunction:
+			case N_ClassDeclaration:
+			case N_TSInterfaceDeclaration:
+			case N_TSTypeAliasDeclaration:
+			case N_TSEnumDeclaration:
+			case N_TSModuleDeclaration:
+			case N_TSImportEqualsDeclaration:
+				return (
+					first !== 0 &&
+					reader.kind(first) === N_Identifier &&
+					this.#ast.name(first) === name
+				);
+
+			default:
+				return false;
+		}
 	}
 
 	//-------------------------------------------------------------------------

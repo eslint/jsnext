@@ -61,6 +61,10 @@ const APPLIED_ALIAS_DEPTH: u32 = 4;
 /// How deep a member lookup follows references and heritage before giving up.
 const MEMBER_LOOKUP_DEPTH: u32 = 8;
 
+/// How many namespaces inside one another are read to say whether one holds
+/// a value.
+const MODULE_STATE_DEPTH: u32 = 16;
+
 /// A read found a member marked `@deprecated`.
 const MARK_DEPRECATED: u32 = 1;
 
@@ -2379,7 +2383,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             if declared == symbol {
-                let next = self.module_state(node);
+                let around = self.scopes_around(node);
+                let next = self.module_state(node, &around, MODULE_STATE_DEPTH);
 
                 if next != 0 {
                     state = next;
@@ -2393,26 +2398,32 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// Whether anything one namespace declaration holds is a value, as the
     /// checker decides whether the namespace is one: an interface, a type
     /// alias, an import, and a namespace of only those are not, and every
-    /// other statement is. `-1` for a declaration that does not say: one
-    /// with no block, or one that exports names by a list.
-    fn module_state(&self, node: u32) -> i32 {
+    /// other statement is. A list of exported names, `export { a }`, is
+    /// one where a name in it is. `around` is the statement lists the
+    /// declaration is inside, innermost first. `-1` for a declaration that
+    /// does not say: one with no block.
+    fn module_state(&self, node: u32, around: &[u32], depth: u32) -> i32 {
         let ast = self.ast;
         let body = ast.field(node, NODE_B);
 
-        if body == 0 || ast.kind(body) != N_TS_MODULE_BLOCK {
+        if body == 0 || ast.kind(body) != N_TS_MODULE_BLOCK || depth == 0 {
             return -1;
         }
 
         let list = ast.field(body, NODE_A);
         let size = ast.raw_list_size(list);
+        let mut scopes = vec![list];
         let mut state = 0;
+
+        scopes.extend_from_slice(around);
 
         for i in 0..size {
             if state == 1 {
                 break;
             }
 
-            let mut statement = ast.raw_list_item(list, i);
+            let written = ast.raw_list_item(list, i);
+            let mut statement = written;
             let mut exported = false;
 
             if ast.kind(statement) == N_EXPORT_NAMED_DECLARATION {
@@ -2421,16 +2432,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             let next = if statement == 0 {
-                -1
+                self.export_list_state(written, &scopes, depth)
             } else {
-                match ast.kind(statement) {
-                    N_TS_INTERFACE_DECLARATION
-                    | N_TS_TYPE_ALIAS_DECLARATION
-                    | N_IMPORT_DECLARATION => 0,
-                    N_TS_IMPORT_EQUALS_DECLARATION => i32::from(exported),
-                    N_TS_MODULE_DECLARATION => self.module_state(statement),
-                    _ => 1,
-                }
+                self.statement_state(statement, exported, &scopes, depth)
             };
 
             if next != 0 {
@@ -2439,6 +2443,164 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         state
+    }
+
+    /// The statement lists a namespace declaration is written inside: the
+    /// body of each namespace around it, innermost first, and then the
+    /// program's.
+    fn scopes_around(&self, node: u32) -> Vec<u32> {
+        let ast = self.ast;
+        let mut around: Vec<u32> = Vec::new();
+
+        for &(_, _, other, _) in &self.namespaces {
+            let body = ast.field(other, NODE_B);
+
+            if other != node
+                && ast.start(other) <= ast.start(node)
+                && ast.end(other) >= ast.end(node)
+                && body != 0
+                && ast.kind(body) == N_TS_MODULE_BLOCK
+            {
+                around.push(other);
+            }
+        }
+
+        // Innermost first: the one that starts last.
+        around.sort_by(|&a, &b| ast.start(b).cmp(&ast.start(a)));
+
+        let mut lists: Vec<u32> = around
+            .iter()
+            .map(|&other| ast.field(ast.field(other, NODE_B), NODE_A))
+            .collect();
+
+        lists.push(ast.field(ast.root, NODE_A));
+
+        lists
+    }
+
+    /// Whether one statement of a namespace is a value: `1`, `0`, or `-1`.
+    /// The statement has any `export` taken off, and `exported` says
+    /// whether it had one.
+    fn statement_state(&self, statement: u32, exported: bool, scopes: &[u32], depth: u32) -> i32 {
+        match self.ast.kind(statement) {
+            N_TS_INTERFACE_DECLARATION | N_TS_TYPE_ALIAS_DECLARATION | N_IMPORT_DECLARATION => 0,
+            N_TS_IMPORT_EQUALS_DECLARATION => i32::from(exported),
+            N_TS_MODULE_DECLARATION => self.module_state(statement, scopes, depth - 1),
+            _ => 1,
+        }
+    }
+
+    /// Whether a list of exported names in a namespace, `export { a }`,
+    /// names a value. The checker looks each name up among the statements
+    /// around the list, in the nearest block that declares it: a name that
+    /// only types declare there is no value, and a name nothing declares
+    /// may be one.
+    fn export_list_state(&self, node: u32, scopes: &[u32], depth: u32) -> i32 {
+        let ast = self.ast;
+        let specifiers = ast.field(node, NODE_B);
+        let size = ast.raw_list_size(specifiers);
+        let mut state = 0;
+
+        // `export { a } from "b"` is no declaration of a namespace's.
+        if ast.field(node, NODE_C) != 0 {
+            return -1;
+        }
+
+        for i in 0..size {
+            let local = ast.field(ast.raw_list_item(specifiers, i), NODE_A);
+            let next = if ast.kind(local) == N_IDENTIFIER {
+                self.named_state(&ast.name(local), scopes, depth)
+            } else {
+                1
+            };
+
+            if next == 1 {
+                return 1;
+            }
+
+            if next != 0 {
+                state = next;
+            }
+        }
+
+        state
+    }
+
+    /// Whether a name a namespace exports by a list is a value, by what
+    /// declares it in the nearest block that does: `1`, `0`, or `-1`, and
+    /// `1` for a name nothing declares.
+    fn named_state(&self, name: &[u16], scopes: &[u32], depth: u32) -> i32 {
+        let ast = self.ast;
+
+        for (i, &scope) in scopes.iter().enumerate() {
+            let size = ast.raw_list_size(scope);
+            let mut found = false;
+            let mut state = 0;
+
+            for j in 0..size {
+                let mut statement = ast.raw_list_item(scope, j);
+                let mut exported = false;
+
+                if ast.kind(statement) == N_EXPORT_NAMED_DECLARATION {
+                    statement = ast.field(statement, NODE_A);
+                    exported = true;
+                }
+
+                if statement == 0 || !self.declares_name(statement, name) {
+                    continue;
+                }
+
+                // An `import =` that is named again is a value.
+                let next = if ast.kind(statement) == N_TS_IMPORT_EQUALS_DECLARATION {
+                    1
+                } else {
+                    self.statement_state(statement, exported, &scopes[i..], depth)
+                };
+
+                if next == 1 {
+                    return 1;
+                }
+
+                found = true;
+
+                if next != 0 {
+                    state = next;
+                }
+            }
+
+            if found {
+                return state;
+            }
+        }
+
+        1
+    }
+
+    /// Whether a statement declares a name: a variable, a function, a
+    /// class, an interface, a type alias, an enum, a namespace, or an
+    /// `import =` of that name.
+    fn declares_name(&self, statement: u32, name: &[u16]) -> bool {
+        let ast = self.ast;
+        let first = ast.field(statement, NODE_A);
+
+        match ast.kind(statement) {
+            N_VARIABLE_DECLARATION => (0..ast.raw_list_size(first)).any(|i| {
+                let id = ast.field(ast.raw_list_item(first, i), NODE_A);
+
+                ast.kind(id) == N_IDENTIFIER && ast.name(id) == name
+            }),
+            N_FUNCTION_DECLARATION
+            | N_TS_DECLARE_FUNCTION
+            | N_CLASS_DECLARATION
+            | N_TS_INTERFACE_DECLARATION
+            | N_TS_TYPE_ALIAS_DECLARATION
+            | N_TS_ENUM_DECLARATION
+            | N_TS_MODULE_DECLARATION
+            | N_TS_IMPORT_EQUALS_DECLARATION => {
+                first != 0 && ast.kind(first) == N_IDENTIFIER && ast.name(first) == name
+            }
+            _ => false,
+        }
     }
 
     //-------------------------------------------------------------------------
