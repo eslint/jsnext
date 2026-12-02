@@ -2394,9 +2394,14 @@ difference from the syntax tree and the library's buffer, and answer
     the walk shapes a reference to a library name, with a symbol of its
     own whose origin is the library. Every query reads it as it reads the
     `Error` a program writes, and asking for its bases walks on up. A
-    base written with type arguments, `IteratorObject<T>`, has them in
-    the library's own type parameters, which nothing here writes out, and
-    is `null`.
+    base written with type arguments, `IteratorObject<T, TReturn,
+TNext>`, has them in the library's own type parameters, and is
+    written out as it is declared, the way a generic class of the file
+    answers `Base<T>`: `TypesOverlay.libReferenceTo()` makes the
+    reference, and `libTypeParameter()` a type parameter that carries
+    the name and nothing else. An argument that is neither that, an
+    intrinsic type, nor a bare name of the library's leaves the bases
+    `null`, and so does an array, which is a shape no name makes.
 
 - **A class of another file.** A class the walk copied from another
   file's buffer has no declaration here to read. Its record lists the

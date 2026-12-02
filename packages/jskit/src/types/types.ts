@@ -4445,14 +4445,50 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
+	 * A type the standard library writes as a type argument, as a type
+	 * of this buffer: an intrinsic type, which has one ID everywhere; a
+	 * type parameter, by its name; and a name the library declares, with
+	 * no type arguments of its own.
+	 * @param type The type's ID in the library's buffer.
+	 * @returns The type's ID here, or `TYPE_NONE` for any other.
+	 */
+	#libWritten(type: number): number {
+		if (type < TYPE_INTRINSIC_COUNT) {
+			return type;
+		}
+
+		const library = libTypes();
+		const reader = library.reader;
+		const symbol = reader.typeField(type, TY_SYMBOL);
+		const name =
+			symbol === 0
+				? ""
+				: reader.string(reader.symbolField(symbol - 1, SY_NAME));
+
+		if (name === "") {
+			return TYPE_NONE;
+		}
+
+		if (reader.typeField(type, TY_FLAGS) === TYF_TYPE_PARAMETER) {
+			return this.#buffer.libTypeParameter(name);
+		}
+
+		return (reader.typeField(type, TY_SHAPE) & TYS_REFERENCE) !== 0 &&
+			reader.typeField(type, TY_DATA0) === 0 &&
+			library.exportOf(name) !== -1
+			? this.#buffer.libReference(name)
+			: TYPE_NONE;
+	}
+
+	/**
 	 * The types a class or an interface of the standard library extends.
 	 * A base of the library's own has no ID in the file's buffer, so each
 	 * is a reference made beside it, which names the base and is read as
 	 * any reference to a type of the library's is.
 	 * @param type The ID of a reference to the class or interface.
 	 * @returns The bases' type IDs, or `null` for a name that is not the
-	 *      library's, and for a type that extends one with type
-	 *      arguments, `Iterator<T>`, which nothing here writes out.
+	 *      library's, and for a type that extends one with a type
+	 *      argument `#libWritten()` does not write out.
 	 */
 	#libBases(type: number): number[] | null {
 		const declared = this.#libRecord(type);
@@ -4476,7 +4512,6 @@ export class Types<TNode extends number = number> {
 
 			// The base has to be the one the library declares by that name.
 			if (
-				reader.typeField(written[i], TY_DATA0) !== 0 ||
 				entry === -1 ||
 				reader.exportField(entry, EX_TYPE) !==
 					library.recordOf(symbol - 1)
@@ -4484,7 +4519,34 @@ export class Types<TNode extends number = number> {
 				return null;
 			}
 
-			bases.push(this.#buffer.libReference(name));
+			const args = reader.listItems(
+				reader.typeField(written[i], TY_DATA0),
+			);
+
+			if (args.length === 0) {
+				bases.push(this.#buffer.libReference(name));
+				continue;
+			}
+
+			// An array is a type of its own shape, which no name makes here.
+			if (name === "Array" || name === "ReadonlyArray") {
+				return null;
+			}
+
+			/*
+			 * Type arguments are written as the declaration has them, in
+			 * its own type parameters: `IteratorObject<T, TReturn, TNext>`
+			 * for a `Generator`, whatever it is a generator of.
+			 */
+			for (let j = 0; j < args.length; j++) {
+				args[j] = this.#libWritten(args[j]);
+
+				if (args[j] === TYPE_NONE) {
+					return null;
+				}
+			}
+
+			bases.push(this.#buffer.libReferenceTo(name, args));
 		}
 
 		return bases;

@@ -32,6 +32,7 @@ import {
 	TM_TYPE,
 	TYF_OBJECT,
 	TYF_STRING_LITERAL,
+	TYF_TYPE_PARAMETER,
 	TYF_UNION,
 	TYPES_H_STRING_COUNT,
 	TYPE_INTRINSIC_COUNT,
@@ -478,6 +479,68 @@ export class TypesOverlay extends TypesBufferReader {
 			0,
 		);
 		this.#libReferences.set(name, type);
+
+		return type;
+	}
+
+	/**
+	 * A type parameter of a class or an interface of the standard
+	 * library by its name, made the first time it is asked for. The
+	 * library's own has no ID here; this one stands for it where a type
+	 * of the library's is written out, and says nothing of a constraint
+	 * or a default.
+	 * @param name The type parameter's name.
+	 * @returns The type parameter's type ID, the same for the same name.
+	 */
+	libTypeParameter(name: string): number {
+		const key = `<${name}>`;
+		const known = this.#libReferences.get(key);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		const symbol = MADE_BASE + this.#madeStrings.length;
+		const type = this.typeCount + this.#records.length / TYPE_WORDS;
+
+		this.#madeSymbols.push(symbol, TYO_LIB, 0, 0, 0);
+		this.#madeStrings.push(name);
+		this.#records.push(TYF_TYPE_PARAMETER, 0, symbol + 1, 0, 0, 0, 0, 0);
+		this.#libReferences.set(key, type);
+
+		return type;
+	}
+
+	/**
+	 * A reference to a class or an interface of the standard library
+	 * with type arguments, made the first time it is asked for.
+	 * @param name The type's name in the standard library.
+	 * @param args The type arguments' type IDs, one or more.
+	 * @returns The reference's type ID, the same for the same name and
+	 *      arguments.
+	 */
+	libReferenceTo(name: string, args: readonly number[]): number {
+		const key = `${name}<${args.join(",")}>`;
+		const known = this.#libReferences.get(key);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		// The symbol the bare reference has names this one too.
+		const symbol = this.typeField(this.libReference(name), TY_SYMBOL);
+		const list = this.words.length + this.#pool.length;
+
+		this.#pool.push(args.length);
+
+		for (let i = 0; i < args.length; i++) {
+			this.#pool.push(args[i]);
+		}
+
+		const type = this.typeCount + this.#records.length / TYPE_WORDS;
+
+		this.#records.push(TYF_OBJECT, TYS_REFERENCE, symbol, list, 0, 0, 0, 0);
+		this.#libReferences.set(key, type);
 
 		return type;
 	}
