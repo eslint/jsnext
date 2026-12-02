@@ -150,6 +150,7 @@ import {
 	TYF_UNKNOWN,
 	TYF_VOID,
 	TYO_FILE,
+	TYO_GLOBAL,
 	TYO_LIB,
 	TYO_PACKAGE,
 	TYPE_ANY,
@@ -909,6 +910,13 @@ export class Types<TNode extends number = number> {
 	#freeLiterals: Set<number> | null = null;
 
 	/**
+	 * Symbol ID of a name another file declares to the record the walk
+	 * copied from that file's buffer for it. Built on the first question
+	 * about a name no scope of this file declares.
+	 */
+	#copies: Map<number, number> | null = null;
+
+	/**
 	 * Creates the query interface over a program's buffers.
 	 * @param types The type buffer returned by `inferTypes()`.
 	 * @param parsed The parse buffer the analysis ran over.
@@ -1197,19 +1205,9 @@ export class Types<TNode extends number = number> {
 				}
 			}
 
-			const symbol = this.#buffer.typeField(type, TY_SYMBOL);
-
-			if (symbol === 0) {
-				return type;
-			}
-
-			const target = this.#buffer.symbolField(symbol - 1, SY_TARGET);
-
-			if (target === 0) {
-				return type;
-			}
-
-			const declared = this.#buffer.declaredType(target - 1);
+			const declared = this.#declaredBy(
+				this.#buffer.typeField(type, TY_SYMBOL),
+			);
 
 			if (declared === TYPE_NONE || declared === type) {
 				return type;
@@ -1219,6 +1217,65 @@ export class Types<TNode extends number = number> {
 		}
 
 		return type;
+	}
+
+	/**
+	 * The type a symbol's name declares in this buffer. A name a scope of
+	 * the file declares is followed by its scope symbol. A class or an
+	 * interface another file declares has none unless the file imports
+	 * it by that name — a global, or a type the other file does not
+	 * export — and is followed to the record the walk copied for it,
+	 * which carries the symbol.
+	 * @param symbol The symbol's ID plus one, `0` for none.
+	 * @returns The declared type's ID, `TYPE_NONE` when the buffer holds
+	 *      no declaration of the name.
+	 */
+	#declaredBy(symbol: number): number {
+		if (symbol === 0) {
+			return TYPE_NONE;
+		}
+
+		const buffer = this.#buffer;
+		const target = buffer.symbolField(symbol - 1, SY_TARGET);
+
+		if (target !== 0) {
+			return buffer.declaredType(target - 1);
+		}
+
+		const origin = buffer.symbolField(symbol - 1, SY_ORIGIN);
+
+		if (
+			origin !== TYO_GLOBAL &&
+			origin !== TYO_FILE &&
+			origin !== TYO_PACKAGE
+		) {
+			return TYPE_NONE;
+		}
+
+		let copies = this.#copies;
+
+		if (copies === null) {
+			copies = new Map();
+
+			for (let type = 0; type < buffer.typeCount; type++) {
+				const shape = buffer.typeField(type, TY_SHAPE);
+				const named = buffer.typeField(type, TY_SYMBOL);
+
+				if (
+					named !== 0 &&
+					(shape & (TYS_CLASS | TYS_INTERFACE)) !== 0 &&
+					(shape & TYS_REFERENCE) === 0 &&
+					buffer.symbolField(named - 1, SY_TARGET) === 0 &&
+					!copies.has(named)
+				) {
+					copies.set(named, type);
+				}
+			}
+
+			this.#copies = copies;
+		}
+
+		return copies.get(symbol) ?? TYPE_NONE;
 	}
 
 	/**
@@ -2552,22 +2609,11 @@ export class Types<TNode extends number = number> {
 				return type;
 			}
 
-			let next = TYPE_NONE;
-
-			if (buffer.typeField(type, TY_DATA0) !== 0) {
-				// What its arguments make of a generic alias, or nothing.
-				next = buffer.typeField(type, TY_DATA1);
-			} else {
-				const symbol = buffer.typeField(type, TY_SYMBOL);
-				const target =
-					symbol === 0
-						? 0
-						: buffer.symbolField(symbol - 1, SY_TARGET);
-
-				if (target !== 0) {
-					next = buffer.declaredType(target - 1);
-				}
-			}
+			// What its arguments make of a generic alias, or nothing.
+			const next =
+				buffer.typeField(type, TY_DATA0) !== 0
+					? buffer.typeField(type, TY_DATA1)
+					: this.#declaredBy(buffer.typeField(type, TY_SYMBOL));
 
 			if (next === TYPE_NONE || next === type) {
 				return type;
@@ -3399,11 +3445,7 @@ export class Types<TNode extends number = number> {
 			return applied;
 		}
 
-		const symbol = buffer.typeField(type, TY_SYMBOL);
-		const target =
-			symbol === 0 ? 0 : buffer.symbolField(symbol - 1, SY_TARGET);
-		const declared =
-			target === 0 ? TYPE_NONE : buffer.declaredType(target - 1);
+		const declared = this.#declaredBy(buffer.typeField(type, TY_SYMBOL));
 
 		return declared === TYPE_NONE ? type : declared;
 	}
@@ -4770,7 +4812,11 @@ export class Types<TNode extends number = number> {
 
 		const origin = buffer.symbolField(symbol - 1, SY_ORIGIN);
 
-		if (origin !== TYO_FILE && origin !== TYO_PACKAGE) {
+		if (
+			origin !== TYO_FILE &&
+			origin !== TYO_PACKAGE &&
+			origin !== TYO_GLOBAL
+		) {
 			const target = buffer.symbolField(symbol - 1, SY_TARGET);
 
 			if (

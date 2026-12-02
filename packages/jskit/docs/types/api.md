@@ -84,12 +84,12 @@ package, or imported from a file — the same three-way provenance
     declaration and is not in any buffer's globals.
 
     A global keeps its name in the buffer that names it: `origin` is
-    `"global"`, as it is for a name nothing declares. What the walk read
-    through it is recorded at every node — `shape.area()` is a `number`
-    — but a query about the type itself, such as `getPropertyNames()` of
-    a value typed by a global interface, is answered as "not known",
-    since a reader is not handed the script's buffer. A file that imports
-    from one that uses globals should be given the same list.
+    `"global"`, as it is for a name nothing declares. A class or an
+    interface the file names is copied into the file's own buffer, so
+    `Types` answers for it with that buffer alone:
+    `getPropertyNames()` of a value typed by a global interface lists
+    its members, without the script's buffer in hand. A file that
+    imports from one that uses globals should be given the same list.
 
 ## Several files
 
