@@ -2368,9 +2368,14 @@ difference from the syntax tree and the library's buffer, and answer
     the syntax tree: the block, the `switch`, or the namespace body it is
     written in, or none at the top of the file. A namespace's is named by
     the path of namespaces to it, so that two bodies of one namespace are
-    one scope for what they export. Three places leave the scope unknown:
-    a declaration a namespace does not export, which is local to that body
-    unless the namespace is ambient, where everything is exported; one in
+    one scope for what they export. An ambient namespace exports every
+    declaration in its body unasked, so one written `declare`, or inside
+    one that is, is read that way — unless its body has an export that
+    is no declaration, `export {}` or `export =`, after which only what
+    says `export` is exported. Three places leave the scope unknown:
+    a declaration a namespace does not export and is not known to export
+    unasked, which is local to that body unless the file is a declaration
+    file, where every namespace is ambient and nothing here says so; one in
     `declare global` or `declare module "name"`; and one in a namespace
     written with a dotted name. A name with a declaration in such a place
     and any other declaration is `null`.
