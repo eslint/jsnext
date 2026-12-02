@@ -209,17 +209,23 @@ options, and where a file lives out of the toolkit:
 
 The result is a `Map` from each file to `{ parsed, scope, types,
 imports }`, entries and everything they reach, each after the files it
-imports. `imports` maps each specifier the file writes to the file the
+imports. `imports` maps each specifier the file needs to the file the
 host resolved it to, which is the lookup `resolveTypeExport()` follows a
 name by.
 
 What to know before reaching for it:
 
-- **It follows every import before it infers the file**, used or not.
-  The walk takes its buffers up front and cannot ask for one halfway.
-  Pointing `resolve` at a package's declaration files therefore reads
-  everything those files import. Start with relative imports only, and
-  add packages where a rule needs them.
+- **It follows an import only when a name needs it.** The walk takes its
+  buffers up front and cannot ask for one halfway, so the loop decides
+  beforehand: every `export … from` is followed, and an `import` is
+  followed when the file uses a name it binds, as a value or as a type.
+  `import "./setup"` and an import nothing uses are neither resolved nor
+  read, and the binding of an unused import has no type. A file with
+  fifty imports and one use reads one file.
+- **A file that is needed is read whole.** One name used from a package's
+  declaration file still reads that file and everything it needs in
+  turn. Start with relative imports only, and add packages where a rule
+  needs them.
 - **Two files that import each other cannot both go second.** The one
   reached first is inferred without the other's buffer; which that is
   turns on the order of the entries.
@@ -230,7 +236,8 @@ What to know before reaching for it:
 `moduleSpecifiersOf(parsed)` lists the specifiers of a file's `import`
 declarations and its `export … from`, each once and with escapes
 resolved: the keys `imports` is read by, for a host that would write the
-loop itself.
+loop itself. `neededModuleSpecifiersOf(parsed, scope)` lists those of
+them the walk would read a name from, which is what the loop follows.
 
 ## Usage
 

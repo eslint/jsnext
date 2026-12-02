@@ -8,6 +8,10 @@
  * imports. `inferProgramTypes()` is that loop and nothing else. It never
  * touches a file system and never parses: which file a specifier means,
  * and what a file's buffers are, it asks the host.
+ *
+ * It asks for no more than a file needs. A module whose names the file
+ * never uses, `import "./setup"` or an import left unused, tells the
+ * walk nothing, so its file is neither resolved nor read.
  */
 
 import {
@@ -18,9 +22,16 @@ import {
 	N_ExportAllDeclaration,
 	N_ExportNamedDeclaration,
 	N_ImportDeclaration,
+	N_ImportSpecifier,
 	supplySource,
 } from "../parse/index.js";
-import { BinaryAst } from "../scope/index.js";
+import {
+	BinaryAst,
+	R_RESOLVED,
+	ScopeBufferReader,
+	V_IDENTIFIERS,
+} from "../scope/index.js";
+import { typeNodeHandle } from "./handles.js";
 
 /**
  * The buffers of one file, as a host hands them to
@@ -54,11 +65,12 @@ export interface ProgramFile<Id> {
 	types: ArrayBuffer;
 
 	/**
-	 * Each module specifier the file writes that the host resolved to a
+	 * Each module specifier the file needs that the host resolved to a
 	 * file it could read, as written, to that file. This is the lookup
 	 * `resolveTypeExport()` takes. A specifier that names an ambient
 	 * module one of the host's `globals` declares is not here: it means
-	 * that declaration, and no file.
+	 * that declaration, and no file. Neither is one the file uses no name
+	 * of, which the host was never asked about.
 	 */
 	imports: ReadonlyMap<string, Id>;
 }
@@ -71,7 +83,8 @@ export interface ProgramHost<Id> {
 	 * Says which file a module specifier means.
 	 * @param specifier The specifier as the importing file writes it.
 	 *      One that names an ambient module a file of `globals`
-	 *      declares, `declare module "name"`, is never asked about.
+	 *      declares, `declare module "name"`, is never asked about, and
+	 *      neither is one the file uses no name of.
 	 * @param importer The file that writes it.
 	 * @returns The file, or `null` for a module to leave alone: one that
 	 *      is no file, or one the caller does not want followed.
@@ -153,6 +166,121 @@ export function moduleSpecifiersOf(
 	return Array.from(found);
 }
 
+/**
+ * Lists the modules a file needs the type buffers of: those of
+ * `moduleSpecifiersOf()` that the walk would read a name from. Every
+ * `export … from` is one, since the names are the file's own exports.
+ * An `import` is one when the file uses a name it binds, as a value or
+ * as a type. `import "./setup"` binds none, and an import nothing uses
+ * tells the walk nothing, so neither is listed.
+ * @param parsed The parse buffer returned by `parse()`.
+ * @param scope The scope buffer returned by `analyze()` over it.
+ * @param text The program text, for a buffer that cannot otherwise reach
+ *      it.
+ * @returns The specifiers, with any escapes resolved, each once, in
+ *      source order.
+ * @throws {TypeError} When a buffer is not what it is passed as, or the
+ *      source text is unreachable and `text` does not supply it.
+ */
+export function neededModuleSpecifiersOf(
+	parsed: ArrayBufferLike,
+	scope: ArrayBufferLike,
+	text?: string,
+): string[] {
+	if (text !== undefined) {
+		supplySource(parsed, text);
+	}
+
+	const reader = new AstReader(parsed);
+	const ast = new BinaryAst(reader);
+	const statements = reader.field(reader.root, NODE_A);
+	const size = reader.listSize(statements);
+	const found = new Set<string>();
+
+	// The handle of every identifier that declares a name the file uses.
+	let used: Set<number> | null = null;
+
+	for (let i = 0; i < size; i++) {
+		const statement = reader.listItem(statements, i);
+		let source = 0;
+
+		switch (reader.kind(statement)) {
+			case N_ExportAllDeclaration:
+				source = reader.field(statement, NODE_B);
+				break;
+
+			case N_ExportNamedDeclaration:
+				source = reader.field(statement, NODE_C);
+				break;
+
+			case N_ImportDeclaration: {
+				const specifiers = reader.field(statement, NODE_A);
+				const count = reader.listSize(specifiers);
+
+				if (count !== 0) {
+					used ??= usedDeclarations(new ScopeBufferReader(scope));
+				}
+
+				for (let j = 0; j < count && source === 0; j++) {
+					const specifier = reader.listItem(specifiers, j);
+					const local =
+						reader.kind(specifier) === N_ImportSpecifier
+							? reader.field(specifier, NODE_B)
+							: reader.field(specifier, NODE_A);
+
+					if (used!.has(typeNodeHandle(reader, local))) {
+						source = reader.field(statement, NODE_B);
+					}
+				}
+
+				break;
+			}
+
+			default:
+				break;
+		}
+
+		if (source !== 0) {
+			found.add(ast.literalString(source));
+		}
+	}
+
+	return Array.from(found);
+}
+
+/**
+ * Finds the declarations of every name a file refers to.
+ * @param scope The reader over the file's scope buffer.
+ * @returns The handle of each identifier that declares a symbol some
+ *      reference resolves to.
+ */
+function usedDeclarations(scope: ScopeBufferReader): Set<number> {
+	const referenced = new Uint8Array(scope.symbolCount);
+	const handles = new Set<number>();
+
+	for (let i = 0; i < scope.referenceCount; i++) {
+		const resolved = scope.referenceField(i, R_RESOLVED);
+
+		if (resolved !== 0) {
+			referenced[resolved - 1] = 1;
+		}
+	}
+
+	for (let symbol = 0; symbol < referenced.length; symbol++) {
+		if (referenced[symbol] === 1) {
+			const idents = scope.listItems(
+				scope.symbolField(symbol, V_IDENTIFIERS),
+			);
+
+			for (let i = 0; i < idents.length; i++) {
+				handles.add(idents[i]);
+			}
+		}
+	}
+
+	return handles;
+}
+
 /** A file whose imports are being followed. */
 interface Frame<Id> {
 	/** The file. */
@@ -161,11 +289,17 @@ interface Frame<Id> {
 	/** Its buffers. */
 	source: ProgramSource;
 
-	/** The specifiers it writes. */
+	/** The specifiers it needs the buffers of. */
 	specifiers: string[];
 
 	/** How many of them have been followed. */
 	at: number;
+
+	/** Whether the one being followed has been resolved. */
+	asked: boolean;
+
+	/** The file it was resolved to, `null` for none. */
+	target: Id | null;
 
 	/** The type buffer found for each, by specifier. */
 	buffers: Record<string, ArrayBufferLike>;
@@ -231,8 +365,14 @@ export function inferFile<Id>(
 		stack.push({
 			id,
 			source,
-			specifiers: moduleSpecifiersOf(source.parsed, source.text),
+			specifiers: neededModuleSpecifiersOf(
+				source.parsed,
+				source.scope,
+				source.text,
+			),
 			at: 0,
+			asked: false,
+			target: null,
 			buffers: {},
 			resolved: new Map(),
 		});
@@ -248,10 +388,17 @@ export function inferFile<Id>(
 		if (frame.at < frame.specifiers.length) {
 			const specifier = frame.specifiers[frame.at];
 
-			// An ambient module is its declaration, whatever file there is.
-			const target = ambient.has(specifier)
-				? null
-				: host.resolve(specifier, frame.id);
+			// Asked once, however long the file it means takes to infer.
+			if (!frame.asked) {
+				frame.asked = true;
+
+				// An ambient module is its declaration, whatever file there is.
+				frame.target = ambient.has(specifier)
+					? null
+					: host.resolve(specifier, frame.id);
+			}
+
+			const target = frame.target;
 
 			/*
 			 * A file that is still open imports this one, directly or
@@ -273,6 +420,7 @@ export function inferFile<Id>(
 			}
 
 			frame.at++;
+			frame.asked = false;
 			continue;
 		}
 

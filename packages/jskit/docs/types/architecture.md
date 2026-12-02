@@ -1900,11 +1900,18 @@ Three decisions keep it that small:
   resolution, and what a file's buffers are depends on parse options read
   off its name. Both stay outside: `resolve()` and `read()` are the only
   two questions asked, and the loop never sees a path or a file system.
-- **Buffers are built up front, not on demand.** The walk cannot stop
-  halfway to ask for a buffer — in the native implementation that would be
-  a call back across the Node-API boundary mid-walk — so every import of
-  a file is followed before the file is inferred. `resolve()` answering
-  `null` is the bound, and a `cache` map is the memo.
+- **Buffers are built up front, but only those a name needs.** The walk
+  cannot stop halfway to ask for a buffer — in the native implementation
+  that would be a call back across the Node-API boundary mid-walk — so
+  what a file needs is settled before it is inferred, from its parse and
+  scope buffers alone. `neededModuleSpecifiersOf()` lists every
+  `export … from`, whose names are the file's own exports, and each
+  `import` one of whose bindings some reference resolves to. An import
+  that binds nothing, or nothing the file uses, is never handed to
+  `resolve()`. The walk would have read nothing of it but the type of
+  the unused binding itself, which is now not known. Laziness stops at
+  the file: one that is needed is read whole. `resolve()` answering
+  `null` is the bound on that, and a `cache` map is the memo.
 - **A cycle is broken where it is found.** A file still open when it is
   imported again is skipped, and the importing file is inferred without
   that buffer, exactly as a host with no buffer for it would have it. The

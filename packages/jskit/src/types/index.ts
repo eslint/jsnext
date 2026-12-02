@@ -43,7 +43,7 @@ export type {
 	TypeOrigin,
 	TypePredicate,
 } from "./types.js";
-export { moduleSpecifiersOf } from "./program.js";
+export { moduleSpecifiersOf, neededModuleSpecifiersOf } from "./program.js";
 export type { ProgramFile, ProgramHost, ProgramSource } from "./program.js";
 export { toTypeTree } from "./to-type-tree.js";
 export type {
@@ -258,10 +258,13 @@ export function inferTypes(
  * hands each the buffers of those. It reads no file system and parses
  * nothing; a host that resolves nothing gets its entries inferred alone.
  *
- * The whole of a file's imports is followed before the file is inferred,
- * whether or not the program goes on to use what they export: the walk
- * takes its buffers up front. `resolve` answering `null` is how a host
- * bounds that, and `cache` is how it pays for a file once.
+ * A file's imports are followed before the file is inferred, since the
+ * walk takes its buffers up front, but only those a name needs: an
+ * `import` that binds no name, or none the file goes on to use, is
+ * neither resolved nor read. `neededModuleSpecifiersOf()` is that list.
+ * What a file does use is read whole, with what it needs in turn;
+ * `resolve` answering `null` is how a host bounds that, and `cache` is
+ * how it pays for a file once.
  *
  * Two files that import each other cannot both go second. The one
  * reached first is inferred without the other's buffer, so which names it
