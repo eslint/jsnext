@@ -1990,8 +1990,25 @@ or constructed. Where they do not, it is the first part alone, marked
 list them all. The class comes first among the parts, since it is the
 declaration with a constructor to copy beside it.
 
-The standard library is asked first, so a script that adds to `Array`
-changes nothing here.
+The standard library is asked first for a **name**, so a script's
+`interface Array<T> { }` never replaces the library's. What it adds is
+read where a member of the library's interface is looked up:
+`#foreignMember()`, asked of the library's buffer, first asks
+`#addedMember()` whether a globals buffer declares an interface of that
+name with that member. One buffer alone doing so, with the library's own
+declaration having no member of the name and the two writing the same
+type parameters, makes the member that buffer's — rewritten for the
+library's parameters by `#reparametered()`, so that the caller applies
+the reference's type arguments as it does to any member of the library.
+Asking first is what lets an addition come before a member a base has,
+as `name` on `TypeError` comes before `Error`'s. A member two buffers
+add, or one the library declares too, is an overload or a repeat, and is
+not read from either. `#libraryAdded` keeps the buffers that add to each
+interface, so a walk given no globals pays one comparison a lookup.
+
+The queries know none of this: a library type's property list, call and
+index signatures, and flags are read from the library's buffer, which
+no script's additions are in.
 
 A module declares globals in `declare global { }`, which are none of its
 exports. `#writeGlobal()` lists them the way an

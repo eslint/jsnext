@@ -1468,6 +1468,12 @@ export class TypesWalker {
 	readonly #partHidden = new Map<number, ForeignSource>();
 
 	/**
+	 * Type ID, in the library's buffer, of an interface to the buffers of
+	 * `#globals` that declare an interface of its name, and so add to it.
+	 */
+	readonly #libraryAdded = new Map<number, ForeignSource[]>();
+
+	/**
 	 * A name to what the buffers of `#globals` make of it, `null` for a
 	 * name none declares.
 	 */
@@ -18188,6 +18194,15 @@ export class TypesWalker {
 		const parts = this.#mergedParts(source, declared);
 
 		if (parts.length === 0) {
+			// What a script adds to the library's interface comes first.
+			if (source === this.#library && this.#globals.length !== 0) {
+				const added = this.#addedMember(source, declared, name, depth);
+
+				if (added !== undefined) {
+					return added;
+				}
+			}
+
 			return this.#partMember(source, declared, name, depth);
 		}
 
@@ -18204,6 +18219,168 @@ export class TypesWalker {
 			name,
 			depth,
 			source,
+		);
+	}
+
+	/**
+	 * The buffers given as globals that add to an interface of the
+	 * standard library: `interface Array<T> { last(): T }` in a script.
+	 * @param library The library's buffer.
+	 * @param declared The interface's type ID in it.
+	 * @returns The buffers that declare an interface of that name.
+	 */
+	#addedTo(library: ForeignSource, declared: number): ForeignSource[] {
+		let parts = this.#libraryAdded.get(declared);
+
+		if (parts !== undefined) {
+			return parts;
+		}
+
+		const reader = library.types.reader;
+		const symbol = reader.typeField(declared, TY_SYMBOL);
+
+		parts = NO_SOURCES;
+
+		if (symbol !== 0) {
+			const name = reader.string(reader.symbolField(symbol - 1, SY_NAME));
+
+			// A type inside a namespace is no global of that name.
+			if (this.#foreignDeclared(library, name) === declared) {
+				const found: ForeignSource[] = [];
+
+				for (let i = 0; i < this.#globals.length; i++) {
+					const part = this.#globals[i];
+					const added = this.#foreignDeclared(part, name);
+
+					if (
+						added !== TYPE_NONE &&
+						(part.types.reader.typeField(added, TY_SHAPE) &
+							TYS_CLASS) ===
+							0
+					) {
+						found.push(part);
+					}
+				}
+
+				if (found.length !== 0) {
+					parts = found;
+				}
+			}
+		}
+
+		this.#libraryAdded.set(declared, parts);
+
+		return parts;
+	}
+
+	/**
+	 * The names of the type parameters a class or interface another
+	 * buffer holds is declared with.
+	 * @param source The buffer.
+	 * @param declared The class's or interface's type ID in that buffer.
+	 * @returns The names, `null` where two declarations in that buffer
+	 *      write different ones.
+	 */
+	#parameterNames(source: ForeignSource, declared: number): string[] | null {
+		const reader = source.types.reader;
+		const run = reader.listItems(reader.typeParameters(declared));
+		const names: string[] = [];
+
+		for (let i = 1; i < run.length; i++) {
+			const text = reader.string(
+				reader.symbolField(
+					reader.typeField(run[i], TY_SYMBOL) - 1,
+					SY_NAME,
+				),
+			);
+
+			if (i <= run[0]) {
+				names.push(text);
+			} else if (names[(i - 1) % run[0]] !== text) {
+				return null;
+			}
+		}
+
+		return names;
+	}
+
+	/**
+	 * The type of a member a script adds to an interface of the standard
+	 * library. The declarations merge, so a member one script alone
+	 * declares is that script's, and one that two declare, or one the
+	 * library's own declaration has too, is an overload or a repeat and
+	 * is not read.
+	 * @param library The library's buffer.
+	 * @param declared The interface's type ID in it.
+	 * @param name The member's name.
+	 * @param depth How many bases remain to follow.
+	 * @returns The type ID in this buffer, in terms of the library's type
+	 *      parameters; `TYPE_NONE` for a member that is added and not
+	 *      read, and `undefined` for one no script adds.
+	 */
+	#addedMember(
+		library: ForeignSource,
+		declared: number,
+		name: string,
+		depth: number,
+	): number | undefined {
+		const parts = this.#addedTo(library, declared);
+
+		if (parts.length === 0) {
+			return undefined;
+		}
+
+		const reader = library.types.reader;
+		const global = reader.string(
+			reader.symbolField(
+				reader.typeField(declared, TY_SYMBOL) - 1,
+				SY_NAME,
+			),
+		);
+		let owner: ForeignSource | null = null;
+
+		for (let i = 0; i < parts.length; i++) {
+			if (
+				parts[i].types.memberOf(
+					this.#foreignDeclared(parts[i], global),
+					name,
+				) !== -1
+			) {
+				if (owner !== null) {
+					return TYPE_NONE;
+				}
+
+				owner = parts[i];
+			}
+		}
+
+		if (owner === null) {
+			return undefined;
+		}
+
+		if (library.types.memberOf(declared, name) !== -1) {
+			return TYPE_NONE;
+		}
+
+		const added = this.#foreignDeclared(owner, global);
+		const theirs = this.#parameterNames(owner, added);
+		const ours = this.#parameterNames(library, declared);
+
+		// The checker merges only declarations that write one list.
+		if (
+			theirs === null ||
+			ours === null ||
+			theirs.length !== ours.length ||
+			theirs.some((text, i) => text !== ours[i])
+		) {
+			return TYPE_NONE;
+		}
+
+		return this.#reparametered(
+			owner,
+			library,
+			global,
+			this.#partMember(owner, added, name, depth),
 		);
 	}
 

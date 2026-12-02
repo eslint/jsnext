@@ -1131,6 +1131,11 @@ pub struct TypesWalker<'a, 'b> {
     /// exporting it, to that part: such a name is found nowhere else.
     part_hidden: HashMap<u32, usize>,
 
+    /// Type ID, in the library's buffer, of an interface to the buffers
+    /// of `globals` that declare an interface of its name, and so add to
+    /// it.
+    library_added: HashMap<u32, Vec<usize>>,
+
     /// The buffers of the scripts whose globals the program can name, as
     /// positions in `sources`, in the order given.
     globals: Vec<usize>,
@@ -1549,6 +1554,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             module_parts: HashMap::new(),
             part_sources: HashMap::new(),
             part_hidden: HashMap::new(),
+            library_added: HashMap::new(),
             hidden_declared: HashMap::new(),
             imported_aliases: HashMap::new(),
             imported_entries: HashMap::new(),
@@ -15369,6 +15375,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let parts = self.merged_parts(source, declared);
 
         if parts.is_empty() {
+            // What a script adds to the library's interface comes first.
+            if self.library == Some(source) && !self.globals.is_empty() {
+                if let Some(added) = self.added_member(source, declared, name, depth) {
+                    return added;
+                }
+            }
+
             return self.part_member(source, declared, name, depth);
         }
 
@@ -15378,6 +15391,120 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             .to_vec();
 
         self.merged_global_member(&parts, &global, name, depth, source)
+    }
+
+    /// The buffers given as globals that add to an interface of the
+    /// standard library, `interface Array<T> { last(): T }` in a script:
+    /// those that declare an interface of that name.
+    fn added_to(&mut self, library: usize, declared: u32) -> Vec<usize> {
+        if let Some(parts) = self.library_added.get(&declared) {
+            return parts.clone();
+        }
+
+        let types = self.sources[library].types;
+        let symbol = types.type_field(declared, TY_SYMBOL);
+        let mut parts: Vec<usize> = Vec::new();
+
+        if symbol != 0 {
+            let name = types.string(types.symbol_field(symbol - 1, SY_NAME));
+
+            // A type inside a namespace is no global of that name.
+            if self.foreign_declared(library, name) == declared {
+                for i in 0..self.globals.len() {
+                    let part = self.globals[i];
+                    let added = self.foreign_declared(part, name);
+
+                    if added != TYPE_NONE
+                        && (self.sources[part].types.type_field(added, TY_SHAPE) & TYS_CLASS) == 0
+                    {
+                        parts.push(part);
+                    }
+                }
+            }
+        }
+
+        self.library_added.insert(declared, parts.clone());
+
+        parts
+    }
+
+    /// The names of the type parameters a class or interface another
+    /// buffer holds is declared with; `None` where two declarations in
+    /// that buffer write different ones.
+    fn parameter_names(&self, source: usize, declared: u32) -> Option<Vec<&'b [u16]>> {
+        let types = self.sources[source].types;
+        let run = types.list_items(types.type_parameters(declared));
+        let mut names: Vec<&[u16]> = Vec::new();
+
+        for i in 1..run.len() {
+            let text =
+                types.string(types.symbol_field(types.type_field(run[i], TY_SYMBOL) - 1, SY_NAME));
+
+            if i <= run[0] as usize {
+                names.push(text);
+            } else if names[(i - 1) % run[0] as usize] != text {
+                return None;
+            }
+        }
+
+        Some(names)
+    }
+
+    /// The type of a member a script adds to an interface of the standard
+    /// library, in terms of the library's type parameters. The
+    /// declarations merge, so a member one script alone declares is that
+    /// script's, and one that two declare, or one the library's own
+    /// declaration has too, is an overload or a repeat and is not read:
+    /// `TYPE_NONE`. `None` for a member no script adds.
+    fn added_member(
+        &mut self,
+        library: usize,
+        declared: u32,
+        name: &[u16],
+        depth: u32,
+    ) -> Option<u32> {
+        let parts = self.added_to(library, declared);
+
+        if parts.is_empty() {
+            return None;
+        }
+
+        let types = self.sources[library].types;
+        let global = types.string(types.symbol_field(types.type_field(declared, TY_SYMBOL) - 1, SY_NAME));
+        let mut owner: Option<usize> = None;
+
+        for &part in &parts {
+            let added = self.foreign_declared(part, global);
+
+            if self.sources[part].types.member_of(added, name).is_some() {
+                if owner.is_some() {
+                    return Some(TYPE_NONE);
+                }
+
+                owner = Some(part);
+            }
+        }
+
+        let owner = owner?;
+
+        if types.member_of(declared, name).is_some() {
+            return Some(TYPE_NONE);
+        }
+
+        let added = self.foreign_declared(owner, global);
+
+        // The checker merges only declarations that write one list.
+        match (
+            self.parameter_names(owner, added),
+            self.parameter_names(library, declared),
+        ) {
+            (Some(theirs), Some(ours)) if theirs == ours => {}
+            _ => return Some(TYPE_NONE),
+        }
+
+        let member = self.part_member(owner, added, name, depth);
+
+        Some(self.reparametered(owner, library, global, member))
     }
 
     /// The type parameters of a class or interface another buffer holds,
