@@ -588,8 +588,9 @@ isNamespace, isDeprecated, source }`, in source order. A module lists
     file declares is read off the standard library, a type for
     `PromiseLike` and both for `Promise`. What is left "not known": a
     name that comes from a file no buffer was given for, a default
-    export of a name nothing declares, and a namespace that exports
-    names by a list, `export { a }`, which may name anything.
+    export of a name nothing declares, and a namespace declared with no
+    block. A namespace that exports names by a list, `export { a }`, is
+    a value where a name in the list is.
 
     `source` is where a name comes from, for one the file exports from
     another — `export { a } from "./a.js"`, or an import exported

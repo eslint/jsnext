@@ -230,12 +230,42 @@ export namespace Types { export interface A {} }`).types,
 		expect(listed[1].typeId).not.toBe(0);
 	});
 
-	it("claims nothing for a namespace whose declarations do not say", () => {
+	it("follows the names a namespace exports by a list", () => {
 		const code = `const outside = 1;
-export namespace Listed { export { outside }; }
-export declare namespace Bodiless;`;
+type Outside = 1;
+export namespace OfValue { export { outside }; }
+export namespace OfType { export { Outside }; }
+export namespace Nearest { type outside = 1; export { outside }; }
+export namespace Mixed { const a = 1; type T = 1; export { T }; }
+export namespace Renamed { function f() {} export { f as g }; }
+export namespace Missing { export { nothing }; }
+export namespace Inner { namespace Types { export type T = 1; } export { Types }; }
+export namespace Deep { export namespace Deeper { export { Outside, outside }; } }
+export namespace Both { class C {} interface C { x: 1 } export { C }; }`;
 
-		expect(meaningsOf(code)[0]).toBe("Listed: unknown");
+		expect(meaningsOf(code)).toEqual([
+			"OfValue: value namespace",
+			"OfType: neither namespace",
+
+			// The nearest block that declares the name says.
+			"Nearest: neither namespace",
+
+			// A value that is not exported makes the namespace one all the same.
+			"Mixed: value namespace",
+			"Renamed: value namespace",
+
+			// A name nothing declares may be a value.
+			"Missing: value namespace",
+			"Inner: neither namespace",
+			"Deep: value namespace",
+			"Both: value namespace",
+		]);
+	});
+
+	it("claims nothing for a namespace whose declarations do not say", () => {
+		const code = `export declare namespace Bodiless;`;
+
+		expect(meaningsOf(code)).toEqual(["Bodiless: unknown"]);
 	});
 
 	it("keeps what a declaration says where a namespace joins it", () => {
