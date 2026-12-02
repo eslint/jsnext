@@ -340,16 +340,51 @@ describe("the list of a primitive's members", () => {
 		).toEqual([]);
 	});
 
-	it("answers null where the file declares the interface too", () => {
+	it("lists what a script adds to the interface after the library's", () => {
 		const code = `
-			interface Number { extra(): void }
+			interface Number { extra(): void; toFixed(a: string, b: string): string }
+			interface Number { more: string }
 			declare const n: number; n;
 		`;
 		const fixture = typesOf(code);
 
 		expect(
 			fixture.queries.propertyNamesById(typeAt(fixture, code, "n")),
-		).toBe(null);
+		).toEqual([
+			"toString",
+			"toFixed",
+			"toExponential",
+			"toPrecision",
+			"valueOf",
+			"toLocaleString",
+			"extra",
+			"more",
+		]);
+
+		// A member that is added has a name and no type.
+		expect(
+			fixture.queries.propertyTypeIdById(
+				typeAt(fixture, code, "n"),
+				"extra",
+			),
+		).toBe(0);
+	});
+
+	it("answers null where what a script adds is more than names", () => {
+		for (const added of [
+			"interface Number { [key: string]: unknown }",
+			"interface Number extends Date {}",
+			"interface Number { (): void }",
+			"class Number {}",
+			"interface Number { a: 1 } function f() { interface Number { b: 2 } }",
+		]) {
+			const code = `${added}\ndeclare const n: number; n;`;
+			const fixture = typesOf(code);
+
+			expect(
+				fixture.queries.propertyNamesById(typeAt(fixture, code, "n")),
+			).toBe(null);
+		}
 	});
 
 	it("reads the library's interface where the file declares another of its name", () => {

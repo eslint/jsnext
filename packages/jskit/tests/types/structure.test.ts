@@ -376,6 +376,58 @@ a; c; m; o; k; h; read;`;
 		expect(propertiesAt(code, "k;")).toEqual(["k", "more"]);
 	});
 
+	it("lists an interface a script declares under a name of the library's", () => {
+		const code = `interface Date { stamp: number }
+interface Date { again: number; stamp: number }
+interface Error { code: number }
+interface Promise<T> { settle(): void }
+interface Mine { a: 1 }
+interface Set<U> { other: U }
+interface RegExp extends Date { r: 1 }
+declare const d: Date; declare const e: Error; declare const te: TypeError;
+declare const p: Promise<string>; declare const m: Mine;
+declare const st: Set<string>; declare const re: RegExp;
+d; e; te; p; m; st; re;`;
+
+		// The library's, then the script's, then those under a symbol.
+		expect(propertiesAt(code, "d;")!.slice(-4)).toEqual([
+			"toJSON",
+			"stamp",
+			"again",
+			"[Symbol.toPrimitive]",
+		]);
+		expect(propertiesAt(code, "e;")).toEqual([
+			"name",
+			"message",
+			"stack",
+			"cause",
+			"code",
+		]);
+		expect(propertiesAt(code, "p;")).toEqual([
+			"then",
+			"catch",
+			"finally",
+			"settle",
+			"[Symbol.toStringTag]",
+		]);
+
+		// What is added to a base is the base's.
+		expect(propertiesAt(code, "te;")).toEqual([
+			"name",
+			"message",
+			"stack",
+			"cause",
+			"code",
+		]);
+
+		// A name the library does not declare is the script's alone.
+		expect(propertiesAt(code, "m;")).toEqual(["a"]);
+
+		// Other type parameters, or a base, are more than names.
+		expect(propertiesAt(code, "st;")).toBeNull();
+		expect(propertiesAt(code, "re;")).toBeNull();
+	});
+
 	it("answers null where a declaration's scope is not known", () => {
 		const code = `namespace N { interface Kept { a: number } export declare const one: Kept; }
 namespace N { interface Kept { b: number } export declare const two: Kept; }
@@ -811,10 +863,20 @@ untyped;`;
 		expect(propertiesAt(`const made = [1, 2]; made;`, "made;")).toContain(
 			"push",
 		);
+
+		// With what a script adds, before the members under a symbol.
 		expect(
 			propertiesAt(
 				`declare function take(x: [number, number]): void; take([1, 2]);
 interface Array<T> { more: T } declare const list: string[]; list;`,
+				"list;",
+			)!.slice(-3),
+		).toEqual(["more", "[Symbol.iterator]", "[Symbol.unscopables]"]);
+
+		// Other type parameters are no declaration of the same interface.
+		expect(
+			propertiesAt(
+				`interface Array<U> { more: U } declare const list: string[]; list;`,
 				"list;",
 			),
 		).toBeNull();

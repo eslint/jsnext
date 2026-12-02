@@ -2388,7 +2388,14 @@ difference from the syntax tree and the library's buffer, and answer
   Only the names: an ID of that buffer means nothing in this one, so the
   types of those members are read as before, through
   `getPropertyTypeId()`. A library type with a call signature is
-  `null`, as is one this file declares more of. One with an index
+  `null`. One this file declares more of is `null` too, unless every
+  declaration is an `interface` at the top of a script, which is the
+  global's: `#ownAddedNames()` reads the names off those records, and
+  they follow the library's own and come before its members under a
+  symbol, which the checker lists last. The record such a declaration
+  makes is read the same way — `#globalInterface()` says it is the
+  library's type and not the file's alone — and so is a primitive
+  whose boxing interface the script adds to. One with an index
   signature lists its names and answers `null` for its index signatures,
   whose types have no ID here.
 
