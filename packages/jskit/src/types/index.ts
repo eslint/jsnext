@@ -95,10 +95,12 @@ export interface InferTypesOptions {
 	 * name no scope of the program declares, and the standard library
 	 * does not either, is typed by what the one buffer here that declares
 	 * it says. Only a script declares globals this way — a file with no
-	 * `import` and no `export` — so a module's buffer is passed over, and
-	 * so is a name two of the buffers declare, since those declarations
-	 * merge and no one buffer describes the result. Which files are in
-	 * reach is the caller's to decide.
+	 * `import` and no `export` — so a module's buffer is passed over. A
+	 * class or an interface several of the buffers declare has the
+	 * members of each, where none takes type parameters; any other name
+	 * two of them make the same kind of thing is typed by neither, since
+	 * no one buffer describes what the declarations merge into. Which
+	 * files are in reach is the caller's to decide.
 	 */
 	globals?: readonly ArrayBufferLike[];
 }

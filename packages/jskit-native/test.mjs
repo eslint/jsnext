@@ -345,6 +345,95 @@ if (binding === null) {
 		);
 	});
 
+	test("inferTypes parity: a global several files declare", () => {
+		const one = jskit.parse(
+			[
+				"interface Merged { a: string; shared(): number }",
+				"interface Wide2 extends Merged { w: boolean }",
+				"declare class Klass { k: number; static make(): Klass }",
+				"interface Split { s: string }",
+				"type Many<T> = T[]; type Pair<A, B = A> = { first: A; second: B };",
+				"interface Over { m(a: string): string }",
+				"interface GenM<T> { g: T }",
+				"interface BaseA { fromA: 1; both: 1; same: string }",
+				"interface Deriv extends BaseA { own: 1 }",
+				"declare function twice(a: string): string;",
+				"declare namespace Spread { const one: 1 }",
+				"interface Keyed { named: 1 } interface Indexed { [key: string]: number }",
+				"interface Called { (): 1 } interface Short { [Symbol.iterator]: 1 }",
+				"declare enum Color { Red } type Alias = 1;",
+			].join("\n"),
+		);
+		const two = jskit.parse(
+			[
+				"interface Merged { b: number }",
+				"interface Klass { extra: string }",
+				"declare const Split: { create(): Split };",
+				"interface Over { m(a: number): number }",
+				"interface GenM<T> { h: T }",
+				"interface BaseB { fromB: 2; both: 2; same: string }",
+				"interface Deriv extends BaseB { other: 2 }",
+				"declare function twice(a: number): number;",
+				"declare namespace Spread { const two: 2 }",
+				"interface Keyed { [key: string]: number } interface Indexed { [key: number]: 1 }",
+				"interface Called { (): 2; c: 1 } interface Short { s: 1 }",
+				"interface Color { c: 1 } interface Alias { a: 1 }",
+			].join("\n"),
+		);
+		const three = jskit.parse(
+			"declare class Merged { c: boolean; static count: number }",
+		);
+		const using = jskit.parse(
+			[
+				"declare const merged: Merged; declare const wide: Wide2; declare const over: Over;",
+				"declare const gen: GenM<string>; declare const deriv: Deriv; declare const many: Many<string>;",
+				"declare const pair: Pair<number>; declare const keyed: Keyed; declare const indexed: Indexed;",
+				"declare const called: Called; declare const short: Short; declare const color: Color; declare const alias: Alias;",
+				"merged.a; merged.b; merged.c; merged.shared(); merged.none; wide.b; wide.a; wide.w;",
+				"new Klass().k; new Klass().extra; Klass.make().extra; Split.create().s;",
+				"over.m; gen.g; gen.h; deriv.own; deriv.other; deriv.fromA; deriv.fromB; deriv.both; deriv.same;",
+				"many; pair.first; pair.second; twice; Spread.one; keyed.named; keyed.other; indexed; called; short; color; alias;",
+				"class Mine extends Klass { z = 1; } new Mine().extra; new Mine().k; new Merged(); Merged.count;",
+				"export function make(): Merged { return null!; }",
+				"export function wider(): Wide2 { return null!; }",
+				"export { Mine }; export default Split;",
+			].join("\n"),
+		);
+		const first = jskit.inferTypes(one, jskit.analyze(one));
+		const second = jskit.inferTypes(two, jskit.analyze(two));
+		const third = jskit.inferTypes(three, jskit.analyze(three));
+		const scope = jskit.analyze(using);
+
+		for (const globals of [
+			[first, second],
+			[second, first],
+			[first, second, third],
+			[third, second, first],
+			[second],
+		]) {
+			assertParity(() => jskit.inferTypes(using, scope, { globals }));
+			assertParity(() =>
+				jskit.inferTypes(using, scope, { globals, lib: false }),
+			);
+		}
+
+		const exporting = jskit.inferTypes(using, scope, {
+			globals: [first, second],
+		});
+		const importing = jskit.parse(
+			'import { make, wider, Mine } from "./a"; make().b; wider().b; new Mine().extra;',
+		);
+
+		for (const globals of [[first, second], [first], []]) {
+			assertParity(() =>
+				jskit.inferTypes(importing, jskit.analyze(importing), {
+					imports: { "./a": exporting },
+					globals,
+				}),
+			);
+		}
+	});
+
 	test("parse errors carry ParseError fields", () => {
 		assert.throws(
 			() => jskit.parse("const ="),

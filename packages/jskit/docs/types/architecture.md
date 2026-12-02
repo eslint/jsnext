@@ -1938,17 +1938,47 @@ A name is read from the **one** buffer that declares it:
   up again, so a member read through it is typed.
 - An alias or an enum in a type position is what its name names, brought
   in whole: `Id` is `string | number`. An alias that takes type
-  arguments is not read and stays unresolved.
+  arguments is applied to them as one named through an imported
+  namespace is, by `#foreignQualified()`: `Many<string>` is `string[]`.
 - A namespace's types are reached by qualified name, `NS.Inner`, the way
   the library's `Intl.DateTimeFormat` is.
 
-A name declared by two of the buffers is read from neither. Declarations
-of one global merge across scripts — interfaces add members, functions add
-overloads — and what a single buffer says of a merged name is true of a
-part of it only; the lookup counts the buffers that export the name and
-answers for exactly one. The standard library is asked first, so a script
-that adds to `Array` changes nothing here. `declare global` inside a
-module is not in a script's exports and is not read.
+Declarations of one global merge across scripts, so what a single buffer
+says of a name another buffer declares too is true of a part of it only.
+`#globalNamed()` collects every buffer that exports the name and decides
+what, if anything, they make between them:
+
+- **One buffer** is the whole of it, as above.
+- **A value in one and a type in another** — the usual
+  `interface Store` beside `declare const Store` — are read apart: the
+  value from the one buffer that makes the name a value, the type from
+  the one that makes it a type.
+- **Several classes and interfaces** merge into one type where none of
+  them takes type parameters. There is no one record to follow then, so
+  the name has no source: `#sourceOf()` answers nothing, which keeps
+  every reader of a single record quiet — index signatures, call
+  signatures, heritage — and the two that matter ask for the parts
+  themselves. A member read goes to `#mergedGlobalMember()`: a member one
+  declaration has is that declaration's, one that two have is an
+  overload or a repeat and is not read, and one that none has is read
+  through the bases of each, where all that inherit it agree. And
+  `#copyDeclared()` makes one record for all the parts, whichever part
+  it is asked for, so a base `interface Wide extends Merged` names inside
+  one script is the whole type too.
+- **Anything else** — a function declared twice, a namespace, an enum, a
+  generic interface, whose parts each write type parameters of their own —
+  is read from none of them.
+
+The copy lists every member where the parts add up: no member name twice,
+at most one index signature, and no part after the first that is called
+or constructed. Where they do not, it is the first part alone, marked
+`TYS_INEXACT`, so the queries answer for a member it has and decline to
+list them all. The class comes first among the parts, since it is the
+declaration with a constructor to copy beside it.
+
+The standard library is asked first, so a script that adds to `Array`
+changes nothing here. `declare global` inside a module is not in a
+script's exports and is not read.
 
 As with an imported file, every class and interface the file names from a
 globals buffer is copied into the file's own buffer by `#copyForeign()`,

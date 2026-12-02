@@ -490,6 +490,26 @@ struct ForeignSource<'s> {
     /// or an interface is its copy, not its name, so nothing brought in for
     /// the file's own use can be reused.
     rewritten: HashMap<u32, u32>,
+
+    /// Whether `known` and `rewritten` are changed over, as they are while
+    /// a copy is made from the buffer.
+    copying: bool,
+}
+
+/// What the scripts given make of one global name.
+struct GlobalName {
+    /// The one buffer that declares the name, `None` when several do.
+    only: Option<usize>,
+
+    /// The buffer whose declaration makes the name a value, `None` when
+    /// none does or more than one does.
+    value: Option<usize>,
+
+    /// The buffers whose declarations make the name a type: one, or
+    /// several that each declare a class or an interface without type
+    /// parameters, which merge — the class's first. Empty when none does,
+    /// or when those that do make no one type this reads.
+    types: Vec<usize>,
 }
 
 /// Where a narrowing that nothing writes to ends: never.
@@ -1334,6 +1354,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 others: HashMap::new(),
                 copied: HashMap::new(),
                 rewritten: HashMap::new(),
+                copying: false,
             })
             .into_iter()
             .collect();
@@ -1352,6 +1373,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     others: HashMap::new(),
                     copied: HashMap::new(),
                     rewritten: HashMap::new(),
+                copying: false,
                 });
             }
         }
@@ -1604,11 +1626,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 continue;
             }
 
-            let Some(source) = self.source_of(symbol) else {
+            let target = self.builder.symbol_field(symbol, SY_TARGET);
+            let mut found = self.source_of(symbol);
+
+            // A global several scripts declare, by the first of them.
+            if found.is_none() && origin == TYO_GLOBAL && target == 0 {
+                found = self.merged_global(symbol).first().copied();
+            }
+
+            let Some(source) = found else {
                 continue;
             };
             let types = self.sources[source].types;
-            let target = self.builder.symbol_field(symbol, SY_TARGET);
             let declared = if target == 0 {
                 match self.hidden_declared.get(&symbol) {
                     Some(&hidden) => hidden,
@@ -1637,15 +1666,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 continue;
             }
 
-            let known = std::mem::take(&mut self.sources[source].known);
+            let entered = self.enter_copy(source);
 
-            self.sources[source].known = std::mem::take(&mut self.sources[source].rewritten);
             self.copying = true;
 
             let copy = self.copy_declared(source, declared, MEMBER_LOOKUP_DEPTH);
 
-            self.sources[source].rewritten =
-                std::mem::replace(&mut self.sources[source].known, known);
+            self.leave_copy(source, entered);
             self.copying = false;
 
             if target != 0 {
@@ -1878,7 +1905,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// neither declares.
     fn lib_meaning(&self, name: &[u16]) -> u32 {
         let Some(source) = self.ambient_source(name) else {
-            return 0;
+            // What the scripts that declare it between them make it.
+            return match self.global_named(name) {
+                Some(named) => {
+                    (if named.value.is_some() { EXF_VALUE } else { 0 })
+                        | (if named.types.is_empty() { 0 } else { EXF_TYPE })
+                }
+                None => 0,
+            };
         };
         let types = self.sources[source].types;
 
@@ -1902,30 +1936,176 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
     }
 
-    /// The buffer of the one script given that declares a global. A name
-    /// two of them declare is one whose declarations merge, which no one
-    /// buffer describes, so it is found in neither.
+    /// The buffer of the one script given that declares a global, `None`
+    /// for a name none declares or more than one does.
     fn global_source(&self, name: &[u16]) -> Option<usize> {
-        let mut found: Option<usize> = None;
+        self.global_named(name).and_then(|named| named.only)
+    }
+
+    /// What the scripts given make of a global. One script's declarations
+    /// are what its buffer says. Those of several merge, and this reads
+    /// the two merges that leave every part whole: a value one script
+    /// declares for a type another does, and classes and interfaces
+    /// without type parameters, whose members add up. A namespace, a
+    /// function declared twice, an enum, and a generic interface merge
+    /// into something no one buffer describes, and are not read. `None`
+    /// for a name no script declares.
+    fn global_named(&self, name: &[u16]) -> Option<GlobalName> {
+        let mut parts: Vec<usize> = Vec::new();
 
         for &source in &self.globals {
             if self.sources[source].types.export_of(name).is_some() {
-                if found.is_some() {
-                    return None;
-                }
-
-                found = Some(source);
+                parts.push(source);
             }
         }
 
-        found
+        if parts.is_empty() {
+            return None;
+        }
+
+        if parts.len() == 1 {
+            return Some(GlobalName {
+                only: Some(parts[0]),
+                value: Some(parts[0]),
+                types: parts,
+            });
+        }
+
+        let mut types: Vec<usize> = Vec::new();
+        let mut value: Option<usize> = None;
+        let mut values = 0;
+        let mut whole = true;
+
+        for &part in &parts {
+            let foreign = self.sources[part].types;
+            let flags = match foreign.export_of(name) {
+                Some(entry) => foreign.export_field(entry, EX_FLAGS),
+                None => 0,
+            };
+
+            whole &= (flags & EXF_NAMESPACE) == 0;
+
+            if (flags & EXF_VALUE) != 0 {
+                value = Some(part);
+                values += 1;
+            }
+
+            if (flags & EXF_TYPE) != 0 {
+                types.push(part);
+            }
+        }
+
+        // Several declarations of a type merge as records do.
+        if types.len() > 1 {
+            for i in 0..types.len() {
+                let foreign = self.sources[types[i]].types;
+                let declared = self.foreign_declared(types[i], name);
+
+                whole &= declared != TYPE_NONE
+                    && foreign
+                        .list_items(foreign.type_parameters(declared))
+                        .is_empty();
+
+                // The class is the declaration the others add to.
+                if i != 0
+                    && declared != TYPE_NONE
+                    && (foreign.type_field(declared, TY_SHAPE) & TYS_CLASS) != 0
+                {
+                    let class = types.remove(i);
+
+                    types.insert(0, class);
+                }
+            }
+        }
+
+        Some(GlobalName {
+            only: None,
+            value: if whole && values == 1 { value } else { None },
+            types: if whole { types } else { Vec::new() },
+        })
     }
 
-    /// Our symbol for a class or an interface a script given declares as
-    /// a global, `None` when no one script declares a class or an
-    /// interface of that name.
+    /// The buffers that declare a global class or interface between them,
+    /// when more than one does, the class's first; none for a name that
+    /// is no such global.
+    fn merged_global(&self, symbol: u32) -> Vec<usize> {
+        if self.globals.len() < 2
+            || self.builder.symbol_field(symbol, SY_ORIGIN) != TYO_GLOBAL
+            || self.global_hidden.contains_key(&symbol)
+        {
+            return Vec::new();
+        }
+
+        match self.global_named(
+            self.builder
+                .string_at(self.builder.symbol_field(symbol, SY_NAME)),
+        ) {
+            Some(named) if named.types.len() > 1 => named.types,
+            _ => Vec::new(),
+        }
+    }
+
+    /// The buffers that declare, between them, the global a record of one
+    /// of them is a part of, the class's first; none for a record that is
+    /// the whole of its type.
+    fn merged_parts(&self, source: usize, declared: u32) -> Vec<usize> {
+        if self.sources[source].origin != TYO_GLOBAL || self.globals.len() < 2 {
+            return Vec::new();
+        }
+
+        let types = self.sources[source].types;
+        let symbol = types.type_field(declared, TY_SYMBOL);
+
+        if symbol == 0 {
+            return Vec::new();
+        }
+
+        let name = types.string(types.symbol_field(symbol - 1, SY_NAME));
+
+        // A record inside a namespace may share a global's name.
+        match types.export_of(name) {
+            Some(entry) if types.export_field(entry, EX_TYPE) == declared => {}
+            _ => return Vec::new(),
+        }
+
+        match self.global_named(name) {
+            Some(named) if named.types.len() > 1 => named.types,
+            _ => Vec::new(),
+        }
+    }
+
+    /// Changes a buffer over to what it is while a copy is made from it:
+    /// there a class or an interface is its copy, not its name.
+    /// Returns whether it was changed, which is what `leave_copy()` is
+    /// told: a buffer already being copied from stays as it is.
+    fn enter_copy(&mut self, source: usize) -> bool {
+        let from = &mut self.sources[source];
+
+        if from.copying {
+            return false;
+        }
+
+        std::mem::swap(&mut from.known, &mut from.rewritten);
+        from.copying = true;
+
+        true
+    }
+
+    /// Changes a buffer back once a copy has been made from it.
+    fn leave_copy(&mut self, source: usize, entered: bool) {
+        if entered {
+            let from = &mut self.sources[source];
+
+            std::mem::swap(&mut from.known, &mut from.rewritten);
+            from.copying = false;
+        }
+    }
+
+    /// Our symbol for a class or an interface the scripts given declare
+    /// as a global, `None` when they declare no class or interface of
+    /// that name that this reads.
     fn global_record_symbol(&mut self, name: &[u16]) -> Option<u32> {
-        let source = self.global_source(name)?;
+        let source = *self.global_named(name)?.types.first()?;
 
         if self.foreign_declared(source, name) == TYPE_NONE {
             return None;
@@ -1941,8 +2121,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// `TYPE_NONE` when no one script declares such a type, or the alias
     /// takes type arguments.
     fn global_aliased(&mut self, name: &[u16]) -> u32 {
-        let Some(source) = self.global_source(name) else {
-            return TYPE_NONE;
+        let source = match self.global_named(name) {
+            Some(named) if named.types.len() == 1 => named.types[0],
+            _ => return TYPE_NONE,
         };
         let types = self.sources[source].types;
         let Some(entry) = types.export_of(name) else {
@@ -1958,6 +2139,36 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         self.import_type(source, declared, FOREIGN_DEPTH)
+    }
+
+    /// What type arguments make of a global alias a script given
+    /// declares: `Many<string>`, for `type Many<T> = T[]`, is `string[]`.
+    /// `TYPE_NONE` when no one script declares an alias of that name that
+    /// takes type arguments.
+    fn global_applied(&mut self, name: &[u16], args: &[u32], node: u32) -> u32 {
+        let source = match self.global_named(name) {
+            Some(named) if named.types.len() == 1 => named.types[0],
+            _ => return TYPE_NONE,
+        };
+        let types = self.sources[source].types;
+        let Some(entry) = types.export_of(name) else {
+            return TYPE_NONE;
+        };
+        let parameters = types.export_field(entry, EX_PARAMETERS);
+
+        if parameters == 0 {
+            return TYPE_NONE;
+        }
+
+        self.foreign_qualified(
+            source,
+            types.export_field(entry, EX_TYPE),
+            &[name.to_vec()],
+            1,
+            args,
+            node,
+            parameters,
+        )
     }
 
     /// Lists what `export * from` exports: every name of the other file
@@ -7728,7 +7939,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let aliased = if args.is_empty() {
                     self.global_aliased(&name_units)
                 } else {
-                    TYPE_NONE
+                    self.global_applied(&name_units, &args, node)
                 };
 
                 if aliased != TYPE_NONE {
@@ -13781,10 +13992,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 return Some(hidden);
             }
 
-            return self.global_source(
+            // The one script that declares the type, whatever the value.
+            return match self.global_named(
                 self.builder
                     .string_at(self.builder.symbol_field(symbol, SY_NAME)),
-            );
+            ) {
+                Some(named) if named.types.len() == 1 => Some(named.types[0]),
+                _ => None,
+            };
         }
 
         let specifier = self.builder.symbol_field(symbol, SY_SPECIFIER);
@@ -13820,6 +14035,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 others: HashMap::new(),
                 copied: HashMap::new(),
                 rewritten: HashMap::new(),
+                copying: false,
             });
 
             self.sources.len() - 1
@@ -13866,9 +14082,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // Whatever the export mentions of the other file's classes and
         // interfaces is copied too: a reader of this buffer cannot follow
         // a name into a file it was not given.
-        let known = std::mem::take(&mut self.sources[source].known);
+        let entered = self.enter_copy(source);
 
-        self.sources[source].known = std::mem::take(&mut self.sources[source].rewritten);
         self.copying = true;
 
         let value = self.import_type(source, types.export_field(entry, EX_VALUE), FOREIGN_DEPTH);
@@ -13883,7 +14098,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             FOREIGN_DEPTH,
         );
 
-        self.sources[source].rewritten = std::mem::replace(&mut self.sources[source].known, known);
+        self.leave_copy(source, entered);
         self.copying = false;
 
         let id = self.builder.intern(&name);
@@ -13915,11 +14130,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         let types = self.sources[source].types;
-        let known = std::mem::take(&mut self.sources[source].known);
+        let entered = self.enter_copy(source);
         let mut names: Vec<u32> = Vec::new();
         let mut values: Vec<u32> = Vec::new();
 
-        self.sources[source].known = std::mem::take(&mut self.sources[source].rewritten);
         self.copying = true;
 
         // Every member's type first, so that the run is contiguous.
@@ -13932,7 +14146,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
-        self.sources[source].rewritten = std::mem::replace(&mut self.sources[source].known, known);
+        self.leave_copy(source, entered);
         self.copying = false;
 
         let mut run = 0;
@@ -14017,6 +14231,72 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         named
     }
 
+    /// The declarations a copy of a class or an interface is made from:
+    /// each buffer with the record's type ID in it. Those of a global
+    /// several scripts declare add up to one list of members where no two
+    /// declare a member of one name, at most one has an index signature,
+    /// and none but the first is called, constructed, or itself short of
+    /// a member. Where they do not, the first alone is answered.
+    fn merged_pieces(&self, parts: &[usize], source: usize, id: u32) -> Vec<(usize, u32)> {
+        let alone = vec![(source, id)];
+
+        if parts.is_empty() {
+            return alone;
+        }
+
+        let types = self.sources[source].types;
+        let name = types.string(types.symbol_field(types.type_field(id, TY_SYMBOL) - 1, SY_NAME));
+        let mut pieces: Vec<(usize, u32)> = Vec::new();
+        let mut seen: HashSet<&[u16]> = HashSet::new();
+        let mut indexed = false;
+
+        for (p, &part) in parts.iter().enumerate() {
+            let foreign = self.sources[part].types;
+            let declared = self.foreign_declared(part, name);
+            let first = foreign.type_field(declared, TY_MEMBER_FIRST);
+            let count = foreign.type_field(declared, TY_MEMBER_COUNT);
+            let mut names: Vec<&[u16]> = Vec::new();
+            let mut indexes = false;
+
+            if p != 0
+                && (foreign.call_signature(declared) != TYPE_NONE
+                    || foreign.construct_signature(declared) != TYPE_NONE
+                    || (foreign.type_field(declared, TY_SHAPE) & (TYS_INEXACT | TYS_CALLABLE))
+                        != 0)
+            {
+                return alone;
+            }
+
+            for i in 0..count {
+                if (foreign.member_field(first + i, TM_FLAGS)
+                    & (TMF_INDEX_STRING | TMF_INDEX_NUMBER))
+                    != 0
+                {
+                    indexes = true;
+                    continue;
+                }
+
+                let member = foreign.string(foreign.member_field(first + i, TM_NAME));
+
+                if seen.contains(member) {
+                    return alone;
+                }
+
+                names.push(member);
+            }
+
+            if indexes && indexed {
+                return alone;
+            }
+
+            indexed |= indexes;
+            seen.extend(names);
+            pieces.push((part, declared));
+        }
+
+        pieces
+    }
+
     /// What a name declares in another buffer, as this file re-exports it.
     /// A class or an interface is copied: a record of this buffer's own,
     /// with the members, the type parameters, and the bases it names
@@ -14039,6 +14319,25 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         if let Some(&known) = self.sources[source].copied.get(&id) {
             return known;
+        }
+
+        let parts = self.merged_parts(source, id);
+
+        // A global several scripts declare is copied once, from the first
+        // of them, whichever of its declarations is asked for.
+        if !parts.is_empty() && parts[0] != source {
+            let first = parts[0];
+            let name = types
+                .string(types.symbol_field(types.type_field(id, TY_SYMBOL) - 1, SY_NAME))
+                .to_vec();
+            let entered = self.enter_copy(first);
+            let declared = self.foreign_declared(first, &name);
+            let whole = self.copy_declared(first, declared, depth);
+
+            self.leave_copy(first, entered);
+            self.sources[source].copied.insert(id, whole);
+
+            return whole;
         }
 
         let named = if types.type_field(id, TY_SYMBOL) == 0 {
@@ -14064,77 +14363,99 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.builder.set_type_parameters(made, pool);
         }
 
-        let bases = types.list_items(types.type_field(id, TY_DATA0));
+        // The declarations the copy is made of: the one, or every
+        // declaration of a merged global where they add up to a list of
+        // members. Where they do not, the copy is the first alone, marked
+        // as not listing every member.
+        let pieces = self.merged_pieces(&parts, source, id);
         let mut kept: Vec<u32> = Vec::new();
-        let mut inexact = false;
+        let mut inexact = pieces.len() < parts.len();
 
-        for &written in &bases {
-            let mut base = written;
+        for &(piece, record) in &pieces {
+            let part = self.sources[piece].types;
+            let bases = part.list_items(part.type_field(record, TY_DATA0));
+            let entered = self.enter_copy(piece);
 
-            // A base the buffer names bare, which is one it imports, is
-            // the record the name declares there: its own copy of it.
-            if (types.type_field(base, TY_SHAPE) & TYS_REFERENCE) != 0
-                && types.type_field(base, TY_DATA0) == 0
-                && types.type_field(base, TY_SYMBOL) != 0
-            {
-                let symbol = types.type_field(base, TY_SYMBOL) - 1;
-                let target = types.symbol_field(symbol, SY_TARGET);
-                let named = if target == 0 {
-                    types.record_of(symbol).unwrap_or(TYPE_NONE)
+            for &written in &bases {
+                let mut base = written;
+
+                // A base the buffer names bare, which is one it imports,
+                // is the record the name declares there: its own copy of
+                // it.
+                if (part.type_field(base, TY_SHAPE) & TYS_REFERENCE) != 0
+                    && part.type_field(base, TY_DATA0) == 0
+                    && part.type_field(base, TY_SYMBOL) != 0
+                {
+                    let symbol = part.type_field(base, TY_SYMBOL) - 1;
+                    let target = part.symbol_field(symbol, SY_TARGET);
+                    let named = if target == 0 {
+                        part.record_of(symbol).unwrap_or(TYPE_NONE)
+                    } else {
+                        part.declared_type(target - 1)
+                    };
+
+                    if named != TYPE_NONE {
+                        base = named;
+                    }
+                }
+
+                let base_shape = part.type_field(base, TY_SHAPE);
+                let base_symbol = part.type_field(base, TY_SYMBOL);
+
+                if depth > 0
+                    && (base_shape & (TYS_CLASS | TYS_INTERFACE)) != 0
+                    && (base_shape & TYS_REFERENCE) == 0
+                {
+                    kept.push(self.copy_declared(piece, base, depth - 1));
+                } else if (base_shape & TYS_REFERENCE) != 0
+                    && base_symbol != 0
+                    && part.symbol_field(base_symbol - 1, SY_ORIGIN) == TYO_LIB
+                {
+                    // A base of the standard library's is a name any file
+                    // reads.
+                    kept.push(self.import_type(piece, base, FOREIGN_DEPTH));
                 } else {
-                    types.declared_type(target - 1)
-                };
-
-                if named != TYPE_NONE {
-                    base = named;
+                    inexact = true;
                 }
             }
 
-            let base_shape = types.type_field(base, TY_SHAPE);
-            let base_symbol = types.type_field(base, TY_SYMBOL);
-
-            if depth > 0
-                && (base_shape & (TYS_CLASS | TYS_INTERFACE)) != 0
-                && (base_shape & TYS_REFERENCE) == 0
-            {
-                kept.push(self.copy_declared(source, base, depth - 1));
-            } else if (base_shape & TYS_REFERENCE) != 0
-                && base_symbol != 0
-                && types.symbol_field(base_symbol - 1, SY_ORIGIN) == TYO_LIB
-            {
-                // A base of the standard library's is a name any file reads.
-                kept.push(self.import_type(source, base, FOREIGN_DEPTH));
-            } else {
-                inexact = true;
-            }
+            self.leave_copy(piece, entered);
         }
 
         // Every member's type first, so that the run is contiguous.
-        let first = types.type_field(id, TY_MEMBER_FIRST);
-        let count = types.type_field(id, TY_MEMBER_COUNT);
-        let mut member_types: Vec<u32> = Vec::with_capacity(count as usize);
+        let mut members: Vec<(usize, u32)> = Vec::new();
+        let mut member_types: Vec<u32> = Vec::new();
 
-        for i in 0..count {
-            member_types.push(self.import_type(
-                source,
-                types.member_field(first + i, TM_TYPE),
-                FOREIGN_DEPTH,
-            ));
+        for &(piece, record) in &pieces {
+            let part = self.sources[piece].types;
+            let first = part.type_field(record, TY_MEMBER_FIRST);
+            let count = part.type_field(record, TY_MEMBER_COUNT);
+            let entered = self.enter_copy(piece);
+
+            for i in 0..count {
+                members.push((piece, first + i));
+                member_types.push(self.import_type(
+                    piece,
+                    part.member_field(first + i, TM_TYPE),
+                    FOREIGN_DEPTH,
+                ));
+            }
+
+            self.leave_copy(piece, entered);
         }
 
         let mut run = 0;
 
-        for i in 0..count {
-            let flags = types.member_field(first + i, TM_FLAGS);
+        for (i, &(piece, at)) in members.iter().enumerate() {
+            let part = self.sources[piece].types;
+            let flags = part.member_field(at, TM_FLAGS);
             let name = if (flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) != 0 {
                 0
             } else {
                 self.builder
-                    .intern(types.string(types.member_field(first + i, TM_NAME)))
+                    .intern(part.string(part.member_field(at, TM_NAME)))
             };
-            let member = self
-                .builder
-                .add_member(name, member_types[i as usize], flags, 0);
+            let member = self.builder.add_member(name, member_types[i], flags, 0);
 
             if i == 0 {
                 run = member;
@@ -14152,7 +14473,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         self.builder.patch_type(made, TY_MEMBER_FIRST, run);
-        self.builder.patch_type(made, TY_MEMBER_COUNT, count);
+        self.builder
+            .patch_type(made, TY_MEMBER_COUNT, member_types.len() as u32);
         self.import_signatures(source, id, made, FOREIGN_DEPTH);
 
         // A class's static members are on its constructor, which is copied
@@ -14246,7 +14568,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// `JSON`, `parseInt`, or that a script given does. `TYPE_NONE` when
     /// neither declares such a value.
     fn global_value(&mut self, name: &[u16]) -> u32 {
-        let Some(source) = self.ambient_source(name) else {
+        let found = match self.library {
+            Some(library) if self.sources[library].types.export_of(name).is_some() => {
+                Some(library)
+            }
+            _ => self.global_named(name).and_then(|named| named.value),
+        };
+        let Some(source) = found else {
             return TYPE_NONE;
         };
         let types = self.sources[source].types;
@@ -14270,13 +14598,21 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         name: &[u16],
         depth: u32,
     ) -> u32 {
-        let Some(source) = self.source_of(symbol) else {
-            return TYPE_NONE;
-        };
         let declared_name = self
             .builder
             .string_at(self.builder.symbol_field(symbol, SY_NAME))
             .to_vec();
+        let Some(source) = self.source_of(symbol) else {
+            // A global several scripts declare takes no type arguments,
+            // so its member is read as it is declared.
+            let parts = self.merged_global(symbol);
+
+            return if parts.is_empty() {
+                TYPE_NONE
+            } else {
+                self.merged_global_member(&parts, &declared_name, name, depth)
+            };
+        };
         let declared = match self.hidden_declared.get(&symbol) {
             Some(&hidden) => hidden,
             None => self.foreign_declared(source, &declared_name),
@@ -14331,6 +14667,77 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// parameters; a member found in a base has had the base's replaced by
     /// the arguments the declaration extends it with.
     fn foreign_member(&mut self, source: usize, declared: u32, name: &[u16], depth: u32) -> u32 {
+        let parts = self.merged_parts(source, declared);
+
+        if parts.is_empty() {
+            return self.part_member(source, declared, name, depth);
+        }
+
+        let types = self.sources[source].types;
+        let global = types
+            .string(types.symbol_field(types.type_field(declared, TY_SYMBOL) - 1, SY_NAME))
+            .to_vec();
+
+        self.merged_global_member(&parts, &global, name, depth)
+    }
+
+    /// The type of a member of a global class or interface several
+    /// scripts declare. A member one declaration has is that
+    /// declaration's. One that two have is an overload of the other, or
+    /// the same property written twice, and is not read. One that none
+    /// has is a base's, read where every declaration that inherits it
+    /// inherits the same type.
+    fn merged_global_member(
+        &mut self,
+        parts: &[usize],
+        global: &[u16],
+        name: &[u16],
+        depth: u32,
+    ) -> u32 {
+        let mut owner: Option<usize> = None;
+
+        for &part in parts {
+            let declared = self.foreign_declared(part, global);
+
+            if self.sources[part].types.member_of(declared, name).is_some() {
+                if owner.is_some() {
+                    return TYPE_NONE;
+                }
+
+                owner = Some(part);
+            }
+        }
+
+        if let Some(part) = owner {
+            let declared = self.foreign_declared(part, global);
+
+            return self.part_member(part, declared, name, depth);
+        }
+
+        let mut found = TYPE_NONE;
+
+        for &part in parts {
+            let declared = self.foreign_declared(part, global);
+            let inherited = self.part_member(part, declared, name, depth);
+
+            if inherited == TYPE_NONE {
+                continue;
+            }
+
+            if found != TYPE_NONE && found != inherited {
+                return TYPE_NONE;
+            }
+
+            found = inherited;
+        }
+
+        found
+    }
+
+    /// The type of a member of one declaration of a class or interface
+    /// another buffer holds: `foreign_member()`, for a record that is the
+    /// whole of its type or one part of it.
+    fn part_member(&mut self, source: usize, declared: u32, name: &[u16], depth: u32) -> u32 {
         if depth == 0 {
             return TYPE_NONE;
         }

@@ -126,7 +126,7 @@ describe("a global a script declares, when its buffer is given", () => {
 			"box.value => string",
 			"box.get() => string",
 			"id => string | number",
-			"many => Many<string>",
+			"many => string[]",
 			"color => Color",
 			"Color.Red => Color.Red",
 			"inner.v => string",
@@ -273,24 +273,6 @@ describe("which name a global is read for", () => {
 		]);
 	});
 
-	it("is not one two scripts declare, whose declarations merge", () => {
-		const second = typesOf(
-			`interface Shape { more: 1 } declare const only: 2;`,
-		);
-
-		expect(
-			statements(
-				`declare const shape: Shape; shape.name; shape.more; only; config.debug;`,
-				{ globals: [globals[0], second] },
-			),
-		).toEqual([
-			"shape.name => unknown",
-			"shape.more => unknown",
-			"only => 2",
-			"config.debug => boolean",
-		]);
-	});
-
 	it("is not one a module exports", () => {
 		const module = typesOf(
 			`export interface Shape { nope: 1 } export const config = 1; export class Point { p = 1; }`,
@@ -308,13 +290,240 @@ describe("which name a global is read for", () => {
 		]);
 	});
 
-	it("is not an alias that takes type arguments", () => {
+	it("is an alias applied to the type arguments it is written with", () => {
+		const aliases = typesOf(
+			`type Pair<A, B = A> = { first: A; second: B }; type Maybe<T> = T | undefined; interface Rec<T> { r: T }`,
+		);
+
 		expect(
 			statements(
-				`declare const many: Many<string>; declare const bare: Many; many; bare;`,
+				`declare const many: Many<string>; declare const bare: Many; declare const pair: Pair<number>;
+declare const maybe: Maybe<Rec<string>>; declare const wrong: Id<string>; declare const none: Nothing<string>;
+many; bare; pair; pair.second; maybe; maybe?.r; wrong; none;`,
+				{ globals: [globals[0], aliases] },
+			),
+		).toEqual([
+			"many => string[]",
+			"bare => Many",
+			"pair => { first: number; second: number }",
+			"pair.second => number",
+			"maybe => Rec<string> | undefined",
+			"maybe?.r => string | undefined",
+			"wrong => Id<string>",
+			"none => Nothing<string>",
+		]);
+	});
+});
+
+describe("a global several scripts declare", () => {
+	const first = typesOf(`interface Merged { a: string; shared(): number }
+interface Wide2 extends Merged { w: boolean }
+declare class Klass { k: number; static make(): Klass }
+interface Split { s: string }
+interface Over { m(a: string): string; p: 1 }
+interface GenM<T> { g: T }
+interface BaseA { fromA: 1; both: 1; same: string }
+interface Deriv extends BaseA { own: 1 }
+declare function twice(a: string): string;
+declare namespace Spread { const one: 1 }
+interface Keyed { named: 1 } interface Indexed { [key: string]: number; i: 1 }
+interface Called { (): 1 } interface Short { [Symbol.iterator]: 1 }
+declare enum Color { Red } type Alias = 1; declare var again: 1;
+declare namespace NS { interface Merged { inner: 1 } const made: Merged }`);
+	const second = typesOf(`interface Merged { b: number }
+interface Klass { extra: string }
+declare const Split: { create(): Split };
+interface Over { m(a: number): number; q: 2 }
+interface GenM<T> { h: T }
+interface BaseB { fromB: 2; both: 2; same: string }
+interface Deriv extends BaseB { other: 2 }
+declare function twice(a: number): number;
+declare namespace Spread { const two: 2 }
+interface Keyed { [key: string]: number } interface Indexed { [key: number]: 1; j: 2 }
+interface Called { (): 2; c: 1 } interface Short { s: 1 }
+interface Color { c: 1 } interface Alias { a: 1 } declare var again: 1;`);
+	const globals = [first, second];
+
+	/**
+	 * What the queries say of each expression statement of a program.
+	 * @param code The source text.
+	 * @param given The globals' buffers.
+	 * @returns One entry for each statement: the names of its type's
+	 *      properties, `null` where they are not known.
+	 */
+	function names(code: string, given: ArrayBuffer[]): (string[] | null)[] {
+		const parsed = parse(code, { source: true });
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" }), {
+				globals: given,
+			}),
+			parsed,
+		);
+
+		return toAST(parsed)
+			.body.filter(statement => statement.type === "ExpressionStatement")
+			.map(statement =>
+				queries.getPropertyNames(statement.expression as never),
+			);
+	}
+
+	it("has the members of every declaration of an interface", () => {
+		const code = `declare const merged: Merged; declare const wide: Wide2;
+merged; merged.a; merged.b; merged.shared(); merged.none; wide.w; wide.a; wide.b;`;
+		const expected = [
+			"merged => Merged",
+			"merged.a => string",
+			"merged.b => number",
+			"merged.shared() => number",
+			"merged.none => unknown",
+			"wide.w => boolean",
+			"wide.a => string",
+			"wide.b => number",
+		];
+
+		expect(statements(code, { globals })).toEqual(expected);
+
+		// Whichever script is given first.
+		expect(statements(code, { globals: [second, first] })).toEqual(
+			expected,
+		);
+	});
+
+	it("has the members an interface adds to a class", () => {
+		expect(
+			statements(
+				`class Mine extends Klass { z = 1; }
+new Klass(); new Klass().k; new Klass().extra; Klass.make().extra; new Mine().extra; new Mine().k;`,
+				{ globals: [second, first] },
+			),
+		).toEqual([
+			"new Klass() => Klass",
+			"new Klass().k => number",
+			"new Klass().extra => string",
+			"Klass.make().extra => string",
+			"new Mine().extra => string",
+			"new Mine().k => number",
+		]);
+	});
+
+	it("is a value by one script and a type by another", () => {
+		expect(
+			statements(
+				`declare const split: Split; split.s; Split; Split.create(); Split.create().s; export default Split;`,
 				{ globals },
 			),
-		).toEqual(["many => Many<string>", "bare => Many"]);
+		).toEqual([
+			"split.s => string",
+			"Split => { create: () => Split }",
+			"Split.create() => Split",
+			"Split.create().s => string",
+		]);
+	});
+
+	it("inherits what the bases of each declaration have", () => {
+		expect(
+			statements(
+				`declare const deriv: Deriv;
+deriv.own; deriv.other; deriv.fromA; deriv.fromB; deriv.same; deriv.both;`,
+				{ globals },
+			),
+		).toEqual([
+			"deriv.own => 1",
+			"deriv.other => 2",
+			"deriv.fromA => 1",
+			"deriv.fromB => 2",
+			// Two bases with the member agree on its type, or it is not read.
+			"deriv.same => string",
+			"deriv.both => unknown",
+		]);
+	});
+
+	it("is copied whole for the queries, where the declarations add up", () => {
+		expect(
+			names(
+				`declare const merged: Merged; declare const wide: Wide2; declare const deriv: Deriv; declare const keyed: Keyed;
+class Mine extends Klass { z = 1; }
+merged; wide; deriv; keyed; new Klass(); new Mine(); NS.made;`,
+				globals,
+			),
+		).toEqual([
+			["a", "shared", "b"],
+			["w", "a", "shared", "b"],
+			["own", "other", "fromA", "both", "same", "fromB"],
+			["named"],
+			["k", "extra"],
+			["z", "k", "extra"],
+			// A type inside a namespace is no part of the global it is named as.
+			["inner"],
+		]);
+	});
+
+	it("is not listed where two declarations say something of one member", () => {
+		const code = `declare const over: Over; declare const indexed: Indexed; declare const called: Called; declare const short: Short;
+over; over.m; over.p; over.q; indexed; indexed.i; indexed.j; called; called.c; short; short.s;`;
+
+		// A member one declaration has is read all the same.
+		expect(statements(code, { globals })).toEqual([
+			"over => Over",
+			"over.m => unknown",
+			"over.p => 1",
+			"over.q => 2",
+			"indexed => Indexed",
+			"indexed.i => 1",
+			"indexed.j => 2",
+			"called => Called",
+			"called.c => 1",
+			"short => Short",
+			"short.s => 1",
+		]);
+		expect(names(code, globals)).toEqual([
+			null,
+			null,
+			expect.any(Array),
+			expect.any(Array),
+			null,
+			expect.any(Array),
+			expect.any(Array),
+			null,
+			expect.any(Array),
+			null,
+			expect.any(Array),
+		]);
+	});
+
+	it("is not read where the declarations make something else", () => {
+		expect(
+			statements(
+				`declare const gen: GenM<string>; declare const color: Color; declare const alias: Alias;
+gen; gen.g; gen.h; twice; twice("a"); Spread; Spread.one; color; alias; again;`,
+				{ globals },
+			),
+		).toEqual([
+			"gen => GenM<string>",
+			"gen.g => unknown",
+			"gen.h => unknown",
+			"twice => unknown",
+			'twice("a") => unknown',
+			"Spread => unknown",
+			"Spread.one => unknown",
+			"color => Color",
+			"alias => Alias",
+			"again => unknown",
+		]);
+	});
+
+	it("is one type to a file that imports it from another", () => {
+		const exporting = `export function make(): Merged { return null!; } export function wider(): Wide2 { return null!; }`;
+		const importing = `import { make, wider } from "./a"; make().b; make().a; wider().b; wider().w;`;
+		const imports = { "./a": typesOf(exporting, { globals }) };
+
+		// The importing file is given the same scripts.
+		expect(statements(importing, { imports, globals })).toEqual([
+			"make().b => number",
+			"make().a => string",
+			"wider().b => number",
+			"wider().w => boolean",
+		]);
 	});
 });
 

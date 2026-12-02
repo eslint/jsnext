@@ -461,6 +461,31 @@ interface ForeignSource {
 }
 
 /**
+ * What the scripts given make of one global name.
+ */
+interface GlobalName {
+	/** The one buffer that declares the name, `null` when several do. */
+	only: ForeignSource | null;
+
+	/**
+	 * The buffer whose declaration makes the name a value, `null` when
+	 * none does or more than one does.
+	 */
+	value: ForeignSource | null;
+
+	/**
+	 * The buffers whose declarations make the name a type: one, or
+	 * several that each declare a class or an interface without type
+	 * parameters, which merge — the class's first. Empty when none does,
+	 * or when those that do make no one type this reads.
+	 */
+	types: ForeignSource[];
+}
+
+/** The buffers of a name that is no merged global. */
+const NO_SOURCES: ForeignSource[] = [];
+
+/**
  * How many types inside one another are brought in from another buffer.
  * A name is not followed until a member of it is read, so only a type
  * written out in full — a function returning a function, an object in an
@@ -1391,10 +1416,10 @@ export class TypesWalker {
 	readonly #globals: ForeignSource[] = [];
 
 	/**
-	 * A name to the one buffer of `#globals` that declares it, `null` for
-	 * a name none declares or more than one does.
+	 * A name to what the buffers of `#globals` make of it, `null` for a
+	 * name none declares.
 	 */
-	readonly #globalSources = new Map<string, ForeignSource | null>();
+	readonly #globalNames = new Map<string, GlobalName | null>();
 
 	/**
 	 * Symbol ID of a name a buffer of `#globals` declares without making
@@ -2219,19 +2244,28 @@ export class TypesWalker {
 		for (let i = 0; i < symbols.length; i++) {
 			const symbol = symbols[i];
 			const origin = builder.symbolField(symbol, SY_ORIGIN);
-			const source =
+			const target = builder.symbolField(symbol, SY_TARGET);
+			let source =
 				origin === TYO_FILE ||
 				origin === TYO_PACKAGE ||
 				origin === TYO_GLOBAL
 					? this.#sourceOf(symbol)
 					: null;
 
+			// A global several scripts declare, by the first of them.
+			if (source === null && origin === TYO_GLOBAL && target === 0) {
+				const merged = this.#mergedGlobal(symbol);
+
+				if (merged.length !== 0) {
+					source = merged[0];
+				}
+			}
+
 			if (source === null) {
 				continue;
 			}
 
 			const reader = source.types.reader;
-			const target = builder.symbolField(symbol, SY_TARGET);
 			let declared: number;
 
 			if (target === 0) {
@@ -2551,13 +2585,23 @@ export class TypesWalker {
 	#libMeaning(name: string): number {
 		const source = this.#ambientSource(name);
 
-		return source === null
-			? 0
-			: source.types.reader.exportField(
-					source.types.exportOf(name),
-					EX_FLAGS,
-				) &
-					(EXF_VALUE | EXF_TYPE | EXF_NAMESPACE);
+		if (source === null) {
+			// What the scripts that declare it between them make it.
+			const named = this.#globalNamed(name);
+
+			return named === null
+				? 0
+				: (named.value === null ? 0 : EXF_VALUE) |
+						(named.types.length === 0 ? 0 : EXF_TYPE);
+		}
+
+		return (
+			source.types.reader.exportField(
+				source.types.exportOf(name),
+				EX_FLAGS,
+			) &
+			(EXF_VALUE | EXF_TYPE | EXF_NAMESPACE)
+		);
 	}
 
 	/**
@@ -2576,54 +2620,177 @@ export class TypesWalker {
 	}
 
 	/**
-	 * The buffer of the one script given that declares a global. A name
-	 * two of them declare is one whose declarations merge, which no one
-	 * buffer describes, so it is found in neither.
+	 * The buffer of the one script given that declares a global.
 	 * @param name The global's name.
 	 * @returns The source, `null` for a name none declares or more than
 	 *      one does.
 	 */
 	#globalSource(name: string): ForeignSource | null {
+		return this.#globalNamed(name)?.only ?? null;
+	}
+
+	/**
+	 * What the scripts given make of a global. One script's declarations
+	 * are what its buffer says. Those of several merge, and this reads
+	 * the two merges that leave every part whole: a value one script
+	 * declares for a type another does, and classes and interfaces
+	 * without type parameters, whose members add up. A namespace, a
+	 * function declared twice, an enum, and a generic interface merge
+	 * into something no one buffer describes, and are not read.
+	 * @param name The global's name.
+	 * @returns What it is, `null` for a name no script declares.
+	 */
+	#globalNamed(name: string): GlobalName | null {
 		const globals = this.#globals;
 
 		if (globals.length === 0) {
 			return null;
 		}
 
-		let source = this.#globalSources.get(name);
+		let named = this.#globalNames.get(name);
 
-		if (source === undefined) {
-			source = null;
+		if (named !== undefined) {
+			return named;
+		}
 
-			for (let i = 0; i < globals.length; i++) {
-				if (globals[i].types.exportOf(name) !== -1) {
-					if (source !== null) {
-						source = null;
-						break;
-					}
+		const parts: ForeignSource[] = [];
 
-					source = globals[i];
+		for (let i = 0; i < globals.length; i++) {
+			if (globals[i].types.exportOf(name) !== -1) {
+				parts.push(globals[i]);
+			}
+		}
+
+		if (parts.length === 0) {
+			named = null;
+		} else if (parts.length === 1) {
+			named = { only: parts[0], value: parts[0], types: parts };
+		} else {
+			const types: ForeignSource[] = [];
+			let value: ForeignSource | null = null;
+			let values = 0;
+			let whole = true;
+
+			for (let i = 0; i < parts.length; i++) {
+				const flags = parts[i].types.reader.exportField(
+					parts[i].types.exportOf(name),
+					EX_FLAGS,
+				);
+
+				whole &&= (flags & EXF_NAMESPACE) === 0;
+
+				if ((flags & EXF_VALUE) !== 0) {
+					value = parts[i];
+					values++;
+				}
+
+				if ((flags & EXF_TYPE) !== 0) {
+					types.push(parts[i]);
 				}
 			}
 
-			this.#globalSources.set(name, source);
+			// Several declarations of a type merge as records do.
+			for (let i = 0; i < types.length && types.length > 1; i++) {
+				const reader = types[i].types.reader;
+				const declared = this.#foreignDeclared(types[i], name);
+
+				whole &&=
+					declared !== TYPE_NONE &&
+					reader.listCount(reader.typeParameters(declared)) === 0;
+
+				// The class is the declaration the others add to.
+				if (
+					i !== 0 &&
+					declared !== TYPE_NONE &&
+					(reader.typeField(declared, TY_SHAPE) & TYS_CLASS) !== 0
+				) {
+					types.unshift(types.splice(i, 1)[0]);
+				}
+			}
+
+			named = {
+				only: null,
+				value: whole && values === 1 ? value : null,
+				types: whole ? types : [],
+			};
 		}
 
-		return source;
+		this.#globalNames.set(name, named);
+
+		return named;
 	}
 
 	/**
-	 * Our symbol for a class or an interface a script given declares as a
-	 * global.
+	 * The buffers that declare a global class or interface between them,
+	 * when more than one does.
+	 * @param symbol Our symbol ID for the name.
+	 * @returns The buffers, the class's first; none for a name that is no
+	 *      such global.
+	 */
+	#mergedGlobal(symbol: number): ForeignSource[] {
+		const builder = this.#builder;
+
+		if (
+			this.#globals.length < 2 ||
+			builder.symbolField(symbol, SY_ORIGIN) !== TYO_GLOBAL ||
+			this.#globalHidden.has(symbol)
+		) {
+			return NO_SOURCES;
+		}
+
+		const types = this.#globalNamed(
+			builder.stringAt(builder.symbolField(symbol, SY_NAME)),
+		)?.types;
+
+		return types === undefined || types.length < 2 ? NO_SOURCES : types;
+	}
+
+	/**
+	 * The buffers that declare, between them, the global a record of one
+	 * of them is a part of.
+	 * @param source The buffer.
+	 * @param declared The class's or interface's type ID in that buffer.
+	 * @returns The buffers, the class's first; none for a record that is
+	 *      the whole of its type.
+	 */
+	#mergedParts(source: ForeignSource, declared: number): ForeignSource[] {
+		if (source.origin !== TYO_GLOBAL || this.#globals.length < 2) {
+			return NO_SOURCES;
+		}
+
+		const reader = source.types.reader;
+		const symbol = reader.typeField(declared, TY_SYMBOL);
+
+		if (symbol === 0) {
+			return NO_SOURCES;
+		}
+
+		const name = reader.string(reader.symbolField(symbol - 1, SY_NAME));
+		const entry = source.types.exportOf(name);
+
+		// A record inside a namespace may share a global's name.
+		if (entry === -1 || reader.exportField(entry, EX_TYPE) !== declared) {
+			return NO_SOURCES;
+		}
+
+		const types = this.#globalNamed(name)?.types;
+
+		return types === undefined || types.length < 2 ? NO_SOURCES : types;
+	}
+
+	/**
+	 * Our symbol for a class or an interface the scripts given declare as
+	 * a global.
 	 * @param name The name.
-	 * @returns The symbol ID, `-1` when no one script declares a class or
-	 *      an interface of that name.
+	 * @returns The symbol ID, `-1` when the scripts declare no class or
+	 *      interface of that name that this reads.
 	 */
 	#globalRecordSymbol(name: string): number {
-		const source = this.#globalSource(name);
+		const types = this.#globalNamed(name)?.types;
 
-		return source === null ||
-			this.#foreignDeclared(source, name) === TYPE_NONE
+		return types === undefined ||
+			types.length === 0 ||
+			this.#foreignDeclared(types[0], name) === TYPE_NONE
 			? -1
 			: this.#builder.internSymbol(
 					this.#builder.intern(name),
@@ -9340,7 +9507,9 @@ export class TypesWalker {
 			} else {
 				// An alias or an enum one declares is what its name names.
 				const aliased =
-					args.length === 0 ? this.#globalAliased(name) : TYPE_NONE;
+					args.length === 0
+						? this.#globalAliased(name)
+						: this.#globalApplied(name, args, node);
 
 				if (aliased !== TYPE_NONE) {
 					return aliased;
@@ -16322,12 +16491,18 @@ export class TypesWalker {
 		}
 
 		if (origin === TYO_GLOBAL) {
-			return (
-				this.#globalHidden.get(symbol) ??
-				this.#globalSource(
-					builder.stringAt(builder.symbolField(symbol, SY_NAME)),
-				)
-			);
+			const hidden = this.#globalHidden.get(symbol);
+
+			if (hidden !== undefined) {
+				return hidden;
+			}
+
+			// The one script that declares the type, whatever the value.
+			const types = this.#globalNamed(
+				builder.stringAt(builder.symbolField(symbol, SY_NAME)),
+			)?.types;
+
+			return types !== undefined && types.length === 1 ? types[0] : null;
 		}
 
 		const specifier = builder.symbolField(symbol, SY_SPECIFIER);
@@ -16601,6 +16776,96 @@ export class TypesWalker {
 	}
 
 	/**
+	 * The declarations a copy of a class or an interface is made from.
+	 * Those of a global several scripts declare add up to one list of
+	 * members where no two declare a member of one name, at most one has
+	 * an index signature, and none but the first is called, constructed,
+	 * or itself short of a member.
+	 * @param parts The buffers that declare the global between them,
+	 *      none for a record that is the whole of its type.
+	 * @param source The buffer the copy is asked of, the first of those.
+	 * @param id The record's type ID in that buffer.
+	 * @returns Each buffer with the record's type ID in it: one for every
+	 *      declaration, or the first alone where they do not add up.
+	 */
+	#mergedPieces(
+		parts: ForeignSource[],
+		source: ForeignSource,
+		id: number,
+	): [ForeignSource, number][] {
+		const alone: [ForeignSource, number][] = [[source, id]];
+
+		if (parts.length === 0) {
+			return alone;
+		}
+
+		const name = source.types.reader.string(
+			source.types.reader.symbolField(
+				source.types.reader.typeField(id, TY_SYMBOL) - 1,
+				SY_NAME,
+			),
+		);
+		const pieces: [ForeignSource, number][] = [];
+		const seen = new Set<string>();
+		let indexed = false;
+
+		for (let p = 0; p < parts.length; p++) {
+			const reader = parts[p].types.reader;
+			const declared = this.#foreignDeclared(parts[p], name);
+			const first = reader.typeField(declared, TY_MEMBER_FIRST);
+			const count = reader.typeField(declared, TY_MEMBER_COUNT);
+			const names: string[] = [];
+			let indexes = false;
+
+			if (
+				p !== 0 &&
+				(reader.callSignature(declared) !== TYPE_NONE ||
+					reader.constructSignature(declared) !== TYPE_NONE ||
+					(reader.typeField(declared, TY_SHAPE) &
+						(TYS_INEXACT | TYS_CALLABLE)) !==
+						0)
+			) {
+				return alone;
+			}
+
+			for (let i = 0; i < count; i++) {
+				if (
+					(reader.memberField(first + i, TM_FLAGS) &
+						(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !==
+					0
+				) {
+					indexes = true;
+					continue;
+				}
+
+				const member = reader.string(
+					reader.memberField(first + i, TM_NAME),
+				);
+
+				if (seen.has(member)) {
+					return alone;
+				}
+
+				names.push(member);
+			}
+
+			if (indexes && indexed) {
+				return alone;
+			}
+
+			indexed ||= indexes;
+
+			for (let i = 0; i < names.length; i++) {
+				seen.add(names[i]);
+			}
+
+			pieces.push([parts[p], declared]);
+		}
+
+		return pieces;
+	}
+
+	/**
 	 * What a name declares in another buffer, as this file re-exports it.
 	 * A class or an interface is copied: a record of this buffer's own,
 	 * with the members, the type parameters, and the bases it names
@@ -16632,6 +16897,38 @@ export class TypesWalker {
 		}
 
 		const builder = this.#builder;
+		const parts = this.#mergedParts(source, id);
+
+		/*
+		 * A global several scripts declare is copied once, from the first
+		 * of them, whichever of its declarations is asked for.
+		 */
+		if (parts.length !== 0 && parts[0] !== source) {
+			const first = parts[0];
+			const saved = first.known;
+
+			first.known = first.rewritten;
+
+			const whole = this.#copyDeclared(
+				first,
+				this.#foreignDeclared(
+					first,
+					reader.string(
+						reader.symbolField(
+							reader.typeField(id, TY_SYMBOL) - 1,
+							SY_NAME,
+						),
+					),
+				),
+				depth,
+			);
+
+			first.known = saved;
+			source.copied.set(id, whole);
+
+			return whole;
+		}
+
 		const made = builder.addType(
 			TYF_OBJECT,
 			shape,
@@ -16657,81 +16954,113 @@ export class TypesWalker {
 			builder.setTypeParameters(made, builder.poolList(own));
 		}
 
-		const bases = reader.listItems(reader.typeField(id, TY_DATA0));
+		/*
+		 * The declarations the copy is made of: the one, or every
+		 * declaration of a merged global where they add up to a list of
+		 * members. Where they do not, the copy is the first alone, marked
+		 * as not listing every member.
+		 */
+		const pieces = this.#mergedPieces(parts, source, id);
 		const kept: number[] = [];
-		let inexact = false;
+		let inexact = pieces.length < parts.length;
 
-		for (let i = 0; i < bases.length; i++) {
-			let base = bases[i];
+		for (let p = 0; p < pieces.length; p++) {
+			const piece = pieces[p][0];
+			const part = piece.types.reader;
+			const bases = part.listItems(
+				part.typeField(pieces[p][1], TY_DATA0),
+			);
+			const saved = piece.known;
 
-			/*
-			 * A base the buffer names bare, which is one it imports, is
-			 * the record the name declares there: its own copy of it.
-			 */
-			if (
-				(reader.typeField(base, TY_SHAPE) & TYS_REFERENCE) !== 0 &&
-				reader.typeField(base, TY_DATA0) === 0 &&
-				reader.typeField(base, TY_SYMBOL) !== 0
-			) {
-				const symbol = reader.typeField(base, TY_SYMBOL) - 1;
-				const target = reader.symbolField(symbol, SY_TARGET);
-				const named =
-					target === 0
-						? Math.max(source.types.recordOf(symbol), TYPE_NONE)
-						: reader.declaredType(target - 1);
+			piece.known = piece.rewritten;
 
-				if (named !== TYPE_NONE) {
-					base = named;
+			for (let i = 0; i < bases.length; i++) {
+				let base = bases[i];
+
+				/*
+				 * A base the buffer names bare, which is one it imports,
+				 * is the record the name declares there: its own copy of
+				 * it.
+				 */
+				if (
+					(part.typeField(base, TY_SHAPE) & TYS_REFERENCE) !== 0 &&
+					part.typeField(base, TY_DATA0) === 0 &&
+					part.typeField(base, TY_SYMBOL) !== 0
+				) {
+					const symbol = part.typeField(base, TY_SYMBOL) - 1;
+					const target = part.symbolField(symbol, SY_TARGET);
+					const named =
+						target === 0
+							? Math.max(piece.types.recordOf(symbol), TYPE_NONE)
+							: part.declaredType(target - 1);
+
+					if (named !== TYPE_NONE) {
+						base = named;
+					}
+				}
+
+				const baseShape = part.typeField(base, TY_SHAPE);
+				const baseSymbol = part.typeField(base, TY_SYMBOL);
+
+				if (
+					depth > 0 &&
+					(baseShape & (TYS_CLASS | TYS_INTERFACE)) !== 0 &&
+					(baseShape & TYS_REFERENCE) === 0
+				) {
+					kept.push(this.#copyDeclared(piece, base, depth - 1));
+				} else if (
+					(baseShape & TYS_REFERENCE) !== 0 &&
+					baseSymbol !== 0 &&
+					part.symbolField(baseSymbol - 1, SY_ORIGIN) === TYO_LIB
+				) {
+					// A base of the standard library's is a name any file reads.
+					kept.push(this.#importType(piece, base, FOREIGN_DEPTH));
+				} else {
+					inexact = true;
 				}
 			}
 
-			const baseShape = reader.typeField(base, TY_SHAPE);
-			const baseSymbol = reader.typeField(base, TY_SYMBOL);
-
-			if (
-				depth > 0 &&
-				(baseShape & (TYS_CLASS | TYS_INTERFACE)) !== 0 &&
-				(baseShape & TYS_REFERENCE) === 0
-			) {
-				kept.push(this.#copyDeclared(source, base, depth - 1));
-			} else if (
-				(baseShape & TYS_REFERENCE) !== 0 &&
-				baseSymbol !== 0 &&
-				reader.symbolField(baseSymbol - 1, SY_ORIGIN) === TYO_LIB
-			) {
-				// A base of the standard library's is a name any file reads.
-				kept.push(this.#importType(source, base, FOREIGN_DEPTH));
-			} else {
-				inexact = true;
-			}
+			piece.known = saved;
 		}
 
 		// Every member's type first, so that the run is contiguous.
-		const first = reader.typeField(id, TY_MEMBER_FIRST);
-		const count = reader.typeField(id, TY_MEMBER_COUNT);
+		const members: number[] = [];
 		const types: number[] = [];
 
-		for (let i = 0; i < count; i++) {
-			types.push(
-				this.#importType(
-					source,
-					reader.memberField(first + i, TM_TYPE),
-					FOREIGN_DEPTH,
-				),
-			);
+		for (let p = 0; p < pieces.length; p++) {
+			const piece = pieces[p][0];
+			const part = piece.types.reader;
+			const first = part.typeField(pieces[p][1], TY_MEMBER_FIRST);
+			const count = part.typeField(pieces[p][1], TY_MEMBER_COUNT);
+			const saved = piece.known;
+
+			piece.known = piece.rewritten;
+
+			for (let i = 0; i < count; i++) {
+				members.push(p, first + i);
+				types.push(
+					this.#importType(
+						piece,
+						part.memberField(first + i, TM_TYPE),
+						FOREIGN_DEPTH,
+					),
+				);
+			}
+
+			piece.known = saved;
 		}
 
 		let run = 0;
 
-		for (let i = 0; i < count; i++) {
-			const flags = reader.memberField(first + i, TM_FLAGS);
+		for (let i = 0; i < types.length; i++) {
+			const part = pieces[members[i * 2]][0].types.reader;
+			const at = members[i * 2 + 1];
+			const flags = part.memberField(at, TM_FLAGS);
 			const member = builder.addMember(
 				(flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !== 0
 					? 0
 					: builder.intern(
-							reader.string(
-								reader.memberField(first + i, TM_NAME),
-							),
+							part.string(part.memberField(at, TM_NAME)),
 						),
 				types[i],
 				flags,
@@ -16752,7 +17081,7 @@ export class TypesWalker {
 		}
 
 		builder.patchType(made, TY_MEMBER_FIRST, run);
-		builder.patchType(made, TY_MEMBER_COUNT, count);
+		builder.patchType(made, TY_MEMBER_COUNT, types.length);
 		this.#importSignatures(source, id, made, FOREIGN_DEPTH);
 
 		/*
@@ -16866,7 +17195,11 @@ export class TypesWalker {
 	 *      value.
 	 */
 	#globalValue(name: string): number {
-		const source = this.#ambientSource(name);
+		const library = this.#library;
+		const source =
+			library !== null && library.types.exportOf(name) !== -1
+				? library
+				: (this.#globalNamed(name)?.value ?? null);
 
 		return source === null
 			? TYPE_NONE
@@ -16888,12 +17221,13 @@ export class TypesWalker {
 	 *      a type, or the alias takes type arguments.
 	 */
 	#globalAliased(name: string): number {
-		const source = this.#globalSource(name);
+		const types = this.#globalNamed(name)?.types;
 
-		if (source === null) {
+		if (types === undefined || types.length !== 1) {
 			return TYPE_NONE;
 		}
 
+		const source = types[0];
 		const reader = source.types.reader;
 		const entry = source.types.exportOf(name);
 		const declared = reader.exportField(entry, EX_TYPE);
@@ -16903,6 +17237,40 @@ export class TypesWalker {
 			(reader.typeField(declared, TY_SHAPE) & TYS_NAMESPACE) !== 0
 			? TYPE_NONE
 			: this.#importType(source, declared, FOREIGN_DEPTH);
+	}
+
+	/**
+	 * What type arguments make of a global alias a script given
+	 * declares: `Many<string>`, for `type Many<T> = T[]`, is `string[]`.
+	 * @param name The global's name.
+	 * @param args The type arguments' type IDs, at least one.
+	 * @param node The `TSTypeReference` node's index.
+	 * @returns The type ID, `TYPE_NONE` when no one script declares an
+	 *      alias of that name that takes type arguments.
+	 */
+	#globalApplied(name: string, args: number[], node: number): number {
+		const types = this.#globalNamed(name)?.types;
+
+		if (types === undefined || types.length !== 1) {
+			return TYPE_NONE;
+		}
+
+		const source = types[0];
+		const reader = source.types.reader;
+		const entry = source.types.exportOf(name);
+		const parameters = reader.exportField(entry, EX_PARAMETERS);
+
+		return parameters === 0
+			? TYPE_NONE
+			: this.#foreignQualified(
+					source,
+					reader.exportField(entry, EX_TYPE),
+					[name],
+					1,
+					args,
+					node,
+					parameters,
+				);
 	}
 
 	/**
@@ -16924,12 +17292,25 @@ export class TypesWalker {
 		depth: number,
 	): number {
 		const source = this.#sourceOf(symbol);
+		const builder = this.#builder;
 
 		if (source === null) {
-			return TYPE_NONE;
+			/*
+			 * A global several scripts declare takes no type arguments,
+			 * so its member is read as it is declared.
+			 */
+			const parts = this.#mergedGlobal(symbol);
+
+			return parts.length === 0
+				? TYPE_NONE
+				: this.#mergedGlobalMember(
+						parts,
+						builder.stringAt(builder.symbolField(symbol, SY_NAME)),
+						name,
+						depth,
+					);
 		}
 
-		const builder = this.#builder;
 		const declared =
 			this.#hiddenDeclared.get(symbol) ??
 			this.#foreignDeclared(
@@ -17009,6 +17390,114 @@ export class TypesWalker {
 	 *      that name is in reach.
 	 */
 	#foreignMember(
+		source: ForeignSource,
+		declared: number,
+		name: string,
+		depth: number,
+	): number {
+		const parts = this.#mergedParts(source, declared);
+
+		if (parts.length === 0) {
+			return this.#partMember(source, declared, name, depth);
+		}
+
+		const reader = source.types.reader;
+
+		return this.#mergedGlobalMember(
+			parts,
+			reader.string(
+				reader.symbolField(
+					reader.typeField(declared, TY_SYMBOL) - 1,
+					SY_NAME,
+				),
+			),
+			name,
+			depth,
+		);
+	}
+
+	/**
+	 * The type of a member of a global class or interface several
+	 * scripts declare. A member one declaration has is that
+	 * declaration's. One that two have is an overload of the other, or
+	 * the same property written twice, and is not read. One that none
+	 * has is a base's, read where every declaration that inherits it
+	 * inherits the same type.
+	 * @param parts The buffers that declare the global between them.
+	 * @param global The global's name.
+	 * @param name The member's name.
+	 * @param depth How many bases remain to follow.
+	 * @returns The type ID in this buffer, `TYPE_NONE` when no member of
+	 *      that name is in reach or its type is not known.
+	 */
+	#mergedGlobalMember(
+		parts: ForeignSource[],
+		global: string,
+		name: string,
+		depth: number,
+	): number {
+		let owner = -1;
+
+		for (let i = 0; i < parts.length; i++) {
+			if (
+				parts[i].types.memberOf(
+					this.#foreignDeclared(parts[i], global),
+					name,
+				) !== -1
+			) {
+				if (owner !== -1) {
+					return TYPE_NONE;
+				}
+
+				owner = i;
+			}
+		}
+
+		if (owner !== -1) {
+			return this.#partMember(
+				parts[owner],
+				this.#foreignDeclared(parts[owner], global),
+				name,
+				depth,
+			);
+		}
+
+		let found = TYPE_NONE;
+
+		for (let i = 0; i < parts.length; i++) {
+			const inherited = this.#partMember(
+				parts[i],
+				this.#foreignDeclared(parts[i], global),
+				name,
+				depth,
+			);
+
+			if (inherited === TYPE_NONE) {
+				continue;
+			}
+
+			if (found !== TYPE_NONE && found !== inherited) {
+				return TYPE_NONE;
+			}
+
+			found = inherited;
+		}
+
+		return found;
+	}
+
+	/**
+	 * The type of a member of one declaration of a class or interface
+	 * another buffer holds: `#foreignMember()`, for a record that is the
+	 * whole of its type or one part of it.
+	 * @param source The buffer.
+	 * @param declared The class's or interface's type ID in that buffer.
+	 * @param name The member's name.
+	 * @param depth How many bases remain to follow.
+	 * @returns The type ID in this buffer, `TYPE_NONE` when no member of
+	 *      that name is in reach.
+	 */
+	#partMember(
 		source: ForeignSource,
 		declared: number,
 		name: string,
