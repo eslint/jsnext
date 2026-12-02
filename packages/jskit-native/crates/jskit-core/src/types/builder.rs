@@ -491,6 +491,19 @@ impl TypesBuilder {
         self.indexed_field(type_id, TP_CONSTRUCT)
     }
 
+    /// Says what an object type's member run leaves out: the pool handle
+    /// of a word that is `1` where the list is all of it, then groups
+    /// laid out as members are.
+    pub fn set_extra_members(&mut self, type_id: u32, extra: u32) {
+        self.set_indexed(type_id, TP_EXTRA, extra);
+    }
+
+    /// What an object type's member run leaves out, `0` for a type with
+    /// no such list.
+    pub fn extra_members(&self, type_id: u32) -> u32 {
+        self.indexed_field(type_id, TP_EXTRA)
+    }
+
     /// Sets one field of a type's entry in the type index.
     fn set_indexed(&mut self, type_id: u32, field: usize, value: u32) {
         self.indexed.entry(type_id).or_default()[field - 1] = value;

@@ -112,6 +112,7 @@ import {
 	SY_ORIGIN,
 	SY_SPECIFIER,
 	SY_TARGET,
+	MEMBER_WORDS,
 	TM_FLAGS,
 	TM_NAME,
 	TM_NODE,
@@ -125,6 +126,8 @@ import {
 	TMF_OPTIONAL,
 	TMF_READONLY,
 	TMF_SETTER,
+	TMF_SYMBOL,
+	TMF_INDEX_KEYED,
 	TYF_ANY,
 	TYF_BIGINT_LIKE,
 	TYF_BIGINT_LITERAL,
@@ -6149,8 +6152,9 @@ export class Types<TNode extends number = number> {
 			values: null,
 		};
 
+		// A record of another file's: the list its buffer wrote says.
 		if (handle === 0) {
-			return null;
+			return this.#readExtra(type, unrecorded) ? unrecorded : null;
 		}
 
 		const node = typeNodeAtHandle(reader, handle);
@@ -6301,6 +6305,65 @@ export class Types<TNode extends number = number> {
 		}
 
 		return unrecorded;
+	}
+
+	/**
+	 * Reads off a record's own list what its member run leaves out: the
+	 * members under a well-known symbol and the index signatures keyed
+	 * by anything but `string` or `number`, which the walk lists for a
+	 * class, an interface, and a type literal.
+	 * @param type The record's type ID.
+	 * @param unrecorded What is left out, added to.
+	 * @returns `false` where that is more than the list says: a record
+	 *      with no list or one that is not all of it, a call or construct
+	 *      signature, and an index signature whose key is no key type
+	 *      this reads.
+	 */
+	#readExtra(type: number, unrecorded: Unrecorded): boolean {
+		const buffer = this.#buffer;
+		const extra = buffer.extraMembers(type);
+		const size = buffer.listCount(extra);
+
+		if (
+			size === 0 ||
+			buffer.listItem(extra, 0) !== 1 ||
+			buffer.callSignature(type) !== TYPE_NONE ||
+			buffer.constructSignature(type) !== TYPE_NONE
+		) {
+			return false;
+		}
+
+		for (let at = 1; at < size; at += MEMBER_WORDS) {
+			const flags = buffer.listItem(extra, at + TM_FLAGS);
+
+			if ((flags & TMF_SYMBOL) !== 0) {
+				unrecorded.names.push(
+					buffer.string(buffer.listItem(extra, at + TM_NAME)),
+				);
+				continue;
+			}
+
+			const indexes =
+				(flags & TMF_INDEX_KEYED) === 0
+					? null
+					: this.#keyedSignatures(
+							this.#resolved(
+								buffer.listItem(extra, at + TM_NAME),
+							),
+							buffer.listItem(extra, at + TM_TYPE),
+							(flags & TMF_READONLY) !== 0,
+						);
+
+			if (indexes === null) {
+				return false;
+			}
+
+			for (let i = 0; i < indexes.length; i++) {
+				unrecorded.indexes.push(indexes[i]);
+			}
+		}
+
+		return true;
 	}
 
 	/**
@@ -6494,19 +6557,44 @@ export class Types<TNode extends number = number> {
 		const key = annotation === 0 ? 0 : reader.field(annotation, NODE_A);
 		const kind = key === 0 ? 0 : reader.kind(key);
 		const written = reader.field(member, NODE_B);
-		const signatures: IndexSignature[] = [];
-		const parts: number[] = [];
 
 		if (kind === N_TSStringKeyword || kind === N_TSNumberKeyword) {
-			return signatures;
+			return [];
 		}
 
-		const named =
+		return this.#keyedSignatures(
 			key === 0
 				? TYPE_NONE
 				: this.#resolved(
 						buffer.typeOfNode(typeNodeHandle(reader, key)),
-					);
+					),
+			written === 0
+				? TYPE_NONE
+				: buffer.typeOfNode(
+						typeNodeHandle(reader, reader.field(written, NODE_A)),
+					),
+			(reader.flags(member) & NF_READONLY) !== 0,
+		);
+	}
+
+	/**
+	 * The index signatures one written under a key type makes: one for
+	 * each constituent of a union, and those of what a name stands for.
+	 * @param named The key's type ID, resolved.
+	 * @param typeId The type ID the signature is written with.
+	 * @param readonly Whether it is written `readonly`.
+	 * @returns The signatures, or `null` for a key that is no `string`,
+	 *      `number`, `symbol`, or template pattern, nor a union of
+	 *      those.
+	 */
+	#keyedSignatures(
+		named: number,
+		typeId: number,
+		readonly: boolean,
+	): IndexSignature[] | null {
+		const buffer = this.#buffer;
+		const signatures: IndexSignature[] = [];
+		const parts: number[] = [];
 		const aliased = this.#libAliasParts(named);
 
 		if (aliased !== null) {
@@ -6520,13 +6608,6 @@ export class Types<TNode extends number = number> {
 		) {
 			return null;
 		}
-
-		const typeId =
-			written === 0
-				? TYPE_NONE
-				: buffer.typeOfNode(
-						typeNodeHandle(reader, reader.field(written, NODE_A)),
-					);
 
 		for (let i = 0; i < parts.length; i++) {
 			const part = this.#resolved(parts[i]);
@@ -6545,11 +6626,7 @@ export class Types<TNode extends number = number> {
 				return null;
 			}
 
-			signatures.push({
-				keyTypeId,
-				typeId,
-				readonly: (reader.flags(member) & NF_READONLY) !== 0,
-			});
+			signatures.push({ keyTypeId, typeId, readonly });
 		}
 
 		return signatures;
@@ -7148,10 +7225,17 @@ export class Types<TNode extends number = number> {
 
 		/*
 		 * A class read from another file's buffer has no node to ask.
-		 * The walk marked it inexact where its record leaves a base out.
+		 * The walk marked it inexact where its record leaves a base out,
+		 * unless its list of what the record leaves out is all of it.
 		 */
 		if (handle === 0) {
-			return (this.#buffer.typeField(type, TY_SHAPE) & TYS_INEXACT) === 0;
+			const buffer = this.#buffer;
+			const extra = buffer.extraMembers(type);
+
+			return (
+				(buffer.typeField(type, TY_SHAPE) & TYS_INEXACT) === 0 ||
+				(extra !== 0 && buffer.listItem(extra, 0) === 1)
+			);
 		}
 
 		return (

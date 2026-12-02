@@ -259,6 +259,22 @@ export const TMF_STATIC = 2048;
  */
 export const TMF_DEPRECATED = 4096;
 
+/**
+ * A member named by a well-known symbol, `[Symbol.iterator]`. No member
+ * of a member run has it: it marks a group of a type's `TP_EXTRA` list,
+ * whose `TM_NAME` is the string ID of the name as it is written, brackets
+ * and all.
+ */
+export const TMF_SYMBOL = 8192;
+
+/**
+ * An index signature keyed by anything but a lone `string` or
+ * `number`: a symbol, a template pattern, a union, a named type. Like
+ * `TMF_SYMBOL`, it marks a group of a type's `TP_EXTRA` list, and there
+ * `TM_NAME` is the type ID of the key as it is written.
+ */
+export const TMF_INDEX_KEYED = 16384;
+
 /*
  * An export is a name and the two things a name can mean. A module exports
  * what its `export` declarations name, a default export under `default`;
@@ -395,16 +411,28 @@ export const EXF_GLOBAL = 32;
  * overloaded one where it declares several signatures, with a construct
  * signature's return type being what `new` makes — and `TYPE_NONE` for a
  * type that declares none.
+ *
+ * And it holds the members a member run has no place for. `TP_EXTRA` is
+ * the pool handle of a list: one word that is `1` where the list is
+ * everything the type's declarations write besides its member run and
+ * its call and construct signatures, and `0` where they write more than
+ * it says — a member under a key computed from anything but a well-known
+ * symbol, for one. Groups of `MEMBER_WORDS` words follow, each laid out
+ * as a member is: a member under a well-known symbol, flagged
+ * `TMF_SYMBOL`, or an index signature keyed by anything but `string` or
+ * `number`, flagged `TMF_INDEX_KEYED`. A type with such a list is still
+ * marked `TYS_INEXACT`: its member run alone is not all of it.
  */
 
 /** Words per type index entry. */
-export const TYPE_PARAMETERS_WORDS = 6;
+export const TYPE_PARAMETERS_WORDS = 7;
 export const TP_TYPE = 0; // type ID of the function, class, or interface
 export const TP_PARAMETERS = 1; // pool handle: the count, then the parameters
 export const TP_MARKERS = 2; // pool handle: a marker for each parameter
 export const TP_ORDER = 3; // pool handle: overloads in the order tried
 export const TP_CALL = 4; // type ID: the function the type is called through
 export const TP_CONSTRUCT = 5; // type ID: the function `new` goes through
+export const TP_EXTRA = 6; // pool handle: what the member run leaves out
 
 /** A parameter that takes an argument at every call. */
 export const PARAMETER_REQUIRED = 0;

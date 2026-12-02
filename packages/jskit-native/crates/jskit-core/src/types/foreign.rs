@@ -385,6 +385,13 @@ impl ForeignTypes {
         self.indexed(type_id, TP_CONSTRUCT)
     }
 
+    /// What a type's member run leaves out: the pool handle of a word
+    /// that is `1` where the list is all of it, then groups laid out as
+    /// members are; `0` for a type with no such list.
+    pub fn extra_members(&self, type_id: u32) -> u32 {
+        self.indexed(type_id, TP_EXTRA)
+    }
+
     /// One field of a type's entry in the type index, by binary search
     /// over the sorted entries; `0` for a type with no entry.
     fn indexed(&self, type_id: u32, field: usize) -> u32 {

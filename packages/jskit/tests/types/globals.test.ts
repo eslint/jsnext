@@ -534,7 +534,8 @@ over; over.m; over.p; over.q; indexed; indexed.i; indexed.j; called; called.c; s
 			expect.any(Array),
 			null,
 			expect.any(Array),
-			null,
+			// A member under a well-known symbol is on a list of its own.
+			["s", "[Symbol.iterator]"],
 			expect.any(Array),
 		]);
 	});

@@ -305,7 +305,8 @@ ofEither; byMissing;`;
 
 	it("answers null for a type of another file that leaves a member out", () => {
 		const far = typesOf(
-			`export interface Tagged { [key: symbol]: number; a: 1 }`,
+			`declare const tag: unique symbol;
+export interface Tagged { [tag]: number; a: 1 }`,
 		).types;
 		const code = `import { Tagged } from "./far.js";
 declare const tagged: Tagged;

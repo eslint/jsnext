@@ -30,6 +30,7 @@ import {
 	TYPES_H_EXPORT_COUNT,
 	TP_CALL,
 	TP_CONSTRUCT,
+	TP_EXTRA,
 	TP_MARKERS,
 	TP_ORDER,
 	TP_PARAMETERS,
@@ -418,6 +419,19 @@ export class TypesBufferReader {
 	 */
 	constructSignature(type: number): number {
 		return this.#indexed(type, TP_CONSTRUCT);
+	}
+
+	/**
+	 * What a type's member run leaves out: the members under a
+	 * well-known symbol and the index signatures keyed by anything but
+	 * `string` or `number`.
+	 * @param type The object type's ID.
+	 * @returns The pool handle of the list — a word that is `1` where
+	 *      the list is all the run leaves out, then groups laid out as
+	 *      members are — or `0` for a type with no such list.
+	 */
+	extraMembers(type: number): number {
+		return this.#indexed(type, TP_EXTRA);
 	}
 
 	/**
