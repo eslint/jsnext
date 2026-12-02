@@ -31,6 +31,8 @@ import {
 	N_ExportDefaultDeclaration,
 	N_ExportNamedDeclaration,
 	N_ImportDeclaration,
+	N_ImportNamespaceSpecifier,
+	N_ImportSpecifier,
 	N_StaticBlock,
 	N_SwitchStatement,
 	N_TSModuleBlock,
@@ -889,6 +891,12 @@ export class Types<TNode extends number = number> {
 	#outerParameters: Map<number, number[] | null> | null = null;
 
 	/**
+	 * Each import specifier of the file, and each name one declares, to
+	 * where it comes from. Built on the first question about one.
+	 */
+	#imports: Map<number, TypeExportSource> | null = null;
+
+	/**
 	 * Every call and `new` of the file by where it starts, built on the
 	 * first question about one the buffer has no signature for.
 	 */
@@ -998,6 +1006,113 @@ export class Types<TNode extends number = number> {
 	 */
 	getExports(): TypeExport[] {
 		return listExports(this.#buffer);
+	}
+
+	/**
+	 * Where the name an import declares comes from: the module and the
+	 * name that module exports it under, which is what
+	 * `resolveTypeExport()` takes to follow it to the file that declares
+	 * it. It is what a `ts.TypeChecker`'s `getSymbolAtLocation()` says of
+	 * an import binding, read off the import and nothing else: no other
+	 * file's buffer is needed to ask.
+	 *
+	 * The node is the import's specifier or the name it declares:
+	 * `{ b as c }` or its `c`. A use of the name elsewhere is a
+	 * reference, which the scope analysis resolves to that declaration.
+	 * @param node The node index or reference of an `ImportSpecifier`,
+	 *      an `ImportDefaultSpecifier`, an `ImportNamespaceSpecifier`,
+	 *      or the `Identifier` one of them declares.
+	 * @returns The module specifier as written and the name there,
+	 *      `default` for a default import and `*` for a module taken
+	 *      whole; `null` for any other node.
+	 */
+	getImportSource(node: TNode | NodeRef): TypeExportSource | null {
+		const reader = this.#reader;
+		let imports = this.#imports;
+
+		if (imports === null) {
+			const statements = reader.field(reader.root, NODE_A);
+
+			imports = new Map();
+
+			for (let i = 0; i < reader.listSize(statements); i++) {
+				const statement = reader.listItem(statements, i);
+				const specifier =
+					reader.kind(statement) === N_ImportDeclaration
+						? this.#stringWritten(reader.field(statement, NODE_B))
+						: null;
+
+				if (specifier === null) {
+					continue;
+				}
+
+				const specifiers = reader.field(statement, NODE_A);
+
+				for (let j = 0; j < reader.listSize(specifiers); j++) {
+					const written = reader.listItem(specifiers, j);
+					const kind = reader.kind(written);
+					const first = reader.field(written, NODE_A);
+					let name: string | null = "default";
+					let local = first;
+
+					if (kind === N_ImportNamespaceSpecifier) {
+						name = "*";
+					} else if (kind === N_ImportSpecifier) {
+						name =
+							reader.kind(first) === N_Identifier
+								? reader.text(first)
+								: this.#stringWritten(first);
+						local = reader.field(written, NODE_B);
+					}
+
+					if (name !== null) {
+						const source = { specifier, name };
+
+						imports.set(written, source);
+						imports.set(local, source);
+					}
+				}
+			}
+
+			this.#imports = imports;
+		}
+
+		if (typeof node === "number") {
+			const found = imports.get(node);
+
+			return found === undefined ? null : { ...found };
+		}
+
+		for (const [declared, source] of imports) {
+			if (
+				reader.start(declared) === node.start &&
+				NODE_KIND_NAMES[reader.kind(declared)] === node.type &&
+				(node.end === undefined || reader.end(declared) === node.end)
+			) {
+				return { ...source };
+			}
+		}
+
+		return null;
+	}
+
+	/**
+	 * The string a string literal spells, where it is written with no
+	 * escape in it.
+	 * @param node The literal's node index.
+	 * @returns The string, or `null` for a literal with a `\\` in it,
+	 *      which only the parser decodes.
+	 */
+	#stringWritten(node: number): string | null {
+		const text = node === 0 ? "" : this.#reader.text(node);
+		const quote = text.charCodeAt(0);
+
+		return text.length >= 2 &&
+			(quote === 34 || quote === 39) &&
+			text.charCodeAt(text.length - 1) === quote &&
+			text.indexOf("\\") === -1
+			? text.slice(1, -1)
+			: null;
 	}
 
 	/**

@@ -601,6 +601,20 @@ isNamespace, isDeprecated, source }`, in source order. A module lists
     other file's buffer; with it, the record holds what that buffer
     says of the name as well.
 
+    A rule that holds an import asks `Types.getImportSource(node)` for
+    the two things `resolveTypeExport()` takes: the module specifier as
+    written and the name that module exports the binding under,
+    `{ specifier, name }`, with `default` for a default import and `*`
+    for `import * as ns`. The node is the import's specifier or the name
+    it declares, `{ b as c }` or its `c`. A use of the name further down
+    is a reference, which the scope analysis resolves to that
+    declaration: `Scopes` or the `ScopeManager` gives the definition,
+    and its node is the one to ask about. `null` for any other node.
+    That is the pair of calls a `ts.TypeChecker`'s
+    `getSymbolAtLocation()` and `getAliasedSymbol()` are: the first is
+    read off this file alone, and the second follows the name through
+    the buffers the host supplies.
+
 - **`typeStarExportsOf(types)`** — the modules a file exports everything
   of, `export * from "./a.js"`, whose names the buffer does not list:
   those `inferTypes()` was given no buffer for, and those whose own
