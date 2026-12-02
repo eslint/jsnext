@@ -39,6 +39,9 @@ import {
 	TM_NAME,
 	TM_NODE,
 	TM_TYPE,
+	MEMBER_WORDS,
+	TMF_SYMBOL,
+	TMF_INDEX_KEYED,
 	TMF_ENUM_COMPUTED,
 	TMF_ENUM_UNSETTLED,
 	TMF_PRIVATE,
@@ -172,6 +175,8 @@ const MEMBER_FLAG_NAMES: readonly [number, string][] = [
 	[TMF_PROTECTED, "protected"],
 	[TMF_STATIC, "static"],
 	[TMF_DEPRECATED, "deprecated"],
+	[TMF_SYMBOL, "symbol"],
+	[TMF_INDEX_KEYED, "index-keyed"],
 ];
 
 /**
@@ -194,6 +199,12 @@ export interface TypeTreeNode {
 export interface TypeTreeMember {
 	/** The member's name, `null` for an index signature. */
 	name: string | null;
+
+	/**
+	 * The type ID of the key, for an index signature keyed by anything
+	 * but `string` or `number`; absent on every other member.
+	 */
+	key?: number;
 
 	/** The member's type ID. */
 	type: number;
@@ -244,6 +255,18 @@ export interface TypeTreeType {
 
 	/** The function `new` of the type goes through, when it declares one. */
 	construct?: number;
+
+	/**
+	 * What the members leave out, for a type with a list of it: the
+	 * members under a well-known symbol and the index signatures keyed by
+	 * anything but `string` or `number`.
+	 */
+	extra?: TypeTreeMember[];
+
+	/**
+	 * Whether `extra` is all the members leave out; present with it.
+	 */
+	extraComplete?: boolean;
 
 	/**
 	 * How a function takes each argument — `"required"`, `"optional"`,
@@ -491,6 +514,22 @@ export function toTypeTree(
 			}
 		}
 
+		const extraWords = buffer.listItems(buffer.extraMembers(type));
+		const extra: TypeTreeMember[] = [];
+
+		for (let at = 1; at < extraWords.length; at += MEMBER_WORDS) {
+			const extraFlags = extraWords[at + TM_FLAGS];
+			const keyed = (extraFlags & TMF_INDEX_KEYED) !== 0;
+
+			extra.push({
+				name: keyed ? null : buffer.string(extraWords[at + TM_NAME]),
+				...(keyed ? { key: extraWords[at + TM_NAME] } : {}),
+				type: extraWords[at + TM_TYPE],
+				flags: namesOf(extraFlags, MEMBER_FLAG_NAMES),
+				node: nodeOf(extraWords[at + TM_NODE]),
+			});
+		}
+
 		const markers = buffer.listItems(buffer.parameterMarkers(type));
 		const call = buffer.callSignature(type);
 		const construct = buffer.constructSignature(type);
@@ -510,6 +549,9 @@ export function toTypeTree(
 			members,
 			...(call === 0 ? {} : { call }),
 			...(construct === 0 ? {} : { construct }),
+			...(extraWords.length === 0
+				? {}
+				: { extra, extraComplete: extraWords[0] === 1 }),
 			...(markers.length === 0
 				? {}
 				: {

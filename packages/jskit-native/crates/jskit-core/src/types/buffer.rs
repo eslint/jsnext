@@ -74,13 +74,17 @@ pub const RC_SIGNATURE: usize = 1;
 
 /// Words per type index entry. Entries are sorted by type ID, and a
 /// field that does not apply to the type is `0`.
-pub const TYPE_PARAMETERS_WORDS: usize = 6;
+pub const TYPE_PARAMETERS_WORDS: usize = 7;
 pub const TP_TYPE: usize = 0;
 pub const TP_PARAMETERS: usize = 1;
 pub const TP_MARKERS: usize = 2;
 pub const TP_ORDER: usize = 3;
 pub const TP_CALL: usize = 4;
 pub const TP_CONSTRUCT: usize = 5;
+
+/// Pool handle of what the member run leaves out: a word that is `1`
+/// where the list is all of it, then groups laid out as members are.
+pub const TP_EXTRA: usize = 6;
 
 /// How a function takes one argument: a marker for each parameter.
 pub const PARAMETER_REQUIRED: u32 = 0;
@@ -171,6 +175,15 @@ pub const TMF_STATIC: u32 = 2048;
 /// A member every declaration of which is marked `@deprecated`: the one
 /// that writes it, or each signature of an overloaded method.
 pub const TMF_DEPRECATED: u32 = 4096;
+
+/// A member named by a well-known symbol: a group of a `TP_EXTRA` list
+/// whose `TM_NAME` is the string ID of the name as written.
+pub const TMF_SYMBOL: u32 = 8192;
+
+/// An index signature keyed by anything but a lone `string` or
+/// `number`: a group of a `TP_EXTRA` list whose `TM_NAME` is the type
+/// ID of the key.
+pub const TMF_INDEX_KEYED: u32 = 16384;
 
 /// Words per symbol record.
 pub const TYPE_SYMBOL_WORDS: usize = 5;

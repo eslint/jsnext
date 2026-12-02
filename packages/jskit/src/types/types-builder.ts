@@ -84,6 +84,7 @@ import {
 	TYPES_H_EXPORT_COUNT,
 	TP_CALL,
 	TP_CONSTRUCT,
+	TP_EXTRA,
 	TP_MARKERS,
 	TP_ORDER,
 	TP_PARAMETERS,
@@ -917,6 +918,26 @@ export class TypesBuilder {
 	 */
 	constructSignature(type: number): number {
 		return this.#indexed.get(type)?.[TP_CONSTRUCT - 1] ?? 0;
+	}
+
+	/**
+	 * Says what an object type's member run leaves out.
+	 * @param type The object type's ID.
+	 * @param extra The pool handle of the list: a word that is `1` where
+	 *      the list is all of it, then groups laid out as members are.
+	 * @returns Nothing.
+	 */
+	setExtraMembers(type: number, extra: number): void {
+		this.#setIndexed(type, TP_EXTRA, extra);
+	}
+
+	/**
+	 * What an object type's member run leaves out.
+	 * @param type The object type's ID.
+	 * @returns The pool handle of the list, `0` for a type with none.
+	 */
+	extraMembers(type: number): number {
+		return this.#indexed.get(type)?.[TP_EXTRA - 1] ?? 0;
 	}
 
 	/**

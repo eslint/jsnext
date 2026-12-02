@@ -1610,6 +1610,43 @@ that everything a call does with a signature — choosing among overloads,
 inferring type arguments — is done for `new` by the same code.
 `callSignature()` and `constructSignature()` read them.
 
+`TP_EXTRA` is what a member run has no place for, as the pool handle of a
+list. A member run names each member by a string and tells an index
+signature by one of two flags, `string` or `number`, so two things a
+class, an interface, or a type literal may declare do not fit it: a member
+under a well-known symbol, `[Symbol.iterator]`, and an index signature
+keyed by anything else — a symbol, a template pattern, a union, a named
+type. The list holds both. Its first word is `1` where the list, the
+member run, and the call and construct signatures are together all the
+type's declarations write, and `0` where they write more than that: a
+member under a key computed from anything but a well-known symbol, a
+constructor's parameter property that is a pattern, a class whose
+`extends` the record lists no base for. Groups of `MEMBER_WORDS` words
+follow, each laid out as a member is:
+
+| Flag              | `TM_NAME`                                  | The rest                          |
+| ----------------- | ------------------------------------------ | --------------------------------- |
+| `TMF_SYMBOL`      | string ID of the name, `[Symbol.iterator]` | type, flags, and node as a member |
+| `TMF_INDEX_KEYED` | type ID of the key as it is written        | type, `TMF_READONLY`, and node    |
+
+A member under a symbol is read exactly as one under a name is: a method's
+signatures are folded into overloads across every declaration of a merged
+interface, a class's implementation stays behind its overload signatures,
+and the member carries the access and the `readonly` it is written with.
+`Symbol` has to be the global, which the walk asks its scopes: a name the
+program declares is a key that names nothing, and leaves the list short.
+A static member of a class is left out, as it is no member of an instance.
+An index signature's key is the type the annotation was read as, so a
+union is one group and the queries make a signature of each constituent.
+
+A type with a list is still marked `TYS_INEXACT`: its member run alone is
+not all of it, and everything that reads a run goes on reading the bit. A
+type made from another carries the list — with type arguments standing
+in, and brought in from another file's buffer, where a key or a type that
+buffer could not bring in leaves the copy's list short.
+`TypesBufferReader.extraMembers()` reads the handle, and `toTypeTree()`
+spells the list out as `extra` and `extraComplete`.
+
 A call whose callee is an object type goes through its call signature,
 and `new` of a value whose type is no class goes through its construct
 signature. The signature is found through a reference, with the
@@ -2309,7 +2346,11 @@ difference from the syntax tree and the library's buffer, and answer
 
 - **An inexact record.** The declaration says why the record is inexact,
   and the query reads it: every declaration of an interface, the one type
-  literal, or the object literal the record was made of. The record holds
+  literal, or the object literal the record was made of. A record of
+  another file's has no declaration here, and is read by its
+  [`TP_EXTRA` list](#what-the-record-does-not-hold) instead, where that list says it is
+  all the record leaves out; one with no list, or a list that is short,
+  is `null`. The record holds
   an index signature only where its key is written `string` or `number`.
   For any other the walk reads the key's type all the same and records it
   against the key's node, and the query makes of it one signature for
@@ -2427,7 +2468,9 @@ TNext>`, has them in the library's own type parameters, and is
   for, `extends mixin(Base)`, when it walks the file that declares the
   class, and the copy carries it. So a copied class with the bit clear
   lists every base it has, and its members are those of its record and
-  its bases'; one with the bit set is `null`.
+  its bases'. One with the bit set is `null`, unless its `TP_EXTRA` list
+  says the list is all the record leaves out: the walk leaves that list
+  short for a class whose base it did not record.
 - <a id="members-under-a-symbol"></a>**A member under a symbol.** No
   record holds a member whose key is computed, and a type that declares
   one is marked `TYS_INEXACT`. Where the key is a well-known symbol,

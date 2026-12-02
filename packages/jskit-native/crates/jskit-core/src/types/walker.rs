@@ -257,6 +257,26 @@ const ENTRY_CONSTRUCT: u32 = 1 << 17;
 /// one's declaration says.
 const ENTRY_SETTLED: u32 = 1 << 18;
 
+/// An entry for the list of what a member run leaves out: a member under
+/// a well-known symbol, or an index signature keyed by anything but
+/// `string` or `number`, whose `name` is its key's type ID.
+const ENTRY_EXTRA: u32 = 1 << 19;
+
+/// An entry that is nothing but word that the declaration writes more
+/// than its entries hold: a member under a key nothing here names.
+const ENTRY_OPEN: u32 = 1 << 20;
+
+/// The name an `ENTRY_OPEN` entry is collected under.
+const ENTRY_NAME_OPEN: u32 = 0xffff_fff2;
+
+/// An entry that says a declaration writes more than its entries hold.
+const OPEN_ENTRY: MemberEntry = MemberEntry {
+    name: ENTRY_NAME_OPEN,
+    type_id: TYPE_NONE,
+    flags: ENTRY_EXTRA | ENTRY_OPEN,
+    node: 0,
+};
+
 /// An interface's declarations so far, for merging the ones that follow.
 struct InterfaceMerge {
     /// The interface's type ID.
@@ -1282,6 +1302,13 @@ pub struct TypesWalker<'a, 'b> {
     /// The construct signature the member run last written set apart.
     written_construct: u32,
 
+    /// What the member run last written set apart for the type's list of
+    /// what the run leaves out: a group of `MEMBER_WORDS` words for each.
+    written_extra: Vec<u32>,
+
+    /// Whether the entries last written leave out more than that.
+    written_open: bool,
+
     /// The pool handle of the markers of the parameter list last read by
     /// `parameter_pool()`, `0` when every parameter in it is required.
     pool_markers: u32,
@@ -1607,6 +1634,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             namespace_types: HashMap::new(),
             written_call: TYPE_NONE,
             written_construct: TYPE_NONE,
+            written_extra: Vec::new(),
+            written_open: false,
             pool_markers: 0,
             fixed: None,
             default_export: TYPE_NONE,
@@ -7046,6 +7075,30 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         changed |= next_call != call || next_construct != construct;
 
+        // And so is what the member run leaves out, group by group.
+        let extra_pool = self.builder.extra_members(type_id);
+        let mut extra: Vec<u32> = (0..self.builder.pool_count(extra_pool))
+            .map(|i| self.builder.pool_item(extra_pool, i))
+            .collect();
+        let mut at = 1;
+
+        while at < extra.len() {
+            let keyed = (extra[at + TM_FLAGS] & TMF_INDEX_KEYED) != 0;
+
+            for field in (if keyed { TM_NAME } else { TM_TYPE })..=TM_TYPE {
+                let next = self.instantiate(extra[at + field], from, to, depth - 1);
+
+                if next == TYPE_NONE && extra[at + field] != TYPE_NONE {
+                    return TYPE_NONE;
+                }
+
+                changed |= next != extra[at + field];
+                extra[at + field] = next;
+            }
+
+            at += MEMBER_WORDS;
+        }
+
         if !changed {
             return type_id;
         }
@@ -7079,6 +7132,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         if next_construct != TYPE_NONE {
             self.builder.set_construct_signature(made, next_construct);
+        }
+
+        if !extra.is_empty() {
+            let pool = self.builder.pool_list(&extra);
+
+            self.builder.set_extra_members(made, pool);
         }
 
         made
@@ -9446,7 +9505,26 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             if kind == N_TS_PROPERTY_SIGNATURE {
                 if (flags & NF_COMPUTED) != 0 {
+                    let name = self.symbol_name(ast.field(member, NODE_A));
+
                     shape |= TYS_INEXACT;
+
+                    if name == 0 {
+                        entries.push(OPEN_ENTRY);
+                        continue;
+                    }
+
+                    let type_id = self.annotated(ast.field(member, NODE_B));
+
+                    entries.push(MemberEntry {
+                        name,
+                        type_id,
+                        flags: (if (flags & NF_OPTIONAL) != 0 { TMF_OPTIONAL } else { 0 })
+                            | (if (flags & NF_READONLY) != 0 { TMF_READONLY } else { 0 })
+                            | TMF_SYMBOL
+                            | ENTRY_EXTRA,
+                        node: self.handle(member),
+                    });
                     continue;
                 }
 
@@ -9467,9 +9545,50 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 if (flags & NF_COMPUTED) != 0 {
                     shape |= TYS_INEXACT;
 
-                    if let Some(found) = iterators.as_deref_mut() {
-                        let iterator = self.iterator_key(ast.field(member, NODE_A));
+                    let iterator = if iterators.is_some() {
+                        self.iterator_key(ast.field(member, NODE_A))
+                    } else {
+                        ITERATOR_NONE
+                    };
+                    let name = self.symbol_name(ast.field(member, NODE_A));
 
+                    // A member under a well-known symbol is read as any is.
+                    if name != 0 {
+                        let signature = self.signature_type(
+                            ast.field(member, NODE_B),
+                            ast.field(member, NODE_C),
+                            ast.field(member, NODE_D),
+                            false,
+                            false,
+                            member,
+                        );
+                        let extra = (if (flags & NF_OPTIONAL) != 0 { TMF_OPTIONAL } else { 0 })
+                            | TMF_SYMBOL
+                            | ENTRY_EXTRA;
+
+                        entries.push(self.accessor_entry(
+                            name,
+                            signature,
+                            (flags & MKIND_MASK) >> MKIND_SHIFT,
+                            extra,
+                            member,
+                        ));
+
+                        if let Some(found) = iterators.as_deref_mut() {
+                            if iterator != ITERATOR_NONE && found[iterator - 1] == TYPE_NONE {
+                                found[iterator - 1] = self.iterator_element(
+                                    iterator,
+                                    self.builder.type_field(signature, TY_DATA1),
+                                );
+                            }
+                        }
+
+                        continue;
+                    }
+
+                    entries.push(OPEN_ENTRY);
+
+                    if let Some(found) = iterators.as_deref_mut() {
                         if iterator != ITERATOR_NONE && found[iterator - 1] == TYPE_NONE {
                             let returns = self.annotated(ast.field(member, NODE_C));
 
@@ -9502,12 +9621,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 // A signature keyed by anything but string or number - a
                 // symbol, a template pattern, a named type - covers keys no
-                // flag here describes, so it is left out and the type is
-                // inexact for it. A pattern is read all the same, so that
-                // it has a type the queries can name the key by.
+                // flag here describes, so it is left out of the run and
+                // the type is inexact for it. It goes on the list of what
+                // the run leaves out, under its key's type.
                 if index_kind == 0 {
                     shape |= TYS_INEXACT;
-                    self.pattern_key(ast.field(member, NODE_A));
+
+                    let entry = self.keyed_entry(
+                        ast.field(member, NODE_A),
+                        type_id,
+                        if (flags & NF_READONLY) != 0 { TMF_READONLY } else { 0 },
+                        member,
+                    );
+
+                    entries.push(entry);
                 } else {
                     entries.push(MemberEntry {
                         name: 0,
@@ -9564,25 +9691,107 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         shape
     }
 
-    /// Reads the key type of an index signature keyed by a template
-    /// pattern, and of no other.
-    fn pattern_key(&mut self, parameters: u32) {
+    /// The entry for an index signature keyed by anything but `string` or
+    /// `number`: a symbol, a template pattern, a union, a named type. It
+    /// is one for the list of what the run leaves out, or one that says
+    /// only that something is left out for a key with no type to read.
+    fn keyed_entry(
+        &mut self,
+        parameters: u32,
+        type_id: u32,
+        extra_flags: u32,
+        declaration: u32,
+    ) -> MemberEntry {
+        let ast = self.ast;
+        let mut key = TYPE_NONE;
+
+        if ast.raw_list_size(parameters) != 0 {
+            let parameter = ast.raw_list_item(parameters, 0);
+            let annotation = if ast.kind(parameter) == N_IDENTIFIER {
+                ast.field(parameter, NODE_B)
+            } else {
+                0
+            };
+
+            if annotation != 0 {
+                key = self.annotated(annotation);
+            }
+        }
+
+        if key == TYPE_NONE {
+            return OPEN_ENTRY;
+        }
+
+        MemberEntry {
+            name: key,
+            type_id,
+            flags: TMF_INDEX_KEYED | ENTRY_EXTRA | extra_flags,
+            node: self.handle(declaration),
+        }
+    }
+
+    /// The name of a member whose computed key is a well-known symbol,
+    /// `[Symbol.iterator]`, with `Symbol` the global and not a name the
+    /// program declares: the string ID of the name as it is written,
+    /// brackets and all, or `0` for any other key.
+    fn symbol_name(&mut self, key: u32) -> u32 {
         let ast = self.ast;
 
-        if ast.raw_list_size(parameters) == 0 {
-            return;
+        if ast.kind(key) != N_MEMBER_EXPRESSION || (ast.flags(key) & NF_COMPUTED) != 0 {
+            return 0;
         }
 
-        let parameter = ast.raw_list_item(parameters, 0);
-        let annotation = if ast.kind(parameter) == N_IDENTIFIER {
-            ast.field(parameter, NODE_B)
-        } else {
-            0
-        };
+        let object = ast.field(key, NODE_A);
+        let property = ast.field(key, NODE_B);
 
-        if annotation != 0 {
-            self.annotated(annotation);
+        if ast.kind(object) != N_IDENTIFIER
+            || ast.kind(property) != N_IDENTIFIER
+            || !is_ascii_name(&ast.name(object), "Symbol")
+        {
+            return 0;
         }
+
+        let symbol = self.resolved_symbol(object, RF_VALUE);
+
+        if symbol != -1 && !self.is_symbol_constructor(symbol as u32) {
+            return 0;
+        }
+
+        let mut name: Vec<u16> = "[Symbol.".encode_utf16().collect();
+
+        name.extend_from_slice(&ast.name(property));
+        name.push(u16::from(b']'));
+
+        self.builder.intern(&name)
+    }
+
+    /// Whether a name the program declares is the global `Symbol` itself:
+    /// the standard library's own `declare var Symbol: SymbolConstructor`,
+    /// in a walk with no library beside it.
+    fn is_symbol_constructor(&self, symbol: u32) -> bool {
+        if self.library.is_some() {
+            return false;
+        }
+
+        let ast = self.ast;
+        let pool = scope_symbol_field(self.scope_words, symbol, V_IDENTIFIERS);
+
+        for i in 0..scope_list_count(self.scope_words, pool) {
+            let node = self.node_at(scope_list_item(self.scope_words, pool, i));
+            let annotation = if ast.kind(node) == N_IDENTIFIER {
+                ast.field(node, NODE_B)
+            } else {
+                0
+            };
+
+            if annotation != 0
+                && is_ascii_name(self.text(ast.field(annotation, NODE_A)), "SymbolConstructor")
+            {
+                return true;
+            }
+        }
+
+        false
     }
 
     /// The index-signature flag for a parameter list's key type, `0` for a
@@ -9686,6 +9895,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         self.written_call = TYPE_NONE;
         self.written_construct = TYPE_NONE;
+        self.written_extra.clear();
+        self.written_open = false;
 
         for entry in entries {
             // A signature is no member: it is kept for `note_signatures()`.
@@ -9693,6 +9904,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 self.written_call = entry.type_id;
             } else if (entry.flags & ENTRY_CONSTRUCT) != 0 {
                 self.written_construct = entry.type_id;
+            } else if (entry.flags & ENTRY_OPEN) != 0 {
+                self.written_open = true;
+            } else if (entry.flags & ENTRY_EXTRA) != 0 {
+                // Nor is this one: it is kept for `note_extra()`.
+                let flags = self.settled_flags(entry) & !ENTRY_EXTRA;
+
+                self.written_extra
+                    .extend_from_slice(&[entry.name, entry.type_id, flags, entry.node]);
             } else {
                 let flags = self.settled_flags(entry);
 
@@ -9716,6 +9935,24 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.builder
                 .set_construct_signature(type_id, self.written_construct);
         }
+
+        self.note_extra(type_id);
+    }
+
+    /// Says what a type's member run leaves out, from what the member run
+    /// last written set apart: nothing, for a run that set nothing apart.
+    fn note_extra(&mut self, type_id: u32) {
+        if self.written_extra.is_empty() {
+            return;
+        }
+
+        let mut extra = vec![if self.written_open { 0 } else { 1 }];
+
+        extra.extend_from_slice(&self.written_extra);
+
+        let pool = self.builder.pool_list(&extra);
+
+        self.builder.set_extra_members(type_id, pool);
     }
 
     //-------------------------------------------------------------------------
@@ -10054,7 +10291,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let mut flags = self.settled_flags(&entries[i]);
 
                 for j in (i + 1)..entries.len() {
-                    if entries[j].name == name && (entries[j].flags & TMF_METHOD) != 0 {
+                    if entries[j].name == name
+                        && (entries[j].flags & TMF_METHOD) != 0
+                        && ((entries[j].flags ^ entries[i].flags) & ENTRY_EXTRA) == 0
+                    {
                         flags &= self.settled_flags(&entries[j]) | !TMF_DEPRECATED;
 
                         if signatures.is_empty() {
@@ -11371,7 +11611,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.this_open = true;
 
         let (first, count, inexact, static_first, static_count) =
-            self.class_members(ast.field(node, NODE_C), instance);
+            self.class_members(
+                ast.field(node, NODE_C),
+                instance,
+                super_class != 0 && heritage == 0,
+            );
 
         self.close_this(instance, outer_this, outer_open);
 
@@ -11414,8 +11658,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// static ones, which belong to the constructor. The class's own
     /// iterator methods are noted against `instance`. Returns the instance
     /// run's first member ID, its count, and inexactness, then the static
-    /// run's first member ID and count.
-    fn class_members(&mut self, body: u32, instance: u32) -> (u32, u32, bool, u32, u32) {
+    /// run's first member ID and count. `open` says an instance has
+    /// members no part of the body says, as one that extends something its
+    /// record does not list.
+    fn class_members(
+        &mut self,
+        body: u32,
+        instance: u32,
+        open: bool,
+    ) -> (u32, u32, bool, u32, u32) {
         let ast = self.ast;
         let list = ast.field(body, NODE_A);
         let size = ast.raw_list_size(list);
@@ -11423,6 +11674,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut static_entries: Vec<MemberEntry> = Vec::new();
         let mut iterators = [TYPE_NONE, TYPE_NONE];
         let mut inexact = false;
+
+        if open {
+            instance_entries.push(OPEN_ENTRY);
+        }
 
         for i in 0..size {
             let member = ast.raw_list_item(list, i);
@@ -11455,6 +11710,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                     if !self.parameter_properties(value, &mut instance_entries) {
                         inexact = true;
+                        instance_entries.push(OPEN_ENTRY);
                     }
 
                     continue;
@@ -11477,7 +11733,35 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         );
                     }
 
+                    let name = self.symbol_name(ast.field(member, NODE_A));
+
                     inexact = true;
+
+                    if name == 0 {
+                        entries.push(OPEN_ENTRY);
+                        continue;
+                    }
+
+                    let entry = self.accessor_entry(
+                        name,
+                        signature,
+                        method_kind,
+                        modifiers | TMF_SYMBOL | ENTRY_EXTRA,
+                        member,
+                    );
+
+                    // The implementation behind overloads, as below.
+                    if (entry.flags & TMF_METHOD) == 0
+                        || ast.kind(value) == N_TS_EMPTY_BODY_FUNCTION_EXPRESSION
+                        || !entries.iter().any(|other| {
+                            other.name == name
+                                && (other.flags & TMF_METHOD) != 0
+                                && (other.flags & ENTRY_EXTRA) != 0
+                        })
+                    {
+                        entries.push(entry);
+                    }
+
                     continue;
                 }
 
@@ -11492,7 +11776,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     && ast.kind(value) != N_TS_EMPTY_BODY_FUNCTION_EXPRESSION
                     && entries
                         .iter()
-                        .any(|other| other.name == name && (other.flags & TMF_METHOD) != 0)
+                        .any(|other| {
+                            other.name == name
+                                && (other.flags & TMF_METHOD) != 0
+                                && (other.flags & ENTRY_EXTRA) == 0
+                        })
                 {
                     continue;
                 }
@@ -11507,7 +11795,31 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 || kind == N_TS_ABSTRACT_ACCESSOR_PROPERTY
             {
                 if (flags & NF_COMPUTED) != 0 {
-                    inexact = inexact || !is_static;
+                    if is_static {
+                        continue;
+                    }
+
+                    let name = self.symbol_name(ast.field(member, NODE_A));
+
+                    inexact = true;
+
+                    if name == 0 {
+                        entries.push(OPEN_ENTRY);
+                        continue;
+                    }
+
+                    let type_id = self.annotated(ast.field(member, NODE_D));
+
+                    entries.push(MemberEntry {
+                        name,
+                        type_id,
+                        flags: (if (flags & NF_OPTIONAL) != 0 { TMF_OPTIONAL } else { 0 })
+                            | (if (flags & NF_READONLY) != 0 { TMF_READONLY } else { 0 })
+                            | modifiers
+                            | TMF_SYMBOL
+                            | ENTRY_EXTRA,
+                        node: self.handle(member),
+                    });
                     continue;
                 }
 
@@ -11540,9 +11852,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         node: self.handle(member),
                     });
                 } else {
-                    // Read as an interface's is, for the queries to name.
-                    self.pattern_key(ast.field(member, NODE_A));
-                    inexact = inexact || !is_static;
+                    // Listed as an interface's is, for the queries to read.
+                    let entry = self.keyed_entry(
+                        ast.field(member, NODE_A),
+                        type_id,
+                        (if (flags & NF_READONLY) != 0 { TMF_READONLY } else { 0 }) | modifiers,
+                        member,
+                    );
+
+                    if !is_static {
+                        inexact = true;
+                        entries.push(entry);
+                    }
                 }
             }
         }
@@ -11552,6 +11873,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.note_iterators(instance, &iterators);
 
         let (first, count) = self.write_members(&instance_entries);
+
+        self.note_extra(instance);
         let (static_first, static_count) = self.write_members(&static_entries);
 
         (first, count, inexact, static_first, static_count)
@@ -15524,6 +15847,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.builder
             .patch_type(made, TY_MEMBER_COUNT, member_types.len() as u32);
         self.import_signatures(source, id, made, FOREIGN_DEPTH);
+        self.import_extra(source, id, made, FOREIGN_DEPTH, inexact);
 
         // A class's static members are on its constructor, which is copied
         // beside it, so a reader finds them for a class that extends this
@@ -17239,6 +17563,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.builder.patch_type(made, TY_MEMBER_FIRST, run);
         self.builder.patch_type(made, TY_MEMBER_COUNT, count);
         self.import_signatures(source, id, made, depth);
+        self.import_extra(source, id, made, depth, false);
 
         made
     }
@@ -17256,6 +17581,47 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         if construct != TYPE_NONE {
             self.builder.set_construct_signature(made, construct);
         }
+    }
+
+    /// Brings in what an object type's member run leaves out. `open`
+    /// says the copy leaves out more than the list it was made from says.
+    fn import_extra(&mut self, source: usize, id: u32, made: u32, depth: u32, open: bool) {
+        let types = self.sources[source].types;
+        let mut extra = types.list_items(types.extra_members(id));
+
+        if extra.is_empty() {
+            return;
+        }
+
+        if open {
+            extra[0] = 0;
+        }
+
+        let mut at = 1;
+
+        while at < extra.len() {
+            let keyed = (extra[at + TM_FLAGS] & TMF_INDEX_KEYED) != 0;
+
+            extra[at + TM_NAME] = if keyed {
+                self.import_type(source, extra[at + TM_NAME], depth - 1)
+            } else {
+                self.builder.intern(types.string(extra[at + TM_NAME]))
+            };
+            extra[at + TM_TYPE] = self.import_type(source, extra[at + TM_TYPE], depth - 1);
+            extra[at + TM_NODE] = 0;
+
+            // A key with no type here is a signature this cannot list.
+            if keyed && extra[at + TM_NAME] == TYPE_NONE {
+                extra[0] = 0;
+                extra[at + TM_FLAGS] = 0;
+            }
+
+            at += MEMBER_WORDS;
+        }
+
+        let pool = self.builder.pool_list(&extra);
+
+        self.builder.set_extra_members(made, pool);
     }
 
     //-------------------------------------------------------------------------

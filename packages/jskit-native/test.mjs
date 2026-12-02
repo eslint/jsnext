@@ -843,6 +843,42 @@ if (binding === null) {
 		assertParity(() => typesOf(using));
 	});
 
+	test("inferTypes parity: what a member run leaves out", () => {
+		const typesOf = (code, options) => {
+			const parsed = jskit.parse(code);
+
+			return jskit.inferTypes(parsed, jskit.analyze(parsed), options);
+		};
+		const far =
+			'declare const tag: unique symbol;\nexport const key = Symbol("key"); export const named = Symbol.for("n"); export let loose = Symbol(); export const copy = key;\nexport interface Keyed { [key: symbol]: number; a: string }\nexport interface Pattern { readonly [key: `data-${string}`]: string; b: 1 }\nexport interface Both { [key: string | number]: boolean }\nexport interface Named { [key: PropertyKey]: 1 }\nexport interface Sub extends Keyed { s: 1 }\nexport type Lit = { [key: symbol]: string; l: 1 };\nexport interface Gen<T> { [key: symbol]: T; [Symbol.iterator](): Iterator<T> }\nexport class Kls { [key: symbol]: number; k = 1; static [key: symbol]: string; protected [Symbol.match]?: string }\nexport class Derived extends Kls { d = 1 }\nexport interface Called { (): void; [key: symbol]: number }\nexport interface Tagged { [tag]: number; [key: symbol]: number; [tag](): void }\nexport interface Odd { [key: symbol | bigint]: number }\nexport class Loose extends (Object as any) { [key: symbol]: number }\nexport class Destructured { constructor(public [a]: number[]) {} [key: symbol]: number; [tag] = 1; [tag]() {} }\nexport interface Listed { [Symbol.iterator](): Iterator<string>; c: 1; readonly [Symbol.toStringTag]: string; [Symbol.asyncIterator]?: () => AsyncIterator<number>; get [Symbol.unscopables](): object }\nexport class Made { [Symbol.iterator](): Iterator<number> { return null!; } get [Symbol.toStringTag](): string { return "Made"; } readonly [Symbol.species] = 1; d = 1; static [Symbol.hasInstance](x: unknown) { return true; } static [Symbol.species] = 2; }\nexport class Behind { [Symbol.split](value: string): string; [Symbol.split](value: number): number; [Symbol.split](value: unknown): unknown { return value; } "[Symbol.split]"(): 1 { return 1; } }\nexport interface Twice { [Symbol.replace](v: string): string; [Symbol.replace](v: number): number; "[Symbol.replace]"(): 1 }\nexport interface Merged { [Symbol.search](value: string): 1 }\nexport interface Merged { [Symbol.search](value: number): 2; m: 1 }\nexport type Bag<T> = { [key: symbol]: T; [Symbol.iterator](): Iterator<T>; value: T };\nexport function lit() { return null! as { [key: symbol]: number; x: 1 }; }\nexport declare const bag: Bag<string>;\nfunction inner() { const Symbol = { iterator: "x" } as const; interface Shadowed { [Symbol.iterator](): 1 } const made = Symbol; return made; }';
+		const using =
+			'import { Keyed, Pattern, Both, Named, Sub, Lit, Gen, Kls, Derived, Called, Tagged, Odd, Loose, Destructured, Listed, Made, Behind, Twice, Merged, Bag, lit, bag, key, named, loose, copy } from "./far";\ndeclare const keyed: Keyed; declare const pattern: Pattern; declare const both: Both; declare const nam: Named; declare const sub: Sub; declare const literal: Lit; declare const gen: Gen<string>;\ndeclare const kls: Kls; declare const derived: Derived; declare const called: Called; declare const tagged: Tagged; declare const odd: Odd; declare const lo: Loose; declare const des: Destructured;\ndeclare const listed: Listed; declare const made: Made; declare const behind: Behind; declare const twice: Twice; declare const merged: Merged; declare const mine: Bag<number>;\nclass Local extends Made { own = 1 } interface Mine extends Listed, Keyed { mine: 1 }\nconst returned = lit(); const o = { [key]: 1, [named]: 2, [loose]: 3, [copy]: 4 }; let kept = key; const again = key;\nkeyed; pattern; both; nam; sub; literal; gen; kls; derived; called; tagged; odd; lo; des; listed; made; behind; twice; merged; mine; bag; returned; o; kept; again; [key, named]; for (const x of listed) x; [...made];';
+
+		assertParity(() => typesOf(far));
+		assertParity(() => typesOf(far, { lib: false }));
+
+		const imports = { "./far": typesOf(far) };
+
+		assertParity(() => typesOf(using, { imports }));
+		assertParity(() => typesOf(using, { imports, lib: false }));
+		assertParity(() => typesOf(using));
+
+		// As globals, where several scripts declare one interface.
+		const one = typesOf(
+			"interface Short { [Symbol.iterator](): Iterator<1>; [key: symbol]: 1 } interface Open { [Symbol.iterator]: 1 } declare class G { [Symbol.toStringTag]: string }",
+		);
+		const two = typesOf(
+			"interface Short { s: 1; [Symbol.iterator](x: number): Iterator<2> } interface Open { (): void } interface G { g: 1 }",
+		);
+		const reading =
+			"declare const short: Short; declare const open: Open; declare const g: G; short; short.s; open; g; g.g;";
+
+		for (const globals of [[one, two], [two, one], [one], [two]]) {
+			assertParity(() => typesOf(reading, { globals }));
+			assertParity(() => typesOf(reading, { globals, lib: false }));
+		}
+	});
+
 	test("parse errors carry ParseError fields", () => {
 		assert.throws(
 			() => jskit.parse("const ="),

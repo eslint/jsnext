@@ -298,6 +298,7 @@ import {
 	SY_ORIGIN,
 	SY_SPECIFIER,
 	SY_TARGET,
+	MEMBER_WORDS,
 	TM_FLAGS,
 	TM_NAME,
 	TM_NODE,
@@ -318,6 +319,8 @@ import {
 	TUPLE_ELEMENT_REST,
 	TMF_SETTER,
 	TMF_STATIC,
+	TMF_SYMBOL,
+	TMF_INDEX_KEYED,
 	TYF_ANY,
 	TYF_BIGINT,
 	TYF_BIGINT_LIKE,
@@ -707,6 +710,22 @@ const ENTRY_CALL = 1 << 16;
 
 /** An entry that is a construct signature, not a member. */
 const ENTRY_CONSTRUCT = 1 << 17;
+
+/**
+ * An entry for the list of what a member run leaves out: a member under a
+ * well-known symbol, or an index signature keyed by anything but
+ * `string` or `number`, whose `name` is its key's type ID.
+ */
+const ENTRY_EXTRA = 1 << 19;
+
+/**
+ * An entry that is nothing but word that the declaration writes more
+ * than its entries hold: a member under a key nothing here names.
+ */
+const ENTRY_OPEN = 1 << 20;
+
+/** The name an `ENTRY_OPEN` entry is collected under. */
+const ENTRY_NAME_OPEN = 0xffff_fff2;
 
 /**
  * An entry whose `TMF_DEPRECATED` is settled: several signatures folded
@@ -1682,6 +1701,15 @@ export class TypesWalker {
 
 	/** The construct signature the member run last written set apart. */
 	#writtenConstruct = TYPE_NONE;
+
+	/**
+	 * What the member run last written set apart for the type's list of
+	 * what the run leaves out: a group of `MEMBER_WORDS` words for each.
+	 */
+	#writtenExtra: number[] = [];
+
+	/** Whether the entries last written leave out more than that. */
+	#writtenOpen = false;
 
 	/**
 	 * The pool handle of the markers of the parameter list last read by
@@ -8461,6 +8489,39 @@ export class TypesWalker {
 
 		changed ||= nextCall !== call || nextConstruct !== construct;
 
+		// And so is what the member run leaves out, group by group.
+		const extraPool = builder.extraMembers(type);
+		const extra: number[] = [];
+
+		for (let i = 0; i < builder.poolCount(extraPool); i++) {
+			extra.push(builder.poolItem(extraPool, i));
+		}
+
+		for (let i = 1; i < extra.length; i += MEMBER_WORDS) {
+			for (
+				let field =
+					(extra[i + TM_FLAGS] & TMF_INDEX_KEYED) !== 0
+						? TM_NAME
+						: TM_TYPE;
+				field <= TM_TYPE;
+				field++
+			) {
+				const next = this.#instantiate(
+					extra[i + field],
+					from,
+					to,
+					depth - 1,
+				);
+
+				if (next === TYPE_NONE && extra[i + field] !== TYPE_NONE) {
+					return TYPE_NONE;
+				}
+
+				changed ||= next !== extra[i + field];
+				extra[i + field] = next;
+			}
+		}
+
 		if (!changed) {
 			return type;
 		}
@@ -8498,6 +8559,10 @@ export class TypesWalker {
 
 		if (nextConstruct !== TYPE_NONE) {
 			builder.setConstructSignature(made, nextConstruct);
+		}
+
+		if (extra.length !== 0) {
+			builder.setExtraMembers(made, builder.poolList(extra));
 		}
 
 		return made;
@@ -11235,7 +11300,29 @@ export class TypesWalker {
 
 			if (kind === N_TSPropertySignature) {
 				if ((flags & NF_COMPUTED) !== 0) {
+					const name = this.#symbolName(reader.field(member, NODE_A));
+
 					shape |= TYS_INEXACT;
+					entries.push(
+						name === 0
+							? this.#openEntry()
+							: {
+									name,
+									type: this.#annotated(
+										reader.field(member, NODE_B),
+									),
+									flags:
+										((flags & NF_OPTIONAL) !== 0
+											? TMF_OPTIONAL
+											: 0) |
+										((flags & NF_READONLY) !== 0
+											? TMF_READONLY
+											: 0) |
+										TMF_SYMBOL |
+										ENTRY_EXTRA,
+									node: this.#handle(member),
+								},
+					);
 					continue;
 				}
 
@@ -11258,6 +11345,48 @@ export class TypesWalker {
 						iterators === null
 							? ITERATOR_NONE
 							: this.#iteratorKey(reader.field(member, NODE_A));
+					const name = this.#symbolName(reader.field(member, NODE_A));
+
+					// A member under a well-known symbol is read as any is.
+					if (name !== 0) {
+						const signature = this.#signatureType(
+							reader.field(member, NODE_B),
+							reader.field(member, NODE_C),
+							reader.field(member, NODE_D),
+							false,
+							false,
+							member,
+						);
+
+						entries.push(
+							this.#accessorEntry(
+								name,
+								signature,
+								(flags & MKIND_MASK) >>> MKIND_SHIFT,
+								((flags & NF_OPTIONAL) !== 0
+									? TMF_OPTIONAL
+									: 0) |
+									TMF_SYMBOL |
+									ENTRY_EXTRA,
+								member,
+							),
+						);
+
+						if (
+							iterators !== null &&
+							iterator !== ITERATOR_NONE &&
+							iterators[iterator - 1] === TYPE_NONE
+						) {
+							iterators[iterator - 1] = this.#iteratorElement(
+								iterator,
+								this.#builder.typeField(signature, TY_DATA1),
+							);
+						}
+
+						continue;
+					}
+
+					entries.push(this.#openEntry());
 
 					if (
 						iterators !== null &&
@@ -11304,13 +11433,20 @@ export class TypesWalker {
 				/*
 				 * A signature keyed by anything but `string` or `number`
 				 * — a symbol, a template pattern, a named type — covers
-				 * keys no flag here describes, so it is left out and the
-				 * type is inexact for it. A pattern is read all the same,
-				 * so that it has a type the queries can name the key by.
+				 * keys no flag here describes, so it is left out of the
+				 * run and the type is inexact for it. It goes on the list
+				 * of what the run leaves out, under its key's type.
 				 */
 				if (indexKind === 0) {
 					shape |= TYS_INEXACT;
-					this.#patternKey(reader.field(member, NODE_A));
+					entries.push(
+						this.#keyedEntry(
+							reader.field(member, NODE_A),
+							type,
+							(flags & NF_READONLY) !== 0 ? TMF_READONLY : 0,
+							member,
+						),
+					);
 				} else {
 					entries.push({
 						name: 0,
@@ -11360,27 +11496,131 @@ export class TypesWalker {
 	}
 
 	/**
-	 * Reads the key type of an index signature keyed by a template
-	 * pattern, as `data-${string}` is, and of no other.
+	 * The entry for an index signature keyed by anything but `string` or
+	 * `number`: a symbol, a template pattern as `data-${string}` is, a
+	 * union, a named type.
 	 * @param parameters The index parameter list handle.
-	 * @returns Nothing.
+	 * @param type The signature's type ID.
+	 * @param extraFlags Flags to carry through.
+	 * @param declaration The index of the node that declares it.
+	 * @returns The entry, for the list of what the run leaves out, or
+	 *      one that says only that something is left out for a key with
+	 *      no type to read.
 	 */
-	#patternKey(parameters: number): void {
+	#keyedEntry(
+		parameters: number,
+		type: number,
+		extraFlags: number,
+		declaration: number,
+	): MemberEntry {
+		const reader = this.#reader;
+		let key = TYPE_NONE;
+
+		if (reader.listSize(parameters) !== 0) {
+			const parameter = reader.listItem(parameters, 0);
+			const annotation =
+				reader.kind(parameter) === N_Identifier
+					? reader.field(parameter, NODE_B)
+					: 0;
+
+			if (annotation !== 0) {
+				key = this.#annotated(annotation);
+			}
+		}
+
+		return key === TYPE_NONE
+			? this.#openEntry()
+			: {
+					name: key,
+					type,
+					flags: TMF_INDEX_KEYED | ENTRY_EXTRA | extraFlags,
+					node: this.#handle(declaration),
+				};
+	}
+
+	/**
+	 * An entry that says a declaration writes more than its entries hold.
+	 * @returns The entry.
+	 */
+	#openEntry(): MemberEntry {
+		return {
+			name: ENTRY_NAME_OPEN,
+			type: TYPE_NONE,
+			flags: ENTRY_EXTRA | ENTRY_OPEN,
+			node: 0,
+		};
+	}
+
+	/**
+	 * The name of a member whose computed key is a well-known symbol,
+	 * `[Symbol.iterator]`, with `Symbol` the global and not a name the
+	 * program declares.
+	 * @param key The key expression's node index.
+	 * @returns The string ID of the name as it is written, brackets and
+	 *      all, or `0` for any other key.
+	 */
+	#symbolName(key: number): number {
 		const reader = this.#reader;
 
-		if (reader.listSize(parameters) === 0) {
-			return;
+		if (
+			reader.kind(key) !== N_MemberExpression ||
+			(reader.flags(key) & NF_COMPUTED) !== 0
+		) {
+			return 0;
 		}
 
-		const parameter = reader.listItem(parameters, 0);
-		const annotation =
-			reader.kind(parameter) === N_Identifier
-				? reader.field(parameter, NODE_B)
-				: 0;
+		const object = reader.field(key, NODE_A);
+		const property = reader.field(key, NODE_B);
 
-		if (annotation !== 0) {
-			this.#annotated(annotation);
+		if (
+			reader.kind(object) !== N_Identifier ||
+			reader.kind(property) !== N_Identifier ||
+			this.#ast.name(object) !== "Symbol"
+		) {
+			return 0;
 		}
+
+		const symbol = this.#resolvedSymbol(object, RF_VALUE);
+
+		return symbol !== -1 && !this.#isSymbolConstructor(symbol)
+			? 0
+			: this.#builder.intern(`[Symbol.${this.#ast.name(property)}]`);
+	}
+
+	/**
+	 * Whether a name the program declares is the global `Symbol` itself:
+	 * the standard library's own `declare var Symbol: SymbolConstructor`,
+	 * in a walk with no library beside it.
+	 * @param symbol The scope symbol ID.
+	 * @returns `true` when it is.
+	 */
+	#isSymbolConstructor(symbol: number): boolean {
+		if (this.#library !== null) {
+			return false;
+		}
+
+		const reader = this.#reader;
+		const idents = this.#scope.listItems(
+			this.#scope.symbolField(symbol, V_IDENTIFIERS),
+		);
+
+		for (let i = 0; i < idents.length; i++) {
+			const node = this.#nodeAt(idents[i]);
+			const annotation =
+				reader.kind(node) === N_Identifier
+					? reader.field(node, NODE_B)
+					: 0;
+
+			if (
+				annotation !== 0 &&
+				reader.text(reader.field(annotation, NODE_A)) ===
+					"SymbolConstructor"
+			) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -11495,6 +11735,8 @@ export class TypesWalker {
 
 		this.#writtenCall = TYPE_NONE;
 		this.#writtenConstruct = TYPE_NONE;
+		this.#writtenExtra = [];
+		this.#writtenOpen = false;
 
 		for (let i = 0; i < entries.length; i++) {
 			// A signature is no member: it is kept for `#noteSignatures()`.
@@ -11502,6 +11744,16 @@ export class TypesWalker {
 				this.#writtenCall = entries[i].type;
 			} else if ((entries[i].flags & ENTRY_CONSTRUCT) !== 0) {
 				this.#writtenConstruct = entries[i].type;
+			} else if ((entries[i].flags & ENTRY_OPEN) !== 0) {
+				this.#writtenOpen = true;
+			} else if ((entries[i].flags & ENTRY_EXTRA) !== 0) {
+				// Nor is this one: it is kept for `#noteExtra()`.
+				this.#writtenExtra.push(
+					entries[i].name,
+					entries[i].type,
+					this.#settledFlags(entries[i]) & ~ENTRY_EXTRA,
+					entries[i].node,
+				);
 			} else {
 				this.#builder.addMember(
 					entries[i].name,
@@ -11530,6 +11782,28 @@ export class TypesWalker {
 		if (this.#writtenConstruct !== TYPE_NONE) {
 			this.#builder.setConstructSignature(type, this.#writtenConstruct);
 		}
+
+		this.#noteExtra(type);
+	}
+
+	/**
+	 * Says what a type's member run leaves out, from what the member run
+	 * last written set apart: nothing, for a run that set nothing apart.
+	 * @param type The type the run belongs to.
+	 * @returns Nothing.
+	 */
+	#noteExtra(type: number): void {
+		if (this.#writtenExtra.length === 0) {
+			return;
+		}
+
+		this.#builder.setExtraMembers(
+			type,
+			this.#builder.poolList([
+				this.#writtenOpen ? 0 : 1,
+				...this.#writtenExtra,
+			]),
+		);
 	}
 
 	//-------------------------------------------------------------------------
@@ -11876,7 +12150,8 @@ export class TypesWalker {
 
 				if (
 					other.name === entry.name &&
-					(other.flags & TMF_METHOD) !== 0
+					(other.flags & TMF_METHOD) !== 0 &&
+					((other.flags ^ entry.flags) & ENTRY_EXTRA) === 0
 				) {
 					(signatures ??= [entry.type]).push(other.type);
 					flags &= this.#settledFlags(other) | ~TMF_DEPRECATED;
@@ -13297,13 +13572,16 @@ export class TypesWalker {
 	 * Whether a member list already holds a method of a name.
 	 * @param entries The entries so far.
 	 * @param name The member name's string ID.
+	 * @param extra `ENTRY_EXTRA` for a method under a well-known symbol,
+	 *      `0` for one under a name.
 	 * @returns `true` when one does.
 	 */
-	#hasMethod(entries: MemberEntry[], name: number): boolean {
+	#hasMethod(entries: MemberEntry[], name: number, extra: number): boolean {
 		for (let i = 0; i < entries.length; i++) {
 			if (
 				entries[i].name === name &&
-				(entries[i].flags & TMF_METHOD) !== 0
+				(entries[i].flags & TMF_METHOD) !== 0 &&
+				(entries[i].flags & ENTRY_EXTRA) === extra
 			) {
 				return true;
 			}
@@ -13448,7 +13726,11 @@ export class TypesWalker {
 		this.#thisOpen = true;
 
 		const [first, count, inexact, staticFirst, staticCount] =
-			this.#classMembers(reader.field(node, NODE_C), instance);
+			this.#classMembers(
+				reader.field(node, NODE_C),
+				instance,
+				superClass !== 0 && heritage === 0,
+			);
 
 		this.#closeThis(instance, outerThis, outerOpen);
 
@@ -13494,12 +13776,15 @@ export class TypesWalker {
 	 * @param body The `ClassBody` node's index.
 	 * @param instance The instance type's ID, which the class's own
 	 *      iterator methods are noted against.
+	 * @param open Whether an instance has members no part of the body
+	 *      says, as one that extends something its record does not list.
 	 * @returns The instance run's first member ID, its count, and
 	 *      inexactness, then the static run's first member ID and count.
 	 */
 	#classMembers(
 		body: number,
 		instance: number,
+		open: boolean,
 	): [number, number, boolean, number, number] {
 		const reader = this.#reader;
 		const list = reader.field(body, NODE_A);
@@ -13508,6 +13793,10 @@ export class TypesWalker {
 		const staticEntries: MemberEntry[] = [];
 		const iterators = [TYPE_NONE, TYPE_NONE];
 		let inexact = false;
+
+		if (open) {
+			instanceEntries.push(this.#openEntry());
+		}
 
 		for (let i = 0; i < size; i++) {
 			const member = reader.listItem(list, i);
@@ -13540,6 +13829,7 @@ export class TypesWalker {
 
 					if (!this.#parameterProperties(value, instanceEntries)) {
 						inexact = true;
+						instanceEntries.push(this.#openEntry());
 					}
 
 					continue;
@@ -13567,7 +13857,33 @@ export class TypesWalker {
 						);
 					}
 
+					const name = this.#symbolName(reader.field(member, NODE_A));
+
 					inexact = true;
+
+					if (name === 0) {
+						entries.push(this.#openEntry());
+						continue;
+					}
+
+					const entry = this.#accessorEntry(
+						name,
+						signature,
+						methodKind,
+						modifiers | TMF_SYMBOL | ENTRY_EXTRA,
+						member,
+					);
+
+					// The implementation behind overloads, as below.
+					if (
+						(entry.flags & TMF_METHOD) === 0 ||
+						reader.kind(value) ===
+							N_TSEmptyBodyFunctionExpression ||
+						!this.#hasMethod(entries, name, ENTRY_EXTRA)
+					) {
+						entries.push(entry);
+					}
+
 					continue;
 				}
 
@@ -13587,7 +13903,7 @@ export class TypesWalker {
 				if (
 					(entry.flags & TMF_METHOD) !== 0 &&
 					reader.kind(value) !== N_TSEmptyBodyFunctionExpression &&
-					this.#hasMethod(entries, entry.name)
+					this.#hasMethod(entries, entry.name, 0)
 				) {
 					continue;
 				}
@@ -13603,7 +13919,34 @@ export class TypesWalker {
 				kind === N_TSAbstractAccessorProperty
 			) {
 				if ((flags & NF_COMPUTED) !== 0) {
-					inexact = inexact || !isStatic;
+					if (isStatic) {
+						continue;
+					}
+
+					const name = this.#symbolName(reader.field(member, NODE_A));
+
+					inexact = true;
+					entries.push(
+						name === 0
+							? this.#openEntry()
+							: {
+									name,
+									type: this.#annotated(
+										reader.field(member, NODE_D),
+									),
+									flags:
+										((flags & NF_OPTIONAL) !== 0
+											? TMF_OPTIONAL
+											: 0) |
+										((flags & NF_READONLY) !== 0
+											? TMF_READONLY
+											: 0) |
+										modifiers |
+										TMF_SYMBOL |
+										ENTRY_EXTRA,
+									node: this.#handle(member),
+								},
+					);
 					continue;
 				}
 
@@ -13637,9 +13980,19 @@ export class TypesWalker {
 						node: this.#handle(member),
 					});
 				} else {
-					// Read as an interface's is, for the queries to name.
-					this.#patternKey(reader.field(member, NODE_A));
-					inexact = inexact || !isStatic;
+					// Listed as an interface's is, for the queries to read.
+					const entry = this.#keyedEntry(
+						reader.field(member, NODE_A),
+						type,
+						((flags & NF_READONLY) !== 0 ? TMF_READONLY : 0) |
+							modifiers,
+						member,
+					);
+
+					if (!isStatic) {
+						inexact = true;
+						entries.push(entry);
+					}
 				}
 			}
 		}
@@ -13649,6 +14002,9 @@ export class TypesWalker {
 		this.#noteIterators(instance, iterators);
 
 		const [first, count] = this.#writeMembers(instanceEntries);
+
+		this.#noteExtra(instance);
+
 		const [staticFirst, staticCount] = this.#writeMembers(staticEntries);
 
 		return [first, count, inexact, staticFirst, staticCount];
@@ -18314,6 +18670,7 @@ export class TypesWalker {
 		builder.patchType(made, TY_MEMBER_FIRST, run);
 		builder.patchType(made, TY_MEMBER_COUNT, types.length);
 		this.#importSignatures(source, id, made, FOREIGN_DEPTH);
+		this.#importExtra(source, id, made, FOREIGN_DEPTH, inexact);
 
 		/*
 		 * A class's static members are on its constructor, which is copied
@@ -20471,6 +20828,7 @@ export class TypesWalker {
 		builder.patchType(made, TY_MEMBER_FIRST, run);
 		builder.patchType(made, TY_MEMBER_COUNT, count);
 		this.#importSignatures(source, id, made, depth);
+		this.#importExtra(source, id, made, depth, false);
 
 		return made;
 	}
@@ -20508,6 +20866,59 @@ export class TypesWalker {
 		if (construct !== TYPE_NONE) {
 			this.#builder.setConstructSignature(made, construct);
 		}
+	}
+
+	/**
+	 * Brings in what an object type's member run leaves out.
+	 * @param source The buffer.
+	 * @param id The object type's ID in that buffer.
+	 * @param made The type it was brought in as.
+	 * @param depth How many types inside one another remain to follow.
+	 * @param open Whether the copy leaves out more than the list it was
+	 *      made from says.
+	 * @returns Nothing.
+	 */
+	#importExtra(
+		source: ForeignSource,
+		id: number,
+		made: number,
+		depth: number,
+		open: boolean,
+	): void {
+		const reader = source.types.reader;
+		const extra = reader.listItems(reader.extraMembers(id));
+
+		if (extra.length === 0) {
+			return;
+		}
+
+		const builder = this.#builder;
+
+		if (open) {
+			extra[0] = 0;
+		}
+
+		for (let i = 1; i < extra.length; i += MEMBER_WORDS) {
+			const keyed = (extra[i + TM_FLAGS] & TMF_INDEX_KEYED) !== 0;
+
+			extra[i + TM_NAME] = keyed
+				? this.#importType(source, extra[i + TM_NAME], depth - 1)
+				: builder.intern(reader.string(extra[i + TM_NAME]));
+			extra[i + TM_TYPE] = this.#importType(
+				source,
+				extra[i + TM_TYPE],
+				depth - 1,
+			);
+			extra[i + TM_NODE] = 0;
+
+			// A key with no type here is a signature this cannot list.
+			if (keyed && extra[i + TM_NAME] === TYPE_NONE) {
+				extra[0] = 0;
+				extra[i + TM_FLAGS] = 0;
+			}
+		}
+
+		builder.setExtraMembers(made, builder.poolList(extra));
 	}
 
 	//-------------------------------------------------------------------------

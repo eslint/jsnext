@@ -27,6 +27,7 @@ import {
 	SY_ORIGIN,
 	SY_SPECIFIER,
 	TM_FLAGS,
+	TMF_INDEX_KEYED,
 	TM_NAME,
 	TM_NODE,
 	TM_TYPE,
@@ -80,6 +81,9 @@ export class TypesOverlay extends TypesBufferReader {
 
 	/** Mounted or made function to the pool handle of its parameters' markers. */
 	readonly #markers = new Map<number, number>();
+
+	/** Mounted type to the pool handle of what its member run leaves out. */
+	readonly #extras = new Map<number, number>();
 
 	/** Mounted overloaded function to the pool handle of its call order. */
 	readonly #orders = new Map<number, number>();
@@ -192,6 +196,17 @@ export class TypesOverlay extends TypesBufferReader {
 			: (this.#mounted as TypesBufferReader).string(
 					id - this.#stringCount,
 				);
+	}
+
+	/**
+	 * What a type's member run leaves out, the buffer's or a mounted one.
+	 * @param type The object type's ID.
+	 * @returns The pool handle of the list, or `0` for a type with none.
+	 */
+	override extraMembers(type: number): number {
+		return type < this.typeCount
+			? super.extraMembers(type)
+			: (this.#extras.get(type) ?? 0);
 	}
 
 	/**
@@ -313,6 +328,30 @@ export class TypesOverlay extends TypesBufferReader {
 
 			if (order !== 0) {
 				this.#orders.set(type + offset, copied(order, true));
+			}
+
+			// Groups laid out as members are, after a word that is neither.
+			const extra = source.extraMembers(type);
+
+			if (extra !== 0) {
+				const size = source.listCount(extra);
+
+				this.#extras.set(type + offset, base + pool.length);
+				pool.push(size, source.listItem(extra, 0));
+
+				for (let at = 1; at < size; at += MEMBER_WORDS) {
+					const flags = source.listItem(extra, at + TM_FLAGS);
+					const name = source.listItem(extra, at + TM_NAME);
+
+					pool.push(
+						(flags & TMF_INDEX_KEYED) !== 0
+							? moved(name)
+							: name + strings,
+						moved(source.listItem(extra, at + TM_TYPE)),
+						flags,
+						0,
+					);
+				}
 			}
 		}
 

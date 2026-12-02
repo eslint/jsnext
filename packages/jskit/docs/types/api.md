@@ -727,7 +727,9 @@ TNext>` for a `Generator<number>`. `null` where a type
           one for the same key. A key written as a union has one
           signature for each constituent, `[key: string | number]`,
           and one written as a name has those of what the name stands
-          for, the library's `PropertyKey` among them. An array is read by number, so
+          for, the library's `PropertyKey` among them. A type read
+          from another file's buffer lists them as the file that
+          declares it does. An array is read by number, so
           `readonly string[]` answers with one readonly signature from
           `number` to `string`; an array literal typed by what is
           around it has `TYPE_NONE` for the `typeId`, since its
