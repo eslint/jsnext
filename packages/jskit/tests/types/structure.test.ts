@@ -1049,7 +1049,9 @@ mine; far; error; map; mixed; deep; shape;`;
 declare const typed: Typed;
 declare const aggregate: AggregateError;
 declare const generator: Generator<number>;
-typed; aggregate; generator;`;
+declare const entries: ArrayIterator<string>;
+declare const match: RegExpMatchArray;
+typed; aggregate; generator; entries; match;`;
 		const fixture = typesOf(code);
 
 		/**
@@ -1087,8 +1089,36 @@ typed; aggregate; generator;`;
 		expect(queries.baseTypeIdsById(typeError)).toEqual([error]);
 		expect(at("aggregate")).toEqual([error]);
 
-		// `Generator<T>` extends `IteratorObject<T>`: arguments unwritten.
-		expect(at("generator")).toBeNull();
+		// Type arguments are those the declaration writes, in its own terms.
+		const [iterator] = at("generator")!;
+
+		expect(queries.typeToStringById(iterator)).toBe(
+			"IteratorObject<T, TReturn, TNext>",
+		);
+		expect(queries.typeOriginById(iterator)).toEqual({
+			kind: "lib",
+			specifier: null,
+		});
+		expect(
+			queries
+				.typeArgumentIdsById(iterator)!
+				.map(id => queries.typeToStringById(id)),
+		).toEqual(["T", "TReturn", "TNext"]);
+		expect(queries.propertyNamesById(iterator)).toContain("map");
+		expect(
+			queries
+				.baseTypeIdsById(iterator)!
+				.map(id => queries.typeToStringById(id)),
+		).toEqual(["Iterator<T, TReturn, TNext>", "Disposable"]);
+
+		// One reference for one base, however often it is asked for.
+		expect(at("generator")).toEqual([iterator]);
+		expect(at("entries")!.map(id => queries.typeToStringById(id))).toEqual([
+			"IteratorObject<T, BuiltinIteratorReturn, unknown>",
+		]);
+
+		// An array is no name with type arguments.
+		expect(at("match")).toBeNull();
 	});
 
 	it("ends the chain at a type of the standard library that extends nothing", () => {
