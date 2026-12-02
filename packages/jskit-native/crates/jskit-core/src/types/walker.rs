@@ -1105,6 +1105,11 @@ pub struct TypesWalker<'a, 'b> {
     /// positions in `sources`, in the order given.
     globals: Vec<usize>,
 
+    /// The scope symbol of each name the file's own `declare global`
+    /// blocks declare, `-1` for a name two blocks do; `None` for a file
+    /// with no such block.
+    own_globals: Option<HashMap<Vec<u16>, i64>>,
+
     /// Symbol ID of a name one of those buffers declares without making
     /// it a global, to that buffer. A global is found by its name; one of
     /// these can only be found here.
@@ -1489,6 +1494,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             called_this: false,
             sources,
             globals: global_sources,
+            own_globals: None,
             global_hidden: HashMap::new(),
             library: library.map(|_| 0),
             imports: imports
@@ -1555,6 +1561,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// Runs both passes over the whole program.
     pub fn build(&mut self) {
+        self.find_own_globals();
         self.find_deprecated();
         self.declare(self.ast.root);
 
@@ -1746,21 +1753,149 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
     }
 
+    /// The `declare global { }` blocks at the top level of a module:
+    /// the `TSModuleDeclaration` nodes, none for a script.
+    fn global_blocks(&self) -> Vec<u32> {
+        let ast = self.ast;
+        let list = ast.field(ast.root, NODE_A);
+        let size = ast.raw_list_size(list);
+        let mut nodes: Vec<u32> = Vec::new();
+        let mut is_module = false;
+
+        for i in 0..size {
+            let statement = ast.raw_list_item(list, i);
+
+            match ast.kind(statement) {
+                N_IMPORT_DECLARATION
+                | N_EXPORT_NAMED_DECLARATION
+                | N_EXPORT_DEFAULT_DECLARATION
+                | N_EXPORT_ALL_DECLARATION
+                | N_TS_EXPORT_ASSIGNMENT
+                | N_TS_IMPORT_EQUALS_DECLARATION => is_module = true,
+
+                N_TS_MODULE_DECLARATION => {
+                    if ast.kind(ast.field(statement, NODE_A)) != N_LITERAL
+                        && ast.is_global_module(statement)
+                    {
+                        nodes.push(statement);
+                    }
+                }
+
+                _ => {}
+            }
+        }
+
+        if is_module {
+            nodes
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Finds the names the file's own `declare global` blocks declare.
+    fn find_own_globals(&mut self) {
+        let blocks = self.global_blocks();
+
+        if blocks.is_empty() {
+            return;
+        }
+
+        let ast = self.ast;
+        let mut own: HashMap<Vec<u16>, i64> = HashMap::new();
+
+        for &block in &blocks {
+            for (statement, _) in self.namespace_statements(block) {
+                for id in self.declared_names(statement) {
+                    let symbol = self.declared_symbol(id);
+
+                    // Each block has a scope, so two make two symbols.
+                    own.entry(ast.name(id))
+                        .and_modify(|known| {
+                            if *known != symbol {
+                                *known = -1;
+                            }
+                        })
+                        .or_insert(symbol);
+                }
+            }
+        }
+
+        self.own_globals = Some(own);
+    }
+
+    /// The scope symbol a name has as a global this file itself declares,
+    /// in `declare global { }`. Such a name is declared in the block's own
+    /// scope, so a use of it anywhere else in the file resolves to nothing,
+    /// and is read as any other file given this one's buffer reads it. The
+    /// standard library is asked first, and then the buffers given: a name
+    /// either declares is theirs to describe. `-1` for a name the file's
+    /// blocks do not declare, or two of them do.
+    fn own_global(&self, name: &[u16]) -> i64 {
+        let Some(own) = &self.own_globals else {
+            return -1;
+        };
+
+        match own.get(name) {
+            Some(&symbol)
+                if symbol != -1
+                    && !is_well_known_lib_type(name)
+                    && !self
+                        .library
+                        .is_some_and(|library| self.sources[library].types.export_of(name).is_some())
+                    && self.global_named(name).is_none() =>
+            {
+                symbol
+            }
+            _ => -1,
+        }
+    }
+
+    /// The identifier node of each name a statement declares at its own
+    /// level: a variable's, where it is a plain identifier, a function's, a
+    /// class's, a type's, a namespace's.
+    fn declared_names(&self, statement: u32) -> Vec<u32> {
+        let ast = self.ast;
+        let mut ids: Vec<u32> = Vec::new();
+
+        match ast.kind(statement) {
+            N_VARIABLE_DECLARATION => {
+                let list = ast.field(statement, NODE_A);
+                let size = ast.raw_list_size(list);
+
+                for j in 0..size {
+                    let id = ast.field(ast.raw_list_item(list, j), NODE_A);
+
+                    if ast.kind(id) == N_IDENTIFIER {
+                        ids.push(id);
+                    }
+                }
+            }
+
+            N_FUNCTION_DECLARATION
+            | N_TS_DECLARE_FUNCTION
+            | N_CLASS_DECLARATION
+            | N_TS_INTERFACE_DECLARATION
+            | N_TS_TYPE_ALIAS_DECLARATION
+            | N_TS_ENUM_DECLARATION
+            | N_TS_MODULE_DECLARATION => {
+                let id = ast.field(statement, NODE_A);
+
+                if id != 0 && ast.kind(id) == N_IDENTIFIER {
+                    ids.push(id);
+                }
+            }
+
+            _ => {}
+        }
+
+        ids
+    }
+
     /// Lists the globals a module declares, `declare global { }`, after
     /// the module's own exports: one record that says globals follow, then
     /// what every such block declares, as a script's globals are listed.
     fn write_global(&mut self) {
-        let ast = self.ast;
-        let list = ast.field(ast.root, NODE_A);
-        let size = ast.raw_list_size(list);
-        let nodes: Vec<u32> = (0..size)
-            .map(|i| ast.raw_list_item(list, i))
-            .filter(|&statement| {
-                ast.kind(statement) == N_TS_MODULE_DECLARATION
-                    && ast.kind(ast.field(statement, NODE_A)) != N_LITERAL
-                    && ast.is_global_module(statement)
-            })
-            .collect();
+        let nodes = self.global_blocks();
 
         if !nodes.is_empty() {
             let name: Vec<u16> = "global".encode_utf16().collect();
@@ -2494,7 +2629,6 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// ambient one. A namespace declared more than once exports from each
     /// declaration.
     fn namespace_exports(&self, symbol: u32) -> Vec<u32> {
-        let ast = self.ast;
         let mut ids: Vec<u32> = Vec::new();
 
         for &(declared, _, node, ambient) in &self.namespaces {
@@ -2503,39 +2637,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             for (statement, exported) in self.namespace_statements(node) {
-                if !exported && !ambient {
-                    continue;
-                }
-
-                match ast.kind(statement) {
-                    N_VARIABLE_DECLARATION => {
-                        let list = ast.field(statement, NODE_A);
-                        let size = ast.raw_list_size(list);
-
-                        for j in 0..size {
-                            let id = ast.field(ast.raw_list_item(list, j), NODE_A);
-
-                            if ast.kind(id) == N_IDENTIFIER {
-                                ids.push(id);
-                            }
-                        }
-                    }
-
-                    N_FUNCTION_DECLARATION
-                    | N_TS_DECLARE_FUNCTION
-                    | N_CLASS_DECLARATION
-                    | N_TS_INTERFACE_DECLARATION
-                    | N_TS_TYPE_ALIAS_DECLARATION
-                    | N_TS_ENUM_DECLARATION
-                    | N_TS_MODULE_DECLARATION => {
-                        let id = ast.field(statement, NODE_A);
-
-                        if id != 0 && ast.kind(id) == N_IDENTIFIER {
-                            ids.push(id);
-                        }
-                    }
-
-                    _ => {}
+                if exported || ambient {
+                    ids.extend(self.declared_names(statement));
                 }
             }
         }
@@ -3446,11 +3549,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let ident = self.reference_field(i, R_IDENTIFIER);
 
             if resolved == 0 {
-                // A name nothing declares is the library's, if anything's.
-                if let Some(types) = library {
-                    let name = scope_string(self.scope_words, self.reference_field(i, R_NAME));
+                let name = scope_string(self.scope_words, self.reference_field(i, R_NAME));
 
-                    if types.is_deprecated_export(&name) {
+                // A name nothing declares is the library's, if anything's.
+                if library.is_some_and(|types| types.is_deprecated_export(&name)) {
+                    self.builder.add_deprecated(ident);
+                } else if !self.deprecated_nodes.is_empty() {
+                    // Or a global of the file's own.
+                    let own = self.own_global(&name);
+
+                    if own != -1 && self.is_deprecated_symbol(own as u32) {
                         self.builder.add_deprecated(ident);
                     }
                 }
@@ -3658,7 +3766,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
-        fallback
+        // A type the file's own `declare global` declares has no flow to it.
+        if fallback == -1
+            && namespace_flag == RF_TYPE
+            && !refs.is_empty()
+            && self.ast.kind(ident) == N_IDENTIFIER
+        {
+            self.own_global(&self.ast.name(ident))
+        } else {
+            fallback
+        }
     }
 
     /// Whether an identifier reference resolves to nothing — a global.
@@ -10846,7 +10963,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut heritage = 0u32;
 
         if super_class != 0 && ast.kind(super_class) == N_IDENTIFIER {
-            let base_symbol = self.resolved_symbol(super_class, RF_VALUE);
+            let mut base_symbol = self.resolved_symbol(super_class, RF_VALUE);
+
+            // A class the file's own `declare global` declares.
+            if base_symbol == -1 && self.is_unresolved(super_class) {
+                base_symbol = self.own_global(&ast.name(super_class));
+            }
 
             if base_symbol != -1 {
                 let base = self.builder.declared_type(base_symbol as u32);
@@ -14817,7 +14939,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             _ => self.global_named(name).and_then(|named| named.value),
         };
         let Some(source) = found else {
-            return TYPE_NONE;
+            let own = self.own_global(name);
+
+            return if own == -1 {
+                TYPE_NONE
+            } else {
+                self.builder.symbol_type(own as u32)
+            };
         };
         let types = self.sources[source].types;
 

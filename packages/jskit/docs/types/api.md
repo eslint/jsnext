@@ -108,6 +108,16 @@ package, or imported from a file — the same three-way provenance
     with what the other buffers declare by the same rules. A name two
     `declare global` blocks of one module declare is not typed.
 
+    The module reads those names itself, too, with no buffer given: a
+    use of `config` beside its own `declare global { const config }` is
+    typed as any other file given the module's buffer types it. Three
+    things bound that. A name the standard library declares, or a buffer
+    in `globals`, is theirs to describe, and the module's own part of it
+    is not added. A value is read as it is declared, with no narrowing.
+    And a name inside a namespace, or a class after `extends`, written
+    before the block is read as one before any later declaration of the
+    file is: not at all.
+
     One thing is deliberately not read. A name the standard library
     declares is the library's, whatever a script or a `declare global`
     adds to it.

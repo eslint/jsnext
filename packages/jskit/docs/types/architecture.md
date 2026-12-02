@@ -2001,6 +2001,23 @@ listed behind the one record. Each block has a scope of its own, so a
 name two of them declare is listed once with no meaning bit, and
 `#globalNamed()` reads such a name from nowhere, alone or as a part.
 
+The module that declares them uses them as well, and there the scope
+analysis is no help: a block's names are declared in the block's own
+scope, so a use anywhere else in the file resolves to nothing.
+`#ownGlobal()` is the lookup that stands in. It maps each name the
+file's blocks declare to its scope symbol, `-1` for one two blocks
+declare, and answers only for a name neither the library nor a buffer of
+`globals` declares, so the order a global is asked for stays the
+library, the buffers given, the file. It is asked in four places and no
+others: `#resolvedSymbol()` when a type's name resolved to nothing,
+`#classType()` for an `extends`, `#globalValue()` for a value, and
+`#noteDeprecated()` for a reference. A type read this way is the local
+symbol's, exactly as if the scope had resolved it. A value is the
+symbol's declared type and never goes through `#narrowedType()`: the
+scope buffer holds no reference to it, so nothing here could say which
+assignments reach a use, and reading it as declared is what a file
+given this one's buffer does.
+
 #### Ambient modules
 
 A script declares modules as well as globals: `declare module "name" { }`

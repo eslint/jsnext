@@ -1430,6 +1430,13 @@ export class TypesWalker {
 	readonly #globalNames = new Map<string, GlobalName | null>();
 
 	/**
+	 * The scope symbol of each name the file's own `declare global`
+	 * blocks declare, `-1` for a name two blocks do; `null` for a file
+	 * with no such block, and `undefined` until asked.
+	 */
+	#ownGlobals: Map<string, number> | null | undefined = undefined;
+
+	/**
 	 * Symbol ID of a name a buffer of `#globals` declares without making
 	 * it a global, to that buffer. A global is found by its name; one of
 	 * these can only be found here.
@@ -2395,29 +2402,161 @@ export class TypesWalker {
 	}
 
 	/**
+	 * The `declare global { }` blocks at the top level of a module.
+	 * @returns The `TSModuleDeclaration` nodes, none for a script.
+	 */
+	#globalBlocks(): number[] {
+		const reader = this.#reader;
+		const list = reader.field(reader.root, NODE_A);
+		const size = reader.listSize(list);
+		const nodes: number[] = [];
+		let isModule = false;
+
+		for (let i = 0; i < size; i++) {
+			const statement = reader.listItem(list, i);
+
+			switch (reader.kind(statement)) {
+				case N_ImportDeclaration:
+				case N_ExportNamedDeclaration:
+				case N_ExportDefaultDeclaration:
+				case N_ExportAllDeclaration:
+				case N_TSExportAssignment:
+				case N_TSImportEqualsDeclaration:
+					isModule = true;
+					break;
+
+				case N_TSModuleDeclaration:
+					if (
+						reader.kind(reader.field(statement, NODE_A)) !==
+							N_Literal &&
+						this.#ast.isGlobalModule(statement)
+					) {
+						nodes.push(statement);
+					}
+
+					break;
+
+				default:
+					break;
+			}
+		}
+
+		return isModule ? nodes : [];
+	}
+
+	/**
+	 * The scope symbol a name has as a global this file itself declares,
+	 * in `declare global { }`. Such a name is declared in the block's own
+	 * scope, so a use of it anywhere else in the file resolves to nothing,
+	 * and is read as any other file given this one's buffer reads it. The
+	 * standard library is asked first, and then the buffers given: a name
+	 * either declares is theirs to describe.
+	 * @param name The name.
+	 * @returns The scope symbol ID, `-1` for a name the file's blocks do
+	 *      not declare, or two of them do.
+	 */
+	#ownGlobal(name: string): number {
+		let own = this.#ownGlobals;
+
+		if (own === undefined) {
+			const blocks = this.#globalBlocks();
+
+			own = blocks.length === 0 ? null : new Map<string, number>();
+
+			for (let i = 0; i < blocks.length; i++) {
+				this.#eachNamespaceStatement(blocks[i], statement => {
+					this.#eachDeclaredName(statement, id => {
+						const symbol = this.#declaredSymbol(id);
+						const text = this.#ast.name(id);
+						const known = own!.get(text);
+
+						// Each block has a scope, so two make two symbols.
+						own!.set(
+							text,
+							known === undefined || known === symbol
+								? symbol
+								: -1,
+						);
+					});
+				});
+			}
+
+			this.#ownGlobals = own;
+		}
+
+		if (own === null) {
+			return -1;
+		}
+
+		const symbol = own.get(name);
+
+		return symbol === undefined ||
+			symbol === -1 ||
+			isWellKnownLibType(name) ||
+			(this.#library !== null &&
+				this.#library.types.exportOf(name) !== -1) ||
+			this.#globalNamed(name) !== null
+			? -1
+			: symbol;
+	}
+
+	/**
+	 * Visits each name a statement declares at its own level: a
+	 * variable's, where it is a plain identifier, a function's, a
+	 * class's, a type's, a namespace's.
+	 * @param statement The statement's node index.
+	 * @param visit What to do with each declaring identifier node.
+	 * @returns Nothing.
+	 */
+	#eachDeclaredName(statement: number, visit: (id: number) => void): void {
+		const reader = this.#reader;
+
+		switch (reader.kind(statement)) {
+			case N_VariableDeclaration: {
+				const list = reader.field(statement, NODE_A);
+				const size = reader.listSize(list);
+
+				for (let j = 0; j < size; j++) {
+					const id = reader.field(reader.listItem(list, j), NODE_A);
+
+					if (reader.kind(id) === N_Identifier) {
+						visit(id);
+					}
+				}
+
+				break;
+			}
+
+			case N_FunctionDeclaration:
+			case N_TSDeclareFunction:
+			case N_ClassDeclaration:
+			case N_TSInterfaceDeclaration:
+			case N_TSTypeAliasDeclaration:
+			case N_TSEnumDeclaration:
+			case N_TSModuleDeclaration: {
+				const id = reader.field(statement, NODE_A);
+
+				if (id !== 0 && reader.kind(id) === N_Identifier) {
+					visit(id);
+				}
+
+				break;
+			}
+
+			default:
+				break;
+		}
+	}
+
+	/**
 	 * Lists the globals a module declares, `declare global { }`, after
 	 * the module's own exports: one record that says globals follow, then
 	 * what every such block declares, as a script's globals are listed.
 	 * @returns Nothing.
 	 */
 	#writeGlobal(): void {
-		const reader = this.#reader;
 		const builder = this.#builder;
-		const list = reader.field(reader.root, NODE_A);
-		const size = reader.listSize(list);
-		const nodes: number[] = [];
-
-		for (let i = 0; i < size; i++) {
-			const statement = reader.listItem(list, i);
-
-			if (
-				reader.kind(statement) === N_TSModuleDeclaration &&
-				reader.kind(reader.field(statement, NODE_A)) !== N_Literal &&
-				this.#ast.isGlobalModule(statement)
-			) {
-				nodes.push(statement);
-			}
-		}
+		const nodes = this.#globalBlocks();
 
 		if (nodes.length !== 0) {
 			builder.markAmbient(builder.intern("global"), EXF_GLOBAL);
@@ -3189,7 +3328,6 @@ export class TypesWalker {
 	 * @returns Nothing.
 	 */
 	#eachNamespaceExport(symbol: number, visit: (id: number) => void): void {
-		const reader = this.#reader;
 		const namespaces = this.#namespaces;
 
 		for (let i = 0; i < namespaces.length; i++) {
@@ -3202,47 +3340,8 @@ export class TypesWalker {
 			this.#eachNamespaceStatement(
 				namespaces[i].node,
 				(statement, exported) => {
-					if (!exported && !ambient) {
-						return;
-					}
-
-					switch (reader.kind(statement)) {
-						case N_VariableDeclaration: {
-							const list = reader.field(statement, NODE_A);
-							const size = reader.listSize(list);
-
-							for (let j = 0; j < size; j++) {
-								const id = reader.field(
-									reader.listItem(list, j),
-									NODE_A,
-								);
-
-								if (reader.kind(id) === N_Identifier) {
-									visit(id);
-								}
-							}
-
-							break;
-						}
-
-						case N_FunctionDeclaration:
-						case N_TSDeclareFunction:
-						case N_ClassDeclaration:
-						case N_TSInterfaceDeclaration:
-						case N_TSTypeAliasDeclaration:
-						case N_TSEnumDeclaration:
-						case N_TSModuleDeclaration: {
-							const id = reader.field(statement, NODE_A);
-
-							if (id !== 0 && reader.kind(id) === N_Identifier) {
-								visit(id);
-							}
-
-							break;
-						}
-
-						default:
-							break;
+					if (exported || ambient) {
+						this.#eachDeclaredName(statement, visit);
 					}
 				},
 			);
@@ -4376,14 +4475,18 @@ export class TypesWalker {
 			const ident = scope.referenceField(i, R_IDENTIFIER);
 
 			if (resolved === 0) {
+				const name = scope.string(scope.referenceField(i, R_NAME));
+
 				// A name nothing declares is the library's, if anything's.
-				if (
-					library !== null &&
-					library.isDeprecatedExport(
-						scope.string(scope.referenceField(i, R_NAME)),
-					)
-				) {
+				if (library !== null && library.isDeprecatedExport(name)) {
 					this.#builder.addDeprecated(ident);
+				} else if (this.#deprecatedNodes.size !== 0) {
+					// Or a global of the file's own.
+					const own = this.#ownGlobal(name);
+
+					if (own !== -1 && this.#isDeprecatedSymbol(own)) {
+						this.#builder.addDeprecated(ident);
+					}
 				}
 			} else if (
 				this.#isDeprecatedSymbol(resolved - 1) &&
@@ -4565,7 +4668,13 @@ export class TypesWalker {
 			}
 		}
 
-		return fallback;
+		// A type the file's own `declare global` declares has no flow to it.
+		return fallback === -1 &&
+			namespaceFlag === RF_TYPE &&
+			refs.length !== 0 &&
+			this.#reader.kind(ident) === N_Identifier
+			? this.#ownGlobal(this.#ast.name(ident))
+			: fallback;
 	}
 
 	/**
@@ -12843,7 +12952,12 @@ export class TypesWalker {
 		let heritage = 0;
 
 		if (superClass !== 0 && reader.kind(superClass) === N_Identifier) {
-			const baseSymbol = this.#resolvedSymbol(superClass, RF_VALUE);
+			let baseSymbol = this.#resolvedSymbol(superClass, RF_VALUE);
+
+			// A class the file's own `declare global` declares.
+			if (baseSymbol === -1 && this.#isUnresolved(superClass)) {
+				baseSymbol = this.#ownGlobal(this.#ast.name(superClass));
+			}
 
 			if (baseSymbol !== -1) {
 				const base = builder.declaredType(baseSymbol);
@@ -17491,10 +17605,11 @@ export class TypesWalker {
 
 	/**
 	 * The type of a global value the standard library declares, `Math`,
-	 * `JSON`, `parseInt`, or that a script given does.
+	 * `JSON`, `parseInt`, or that a script given does, or that the file
+	 * itself does in `declare global`: that one as it is declared, the
+	 * way any other file reads it.
 	 * @param name The global's name.
-	 * @returns The type ID, `TYPE_NONE` when neither declares such a
-	 *      value.
+	 * @returns The type ID, `TYPE_NONE` when none declares such a value.
 	 */
 	#globalValue(name: string): number {
 		const library = this.#library;
@@ -17503,16 +17618,20 @@ export class TypesWalker {
 				? library
 				: (this.#globalNamed(name)?.value ?? null);
 
-		return source === null
-			? TYPE_NONE
-			: this.#importType(
-					source,
-					source.types.reader.exportField(
-						source.types.exportOf(name),
-						EX_VALUE,
-					),
-					FOREIGN_DEPTH,
-				);
+		if (source === null) {
+			const own = this.#ownGlobal(name);
+
+			return own === -1 ? TYPE_NONE : this.#builder.symbolType(own);
+		}
+
+		return this.#importType(
+			source,
+			source.types.reader.exportField(
+				source.types.exportOf(name),
+				EX_VALUE,
+			),
+			FOREIGN_DEPTH,
+		);
 	}
 
 	/**
