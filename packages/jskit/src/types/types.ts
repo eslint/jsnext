@@ -1075,6 +1075,18 @@ export class Types<TNode extends number = number> {
 	 */
 	readonly #augmentedNames = new Set<string>();
 
+	/**
+	 * The interfaces a script declares at its top, by name: each is the
+	 * global of that name, and adds to the library's where it has one.
+	 */
+	readonly #scriptInterfaces = new Map<string, number[]>();
+
+	/**
+	 * The names the file declares a class or an interface under anywhere
+	 * but as an interface at the top of a script.
+	 */
+	readonly #declaredDeeper = new Set<string>();
+
 	/** The record of each interface to the nodes that declare it. */
 	readonly #interfaceNodes = new Map<number, number[]>();
 
@@ -1191,6 +1203,89 @@ export class Types<TNode extends number = number> {
 		}
 
 		return found;
+	}
+
+	/**
+	 * The names of the members the file itself adds to an interface of
+	 * the standard library: those of each `interface` it declares under
+	 * the name at the top of a script, where the name is the global's.
+	 * @param name The interface's name.
+	 * @param record Its record's type ID in the library's buffer.
+	 * @returns The names, none for a name the file does not declare, or
+	 *      `null` where the file declares it any other way, and where
+	 *      what is added is not all named: an index signature, a call
+	 *      signature, a computed key, a base, or a declaration with other
+	 *      type parameters than the library's.
+	 */
+	#ownAddedNames(name: string, record: number): string[] | null {
+		// Filled by the pass over the program that finds what is apart.
+		this.#isDeclaredApart(TYPE_NONE);
+
+		const names: string[] = [];
+
+		if (!this.#declaredNames.has(name)) {
+			return names;
+		}
+
+		const library = libTypes();
+		const entry = library.exportOf(name);
+		const nodes = this.#scriptInterfaces.get(name);
+
+		if (
+			nodes === undefined ||
+			this.#declaredDeeper.has(name) ||
+			entry === -1 ||
+			library.reader.exportField(entry, EX_TYPE) !== record
+		) {
+			return null;
+		}
+
+		const buffer = this.#buffer;
+		const ours = parameterNamesOf(library.reader, record);
+
+		for (let i = 0; i < nodes.length; i++) {
+			const declared = buffer.typeOfNode(
+				typeNodeHandle(this.#reader, nodes[i]),
+			);
+
+			if (declared === TYPE_NONE) {
+				return null;
+			}
+
+			const theirs = parameterNamesOf(buffer, declared);
+			const first = buffer.typeField(declared, TY_MEMBER_FIRST);
+			const count = buffer.typeField(declared, TY_MEMBER_COUNT);
+
+			if (
+				buffer.typeField(declared, TY_SHAPE) !== TYS_INTERFACE ||
+				buffer.listCount(buffer.typeField(declared, TY_DATA0)) !== 0 ||
+				ours === null ||
+				theirs === null ||
+				ours.join() !== theirs.join()
+			) {
+				return null;
+			}
+
+			for (let member = first; member < first + count; member++) {
+				if (
+					(buffer.memberField(member, TM_FLAGS) &
+						(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !==
+					0
+				) {
+					return null;
+				}
+
+				const added = buffer.string(
+					buffer.memberField(member, TM_NAME),
+				);
+
+				if (names.indexOf(added) === -1) {
+					names.push(added);
+				}
+			}
+		}
+
+		return names;
 	}
 
 	/**
@@ -3689,43 +3784,10 @@ export class Types<TNode extends number = number> {
 	 *      when it is no primitive that is read this way.
 	 */
 	#memberHolder(type: number): number {
-		const buffer = this.#buffer;
-		let flags = buffer.typeField(type, TY_FLAGS);
-		let box: number;
+		const box = this.#boxOf(type);
 
-		// An enum is boxed as its members are, where they are all one kind.
-		if (flags === TYF_ENUM) {
-			const members = this.#enumMembers(type) ?? [];
-			let every = TYF_STRING_LITERAL | TYF_NUMBER_LITERAL;
-
-			for (let i = 0; i < members.length; i++) {
-				every &= buffer.typeField(members[i], TY_FLAGS);
-			}
-
-			flags = members.length === 0 ? 0 : every;
-		}
-
-		if (
-			(flags & (TYF_UNION | TYF_INTERSECTION)) !== 0 ||
-			(flags & TYF_BOXED) === 0
-		) {
+		if (box === -1) {
 			return type;
-		}
-
-		if (
-			(flags &
-				(TYF_STRING | TYF_STRING_LITERAL | TYF_TEMPLATE_LITERAL)) !==
-			0
-		) {
-			box = 0;
-		} else if ((flags & (TYF_NUMBER | TYF_NUMBER_LITERAL)) !== 0) {
-			box = 1;
-		} else if ((flags & TYF_BOOLEAN_LIKE) !== 0) {
-			box = 2;
-		} else if ((flags & TYF_BIGINT_LIKE) !== 0) {
-			box = 3;
-		} else {
-			box = 4;
 		}
 
 		// Filled by the same pass over the program that finds what is apart.
@@ -3745,6 +3807,55 @@ export class Types<TNode extends number = number> {
 		}
 
 		return boxed.exportField(box, EX_VALUE) + this.#boxOffset;
+	}
+
+	/**
+	 * Which interface of the standard library a primitive has the
+	 * members of.
+	 * @param type The type ID, resolved.
+	 * @returns Its place in `BOX_INTERFACES`, or `-1` for a type that
+	 *      is no primitive, and for a union or an intersection.
+	 */
+	#boxOf(type: number): number {
+		const buffer = this.#buffer;
+		let flags = buffer.typeField(type, TY_FLAGS);
+
+		// An enum is boxed as its members are, where they are all one kind.
+		if (flags === TYF_ENUM) {
+			const members = this.#enumMembers(type) ?? [];
+			let every = TYF_STRING_LITERAL | TYF_NUMBER_LITERAL;
+
+			for (let i = 0; i < members.length; i++) {
+				every &= buffer.typeField(members[i], TY_FLAGS);
+			}
+
+			flags = members.length === 0 ? 0 : every;
+		}
+
+		if (
+			(flags & (TYF_UNION | TYF_INTERSECTION)) !== 0 ||
+			(flags & TYF_BOXED) === 0
+		) {
+			return -1;
+		}
+
+		if (
+			(flags &
+				(TYF_STRING | TYF_STRING_LITERAL | TYF_TEMPLATE_LITERAL)) !==
+			0
+		) {
+			return 0;
+		}
+
+		if ((flags & (TYF_NUMBER | TYF_NUMBER_LITERAL)) !== 0) {
+			return 1;
+		}
+
+		if ((flags & TYF_BOOLEAN_LIKE) !== 0) {
+			return 2;
+		}
+
+		return (flags & TYF_BIGINT_LIKE) !== 0 ? 3 : 4;
 	}
 
 	/**
@@ -5365,6 +5476,67 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
+	 * The interface of the standard library a type is, with more
+	 * declared in the file: a primitive in a script that declares its
+	 * boxing interface, `interface Number { extra(): void }`, and the
+	 * record of an interface a script declares at its top under a name
+	 * the library declares.
+	 * @param type The type ID, as `#memberHolder()` left it.
+	 * @returns The interface's name, or `null` for any other type.
+	 */
+	#globalInterface(type: number): string | null {
+		const buffer = this.#buffer;
+		const box = this.#boxOf(type);
+
+		// Filled by the pass over the program that finds what is apart.
+		this.#isDeclaredApart(TYPE_NONE);
+
+		if (this.#scriptInterfaces.size === 0) {
+			return null;
+		}
+
+		if (box !== -1) {
+			return this.#scriptInterfaces.has(BOX_INTERFACES[box])
+				? BOX_INTERFACES[box]
+				: null;
+		}
+
+		const symbol = buffer.typeField(type, TY_SYMBOL);
+
+		if (
+			symbol === 0 ||
+			buffer.typeField(type, TY_FLAGS) !== TYF_OBJECT ||
+			(buffer.typeField(type, TY_SHAPE) & TYS_INTERFACE) === 0
+		) {
+			return null;
+		}
+
+		const name = buffer.string(buffer.symbolField(symbol - 1, SY_NAME));
+		const nodes = this.#scriptInterfaces.get(name);
+		const entry = nodes === undefined ? -1 : libTypes().exportOf(name);
+
+		if (
+			nodes === undefined ||
+			entry === -1 ||
+			libTypes().reader.exportField(entry, EX_TYPE) === TYPE_NONE
+		) {
+			return null;
+		}
+
+		// The record has to be one of those declarations, not a namesake.
+		for (let i = 0; i < nodes.length; i++) {
+			if (
+				buffer.typeOfNode(typeNodeHandle(this.#reader, nodes[i])) ===
+				type
+			) {
+				return name;
+			}
+		}
+
+		return null;
+	}
+
+	/**
 	 * The structure of a type: the records that hold its members, its
 	 * own and then that of every type it extends, nearest first, and
 	 * what its declarations write that no record holds.
@@ -5406,6 +5578,30 @@ export class Types<TNode extends number = number> {
 		type = this.#memberHolder(this.#resolved(type));
 
 		const shape = buffer.typeField(type, TY_SHAPE);
+		const global = this.#globalInterface(type);
+
+		/*
+		 * A type that is the library's with what a script adds to it in
+		 * its own text: the library's names, then the script's.
+		 */
+		if (global !== null) {
+			const members =
+				this.#addedTo(global).length === 0
+					? this.#libArrayMembers(global)
+					: null;
+
+			if (members === null) {
+				return false;
+			}
+
+			for (let i = 0; i < members.names.length; i++) {
+				structure.names.push(members.names[i]);
+			}
+
+			structure.libIndexes |= members.indexes;
+
+			return true;
+		}
 
 		// An array, by the names of the library's interface for one.
 		if ((shape & (TYS_ARRAY | TYS_TUPLE)) === TYS_ARRAY) {
@@ -6448,7 +6644,8 @@ export class Types<TNode extends number = number> {
 		const library = libTypes();
 		const entry = library.exportOf(name);
 
-		return this.#declaredNames.has(name) || entry === -1
+		// What the file declares of it is added in, where that is told.
+		return entry === -1
 			? null
 			: this.#libMembersOf(
 					name,
@@ -6522,10 +6719,6 @@ export class Types<TNode extends number = number> {
 				}
 			}
 
-			for (let i = 0; i < symbols.length; i++) {
-				names.push(symbols[i]);
-			}
-
 			// What a script adds comes before what a base has.
 			const added =
 				symbol === 0 || this.#globals.length === 0
@@ -6537,7 +6730,26 @@ export class Types<TNode extends number = number> {
 							record,
 						);
 
-			if (added === null) {
+			// And what the file itself adds, which is the last declared.
+			const own =
+				symbol === 0
+					? []
+					: this.#ownAddedNames(
+							reader.string(
+								reader.symbolField(symbol - 1, SY_NAME),
+							),
+							record,
+						);
+
+			/*
+			 * Which of a script given and the file itself comes first is
+			 * the order the program lists its files in.
+			 */
+			if (
+				added === null ||
+				own === null ||
+				(added.length !== 0 && own.length !== 0)
+			) {
 				return false;
 			}
 
@@ -6545,6 +6757,17 @@ export class Types<TNode extends number = number> {
 				if (names.indexOf(added[i]) === -1) {
 					names.push(added[i]);
 				}
+			}
+
+			for (let i = 0; i < own.length; i++) {
+				if (names.indexOf(own[i]) === -1) {
+					names.push(own[i]);
+				}
+			}
+
+			// A member under a symbol comes after every one under a name.
+			for (let i = 0; i < symbols.length; i++) {
+				names.push(symbols[i]);
 			}
 
 			for (let i = 0; i < reader.listCount(bases); i++) {
@@ -6741,6 +6964,19 @@ export class Types<TNode extends number = number> {
 
 					if (scope === null || (scope === "" && isScript)) {
 						this.#augmentedNames.add(name);
+					}
+
+					if (
+						scope === "" &&
+						isScript &&
+						kind === N_TSInterfaceDeclaration
+					) {
+						const written = this.#scriptInterfaces.get(name) ?? [];
+
+						written.push(node);
+						this.#scriptInterfaces.set(name, written);
+					} else {
+						this.#declaredDeeper.add(name);
 					}
 				}
 

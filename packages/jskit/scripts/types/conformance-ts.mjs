@@ -332,6 +332,10 @@ function mergedElsewhere(type, sourceFile) {
 /** A file of the standard library, by its path. */
 const LIBRARY_FILE = /[\\/]lib[\\/]lib\.[^\\/]+\.d\.ts$/u;
 
+/** A file of the library that describes a host, not the language. */
+const HOST_LIBRARY_FILE =
+	/[\\/]lib[\\/]lib\.(?:dom|webworker|scripthost)\b[^\\/]*\.d\.ts$/u;
+
 /**
  * The paths of the files whose buffers the queries over the file under
  * test were given as globals.
@@ -366,6 +370,56 @@ function addedByGlobals(type, sourceFile) {
 	const added = declarations.filter(
 		declaration =>
 			globalFiles.has(declaration.getSourceFile().fileName) &&
+			ts.isInterfaceDeclaration(declaration),
+	);
+
+	return added.length === 0
+		? null
+		: added.flatMap(declaration =>
+				declaration.members
+					.filter(member => member.name !== undefined)
+					.map(member => member.name.getText()),
+			);
+}
+
+/**
+ * The names of the members the file under test adds to a type of the
+ * standard library in its own text, as a script does at its top. Such a
+ * type's list is graded as one a script given adds to is: by these, and
+ * by what the checker lists.
+ * @param type The checker's type.
+ * @param sourceFile The file the claim was made about.
+ * @returns The names, or `null` for a type the file adds nothing to,
+ *      and for one a third file declares part of.
+ */
+function addedBySelf(type, sourceFile) {
+	const declarations = (type.target ?? type).symbol?.declarations;
+
+	/*
+	 * The analysis has the ECMAScript library and no other: what a script
+	 * adds to a type of the DOM is merged with declarations it never
+	 * sees, as what it adds to another script's is.
+	 */
+	if (
+		declarations === undefined ||
+		!declarations.some(declaration =>
+			LIBRARY_FILE.test(declaration.getSourceFile().fileName),
+		) ||
+		declarations.some(declaration => {
+			const name = declaration.getSourceFile().fileName;
+
+			return (
+				declaration.getSourceFile() !== sourceFile &&
+				(!LIBRARY_FILE.test(name) || HOST_LIBRARY_FILE.test(name))
+			);
+		})
+	) {
+		return null;
+	}
+
+	const added = declarations.filter(
+		declaration =>
+			declaration.getSourceFile() === sourceFile &&
 			ts.isInterfaceDeclaration(declaration),
 	);
 
@@ -830,7 +884,8 @@ function gradeProperties(names, type, checker, sourceFile) {
 		return "skip";
 	}
 
-	const added = addedByGlobals(type, sourceFile);
+	const added =
+		addedByGlobals(type, sourceFile) ?? addedBySelf(type, sourceFile);
 
 	if (added !== null) {
 		const listed = checker.getPropertiesOfType(type).map(propertyName);

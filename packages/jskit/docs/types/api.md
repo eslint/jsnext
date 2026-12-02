@@ -147,6 +147,18 @@ package, or imported from a file — the same three-way provenance
     that adds to the library in its own `declare global` reads a member
     it adds; a script that does, at its top level, does not.
 
+    What a script adds at its own top level is listed with no buffer
+    given: `interface Date { stamp: number }` makes
+    `getPropertyNames()` answer the library's names for a `Date`,
+    then `stamp`, then the members under a symbol, and
+    `interface Number { extra(): void }` does the same for a
+    `number`. The terms are those above — names only, and `null`
+    for an index signature, a call signature, a base, other type
+    parameters, a class, or a second declaration of the name anywhere
+    else in the file — and `null` too where both the script and a
+    buffer in `globals` add to one type, since which comes first is
+    the order of the program's files.
+
     A **module** declares globals too, in `declare global { }`, and its
     buffer says what they are apart from what it exports. Pass it in
     `globals` as a script's is passed, and those names — and only those,
@@ -475,7 +487,9 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       where they are all one kind. Nothing for an enum of both, a
       union, or an intersection, and nothing in a file that adds to the
       boxing interface: one that declares an interface or a class under
-      its name at the top of a script or in `declare global`. A
+      its name at the top of a script or in `declare global`. Such a
+      script's primitive still lists its members, the library's and
+      then the script's, on the terms below. A
       module's own `interface String` is another type, and changes
       nothing;
       `getPropertyDeclaration(node, name)` — the node that declares the
