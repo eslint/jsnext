@@ -784,20 +784,34 @@ first; second; shared.a; over;`,
 		]);
 	});
 
-	it("is read from no script where two declare it", () => {
-		const one = typesOf(`declare module "split" { export const s: 1 }`);
-		const two = typesOf(`declare module "split" { export const t: 2 }
+	it("is read name by name where two scripts declare it", () => {
+		const one = typesOf(
+			`declare module "split" { export const s: 1; export const both: 1 }`,
+		);
+		const two =
+			typesOf(`declare module "split" { export const t: 2; export const both: 2 }
 declare module "whole" { export const w: 3 }`);
 
 		expect(
 			statements(
-				`import { s, t } from "split"; import { w } from "whole"; s; t; w;`,
+				`import { s, t, both } from "split"; import * as all from "split"; import { w } from "whole";
+export { s as again } from "split";
+s; t; both; all; all.s; w;`,
 				{
-					imports: { split: typesOf(`export const s = 1;`) },
+					imports: { split: typesOf(`export const s = "file";`) },
 					globals: [one, two],
 				},
 			),
-		).toEqual(["s => s", "t => t", "w => 3"]);
+		).toEqual([
+			// What one of them alone declares is that one's.
+			"s => 1",
+			"t => 2",
+			// What both declare, and the module as a whole, neither says.
+			"both => both",
+			"all => all",
+			"all.s => unknown",
+			"w => 3",
+		]);
 	});
 
 	it("is read by the script that declares it, and by one after it", () => {
@@ -906,12 +920,212 @@ declare const g: 1;`,
 			["b", []],
 		]);
 
-		// A module declares none: `declare module` there adds to another.
+		// A module lists them the same way: there they add to another module.
+		const adding = typesOf(
+			`export {}; declare module "pkg" { const a: 1 }`,
+		);
+
+		expect(new TypesBufferReader(adding).ambientCount).toBe(2);
+		expect(typeExportsOf(adding)).toEqual([]);
+		expect(typeExportsOf(adding, "pkg").map(found => found.name)).toEqual([
+			"a",
+		]);
+		expect(typeExportsOf(adding, "other")).toEqual([]);
+	});
+});
+
+describe("what `export =` exports", () => {
+	/** A script whose modules each export one thing. */
+	const ASSIGNED = `declare module "m" { const x: { y: number }; export = x; }
+declare module "fn" { function f(): string; namespace f { const extra: 1; interface Opts { deep: 2 } } export = f; }
+declare module "esm" { export const a: 1; export interface T { t: 3 } }
+declare module "cls" { class C { c: number } export = C; }
+declare module "expr" { export = 1; }`;
+
+	/** A program that binds them. */
+	const ASSIGNING = `import x = require("m"); import f = require("fn"); import ns = require("esm"); import C = require("cls");
+import none = require("nothing"); import rel = require("./file"); import expr = require("expr");
+import * as star from "m"; import d from "m"; import alias = Local.Inner;
+namespace Local { export namespace Inner { export const v = 1; } }
+declare const o: f.Opts; declare const i: C; declare const n: ns.T;
+x.y; f(); f.extra; ns.a; new C().c; o.deep; i.c; n.t; none; rel.z; expr; star; d;
+class Mine extends C { m = 1 } new Mine().c;
+export { x as again };`;
+
+	it("is what `import x = require()` binds", () => {
 		expect(
-			new TypesBufferReader(
-				typesOf(`export {}; declare module "pkg" { const a: 1 }`),
-			).ambientCount,
-		).toBe(0);
+			statements(ASSIGNING, {
+				globals: [typesOf(ASSIGNED)],
+				imports: {
+					"./file": typesOf(
+						`declare const z: { z: number }; export = z;`,
+					),
+				},
+			}),
+		).toEqual([
+			"x.y => number",
+			"f() => string",
+			"f.extra => 1",
+			// A module with no `export =` is bound whole.
+			"ns.a => 1",
+			"new C().c => number",
+			"o.deep => 2",
+			"i.c => number",
+			"n.t => 3",
+			// No buffer: the name the module exports it under.
+			"none => export=",
+			"rel.z => number",
+			// An expression is no name, and is not read.
+			"expr => export=",
+			// What `import *` and a default import make of it is not read.
+			"star => star",
+			"d => default",
+			"new Mine().c => number",
+		]);
+	});
+
+	it("is listed under a name no module exports", () => {
+		const parsed = parse(ASSIGNED, { source: true });
+		const scope = analyze(parsed, { sourceType: "module" });
+		const tree = toTypeTree(inferTypes(parsed, scope), parsed, scope);
+
+		expect(
+			tree.modules.map(module => [
+				module.name,
+				module.exports.map(found => [found.name, found.meaning]),
+			]),
+		).toEqual([
+			["m", [["export=", ["value"]]]],
+			["fn", [["export=", ["value", "namespace"]]]],
+			[
+				"esm",
+				[
+					["a", ["value"]],
+					["T", ["type"]],
+				],
+			],
+			["cls", [["export=", ["value", "type"]]]],
+			["expr", []],
+		]);
+
+		// A file's own is listed with its exports.
+		expect(
+			typeExportsOf(typesOf(`const z = { z: 1 }; export = z;`)).map(
+				found => found.name,
+			),
+		).toEqual(["export="]);
+	});
+
+	it("is no name `export *` or a namespace passes on", () => {
+		const file = typesOf(`const z = { z: 1 }; export = z;`);
+
+		expect(
+			typeExportsOf(
+				typesOf(
+					`export * from "./file"; export * as ns from "./file";`,
+					{
+						imports: { "./file": file },
+					},
+				),
+			).map(found => found.name),
+		).toEqual(["ns"]);
+		expect(
+			statements(`import * as ns from "./file"; ns["export="];`, {
+				imports: { "./file": file },
+			}),
+		).toEqual(['ns["export="] => unknown']);
+	});
+});
+
+describe("which module a specifier means", () => {
+	/** A script of patterns, and half of a module. */
+	const PATTERNS = `declare module "*.css" { const classes: { a: string }; export default classes; }
+declare module "*.svg" { export const svg: 1; }
+declare module "x*" { const v: 1; export default v; }
+declare module "x.*" { const v: 2; export default v; }
+declare module "ab-*" { const v: 3; export default v; }
+declare module "ab-*-cd" { const v: 4; export default v; }
+declare module "tie-*" { const v: 5; export default v; }
+declare module "a*b*" { const v: 6; export default v; }
+declare module "split" { export const s: 1; export const both: 1; interface Sh { a: 1 } }`;
+
+	/** A script with the other half. */
+	const MORE = `declare module "split" { export const t: 2; export const both: 2; interface Sh { b: 1 } const unlisted: 1; class Hidden { h: 1 } export function make(): Hidden; export {}; }
+declare module "tie-*" { const v: 7; export default v; }`;
+
+	/** A module that adds to other modules. */
+	const ADDING = `export {};
+declare module "pkg" { export const added: 2; interface Req { user: string } interface Extra { x: boolean } }
+declare module "augOnly" { export const only: 3; }
+declare module "./rel" { export const relAdded: 4; }
+declare module "split" { export const third: 3; }`;
+
+	/** A program that imports from all of them. */
+	const MATCHING = `import css from "./a.css"; import { svg } from "pic.svg"; import txt from "x.txt"; import both from "ab-x-cd"; import tie from "tie-x";
+import short from "x"; import twoStars from "a1b2"; import known from "./known.css"; import held from "./held.css";
+import { s, t, both as twice, Sh, make } from "split"; import * as whole from "split"; import { third } from "split";
+import { base, added, Req, Extra } from "pkg"; import * as all from "pkg"; import { only } from "augOnly"; import { rel, relAdded } from "./rel";
+declare const r: Req; declare const e: Extra; declare const sh: Sh;
+css.a; svg; txt; both; tie; short; twoStars; known; held; s; t; twice; sh.a; make().h; whole; third;
+base; added; r.own; r.user; e.x; all.base; all.added; only; rel; relAdded;`;
+
+	it("is the pattern that fits best, a module's parts, and what is added", () => {
+		expect(
+			statements(MATCHING, {
+				globals: [typesOf(PATTERNS), typesOf(MORE), typesOf(ADDING)],
+				imports: {
+					pkg: typesOf(
+						`export const base = 1; export interface Req { own: number }`,
+					),
+					"./rel": typesOf(`export const rel = 1;`),
+					"./known.css": typesOf(
+						`const file = "file"; export default file;`,
+					),
+					"./held.css": null,
+				},
+			}),
+		).toEqual([
+			"css.a => string",
+			"svg => 1",
+			// The longest text before the `*` wins.
+			"txt => 2",
+			// Two that tie on it, and a pattern two scripts declare.
+			"both => default",
+			"tie => default",
+			// The `*` may stand for nothing; two of them are no pattern.
+			"short => 1",
+			"twoStars => default",
+			// A file comes before a pattern, with its buffer or without.
+			'known => "file"',
+			"held => default",
+			// A module two scripts declare, name by name.
+			"s => 1",
+			"t => 2",
+			"twice => both",
+			// One half exports it, and says what it has.
+			"sh.a => 1",
+			"make().h => 1",
+			"whole => whole",
+			"third => 3",
+			// What a module file adds, beside what the module exports.
+			"base => 1",
+			"added => 2",
+			"r.own => number",
+			"r.user => unknown",
+			"e.x => boolean",
+			"all.base => 1",
+			"all.added => unknown",
+			"only => 3",
+			"rel => 1",
+			// A path is no name two files write the same way.
+			"relAdded => relAdded",
+		]);
+	});
+
+	it("is no pattern without the script that declares it", () => {
+		expect(statements(`import css from "./a.css"; css;`)).toEqual([
+			"css => default",
+		]);
 	});
 });
 

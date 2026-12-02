@@ -104,6 +104,7 @@ export interface NativeBinding {
 		specifiers: string[],
 		imports: ArrayBuffer[],
 		globals: ArrayBuffer[],
+		files: string[],
 	): ArrayBuffer;
 }
 

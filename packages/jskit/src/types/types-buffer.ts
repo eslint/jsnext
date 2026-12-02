@@ -296,6 +296,12 @@ export const EX_SOURCE_NAME = 6; // string ID + 1 of its name there, 0 for none
 /** The name of the record that stands for an `export * from`. */
 export const EXPORT_STAR = "*";
 
+/**
+ * The name of the record that says what `export = name` exports: the
+ * module as `import x = require()` binds it.
+ */
+export const EXPORT_ASSIGN = "export=";
+
 /** Every declaration of the exported name is marked `@deprecated`. */
 export const EXF_DEPRECATED = 1;
 

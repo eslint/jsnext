@@ -108,6 +108,10 @@ pub const EX_SOURCE_NAME: usize = 6;
 /// the buffer does not list.
 pub const EXPORT_STAR: &str = "*";
 
+/// The name of the record that says what `export = name` exports: the
+/// module as `import x = require()` binds it.
+pub const EXPORT_ASSIGN: &str = "export=";
+
 /// Every declaration of the exported name is marked `@deprecated`.
 pub const EXF_DEPRECATED: u32 = 1;
 

@@ -626,6 +626,63 @@ if (binding === null) {
 		assertParity(() => jskit.inferTypes(inScript, jskit.analyze(inScript)));
 	});
 
+	test("inferTypes parity: export =, patterns, and what adds to a module", () => {
+		const typesOf = (code, options) => {
+			const parsed = jskit.parse(code);
+
+			return jskit.inferTypes(parsed, jskit.analyze(parsed), options);
+		};
+		const assigned =
+			'declare module "m" { const x: { y: number }; export = x; }\ndeclare module "fn" { function f(): string; namespace f { const extra: 1; interface Opts { deep: 2 } } export = f; }\ndeclare module "esm" { export const a: 1; export interface T { t: 3 } }\ndeclare module "cls" { class C { c: number } export = C; }\ndeclare module "expr" { export = 1; }';
+		const assigning =
+			'import x = require("m"); import f = require("fn"); import ns = require("esm"); import C = require("cls");\nimport none = require("nothing"); import rel = require("./file"); import expr = require("expr");\nimport * as star from "m"; import d from "m"; import alias = Local.Inner;\nnamespace Local { export namespace Inner { export const v = 1; } }\ndeclare const o: f.Opts; declare const i: C; declare const n: ns.T;\nx.y; f(); f.extra; ns.a; new C().c; o.deep; i.c; n.t; none; rel.z; expr; star; d;\nclass Mine extends C { m = 1 } new Mine().c;\nexport { x as again };';
+		const patterns =
+			'declare module "*.css" { const classes: { a: string }; export default classes; }\ndeclare module "*.svg" { export const svg: 1; }\ndeclare module "x*" { const v: 1; export default v; }\ndeclare module "x.*" { const v: 2; export default v; }\ndeclare module "ab-*" { const v: 3; export default v; }\ndeclare module "ab-*-cd" { const v: 4; export default v; }\ndeclare module "tie-*" { const v: 5; export default v; }\ndeclare module "a*b*" { const v: 6; export default v; }\ndeclare module "split" { export const s: 1; export const both: 1; interface Sh { a: 1 } }';
+		const more =
+			'declare module "split" { export const t: 2; export const both: 2; interface Sh { b: 1 } const unlisted: 1; class Hidden { h: 1 } export function make(): Hidden; export {}; }\ndeclare module "tie-*" { const v: 7; export default v; }';
+		const adding =
+			'export {};\ndeclare module "pkg" { export const added: 2; interface Req { user: string } interface Extra { x: boolean } }\ndeclare module "augOnly" { export const only: 3; }\ndeclare module "./rel" { export const relAdded: 4; }\ndeclare module "split" { export const third: 3; }';
+		const matching =
+			'import css from "./a.css"; import { svg } from "pic.svg"; import txt from "x.txt"; import both from "ab-x-cd"; import tie from "tie-x";\nimport short from "x"; import twoStars from "a1b2"; import known from "./known.css"; import held from "./held.css";\nimport { s, t, both as twice, Sh, make } from "split"; import * as whole from "split"; import { third } from "split";\nimport { base, added, Req, Extra } from "pkg"; import * as all from "pkg"; import { only } from "augOnly"; import { rel, relAdded } from "./rel";\ndeclare const r: Req; declare const e: Extra; declare const sh: Sh;\ncss.a; svg; txt; both; tie; short; twoStars; known; held; s; t; twice; sh.a; make().h; whole; third;\nbase; added; r.own; r.user; e.x; all.base; all.added; only; rel; relAdded;';
+		const file = "declare const z: { z: number }; export = z;";
+
+		for (const code of [assigned, patterns, more, adding, file]) {
+			assertParity(() => typesOf(code));
+			assertParity(() => typesOf(code, { lib: false }));
+		}
+
+		assertParity(() => typesOf(assigning));
+		assertParity(() =>
+			typesOf(assigning, {
+				globals: [typesOf(assigned)],
+				imports: { "./file": typesOf(file) },
+			}),
+		);
+		assertParity(() =>
+			typesOf('export * from "./file"; export * as ns from "./file";', {
+				imports: { "./file": typesOf(file) },
+			}),
+		);
+
+		const globals = [typesOf(patterns), typesOf(more), typesOf(adding)];
+		const imports = {
+			pkg: typesOf(
+				"export const base = 1; export interface Req { own: number }",
+			),
+			"./rel": typesOf("export const rel = 1;"),
+			"./known.css": typesOf('const file = "file"; export default file;'),
+			"./held.css": null,
+		};
+
+		assertParity(() => typesOf(matching));
+		assertParity(() => typesOf(matching, { globals }));
+		assertParity(() => typesOf(matching, { globals, imports }));
+		assertParity(() =>
+			typesOf(matching, { globals: globals.slice().reverse(), imports }),
+		);
+		assertParity(() => typesOf(matching, { globals, imports, lib: false }));
+	});
+
 	test("parse errors carry ParseError fields", () => {
 		assert.throws(
 			() => jskit.parse("const ="),

@@ -88,8 +88,14 @@ export interface InferTypesOptions {
 	 * caller's to resolve. A specifier that is no path and names an
 	 * ambient module one of `globals` declares is read from that
 	 * declaration instead, whatever is here.
+	 *
+	 * `null` for a specifier says it means a file whose buffer is not to
+	 * hand. That differs from leaving it out in one way: a specifier with
+	 * nothing here at all is read from the ambient module whose pattern
+	 * fits it, `declare module "*.css"`, as the checker reads one it
+	 * finds no file for.
 	 */
-	imports?: Readonly<Record<string, ArrayBufferLike>>;
+	imports?: Readonly<Record<string, ArrayBufferLike | null>>;
 
 	/**
 	 * The type buffers of the files whose globals the program can name: a
@@ -123,20 +129,28 @@ const indexed = /* @__PURE__ */ new WeakMap<ArrayBufferLike, ForeignTypes>();
  * @returns The same buffers, indexed, or `null` when there are none.
  */
 function importedTypes(
-	imports: Readonly<Record<string, ArrayBufferLike>> | undefined,
-): Map<string, ForeignTypes> | null {
+	imports: Readonly<Record<string, ArrayBufferLike | null>> | undefined,
+): Map<string, ForeignTypes | null> | null {
 	if (imports === undefined) {
 		return null;
 	}
 
-	const types = new Map<string, ForeignTypes>();
+	const types = new Map<string, ForeignTypes | null>();
 
 	for (const specifier of Object.keys(imports)) {
-		let foreign = indexed.get(imports[specifier]);
+		const buffer = imports[specifier];
+
+		// A file with no buffer here: known to be one, and no more.
+		if (buffer === null) {
+			types.set(specifier, null);
+			continue;
+		}
+
+		let foreign = indexed.get(buffer);
 
 		if (foreign === undefined) {
-			foreign = new ForeignTypes(imports[specifier]);
-			indexed.set(imports[specifier], foreign);
+			foreign = new ForeignTypes(buffer);
+			indexed.set(buffer, foreign);
 		}
 
 		types.set(specifier, foreign);
@@ -218,18 +232,36 @@ export function inferTypes(
 	 * not optional here the way it is for `createGraph()`.
 	 */
 	if (native !== null && native.inferTypes !== undefined) {
+		const specifiers: string[] = [];
+		const buffers: ArrayBuffer[] = [];
+
+		// The files known to be files, with no buffer to hand.
+		const files: string[] = [];
+
+		if (options.imports !== undefined) {
+			for (const specifier of Object.keys(options.imports)) {
+				const buffer = options.imports[specifier];
+
+				if (buffer === null) {
+					files.push(specifier);
+				} else {
+					specifiers.push(specifier);
+					buffers.push(buffer as ArrayBuffer);
+				}
+			}
+		}
+
 		return native.inferTypes(
 			parsed as ArrayBuffer,
 			scope as ArrayBuffer,
 			reader.source,
 			options.lib !== false,
-			options.imports === undefined ? [] : Object.keys(options.imports),
-			options.imports === undefined
-				? []
-				: (Object.values(options.imports) as ArrayBuffer[]),
+			specifiers,
+			buffers,
 			options.globals === undefined
 				? []
 				: (options.globals as ArrayBuffer[]),
+			files,
 		);
 	}
 

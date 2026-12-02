@@ -23,6 +23,11 @@ import {
 	N_ExportNamedDeclaration,
 	N_ImportDeclaration,
 	N_ImportSpecifier,
+	N_Literal,
+	N_TSExternalModuleReference,
+	N_TSImportEqualsDeclaration,
+	N_TSModuleBlock,
+	N_TSModuleDeclaration,
 	supplySource,
 } from "../parse/index.js";
 import {
@@ -119,8 +124,11 @@ export interface ProgramHost<Id> {
 
 /**
  * Lists the modules a file reads names from: the specifier of every
- * `import` declaration and every `export … from`, each once, in source
- * order. These are the keys `inferTypes()`'s `imports` option is read by.
+ * `import` declaration, every `export … from`, and every
+ * `import x = require()`, each once, in source order. Those written in
+ * the body of a module the file declares, `declare module "name" { }`,
+ * are listed with the file's own. These are the keys `inferTypes()`'s
+ * `imports` option is read by.
  * @param parsed The parse buffer returned by `parse()`.
  * @param text The program text, for a buffer that cannot otherwise reach
  *      it.
@@ -132,38 +140,7 @@ export function moduleSpecifiersOf(
 	parsed: ArrayBufferLike,
 	text?: string,
 ): string[] {
-	if (text !== undefined) {
-		supplySource(parsed, text);
-	}
-
-	const reader = new AstReader(parsed);
-	const ast = new BinaryAst(reader);
-	const statements = reader.field(reader.root, NODE_A);
-	const size = reader.listSize(statements);
-	const found = new Set<string>();
-
-	for (let i = 0; i < size; i++) {
-		const statement = reader.listItem(statements, i);
-		let source = 0;
-
-		switch (reader.kind(statement)) {
-			case N_ImportDeclaration:
-			case N_ExportAllDeclaration:
-				source = reader.field(statement, NODE_B);
-				break;
-			case N_ExportNamedDeclaration:
-				source = reader.field(statement, NODE_C);
-				break;
-			default:
-				break;
-		}
-
-		if (source !== 0) {
-			found.add(ast.literalString(source));
-		}
-	}
-
-	return Array.from(found);
+	return listSpecifiers(parsed, null, text);
 }
 
 /**
@@ -187,63 +164,141 @@ export function neededModuleSpecifiersOf(
 	scope: ArrayBufferLike,
 	text?: string,
 ): string[] {
+	return listSpecifiers(parsed, scope, text);
+}
+
+/**
+ * Lists the module specifiers a file writes: all of them, or those a
+ * name is used from.
+ * @param parsed The parse buffer.
+ * @param scope The scope buffer, to leave out an import whose names
+ *      nothing uses; `null` to list every specifier.
+ * @param text The program text, for a buffer that cannot otherwise reach
+ *      it.
+ * @returns The specifiers, each once, in source order.
+ */
+function listSpecifiers(
+	parsed: ArrayBufferLike,
+	scope: ArrayBufferLike | null,
+	text: string | undefined,
+): string[] {
 	if (text !== undefined) {
 		supplySource(parsed, text);
 	}
 
 	const reader = new AstReader(parsed);
 	const ast = new BinaryAst(reader);
-	const statements = reader.field(reader.root, NODE_A);
-	const size = reader.listSize(statements);
 	const found = new Set<string>();
 
 	// The handle of every identifier that declares a name the file uses.
 	let used: Set<number> | null = null;
 
-	for (let i = 0; i < size; i++) {
-		const statement = reader.listItem(statements, i);
-		let source = 0;
+	/**
+	 * Whether the name an identifier declares is one to follow.
+	 * @param id The identifier's node index.
+	 * @returns `true` when every specifier is listed, or the file refers
+	 *      to the name.
+	 */
+	function isUsed(id: number): boolean {
+		if (scope === null) {
+			return true;
+		}
 
-		switch (reader.kind(statement)) {
-			case N_ExportAllDeclaration:
-				source = reader.field(statement, NODE_B);
-				break;
+		used ??= usedDeclarations(new ScopeBufferReader(scope));
 
-			case N_ExportNamedDeclaration:
-				source = reader.field(statement, NODE_C);
-				break;
+		return used.has(typeNodeHandle(reader, id));
+	}
 
-			case N_ImportDeclaration: {
-				const specifiers = reader.field(statement, NODE_A);
-				const count = reader.listSize(specifiers);
+	/**
+	 * Lists the specifiers of a list of statements.
+	 * @param statements The list's handle.
+	 * @param nested Whether the list is the body of a declared module,
+	 *      which holds no such module of its own.
+	 * @returns Nothing.
+	 */
+	function visit(statements: number, nested: boolean): void {
+		const size = reader.listSize(statements);
 
-				if (count !== 0) {
-					used ??= usedDeclarations(new ScopeBufferReader(scope));
-				}
+		for (let i = 0; i < size; i++) {
+			const statement = reader.listItem(statements, i);
+			let source = 0;
 
-				for (let j = 0; j < count && source === 0; j++) {
-					const specifier = reader.listItem(specifiers, j);
-					const local =
-						reader.kind(specifier) === N_ImportSpecifier
-							? reader.field(specifier, NODE_B)
-							: reader.field(specifier, NODE_A);
+			switch (reader.kind(statement)) {
+				case N_ExportAllDeclaration:
+					source = reader.field(statement, NODE_B);
+					break;
 
-					if (used!.has(typeNodeHandle(reader, local))) {
+				case N_ExportNamedDeclaration:
+					source = reader.field(statement, NODE_C);
+					break;
+
+				case N_ImportDeclaration: {
+					const specifiers = reader.field(statement, NODE_A);
+					const count = reader.listSize(specifiers);
+
+					if (scope === null) {
 						source = reader.field(statement, NODE_B);
 					}
+
+					for (let j = 0; j < count && source === 0; j++) {
+						const specifier = reader.listItem(specifiers, j);
+
+						if (
+							isUsed(
+								reader.kind(specifier) === N_ImportSpecifier
+									? reader.field(specifier, NODE_B)
+									: reader.field(specifier, NODE_A),
+							)
+						) {
+							source = reader.field(statement, NODE_B);
+						}
+					}
+
+					break;
 				}
 
-				break;
+				case N_TSImportEqualsDeclaration: {
+					const reference = reader.field(statement, NODE_B);
+
+					// `import x = A.B` names no module.
+					if (
+						reader.kind(reference) ===
+							N_TSExternalModuleReference &&
+						isUsed(reader.field(statement, NODE_A))
+					) {
+						source = reader.field(reference, NODE_A);
+					}
+
+					break;
+				}
+
+				case N_TSModuleDeclaration: {
+					const body = reader.field(statement, NODE_B);
+
+					if (
+						!nested &&
+						reader.kind(reader.field(statement, NODE_A)) ===
+							N_Literal &&
+						body !== 0 &&
+						reader.kind(body) === N_TSModuleBlock
+					) {
+						visit(reader.field(body, NODE_A), true);
+					}
+
+					break;
+				}
+
+				default:
+					break;
 			}
 
-			default:
-				break;
-		}
-
-		if (source !== 0) {
-			found.add(ast.literalString(source));
+			if (source !== 0) {
+				found.add(ast.literalString(source));
+			}
 		}
 	}
+
+	visit(reader.field(reader.root, NODE_A), false);
 
 	return Array.from(found);
 }
@@ -301,8 +356,11 @@ interface Frame<Id> {
 	/** The file it was resolved to, `null` for none. */
 	target: Id | null;
 
-	/** The type buffer found for each, by specifier. */
-	buffers: Record<string, ArrayBufferLike>;
+	/**
+	 * The type buffer found for each, by specifier: `null` for one that
+	 * means a file whose buffer is not to hand.
+	 */
+	buffers: Record<string, ArrayBufferLike | null>;
 
 	/** The file each was resolved to, by specifier. */
 	resolved: Map<string, Id>;
@@ -335,7 +393,7 @@ export function inferFile<Id>(
 		options: {
 			text?: string;
 			lib?: boolean;
-			imports: Record<string, ArrayBufferLike>;
+			imports: Record<string, ArrayBufferLike | null>;
 			globals: readonly ArrayBufferLike[];
 		},
 	) => ArrayBuffer,
@@ -413,6 +471,9 @@ export function inferFile<Id>(
 
 			if (done !== undefined) {
 				frame.buffers[specifier] = done.types;
+			} else if (target !== null && open.has(target)) {
+				// A file all the same, which no pattern stands in for.
+				frame.buffers[specifier] = null;
 			}
 
 			if (target !== null && !missing.has(target)) {

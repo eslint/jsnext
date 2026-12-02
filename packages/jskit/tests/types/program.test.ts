@@ -97,7 +97,31 @@ const lazy = import("./lazy"); import old = require("./old");`,
 			"./d",
 			"./e",
 			"./withA",
+			"./old",
 		]);
+	});
+
+	it("are those of the modules it declares, too", () => {
+		const parsed = parse(
+			`declare module "a" { import { x } from "inner"; export * from "star"; import y = require("assigned"); import z = Local.Name; }
+declare module "b";
+namespace Local { declare module "nested" { import w from "deeper"; } }
+import top from "./top";`,
+			{ source: true },
+		);
+
+		expect(moduleSpecifiersOf(parsed)).toEqual([
+			"inner",
+			"star",
+			"assigned",
+			"./top",
+		]);
+		expect(
+			neededModuleSpecifiersOf(
+				parsed,
+				analyze(parsed, { sourceType: "module" }),
+			),
+		).toEqual(["star"]);
 	});
 
 	it("are none for a script", () => {
@@ -150,6 +174,14 @@ used; ns.member; let t: T; c; e; export { out };`),
 		]);
 	});
 
+	it("are those an `import x = require()` binds a used name from", () => {
+		expect(
+			needed(
+				`import used = require("./used"); import unused = require("./unused"); used;`,
+			),
+		).toEqual(["./used"]);
+	});
+
 	it("are none where nothing is used", () => {
 		expect(needed(`import a from "./a"; import "./b";`)).toEqual([]);
 		expect(needed(`const a = 1;`)).toEqual([]);
@@ -166,6 +198,80 @@ used; ns.member; let t: T; c; e; export { out };`),
 				code,
 			),
 		).toEqual(["./a"]);
+	});
+});
+
+describe("the modules a program's scripts declare", () => {
+	it("are given the files their own imports name", () => {
+		const { host } = hostOf(
+			{
+				"/main.ts": `import { made } from "pkg"; made.deep;`,
+				"/shims.d.ts": `declare module "pkg" { import { Deep } from "./deep"; export const made: Deep; }`,
+				"/deep.ts": `export interface Deep { deep: 1 }`,
+			},
+			{ globals: ["/shims.d.ts"] },
+		);
+		const files = inferProgramTypes(["/main.ts"], host);
+
+		expect([...files.keys()]).toEqual([
+			"/deep.ts",
+			"/shims.d.ts",
+			"/main.ts",
+		]);
+		expect(statements(files.get("/main.ts")!)).toEqual(["1"]);
+	});
+
+	it("stand in by pattern for no file the host resolved", () => {
+		const sources = {
+			"/a.ts": `import { b } from "./b"; import css from "./style.css"; export const a = 1; b; css;`,
+			"/b.ts": `import { a } from "./a"; export const b = 2; a;`,
+			"/shims.d.ts": `declare module "./a*" { export const a: "pattern"; export const b: "pattern"; }
+declare module "*.css" { const classes: "css"; export default classes; }`,
+		};
+		const { host } = hostOf(sources, {
+			globals: ["/shims.d.ts"],
+			resolve: specifier =>
+				specifier.endsWith(".css") ? null : `/${specifier.slice(2)}.ts`,
+		});
+		const files = inferProgramTypes(["/a.ts"], host);
+
+		// `./a` is a file still being inferred, and no pattern's.
+		expect(statements(files.get("/b.ts")!)).toEqual(["a"]);
+		expect(statements(files.get("/a.ts")!)).toEqual(["2", '"css"']);
+	});
+
+	it("are where resolveTypeExport() follows a name to", () => {
+		const shims = `declare module "pkg" { export { inner as outer } from "other"; export * from "star"; export const own: 1; }
+declare module "other" { export const inner: 2; }
+declare module "star" { export const starred: 3; }`;
+		const parsed = parse(shims, { source: true });
+		const types = inferTypes(
+			parsed,
+			analyze(parsed, { sourceType: "module" }),
+		);
+		const load = (
+			specifier: string,
+		): { id: string; types: ArrayBuffer; module: string } => ({
+			id: "/shims.d.ts",
+			types,
+			module: specifier,
+		});
+
+		expect(resolveTypeExport(load, "pkg", "own")).toMatchObject({
+			id: "/shims.d.ts",
+			name: "own",
+			export: { isValue: true, source: null },
+		});
+		expect(resolveTypeExport(load, "pkg", "outer")).toMatchObject({
+			name: "inner",
+			export: { isValue: true, source: null },
+		});
+		expect(resolveTypeExport(load, "pkg", "starred")).toMatchObject({
+			name: "starred",
+			export: { isValue: true, source: null },
+		});
+		expect(resolveTypeExport(load, "pkg", "absent")).toBeNull();
+		expect(resolveTypeExport(load, "undeclared", "own")).toBeNull();
 	});
 });
 
