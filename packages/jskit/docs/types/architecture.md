@@ -2053,6 +2053,13 @@ or constructed. Where they do not, it is the first part alone, marked
 list them all. The class comes first among the parts, since it is the
 declaration with a constructor to copy beside it.
 
+The members are listed in the order the checker merges declarations:
+every script's in the order `globals` gives the scripts, then each
+module's `declare global` block in the order it gives the modules. The
+walk and `Types` both put the scripts' buffers before the modules' for
+that, and the copy writes its member run by that order even though the
+class is the first part.
+
 The standard library is asked first for a **name**, so a script's
 `interface Array<T> { }` never replaces the library's. What it adds is
 read where a member of the library's interface is looked up:

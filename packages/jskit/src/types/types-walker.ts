@@ -2265,22 +2265,30 @@ export class TypesWalker {
 					globals[i],
 				);
 			}
+		}
 
-			// A script's exports, or what a module's `declare global` lists.
-			const declared = globals[i].globals;
+		/*
+		 * A script's exports, then what each module's `declare global`
+		 * lists: the order the checker merges them in, so the order a
+		 * merged interface's members are in.
+		 */
+		for (let pass = 0; pass < 2; pass++) {
+			for (let i = 0; i < globals.length; i++) {
+				const declared = globals[i].globals;
 
-			if (declared !== null) {
-				this.#globals.push({
-					types: declared,
-					origin: TYO_GLOBAL,
-					specifier: 0,
-					known: new Map(),
-					hidden: new Map(),
-					others: new Map(),
-					copied: new Map(),
-					rewritten: new Map(),
-					part: false,
-				});
+				if (declared !== null && globals[i].isModule === (pass === 1)) {
+					this.#globals.push({
+						types: declared,
+						origin: TYO_GLOBAL,
+						specifier: 0,
+						known: new Map(),
+						hidden: new Map(),
+						others: new Map(),
+						copied: new Map(),
+						rewritten: new Map(),
+						part: false,
+					});
+				}
 			}
 		}
 		this.#reader = reader;
@@ -19296,7 +19304,25 @@ export class TypesWalker {
 		const members: number[] = [];
 		const types: number[] = [];
 
+		/*
+		 * In the order the declarations are in: a class is the first
+		 * piece as the record the others add to, and its members are
+		 * listed where it is declared.
+		 */
+		const order: number[] = [];
+
 		for (let p = 0; p < pieces.length; p++) {
+			order.push(p);
+		}
+
+		order.sort(
+			(a, b) =>
+				this.#globals.indexOf(pieces[a][0]) -
+				this.#globals.indexOf(pieces[b][0]),
+		);
+
+		for (let o = 0; o < order.length; o++) {
+			const p = order[o];
 			const piece = pieces[p][0];
 			const part = piece.types.reader;
 			const first = part.typeField(pieces[p][1], TY_MEMBER_FIRST);

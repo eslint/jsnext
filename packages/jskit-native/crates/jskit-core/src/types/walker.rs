@@ -1507,22 +1507,32 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     ambients.push(types);
                 }
             }
+        }
 
-            // A script's exports, or what a module's `declare global` lists.
-            if let Some(declared) = types.globals() {
-                global_sources.push(sources.len());
-                sources.push(ForeignSource {
-                    types: declared,
-                    origin: TYO_GLOBAL,
-                    specifier: 0,
-                    known: HashMap::new(),
-                    hidden: HashMap::new(),
-                    others: HashMap::new(),
-                    copied: HashMap::new(),
-                    rewritten: HashMap::new(),
-                copying: false,
-                part: false,
-                });
+        // A script's exports, then what each module's `declare global`
+        // lists: the order the checker merges them in, so the order a
+        // merged interface's members are in.
+        for pass in 0..2 {
+            for types in globals {
+                if types.is_module() != (pass == 1) {
+                    continue;
+                }
+
+                if let Some(declared) = types.globals() {
+                    global_sources.push(sources.len());
+                    sources.push(ForeignSource {
+                        types: declared,
+                        origin: TYO_GLOBAL,
+                        specifier: 0,
+                        known: HashMap::new(),
+                        hidden: HashMap::new(),
+                        others: HashMap::new(),
+                        copied: HashMap::new(),
+                        rewritten: HashMap::new(),
+                        copying: false,
+                        part: false,
+                    });
+                }
             }
         }
 
@@ -16395,7 +16405,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut members: Vec<(usize, u32)> = Vec::new();
         let mut member_types: Vec<u32> = Vec::new();
 
-        for (p, &(piece, record)) in pieces.iter().enumerate() {
+        // In the order the declarations are in: a class is the first piece
+        // as the record the others add to, and its members are listed where
+        // it is declared.
+        let mut order: Vec<usize> = (0..pieces.len()).collect();
+
+        order.sort_by_key(|&p| pieces[p].0);
+
+        for &p in &order {
+            let (piece, record) = pieces[p];
             let part = self.sources[piece].types;
             let first = part.type_field(record, TY_MEMBER_FIRST);
             let count = part.type_field(record, TY_MEMBER_COUNT);
