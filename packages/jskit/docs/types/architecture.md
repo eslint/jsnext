@@ -2351,6 +2351,18 @@ record's list, and a primitive's is read from the library's record of
 its boxing interface, since the buffer made ahead of time for the
 primitives is an object literal's and has no such list.
 
+A tuple is found the same way, as the `Array` or `ReadonlyArray` the
+checker has it extend, and its one type argument is made here: the union
+of its elements, an optional one with `undefined` beside it and a rest
+element by the element of its array. A tuple with an element that is no
+such type, `[...T, 1]`, or whose union this cannot reduce, is not read.
+What a tuple declares itself is the tuple's and not the array's, and is
+read off its elements: the member at each position before a rest element
+is that element, with `undefined` beside an optional one, and `length`
+is a `number` where there is a rest element. For a tuple of fixed size
+`length` is a number literal, one for each size it can have, which the
+queries have no way to make, and it is not answered.
+
 A type declared inside a namespace of the library's, `Intl.Collator`,
 is found by its own name. The library adds to `Intl.NumberFormat` in a
 `namespace Intl` block for each version of the language, and the walk

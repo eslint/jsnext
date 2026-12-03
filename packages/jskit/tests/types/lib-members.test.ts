@@ -125,8 +125,10 @@ describe("a member of a type of the standard library", () => {
 		);
 		expect(memberOf(queries, CODE, "fixed", "push")).toBeNull();
 
-		// A tuple has members an array does not, and is not read as one.
-		expect(memberOf(queries, CODE, "pair", "push")).toBeNull();
+		// A tuple is an array of its elements, between them.
+		expect(memberOf(queries, CODE, "pair", "push")).toBe(
+			"((1 | 2)[]) => number",
+		);
 	});
 
 	it("is read through a base the library writes", () => {

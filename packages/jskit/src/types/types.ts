@@ -1167,6 +1167,9 @@ export class Types<TNode extends number = number> {
 	 */
 	#declarations: Map<number, number[] | null> | null = null;
 
+	/** What each tuple asked about is an array of, by the tuple's type ID. */
+	readonly #tupleElements = new Map<number, number>();
+
 	/** The `declaration` option: `true`, `false`, or not said. */
 	readonly #declarationFile: boolean | undefined;
 
@@ -3845,6 +3848,14 @@ export class Types<TNode extends number = number> {
 			type = next;
 		}
 
+		// What a tuple declares itself is read off its elements.
+		if (
+			(buffer.typeField(type, TY_SHAPE) & TYS_TUPLE) !== 0 &&
+			(name === "length" || isNumericName(name))
+		) {
+			return this.#tupleOwn(type, name);
+		}
+
 		type = this.#holder(type, name);
 
 		const first = buffer.typeField(type, TY_MEMBER_FIRST);
@@ -5418,6 +5429,66 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
+	 * The type of a member a tuple declares itself: the element at a
+	 * position before any rest element, with `undefined` beside an
+	 * optional one, and `length` where a rest element makes it a
+	 * `number`. The `length` of a tuple with no rest element is a
+	 * number literal for each size it can have, which nothing here
+	 * makes.
+	 * @param type The tuple's type ID.
+	 * @param name `length`, or a name a number is written as.
+	 * @returns The member's type ID, or `TYPE_NONE` for a position the
+	 *      tuple has no member at and for a type this cannot write.
+	 */
+	#tupleOwn(type: number, name: string): number {
+		const buffer = this.#buffer;
+		const size = buffer.listCount(buffer.typeField(type, TY_DATA0));
+		const markers = buffer.typeField(type, TY_DATA1);
+		let rest = size;
+
+		for (let i = 0; markers !== 0 && i < size && rest === size; i++) {
+			if (buffer.listItem(markers, i) === TUPLE_ELEMENT_REST) {
+				rest = i;
+			}
+		}
+
+		if (name === "length") {
+			return rest === size ? TYPE_NONE : TYPE_NUMBER;
+		}
+
+		const at = Number(name);
+
+		if (!Number.isInteger(at) || at < 0 || at >= rest) {
+			return TYPE_NONE;
+		}
+
+		const items = this.#tupleArguments(type);
+
+		return items === null ? TYPE_NONE : items[at];
+	}
+
+	/**
+	 * The one type a tuple is an array of: the union of its elements',
+	 * which is the argument the checker gives the `Array` a tuple
+	 * extends.
+	 * @param type The tuple's type ID.
+	 * @returns The type's ID, or `TYPE_NONE` where an element's is not
+	 *      one this can write or the union is not one this can reduce.
+	 */
+	#tupleElement(type: number): number {
+		let element = this.#tupleElements.get(type);
+
+		if (element === undefined) {
+			const items = this.#tupleArguments(type);
+
+			element = items === null ? TYPE_NONE : this.#unionOf(items, false);
+			this.#tupleElements.set(type, element);
+		}
+
+		return element;
+	}
+
+	/**
 	 * The type arguments of a tuple: one for each element.
 	 * @param type The tuple's type ID.
 	 * @returns The arguments' type IDs, or `null` where an element's is
@@ -5878,7 +5949,15 @@ export class Types<TNode extends number = number> {
 	#holder(type: number, name: string): number {
 		const library = this.#libHolder(type);
 
-		if (library !== TYPE_NONE) {
+		/*
+		 * A tuple declares its own `length` and a member for each
+		 * position, which the array it extends says nothing of.
+		 */
+		if (
+			library !== TYPE_NONE &&
+			((this.#buffer.typeField(type, TY_SHAPE) & TYS_TUPLE) === 0 ||
+				(name !== "length" && !isNumericName(name)))
+		) {
 			return library;
 		}
 
@@ -5905,7 +5984,8 @@ export class Types<TNode extends number = number> {
 	 * @param type The type ID, with every reference this buffer can
 	 *      follow followed.
 	 * @returns The record's type ID here, or `TYPE_NONE` for a type that
-	 *      is not the library's, a tuple, and a type the program adds to.
+	 *      is not the library's, a tuple whose elements make no one
+	 *      type, and a type the program adds to.
 	 */
 	#libHolder(type: number): number {
 		const buffer = this.#buffer;
@@ -5913,7 +5993,15 @@ export class Types<TNode extends number = number> {
 		let declared: number;
 		let name: string;
 
-		if ((shape & (TYS_ARRAY | TYS_TUPLE)) === TYS_ARRAY) {
+		if ((shape & (TYS_ARRAY | TYS_TUPLE)) !== 0) {
+			// A tuple is an array of whatever its elements are, between them.
+			if (
+				(shape & TYS_TUPLE) !== 0 &&
+				this.#tupleElement(type) === TYPE_NONE
+			) {
+				return TYPE_NONE;
+			}
+
 			name = (shape & TYS_READONLY) !== 0 ? "ReadonlyArray" : "Array";
 
 			// Filled by the pass over the program that finds what is apart.
@@ -5989,9 +6077,17 @@ export class Types<TNode extends number = number> {
 		 * element of an array, which is what its list holds.
 		 */
 		const library = this.#libHolder(type);
+		let element = TYPE_NONE;
 
 		if (library !== TYPE_NONE) {
-			args = buffer.typeField(type, TY_DATA0);
+			// A tuple's one argument is made here, of its elements.
+			if ((buffer.typeField(type, TY_SHAPE) & TYS_TUPLE) !== 0) {
+				element = this.#tupleElement(type);
+				args = 0;
+			} else {
+				args = buffer.typeField(type, TY_DATA0);
+			}
+
 			type = library;
 			hops++;
 		}
@@ -6014,6 +6110,10 @@ export class Types<TNode extends number = number> {
 					i < buffer.listCount(args)
 						? buffer.listItem(args, i)
 						: buffer.typeField(parameter, TY_DATA1);
+
+				if (element !== TYPE_NONE && i === 0) {
+					argument = element;
+				}
 
 				if (argument !== TYPE_NONE && outer !== null) {
 					argument = this.#substituted(
