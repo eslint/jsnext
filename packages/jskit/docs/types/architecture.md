@@ -1975,6 +1975,23 @@ Three decisions keep it that small:
   graph is walked with an explicit stack, so a chain of imports thousands
   of files long does not exhaust the call stack.
 
+Several `globals` files are inferred in two rounds, since each is given
+the globals of every other, one listed after it too. The first round
+gives each those before it; the second would infer every one again with
+what the first made of the rest. A first-round buffer is kept instead
+where the second could not differ, which is decided from text alone: a
+later file's globals and ambient modules are names, and a file that
+never writes one cannot read it. A turn stands where no global a later
+file declares is a word in the text of its files, of the files earlier
+turns read, or of a cached file it was given, and no later module's
+name is in that text or among its own specifiers. It does not stand
+where a later name is one the library declares, since the library's
+type would be read differently beside it, where a module's name is a
+pattern, or where a text cannot be reached or holds a `\u` escape that
+could spell a name the search would miss. The rule is conservative on
+purpose, and a test holds the kept buffers byte for byte to the ones a
+second inference writes.
+
 ### Globals from other files
 
 `inferTypes()`'s `globals` option is a list of type buffers, and a name
