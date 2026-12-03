@@ -1,7 +1,8 @@
 /**
  * @fileoverview A read under a well-known symbol, `made[Symbol.iterator]`:
  * the member's type where the object's type is one the file declares, and
- * no claim where it is declared anywhere else.
+ * where it is one the standard library declares, an array and a primitive
+ * among them.
  */
 
 import { describe, expect, it } from "vitest";
@@ -97,15 +98,12 @@ f(listed);`,
 		expect(statements(`${DECLARED}a[Symbol.iterator];`)).toEqual(["any"]);
 	});
 
-	it("is not claimed for a type the file does not declare the member of", () => {
+	it("is not claimed for a type that does not declare the member", () => {
 		expect(
 			statements(
-				`${DECLARED}listed[Symbol.match]; arr[Symbol.iterator]; m[Symbol.iterator]; u[Symbol.iterator]; o[Symbol.iterator]; "s"[Symbol.iterator]; pair[Symbol.iterator]; Made[Symbol.iterator]; made[Symbol.hasInstance];`,
+				`${DECLARED}listed[Symbol.match]; o[Symbol.iterator]; pair[Symbol.iterator]; Made[Symbol.iterator]; made[Symbol.hasInstance]; arr[Symbol.asyncIterator];`,
 			),
 		).toEqual([
-			"unknown",
-			"unknown",
-			"unknown",
 			"unknown",
 			"unknown",
 			"unknown",
@@ -115,7 +113,67 @@ f(listed);`,
 		]);
 	});
 
-	it("is not claimed for a primitive, a bare type parameter, or an import", () => {
+	it("is read off the library's record for an array, a primitive, and a library type", () => {
+		expect(
+			statements(
+				`${DECLARED}declare const ro: readonly number[]; declare const set: Set<boolean>; declare const d: Date; declare const r: RegExp; declare const y: symbol;
+arr[Symbol.iterator]; ro[Symbol.iterator]; [1, 2][Symbol.iterator]; m[Symbol.iterator]; set[Symbol.iterator]; m[Symbol.toStringTag];
+"s"[Symbol.iterator]; y[Symbol.toPrimitive]; d[Symbol.toPrimitive]; r[Symbol.match]; arr[Symbol.iterator]();`,
+			),
+		).toEqual([
+			"() => ArrayIterator<string>",
+			"() => ArrayIterator<number>",
+			"() => ArrayIterator<number>",
+			"() => MapIterator<[string, number]>",
+			"() => SetIterator<boolean>",
+			"string",
+			"() => StringIterator<string>",
+			"(string) => symbol",
+			'{ ("default"): string; ("string"): string; ("number"): number; (string): string | number; }',
+			"(string) => RegExpMatchArray | null",
+			"ArrayIterator<string>",
+		]);
+	});
+
+	it("is read through a base, a constraint, and every constituent of a union", () => {
+		expect(
+			statements(
+				`class Mine extends Map<string, number> { extra = 1 } interface It extends Iterable<string> { a: 1 } class Arr extends Array<number> {}
+declare const mine: Mine; declare const it: It; declare const list: Arr; declare const u: string[] | Set<string>; declare const w: string | string[]; declare const v: string | number;
+function f<T extends string[]>(x: T) { return x[Symbol.iterator]; } function h<K, V>(x: Map<K, V>) { return x[Symbol.iterator]; }
+mine[Symbol.iterator]; it[Symbol.iterator]; list[Symbol.iterator]; u[Symbol.iterator]; w[Symbol.iterator]; v[Symbol.iterator]; f; h;`,
+			),
+		).toEqual([
+			"() => MapIterator<[string, number]>",
+			"() => Iterator<string, any, any>",
+			"() => ArrayIterator<number>",
+			"(() => ArrayIterator<string>) | (() => SetIterator<string>)",
+			"(() => StringIterator<string>) | (() => ArrayIterator<string>)",
+			"unknown",
+			"(T) => () => ArrayIterator<string>",
+			"(Map<K, V>) => () => MapIterator<[K, V]>",
+		]);
+	});
+
+	it("is not read off a global the file itself adds to", () => {
+		// At the top of a script the declaration is the global's.
+		expect(
+			statements(
+				`interface Array<T> { [Symbol.iterator](): 1 } interface String { extra: 1 }
+declare const a: string[]; declare const m: Map<string, 1>; a[Symbol.iterator]; "s"[Symbol.iterator]; m[Symbol.iterator];`,
+			),
+		).toEqual(["unknown", "unknown", "() => MapIterator<[string, 1]>"]);
+
+		expect(
+			statements(
+				`export {};
+declare global { interface Array<T> { extra: 1 } interface Map<K, V> { [Symbol.iterator](): 1 } }
+declare const a: string[]; declare const m: Map<string, 1>; declare const s: Set<1>; a[Symbol.iterator]; m[Symbol.iterator]; s[Symbol.iterator];`,
+			),
+		).toEqual(["unknown", "unknown", "() => SetIterator<1>"]);
+	});
+
+	it("is not claimed for a number, a bare type parameter, or an import", () => {
 		expect(
 			statements(
 				`import { Far } from "./far"; declare const far: Far; declare const n: number; declare const nothing: null;
