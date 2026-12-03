@@ -390,7 +390,6 @@ mixed("a", [s]);`;
 				'pair("a", sn)',
 				'either("a")',
 				'kept("a")',
-				'bound("a")',
 				'list(["a"])',
 				'maybe("a")',
 				'mixed("a", [s])',
@@ -410,12 +409,83 @@ mixed("a", [s]);`;
 			// A type parameter the checker may keep the literal for.
 			"(T) => T | undefined",
 			"(T) => void",
-			"(T) => void",
 
 			// And one that is not the whole of the parameter's type.
 			"(T[]) => void",
 			"(T | undefined) => void",
 			"(T, T[]) => void",
+		]);
+
+		// One constrained to the literal's primitive keeps the literal.
+		expect(signaturesOf(code, 'bound("a")')).toEqual(['("a") => void']);
+	});
+
+	it("keeps a literal for a type parameter constrained to its primitive", () => {
+		const code = `declare function s<T extends string>(x: T): void;
+declare function n<T extends number>(x: T): T;
+declare function b<T extends boolean>(x: T): T[];
+declare function g<T extends bigint>(x: T): void;
+declare function mix<T extends string, U>(x: T, y: U): U;
+declare function st<T extends string>(x: T, y: string): T;
+declare function u<T extends string | number>(x: T): void;
+declare function two<T extends string>(x: T, y: T): void;
+declare function lit<T extends "a" | "b">(x: T): void;
+declare function arr<T extends string>(x: T[]): void;
+declare function un<T extends unknown>(x: T): void;
+declare function rest<T extends string>(...x: T[]): void;
+declare const str: string;
+s("a"); n(1); b(true); b(false); g(1n); mix("a", str); st("a", "b");
+u("a"); two("a", "a"); two("a", "b"); lit("a"); arr(["a"]); un("a"); s(1); rest("a");`;
+
+		expect(
+			signaturesOf(
+				code,
+				's("a")',
+				"n(1)",
+				"b(true)",
+				"b(false)",
+				"g(1n)",
+				'mix("a", str)',
+				'st("a", "b")',
+			),
+		).toEqual([
+			'("a") => void',
+			"(1) => 1",
+			"(true) => true[]",
+			"(false) => false[]",
+			"(1n) => void",
+			'("a", string) => string',
+			'("a", string) => "a"',
+		]);
+
+		expect(
+			signaturesOf(
+				code,
+				'u("a")',
+				'two("a", "a")',
+				'two("a", "b")',
+				'lit("a")',
+				'arr(["a"])',
+				'un("a")',
+				"s(1)",
+				'rest("a")',
+			),
+		).toEqual([
+			// A constraint that is more than the one primitive.
+			"(T) => void",
+
+			// A second candidate, which the checker would make a union with.
+			"(T, T) => void",
+			"(T, T) => void",
+
+			// A constraint of literals, an element, and `unknown`.
+			"(T) => void",
+			"(T[]) => void",
+			"(T) => void",
+
+			// A literal the constraint does not take, and a rest parameter.
+			"(T) => void",
+			"(T[]) => void",
 		]);
 	});
 

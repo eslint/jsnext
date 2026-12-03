@@ -2711,6 +2711,15 @@ constraint; and no argument is a spread. Two arguments for one type
 parameter are the first one's, as the checker has it, which is all the
 second parameter is then written with.
 
+One constraint is tested, because it needs no relation: a type parameter
+constrained to `string`, `number`, `bigint`, or `boolean` keeps a
+literal of that primitive written as its argument, where the checker
+widens one for a type parameter with no constraint. So `bound("a")`
+through `<T extends string>(x: T)` makes `T` `"a"`. A second argument
+for the same type parameter would make a union of the two, and is
+answered as declared, as is a constraint that is a union or a set of
+literals.
+
 What the made signature returns is the type the walk recorded for the
 call, which for a call a `?.` may stop short has the `undefined` the
 checker's signature has too. A type predicate is no type a call has, so a
