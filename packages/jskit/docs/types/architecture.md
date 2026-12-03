@@ -2424,8 +2424,13 @@ difference from the syntax tree and the library's buffer, and answer
       type is `string`, `number`, `symbol`, or a union of literals of one
       of those, it names none and the literal has an index signature for
       that key instead. The signature's type is a union the checker
-      makes of every property's, which nothing here makes, so it is
-      listed with `TYPE_NONE` for its type. It is readonly in a literal
+      makes of the properties': every one not under a symbol for a
+      string's, those under a number — by a computed key or by a name
+      a number reads back as — for a number's, and those under a symbol
+      for a symbol's. The queries make that union where each such
+      property is a string, a number, a bigint, or a boolean once
+      widened, and list the signature with `TYPE_NONE` for its type
+      otherwise. It is readonly in a literal
       read as constant — `as const`, an argument for a `const` type
       parameter — and only a literal that initializes a variable with no
       annotation is known not to be, so only that one answers. A key
