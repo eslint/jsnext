@@ -450,7 +450,7 @@ one; x; y; z;`;
 		expect(propertiesAt(code, "one;")).toBeNull();
 
 		// An ambient body with an export list exports what the list says.
-		expect(propertiesAt(code, "x;")).toBeNull();
+		expect(propertiesAt(code, "x;")).toEqual(["b"]);
 		expect(propertiesAt(code, "y;")).toBeNull();
 		expect(propertiesAt(code, "z;")).toBeNull();
 	});

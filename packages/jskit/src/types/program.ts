@@ -54,6 +54,12 @@ export interface ProgramSource {
 	 * it: `inferTypes()`'s `text` option.
 	 */
 	text?: string;
+
+	/**
+	 * Whether the file is a declaration file, a `.d.ts`:
+	 * `inferTypes()`'s `declaration` option.
+	 */
+	declaration?: boolean;
 }
 
 /**
@@ -394,6 +400,7 @@ export function inferFile<Id>(
 		options: {
 			text?: string;
 			lib?: boolean;
+			declaration?: boolean;
 			imports: Record<string, ArrayBufferLike | null>;
 			globals: readonly ArrayBufferLike[];
 		},
@@ -494,6 +501,7 @@ export function inferFile<Id>(
 			types: infer(frame.source.parsed, frame.source.scope, {
 				text: frame.source.text,
 				lib: host.lib,
+				declaration: frame.source.declaration,
 				imports: frame.buffers,
 				globals,
 			}),

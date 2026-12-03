@@ -80,6 +80,16 @@ export interface InferTypesOptions {
 	lib?: boolean;
 
 	/**
+	 * Whether the program is a declaration file, a `.d.ts`. Every
+	 * namespace of one is ambient whether or not it says `declare`, and
+	 * an ambient namespace exports what it declares: `A` of
+	 * `export namespace N { interface A { } }` is `N.A` there and a name
+	 * of the block's own anywhere else. A file is a declaration file by
+	 * its name, which the text does not say. `false` by default.
+	 */
+	declaration?: boolean;
+
+	/**
 	 * The type buffers of the files the program imports, keyed by module
 	 * specifier exactly as the program writes it: `"./util.js"`,
 	 * `"lodash"`. A name imported from one of them is typed by what that
@@ -262,6 +272,7 @@ export function inferTypes(
 				? []
 				: (options.globals as ArrayBuffer[]),
 			files,
+			options.declaration === true,
 		);
 	}
 
@@ -274,6 +285,7 @@ export function inferTypes(
 		options.lib === false ? null : libTypes(),
 		importedTypes(options.imports),
 		globalTypes(options.globals),
+		options.declaration === true,
 	).build();
 
 	return builder.finish();

@@ -24,13 +24,21 @@ package, or imported from a file — the same three-way provenance
 
 ## Options
 
-`inferTypes(parsed, scope, options)` takes four:
+`inferTypes(parsed, scope, options)` takes five:
 
 - **`text`** — the program text, for a parse buffer that cannot otherwise
   reach it.
 - **`lib`** — whether to read the standard library's types, which is what
   types `map.get(key)` and `Math.max(a, b)`. `true` by default; `false`
   reads the program alone.
+- **`declaration`** — whether the program is a declaration file, a
+  `.d.ts`. Every namespace of one is ambient whether or not it says
+  `declare`, and an ambient namespace exports what it declares: `A` of
+  `export namespace N { interface A {} }` is `N.A` there, and a name
+  of the block's own in any other file. A file is a declaration file by
+  its name, which the text does not say, so the caller does. `false` by
+  default. `new Types(types, parsed, { declaration })` takes the same
+  answer, for the questions below that turn on it.
 - **`imports`** — the type buffers of the files the program imports, keyed
   by module specifier exactly as the program writes it. A name imported
   from one of them is typed by what that file exports under it:
@@ -299,8 +307,9 @@ options, and where a file lives out of the toolkit:
   a host bounds the work: for a package, past a depth, outside a
   directory. The importing file is still inferred, and the name stays a
   name.
-- **`read(id)`** — `{ parsed, scope }` for a file, and `text` for a parse
-  buffer that cannot reach its source, or `null`. The host parses, since
+- **`read(id)`** — `{ parsed, scope }` for a file, `text` for a parse
+  buffer that cannot reach its source, and `declaration` for a
+  declaration file, or `null`. The host parses, since
   `jsx`, `dialect`, and `sourceType` are read off a file's name and only
   the host knows it.
 - **`globals`** — the files whose globals every file can name, for
@@ -689,9 +698,10 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           a type that extends one declared in a file no buffer was
           given for; for a class whose `extends` the walk has no
           class for; for a name with a declaration whose scope is not
-          known beside another, as one a namespace does not export is
-          unless the namespace is written `declare`, or is inside one
-          that is, and its body has no export list; for a
+          known beside another: one a namespace that is not ambient
+          does not export, where `Types` was not told whether the file
+          is a declaration file, and one in `declare global` or
+          `declare module "name"`; for a
           key computed from anything but a literal or a well-known
           symbol, and from that too in a file that writes `Symbol` as
           anything but the global; for a spread of a class's instance, of a union, or
@@ -723,7 +733,12 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           base named through a namespace, `extends NS.Base`, and a
           class whose `extends` is an expression, `extends
 mixin(Base)`, answers with the instance type of the class
-          the walk typed the expression as. A class and an interface
+          the walk typed the expression as. A base written as an
+          alias of a name with no type arguments is what that names,
+          `Worker` for `extends _Worker` after
+          `type _Worker = Worker`, and an alias of a name with type
+          arguments, `Box<string>`, stays the alias, as the checker
+          names it. A class and an interface
           of one name in one scope answer together, the class's base
           first. An empty list is "extends nothing". `null` for a
           type that is neither, for a class whose `extends` the walk
