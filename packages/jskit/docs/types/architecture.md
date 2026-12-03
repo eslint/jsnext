@@ -2615,7 +2615,18 @@ TNext>`, has them in the library's own type parameters, and is
   member under a name — and where a type of another file's buffer is
   listed from. A member of a library type or of a primitive is read off
   the same list of [the library's own record](#a-library-types-members),
-  and one of an object literal is still a name alone.
+  and one of an object literal is still a name alone. A key that is a
+  symbol the file made is named too, `[key]`, for an object literal and
+  a class: the key's recorded type has to be a `unique symbol`, and the
+  name is the one variable declared with that type — found by the
+  handle the type carries, which is the declarator's name for
+  `const key = Symbol()` and its annotation for `unique symbol`. A name
+  two such symbols share tells neither apart, and a name written with
+  an escape is not the text the checker prints, so either leaves the
+  type `null`. The walk records no type for a key written in an
+  interface or a type literal, and a symbol that is imported or a
+  class's static member has no declarator here, so those stay `null`
+  as well. Such a member is a name alone, with no type.
 - **A union.** The names the checker finds in every constituent, and it
   finds a name in more ways than a constituent's list of members: through
   an index signature, by `string` for any name and by `number` for a

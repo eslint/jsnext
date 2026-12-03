@@ -1230,6 +1230,12 @@ export class Types<TNode extends number = number> {
 	#symbolIsGlobal: boolean | null = null;
 
 	/**
+	 * The name a member has under each symbol the file makes, by the
+	 * symbol's type ID: `null` until it is asked.
+	 */
+	#madeSymbols: Map<number, string> | null = null;
+
+	/**
 	 * What to add to a type's ID in the buffer of the primitives' members
 	 * for its ID here, `-1` until that buffer is mounted.
 	 */
@@ -7396,6 +7402,111 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
+	 * The name a member has under a key that is a symbol the file made:
+	 * `[key]`, for a `key` declared `const key: unique symbol` or
+	 * `const key = Symbol()`. The checker names the member for the
+	 * symbol's declaration, so the name is the declaration's and the key
+	 * has to be typed as that symbol: a copy of it kept in another name
+	 * is a plain `symbol`, and names nothing.
+	 * @param key The key's node index, an identifier.
+	 * @returns The name, or `null` for a key that is no such symbol: one
+	 *      another file declares, one a class declares, and one of two
+	 *      the file declares under the same name, which one name cannot
+	 *      tell apart.
+	 */
+	#madeSymbolKey(key: number): string | null {
+		const reader = this.#reader;
+		const buffer = this.#buffer;
+		const type = buffer.typeOfNode(typeNodeHandle(reader, key));
+
+		if (
+			type < TYPE_INTRINSIC_COUNT ||
+			buffer.typeField(type, TY_FLAGS) !== TYF_UNIQUE_SYMBOL
+		) {
+			return null;
+		}
+
+		let names = this.#madeSymbols;
+
+		if (names === null) {
+			const times = new Map<string, number>();
+			const declared: [number, string][] = [];
+
+			names = new Map();
+
+			/*
+			 * The handle a symbol's type carries, to the name declared
+			 * with it: the name itself for `const key = Symbol()`, and
+			 * the type its annotation writes for `unique symbol`. Only a
+			 * variable's own name is one, and nothing a pattern binds.
+			 */
+			const named = new Map<number, string>();
+
+			for (let node = 1; node < reader.nodeCount; node++) {
+				if (reader.kind(node) !== N_VariableDeclarator) {
+					continue;
+				}
+
+				const id = reader.field(node, NODE_A);
+
+				if (reader.kind(id) !== N_Identifier) {
+					continue;
+				}
+
+				// The name ends where its annotation begins.
+				const nameEnd = reader.field(id, NODE_A);
+				const name = reader.source.slice(
+					reader.start(id),
+					nameEnd === 0 ? reader.end(id) : nameEnd,
+				);
+				const annotation = reader.field(id, NODE_B);
+
+				named.set(typeNodeHandle(reader, id), name);
+
+				if (annotation !== 0) {
+					named.set(
+						typeNodeHandle(
+							reader,
+							reader.field(annotation, NODE_A),
+						),
+						name,
+					);
+				}
+			}
+
+			for (let id = TYPE_INTRINSIC_COUNT; id < buffer.typeCount; id++) {
+				if (buffer.typeField(id, TY_FLAGS) !== TYF_UNIQUE_SYMBOL) {
+					continue;
+				}
+
+				const name = named.get(buffer.typeField(id, TY_NODE));
+
+				if (name === undefined) {
+					continue;
+				}
+
+				// Two of one name are told apart by neither: both count.
+				times.set(name, (times.get(name) ?? 0) + 1);
+
+				// An escape leaves the name untold.
+				if (!name.includes("\\")) {
+					declared.push([id, name]);
+				}
+			}
+
+			for (let i = 0; i < declared.length; i++) {
+				if (times.get(declared[i][1]) === 1) {
+					names.set(declared[i][0], `[${declared[i][1]}]`);
+				}
+			}
+
+			this.#madeSymbols = names;
+		}
+
+		return names.get(type) ?? null;
+	}
+
+	/**
 	 * The name a member has under a key written as a well-known symbol,
 	 * `Symbol.iterator`: `[Symbol.iterator]`. `Symbol` has to be the
 	 * global, which it is taken to be only in a file that writes the name
@@ -7406,6 +7517,10 @@ export class Types<TNode extends number = number> {
 	 */
 	#symbolKey(key: number): string | null {
 		const reader = this.#reader;
+
+		if (reader.kind(key) === N_Identifier) {
+			return this.#madeSymbolKey(key);
+		}
 
 		if (
 			reader.kind(key) !== N_MemberExpression ||

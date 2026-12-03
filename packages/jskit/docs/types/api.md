@@ -711,7 +711,13 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           `Map` among them. `getPropertyTypeId()` answers for it on a
           class, an interface, a type literal, a type of the library,
           and a primitive, and `TYPE_NONE` on an object literal, where
-          it is a name only. `null` for
+          it is a name only. A member under a symbol the file made,
+          `{ [key]: 1 }` for a `key` declared `unique symbol` or
+          initialized with `Symbol()`, is listed as `[key]` for an
+          object literal and a class, and has no type; an interface or
+          a type literal with one is `null`, and so is any type where
+          two symbols share the name, or the key is a symbol imported
+          or declared by a class. `null` for
           a type that extends one declared in a file no buffer was
           given for; for a class whose `extends` the walk has no
           class for; for a name with a declaration whose scope is not

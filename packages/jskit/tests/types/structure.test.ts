@@ -745,15 +745,17 @@ computed; quoted; method; named; bySymbol; byString; byFloat; ofClass; ofIndexed
 			"computed",
 			"quoted",
 			"method",
-			"bySymbol",
 			"byFloat",
 			"ofList",
 			"ofUnknown",
-			"withComputed",
 			"callable",
 		]) {
 			expect(propertiesAt(code, `${name};`)).toBeNull();
 		}
+
+		// Under a symbol the file made, which the symbol's name tells apart.
+		expect(propertiesAt(code, "bySymbol;")).toEqual(["[key]"]);
+		expect(propertiesAt(code, "withComputed;")).toEqual(["a", "[key]"]);
 
 		// Indexed by number, which is no property.
 		expect(propertiesAt(code, "like;")).toEqual(["length"]);

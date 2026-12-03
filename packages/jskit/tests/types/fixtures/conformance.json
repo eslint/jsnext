@@ -370,5 +370,13 @@
   "interface Array<T> { [Symbol.iterator](): 1 } interface Mine2 { a: 1 }\ndeclare const a: string[]; a[Symbol.iterator];",
   "export {};\ndeclare global { interface Array<T> { extra: 1 } interface Map<K, V> { [Symbol.iterator](): 1 } }\ndeclare const a: string[]; declare const m: Map<string, 1>; declare const s: Set<1>; a[Symbol.iterator]; m[Symbol.iterator]; s[Symbol.iterator];",
   "declare const t: [1, 2]; declare const e: readonly [string]; t[Symbol.iterator]; e[Symbol.iterator];",
-  "enum E { A, B } declare const e: E; enum S { A = \"a\" } declare const s: S; e[Symbol.iterator]; s[Symbol.iterator]; E[Symbol.iterator];"
+  "enum E { A, B } declare const e: E; enum S { A = \"a\" } declare const s: S; e[Symbol.iterator]; s[Symbol.iterator]; E[Symbol.iterator];",
+  "declare const key: unique symbol; const made = Symbol(); const o = { [key]: 1 }; const p = { a: 1, [made]: \"s\", b: 2 }; const q = { [key]: 1, [made]: 2, [Symbol.iterator]: 3 };\no; p; q;",
+  "declare const key: unique symbol; const made = Symbol(\"m\");\ninterface I { [key]: 1; a: 2; [made](): void } type L = { [key]: string; readonly [made]?: number }; class C { [key] = 1; [made]() {} static [key] = 2; x = 1 } interface J extends I { b: 1 }\ndeclare const i: I; declare const l: L; declare const c: C; declare const j: J;\ni; l; c; j; C;",
+  "declare const key: unique symbol; const copy = key; let loose = Symbol(); declare const sym: symbol; const viaFor = Symbol.for(\"x\");\nconst a = { [copy]: 1 }; const b = { [loose]: 1 }; const c = { [sym]: 1 }; const d = { [viaFor]: 1 };\na; b; c; d;",
+  "declare const key: unique symbol; function f() { const key = Symbol(); return { [key]: 1 }; } const o = { [key]: 2 };\no; f();",
+  "class K { static readonly s: unique symbol = Symbol(); static readonly t = Symbol(); } const o = { [K.s]: 1 }; const p = { [K.t]: 1 };\no; p;",
+  "declare const key: unique symbol; declare const sym: symbol; declare const text: string;\nconst o = { [key]: 1, [sym]: \"s\" }; const p = { [key]: 1, [text]: true, a: null }; const q = { [key]: 1, [Symbol.iterator]: 2, [sym]: 3 };\no; p; q;",
+  "declare const key: unique symbol; const base = { [key]: 1, a: 2 }; const o = { ...base, b: 3 }; const p = { [key]: \"x\", ...base };\no; p;",
+  "const [k1] = [Symbol()]; const { k2 } = { k2: Symbol() }; declare const k3: unique symbol, k4: unique symbol;\nconst o = { [k1]: 1 }; const p = { [k2]: 1 }; const q = { [k3]: 1, [k4]: 2 };\no; p; q;"
 ]
