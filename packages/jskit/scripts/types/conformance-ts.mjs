@@ -780,7 +780,18 @@ function propertyName(symbol) {
 	const keyed = /^__@(\w+)@\d+$/u.exec(symbol.name);
 
 	if (keyed !== null) {
-		return `[Symbol.${keyed[1]}]`;
+		/*
+		 * The symbol the member is under: a well-known one is a member
+		 * of `SymbolConstructor`, and one the program made is not. The
+		 * checker keeps it as the type the member's name has, and the
+		 * queries list the second by its name alone, `[key]`.
+		 */
+		const under = symbol.links?.nameType?.symbol;
+
+		return under === undefined ||
+			under.parent?.escapedName === "SymbolConstructor"
+			? `[Symbol.${keyed[1]}]`
+			: `[${keyed[1]}]`;
 	}
 
 	return mangled === null ? symbol.name : mangled[1];
