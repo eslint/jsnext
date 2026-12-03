@@ -1297,13 +1297,20 @@ export class Types<TNode extends number = number> {
 		this.#declarationFile = options.declaration;
 
 		const globals = options.globals ?? [];
+		const blocks: ForeignTypes[] = [];
 
+		// The scripts' first, then each module's `declare global` block.
 		for (let i = 0; i < globals.length; i++) {
-			const declared = new ForeignTypes(globals[i]).globals;
+			const foreign = new ForeignTypes(globals[i]);
+			const declared = foreign.globals;
 
 			if (declared !== null) {
-				this.#globals.push(declared);
+				(foreign.isModule ? blocks : this.#globals).push(declared);
 			}
+		}
+
+		for (let i = 0; i < blocks.length; i++) {
+			this.#globals.push(blocks[i]);
 		}
 	}
 
