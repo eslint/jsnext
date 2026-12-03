@@ -1789,6 +1789,9 @@ export class TypesWalker {
 	 */
 	readonly #sharedBlocks: SharedBlock[] = [];
 
+	/** Whether the program is a declaration file: its namespaces are ambient. */
+	readonly #declarationFile: boolean;
+
 	/**
 	 * Overloaded type ID to its signatures in the order a call tries them.
 	 * Only a record whose order differs from the one it lists has an entry.
@@ -2250,8 +2253,10 @@ export class TypesWalker {
 		library: ForeignTypes | null,
 		imports: ReadonlyMap<string, ForeignTypes | null> | null,
 		globals: readonly ForeignTypes[] = [],
+		declaration = false,
 	) {
 		this.#imports = imports;
+		this.#declarationFile = declaration;
 
 		for (let i = 0; i < globals.length; i++) {
 			if (globals[i].modules.size !== 0) {
@@ -2329,7 +2334,7 @@ export class TypesWalker {
 	 * @returns Nothing.
 	 */
 	build(): void {
-		this.#shareBlocks([0], 0);
+		this.#shareBlocks([0], this.#declarationFile ? 1 : 0);
 		this.#sharedBlocks.sort((a, b) => a.start - b.start);
 		this.#findDeprecated();
 		this.#declare(this.#reader.root);
@@ -4109,17 +4114,76 @@ export class TypesWalker {
 				continue;
 			}
 
-			const ambient = namespaces[i].ambient;
+			/*
+			 * An ambient block with an export of its own that is no
+			 * declaration exports what says `export` and what such a
+			 * list names, and nothing else.
+			 */
+			const list = this.#blockList(namespaces[i].node);
+			const all = namespaces[i].ambient && this.#exportsAll(list);
+			const listed =
+				namespaces[i].ambient && !all ? this.#listedNames(list) : [];
 
 			this.#eachNamespaceStatement(
 				namespaces[i].node,
 				(statement, exported) => {
-					if (exported || ambient) {
+					if (exported || all) {
 						this.#eachDeclaredName(statement, visit);
+					} else if (listed.length !== 0) {
+						this.#eachDeclaredName(statement, id => {
+							if (listed.includes(this.#ast.name(id))) {
+								visit(id);
+							}
+						});
 					}
 				},
 			);
 		}
+	}
+
+	/**
+	 * The names a block exports by a list, `export { a, b }`, under the
+	 * names they are declared with.
+	 * @param list The block's statement list handle.
+	 * @returns The names; none for a block with no such list.
+	 */
+	#listedNames(list: number): string[] {
+		const reader = this.#reader;
+		const size = reader.listSize(list);
+		const names: string[] = [];
+
+		for (let i = 0; i < size; i++) {
+			const statement = reader.listItem(list, i);
+
+			// `export { a } from "b"` exports nothing the block declares.
+			if (
+				reader.kind(statement) !== N_ExportNamedDeclaration ||
+				reader.field(statement, NODE_A) !== 0 ||
+				reader.field(statement, NODE_C) !== 0
+			) {
+				continue;
+			}
+
+			const specifiers = reader.field(statement, NODE_B);
+
+			for (let j = 0; j < reader.listSize(specifiers); j++) {
+				const specifier = reader.listItem(specifiers, j);
+				const local = reader.field(specifier, NODE_A);
+				const exported = reader.field(specifier, NODE_B);
+
+				if (
+					reader.kind(local) === N_Identifier &&
+					(exported === 0 ||
+						exported === local ||
+						(reader.kind(exported) === N_Identifier &&
+							this.#ast.name(exported) === this.#ast.name(local)))
+				) {
+					names.push(this.#ast.name(local));
+				}
+			}
+		}
+
+		return names;
 	}
 
 	/**
@@ -12528,6 +12592,7 @@ export class TypesWalker {
 
 				if (symbol !== -1) {
 					const ambient =
+						this.#declarationFile ||
 						(reader.flags(node) & NF_DECLARE) !== 0 ||
 						this.#ambientNamespaces.has(node);
 

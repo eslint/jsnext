@@ -35,6 +35,7 @@ pub fn infer_types(
     imports: &[(Vec<u16>, ForeignTypes)],
     globals: &[ForeignTypes],
     files: &[Vec<u16>],
+    declaration: bool,
 ) -> Vec<u8> {
     let ast = BinaryAst::new(parse_words, source);
     let mut builder = TypesBuilder::new(scope_words[SCOPE_H_SYMBOL_COUNT] as usize);
@@ -48,6 +49,7 @@ pub fn infer_types(
         imports,
         globals,
         files,
+        declaration,
     )
     .build();
 

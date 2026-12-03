@@ -39,6 +39,7 @@ import {
 	N_SwitchStatement,
 	N_TSModuleBlock,
 	N_TSModuleDeclaration,
+	N_TSQualifiedName,
 	N_PropertyDefinition,
 	N_TSAbstractAccessorProperty,
 	N_TSAbstractMethodDefinition,
@@ -927,6 +928,17 @@ export interface TypesOptions {
 	 * the buffers are given here too.
 	 */
 	globals?: ArrayBufferLike[];
+
+	/**
+	 * Whether the program is a declaration file, as `inferTypes()` was
+	 * told. A namespace of one exports what it declares whether or not it
+	 * says `declare`, which decides whether two declarations of a name in
+	 * two blocks of a namespace are one type. Left out, a declaration such
+	 * a namespace does not export is in doubt, and a question about its
+	 * members that turns on it is not answered; `false` says it is the
+	 * block's own.
+	 */
+	declaration?: boolean;
 }
 
 /**
@@ -1155,6 +1167,9 @@ export class Types<TNode extends number = number> {
 	 */
 	#declarations: Map<number, number[] | null> | null = null;
 
+	/** The `declaration` option: `true`, `false`, or not said. */
+	readonly #declarationFile: boolean | undefined;
+
 	/** Every name the file declares a class or an interface under. */
 	readonly #declaredNames = new Set<string>();
 
@@ -1260,6 +1275,7 @@ export class Types<TNode extends number = number> {
 
 		this.#buffer = new TypesOverlay(types);
 		this.#reader = new AstReader(parsed);
+		this.#declarationFile = options.declaration;
 
 		const globals = options.globals ?? [];
 
@@ -4682,6 +4698,36 @@ export class Types<TNode extends number = number> {
 		}
 
 		/*
+		 * A base written as an alias of a named type is that type:
+		 * `_Worker` of `type _Worker = Worker` is `Worker`. One with
+		 * type arguments would have them stand in the alias's own. An
+		 * alias of a name with type arguments, `Box<string>`, is the
+		 * name the checker keeps for what that makes.
+		 */
+		for (let i = 0; i < bases.length; i++) {
+			for (let hops = 0; hops < LOOKUP_DEPTH; hops++) {
+				const next = this.#hop(bases[i]);
+
+				if (
+					next === bases[i] ||
+					(buffer.typeField(next, TY_SHAPE) & TYS_REFERENCE) === 0
+				) {
+					break;
+				}
+
+				if (buffer.typeField(next, TY_DATA0) !== 0) {
+					break;
+				}
+
+				if (buffer.typeField(bases[i], TY_DATA0) !== 0) {
+					return null;
+				}
+
+				bases[i] = next;
+			}
+		}
+
+		/*
 		 * A base written as a name the walk followed to something that is
 		 * no object type — an alias of a conditional type, a qualified
 		 * name it read past — may be no base at all to the checker.
@@ -7579,6 +7625,7 @@ export class Types<TNode extends number = number> {
 		const ends: number[] = [];
 		const kinds: number[] = [];
 		const keys: (string | null)[] = [];
+		const opened: number[] = [];
 
 		// Whether each is ambient, and exports what it declares unasked.
 		const ambient: boolean[] = [];
@@ -7599,6 +7646,7 @@ export class Types<TNode extends number = number> {
 				ends.pop();
 				kinds.pop();
 				keys.pop();
+				opened.pop();
 				ambient.pop();
 				implicit.pop();
 			}
@@ -7611,18 +7659,25 @@ export class Types<TNode extends number = number> {
 			/*
 			 * The scope the node is declared in: none at the top of the
 			 * file, a namespace's by its name where the node is exported
-			 * from it, and any other block's by the block.
+			 * from it, and any other block's by the block. A namespace's
+			 * block is one too for what it does not export, where that is
+			 * known: in an ambient one with an export of its own that is
+			 * no declaration, and in one that is not ambient where the file
+			 * is said to be no declaration file.
 			 */
 			let scope: string | null = "";
 
 			if (around >= 0) {
-				scope =
-					kinds[around] !== N_TSModuleBlock
-						? keys[around]
-						: (exported || implicit[around]) &&
-							  keys[around] !== null
-							? `${keys[around]}|`
+				if (kinds[around] !== N_TSModuleBlock) {
+					scope = keys[around];
+				} else if (exported || implicit[around]) {
+					scope = keys[around] === null ? null : `${keys[around]}|`;
+				} else {
+					scope =
+						ambient[around] || this.#declarationFile === false
+							? `#${opened[around]}`
 							: null;
+				}
 			}
 
 			let key: string | null = `#${node}`;
@@ -7635,14 +7690,28 @@ export class Types<TNode extends number = number> {
 			} else if (kind === N_TSModuleDeclaration) {
 				const id = reader.field(node, NODE_A);
 
-				key =
+				key = null;
+
+				if (
 					scope !== null &&
-					reader.kind(id) === N_Identifier &&
 					(reader.flags(node) & MODULE_KIND_MASK) >>>
 						MODULE_KIND_SHIFT !==
 						MODULE_GLOBAL
-						? `${scope}/${reader.text(id)}`
-						: null;
+				) {
+					// `N.M` is `M` exported from `N`, as if written inside it.
+					const names: string[] = [];
+					let name = id;
+
+					while (reader.kind(name) === N_TSQualifiedName) {
+						names.unshift(reader.text(reader.field(name, NODE_B)));
+						name = reader.field(name, NODE_A);
+					}
+
+					if (reader.kind(name) === N_Identifier) {
+						names.unshift(reader.text(name));
+						key = `${scope}/${names.join("|/")}`;
+					}
+				}
 			} else if (
 				kind === N_ClassDeclaration ||
 				kind === N_TSInterfaceDeclaration
@@ -7692,7 +7761,8 @@ export class Types<TNode extends number = number> {
 			 * body unless the body has an export of its own that is no
 			 * declaration: `export {}`, `export =`.
 			 */
-			let isAmbient = top >= 0 && ambient[top];
+			let isAmbient =
+				this.#declarationFile === true || (top >= 0 && ambient[top]);
 			let isImplicit = top >= 0 && implicit[top];
 
 			if (kind === N_TSModuleDeclaration) {
@@ -7711,6 +7781,7 @@ export class Types<TNode extends number = number> {
 			ends.push(reader.end(node));
 			kinds.push(kind);
 			keys.push(key);
+			opened.push(node);
 			ambient.push(isAmbient);
 			implicit.push(isImplicit);
 		}

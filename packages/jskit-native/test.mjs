@@ -147,6 +147,34 @@ if (binding === null) {
 		});
 	}
 
+	test("inferTypes parity: a namespace written in several blocks", () => {
+		const parsed = jskit.parse(
+			`namespace N { interface A { a: 1 } export interface B<T> { b: T } }
+namespace N { interface A { c: 3 } export interface B<T> { d: T[] } export declare const v: A; }
+declare namespace L { export {}; interface X { a: 1 } const y: X; export { y } }
+declare namespace L { interface X { b: 2 } const z: X; }
+declare const x: N.A; declare const b: N.B<string>;
+x; b.d; N.v; L.y; L.z;`,
+		);
+		const scope = jskit.analyze(parsed);
+
+		assertParity(() => jskit.inferTypes(parsed, scope));
+		assertParity(() =>
+			jskit.inferTypes(parsed, scope, { declaration: true }),
+		);
+
+		// A declaration file's namespaces export what they declare.
+		assert.notStrictEqual(
+			Buffer.compare(
+				Buffer.from(jskit.inferTypes(parsed, scope)),
+				Buffer.from(
+					jskit.inferTypes(parsed, scope, { declaration: true }),
+				),
+			),
+			0,
+		);
+	});
+
 	test("inferTypes parity: a name imported from another file", () => {
 		const exporting = jskit.parse(
 			[

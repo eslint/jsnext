@@ -2473,13 +2473,19 @@ difference from the syntax tree and the library's buffer, and answer
     declaration in its body unasked, so one written `declare`, or inside
     one that is, is read that way — unless its body has an export that
     is no declaration, `export {}` or `export =`, after which only what
-    says `export` is exported. Three places leave the scope unknown:
-    a declaration a namespace does not export and is not known to export
-    unasked, which is local to that body unless the file is a declaration
-    file, where every namespace is ambient and nothing here says so; one in
-    `declare global` or `declare module "name"`; and one in a namespace
-    written with a dotted name. A name with a declaration in such a place
-    and any other declaration is `null`.
+    says `export` is exported. What such a body does not export is
+    local to that body, and its scope is the body itself. So is what a
+    namespace that is not ambient does not export — in a file that is no
+    declaration file, which the text does not say: every namespace of a
+    declaration file is ambient. The `declaration` option of `Types`
+    says which, `true` making every namespace ambient and `false` every
+    unexported declaration its body's own. A namespace written with a
+    dotted name, `namespace N.M`, is `M` exported from `N`, and is named
+    by that path. Two places leave the scope unknown: a declaration a
+    namespace that is not ambient does not export, where the option was
+    left out; and one in `declare global` or `declare module "name"`. A
+    name with a declaration in such a place and any other declaration is
+    `null`.
 
 - **A base that is an expression.** The walk leaves `extends mixin(Base)`
   out of the class's bases, and types the expression. Where that type is a
@@ -2933,7 +2939,11 @@ together, outermost first.
   `N.M.A` is one interface however `N` and `M` are split. A block
   exports what it writes `export` before, and an ambient block
   everything it declares unless it holds an export that is no
-  declaration, `export {}` — the checker's rule. A name is joined only
+  declaration, `export {}` — the checker's rule. Such a block exports
+  what says `export` and what a list of its own names,
+  `export { a, b }`, under the name it is declared with. Every block of
+  a declaration file is ambient, which is what `inferTypes()`'s
+  `declaration` option says. A name is joined only
   where every declaration of it in its block is an interface, with or
   without a variable of the name beside it
   (`var NumberFormat: NumberFormatConstructor`), or is a namespace: a

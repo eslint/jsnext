@@ -299,6 +299,7 @@ pub fn infer_types(
     imports: Option<Vec<JsArrayBuffer>>,
     globals: Option<Vec<JsArrayBuffer>>,
     files: Option<Vec<String>>,
+    declaration: Option<bool>,
 ) -> Result<JsArrayBuffer> {
     let parse_buffer = parsed.into_value()?;
     let parse_words = jskit_core::scope::words_of(&parse_buffer);
@@ -354,6 +355,7 @@ pub fn infer_types(
             .iter()
             .map(|specifier| specifier.encode_utf16().collect::<Vec<u16>>())
             .collect::<Vec<_>>(),
+        declaration.unwrap_or(false),
     );
 
     Ok(env.create_arraybuffer_with_data(types_buffer)?.into_raw())

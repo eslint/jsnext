@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { toAST } from "../../src/index.js";
+import { analyze, inferTypes, parse, toAST, Types } from "../../src/index.js";
 import { typesOf } from "./helpers.js";
 
 /**
@@ -82,6 +82,83 @@ function deprecated(code: string): string[] {
 
 	return found;
 }
+
+/**
+ * The property names of each expression statement of a program, read as
+ * a declaration file or as one that is not.
+ * @param code The source text.
+ * @param declaration Whether the file is a declaration file; left out for
+ *      a file nothing is said of.
+ * @returns What `getPropertyNames()` answers for each.
+ */
+function namesIn(code: string, declaration?: boolean): (string[] | null)[] {
+	const parsed = parse(code);
+	const types = inferTypes(
+		parsed,
+		analyze(parsed, { sourceType: "module" }),
+		{ declaration },
+	);
+	const queries = new Types(types, parsed, { declaration });
+	const found: (string[] | null)[] = [];
+
+	for (const statement of toAST(parsed).body) {
+		if (statement.type === "ExpressionStatement") {
+			found.push(queries.getPropertyNames(statement.expression as never));
+		}
+	}
+
+	return found;
+}
+
+describe("a namespace of a declaration file", () => {
+	const code = `namespace N { interface A { a: 1 } }
+namespace N { interface A { b: 2 } export declare const v: A; }
+export namespace M { interface A { a: 1 } }
+export namespace M { interface A { b: 2 } }
+declare const x: N.A; declare const y: M.A;
+x; y; N.v;`;
+
+	it("exports what it declares", () => {
+		expect(namesIn(code, true)).toEqual([
+			["a", "b"],
+			["a", "b"],
+			["a", "b"],
+		]);
+	});
+
+	it("keeps it to itself in any other file", () => {
+		// `N.A` and `M.A` are no types there, and each block's `A` is its own.
+		expect(namesIn(code, false)).toEqual([null, null, ["b"]]);
+
+		// Which it is, is not known where nothing says.
+		expect(namesIn(code)).toEqual([null, null, null]);
+	});
+
+	it("exports what a list names where a block has one", () => {
+		const listed = `declare namespace N { export {}; interface A { a: 1 } const y: A; const hidden: A; export { y } }
+declare namespace N { interface A { b: 2 } const z: A; }
+declare const x: N.A;
+x; N.y; N.z; N.hidden;`;
+
+		expect(namesIn(listed)).toEqual([["b"], ["a"], ["b"], null]);
+
+		// Under the name it is declared with only.
+		const renamed = `declare namespace N { const a: { p: 1 }; const b: { q: 2 }; export { a as c, b } }
+N.a; N.b; N.c;`;
+
+		expect(namesIn(renamed)).toEqual([null, ["q"], null]);
+	});
+
+	it("is one namespace with a dotted name and without", () => {
+		expect(
+			namesIn(`declare namespace N.M { interface A { a: 1 } }
+declare namespace N { namespace M { interface A { b: 2 } } }
+declare namespace N.M { interface A { c: 3 } }
+declare const x: N.M.A;
+x;`),
+		).toEqual([["a", "b", "c"]]);
+	});
+});
 
 describe("an interface several blocks of a namespace declare", () => {
 	it("is one interface with every block's members", () => {

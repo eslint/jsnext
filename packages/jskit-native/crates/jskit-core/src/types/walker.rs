@@ -958,6 +958,9 @@ pub struct TypesWalker<'a, 'b> {
     /// What the blocks of each such namespace export between them.
     shared_exports: Vec<SharedExports>,
 
+    /// Whether the program is a declaration file: its namespaces are ambient.
+    declaration_file: bool,
+
     /// Overloaded type ID to its signatures in the order a call tries them.
     /// Only a record whose order differs from the one it lists has an entry.
     candidates: HashMap<u32, Vec<u32>>,
@@ -1472,6 +1475,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         imports: &'b [(Vec<u16>, ForeignTypes)],
         globals: &'b [ForeignTypes],
         files: &'b [Vec<u16>],
+        declaration: bool,
     ) -> Self {
         let symbol_count = scope_words[SCOPE_H_SYMBOL_COUNT] as usize;
         let mut sources: Vec<ForeignSource<'b>> = library
@@ -1570,6 +1574,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             shared_symbols: HashMap::new(),
             shared_blocks: Vec::new(),
             shared_exports: Vec::new(),
+            declaration_file: declaration,
             candidates: HashMap::new(),
             declared_enums: HashSet::new(),
             declared_aliases: HashSet::new(),
@@ -1700,7 +1705,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// Runs both passes over the whole program.
     pub fn build(&mut self) {
-        self.share_blocks(&[0], 0);
+        self.share_blocks(&[0], u32::from(self.declaration_file));
         self.shared_blocks.sort_by_key(|block| block.0);
         self.find_own_globals();
         self.find_deprecated();
@@ -3297,14 +3302,69 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 continue;
             }
 
+            // An ambient block with an export of its own that is no
+            // declaration exports what says `export` and what such a
+            // list names, and nothing else.
+            let list = self.block_list(node);
+            let all = ambient && self.exports_all(list);
+            let listed = if ambient && !all {
+                self.listed_names(list)
+            } else {
+                Vec::new()
+            };
+
             for (statement, exported) in self.namespace_statements(node) {
-                if exported || ambient {
+                if exported || all {
                     ids.extend(self.declared_names(statement));
+                } else if !listed.is_empty() {
+                    for id in self.declared_names(statement) {
+                        if listed.contains(&self.ast.name(id)) {
+                            ids.push(id);
+                        }
+                    }
                 }
             }
         }
 
         ids
+    }
+
+    /// The names a block exports by a list, `export { a, b }`, under the
+    /// names they are declared with; none for a block with no such list.
+    fn listed_names(&self, list: u32) -> Vec<Vec<u16>> {
+        let ast = self.ast;
+        let mut names: Vec<Vec<u16>> = Vec::new();
+
+        for i in 0..ast.raw_list_size(list) {
+            let statement = ast.raw_list_item(list, i);
+
+            // `export { a } from "b"` exports nothing the block declares.
+            if ast.kind(statement) != N_EXPORT_NAMED_DECLARATION
+                || ast.field(statement, NODE_A) != 0
+                || ast.field(statement, NODE_C) != 0
+            {
+                continue;
+            }
+
+            let specifiers = ast.field(statement, NODE_B);
+
+            for j in 0..ast.raw_list_size(specifiers) {
+                let specifier = ast.raw_list_item(specifiers, j);
+                let local = ast.field(specifier, NODE_A);
+                let exported = ast.field(specifier, NODE_B);
+
+                if ast.kind(local) == N_IDENTIFIER
+                    && (exported == 0
+                        || exported == local
+                        || (ast.kind(exported) == N_IDENTIFIER
+                            && ast.name(exported) == ast.name(local)))
+                {
+                    names.push(ast.name(local));
+                }
+            }
+        }
+
+        names
     }
 
     /// The scope symbol a namespace exports under a name, `None` when the
@@ -10628,7 +10688,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 }
 
                 if symbol != -1 {
-                    let ambient = (ast.flags(node) & NF_DECLARE) != 0
+                    let ambient = self.declaration_file
+                        || (ast.flags(node) & NF_DECLARE) != 0
                         || self.ambient_namespaces.contains(&node);
 
                     self.namespaces
