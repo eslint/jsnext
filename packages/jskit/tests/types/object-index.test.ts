@@ -1,0 +1,149 @@
+/**
+ * @fileoverview The type of the index signature a computed key gives an
+ * object literal, where a property that types it is `null`, `undefined`,
+ * or an instance of a class or an interface, and where a string's
+ * signature sits beside a symbol's.
+ */
+
+import { describe, expect, it } from "vitest";
+import { typesOf } from "./helpers.js";
+
+const KEYS = `declare const k: string; declare const n: number; declare const s: symbol;
+interface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }
+declare const x: A; declare const y: A; declare const e: E; declare const p: C;
+declare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;
+`;
+
+/**
+ * The index signatures of an object literal a variable `o` is made of.
+ * @param literal The object literal's text.
+ * @returns One `[key]: type` for each, `?` for a type that is not known,
+ *      or `null`.
+ */
+function indexesOf(literal: string): string[] | null {
+	const code = `${KEYS}const o = ${literal};\no;`;
+	const fixture = typesOf(code);
+	const start = code.lastIndexOf("o;");
+	const found = fixture.queries.getIndexSignatures({
+		type: "Identifier",
+		start,
+		end: start + 1,
+	});
+
+	return (
+		found &&
+		found.map(
+			index =>
+				`[${fixture.queries.typeToStringById(index.keyTypeId)}]: ${
+					index.typeId === 0
+						? "?"
+						: fixture.queries.typeToStringById(index.typeId)
+				}`,
+		)
+	);
+}
+
+describe("an object literal's index signature", () => {
+	it("is typed with null and undefined as themselves", () => {
+		expect(indexesOf(`{ [k]: 1, b: null }`)).toEqual([
+			"[string]: number | null",
+		]);
+		expect(indexesOf(`{ [k]: undefined, c: "s" }`)).toEqual([
+			"[string]: string | undefined",
+		]);
+		expect(indexesOf(`{ [n]: null, 5: 1 }`)).toEqual([
+			"[number]: number | null",
+		]);
+		expect(indexesOf(`{ [s]: null, [n]: undefined }`)).toEqual([
+			"[number]: undefined",
+			"[symbol]: null",
+		]);
+		expect(indexesOf(`{ [k]: null }`)).toEqual(["[string]: null"]);
+	});
+
+	it("types a string's signature beside a symbol's by what is under no symbol", () => {
+		expect(indexesOf(`{ [k]: 1, [s]: "s" }`)).toEqual([
+			"[string]: number",
+			"[symbol]: string",
+		]);
+		expect(indexesOf(`{ [k]: 1, [s]: "s", [n]: true }`)).toEqual([
+			"[string]: number | boolean",
+			"[number]: boolean",
+			"[symbol]: string",
+		]);
+		expect(indexesOf(`{ [k]: 1, [Symbol.iterator]: "s" }`)).toEqual([
+			"[string]: number",
+		]);
+
+		// A value under a symbol that is not known leaves the string's typed.
+		expect(indexesOf(`{ [k]: 1, [s]: () => 1 }`)).toEqual([
+			"[string]: number",
+			"[symbol]: ?",
+		]);
+	});
+
+	it("is typed by the one class or interface every property is", () => {
+		expect(indexesOf(`{ [k]: x, b: y }`)).toEqual(["[string]: A"]);
+		expect(indexesOf(`{ [n]: x, 5: y }`)).toEqual(["[number]: A"]);
+		expect(indexesOf(`{ [k]: p, z: p }`)).toEqual(["[string]: C"]);
+
+		// What `new` makes is not read as a reference is.
+		expect(indexesOf(`{ [k]: p, z: new C() }`)).toEqual(["[string]: ?"]);
+		expect(indexesOf(`{ [k]: x, z: null }`)).toEqual([
+			"[string]: A | null",
+		]);
+		expect(indexesOf(`{ [k]: e, z: undefined }`)).toEqual([
+			"[string]: E | undefined",
+		]);
+		expect(indexesOf(`{ [k]: b1, z: b2 }`)).toEqual([
+			"[string]: Box<string>",
+		]);
+	});
+
+	it("declines an object type beside anything it may take in", () => {
+		// A number is an `E`, and is not an `A`: the checker compares.
+		expect(indexesOf(`{ [k]: e, b: 1 }`)).toEqual(["[string]: ?"]);
+		expect(indexesOf(`{ [k]: x, b: 1 }`)).toEqual(["[string]: ?"]);
+		expect(indexesOf(`{ [k]: x, b: e }`)).toEqual(["[string]: ?"]);
+		expect(indexesOf(`{ [k]: b1, b: b3 }`)).toEqual(["[string]: ?"]);
+
+		// A class is not its instances.
+		expect(indexesOf(`{ [k]: C }`)).toEqual(["[string]: ?"]);
+	});
+
+	it("is the empty object type where a property is one", () => {
+		// Every type but `null` and `undefined` is a subtype of `{}`.
+		expect(indexesOf(`{ [n]: 1, 5: {} }`)).toEqual(["[number]: {}"]);
+		expect(indexesOf(`{ [k]: {}, z: "s", y: true, w: 1n }`)).toEqual([
+			"[string]: {}",
+		]);
+		expect(indexesOf(`{ [k]: {}, z: x, y: {} }`)).toEqual(["[string]: {}"]);
+		expect(indexesOf(`{ [k]: {}, y: () => 1, m() {} }`)).toEqual([
+			"[string]: {}",
+		]);
+		expect(indexesOf(`{ [s]: {}, [Symbol.iterator]: 1, z: "s" }`)).toEqual([
+			"[symbol]: {}",
+		]);
+		expect(indexesOf(`{ [k]: {}, z: null }`)).toEqual([
+			"[string]: {} | null",
+		]);
+		expect(indexesOf(`{ [k]: {}, z: undefined, y: null }`)).toEqual([
+			"[string]: {} | null | undefined",
+		]);
+	});
+
+	it("declines beside a property that may not be a subtype of it", () => {
+		// Another object literal is read with this one, member by member.
+		expect(indexesOf(`{ [k]: {}, z: { a: 1 } }`)).toEqual(["[string]: ?"]);
+
+		// An accessor's value is what it returns.
+		expect(indexesOf(`{ [k]: {}, get g() { return 1; } }`)).toEqual([
+			"[string]: ?",
+		]);
+		expect(indexesOf(`{ [k]: {}, z: [1] }`)).toEqual(["[string]: ?"]);
+
+		// A function beside anything but `{}` is compared by the checker.
+		expect(indexesOf(`{ [k]: 1, y: () => 1 }`)).toEqual(["[string]: ?"]);
+		expect(indexesOf(`{ [k]: () => 1 }`)).toEqual(["[string]: ?"]);
+	});
+});

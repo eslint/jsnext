@@ -2440,8 +2440,20 @@ difference from the syntax tree and the library's buffer, and answer
       a number reads back as — for a number's, and those under a symbol
       for a symbol's. The queries make that union where each such
       property is a string, a number, a bigint, or a boolean once
-      widened, and list the signature with `TYPE_NONE` for its type
-      otherwise. It is readonly in a literal
+      widened, or is `null` or `undefined`, and list the signature
+      with `TYPE_NONE` for its type otherwise. The checker reduces the
+      union by subtype, which for an object type means comparing
+      structures: a number is a subtype of an interface with no
+      member, and of no other. Nothing here compares them, so a
+      property typed by a reference to a class or an interface of the
+      file is answered only where every property is that one type,
+      `null` and `undefined` aside. The empty object literal is the
+      one case that needs no comparing — every type but `null` and
+      `undefined` is a subtype of `{}` — so a literal with a `{}`
+      among such properties, or among functions and methods, answers
+      `{}`. Another object literal beside it does not: the checker
+      reads fresh object literals together, each given the other's
+      members as optional. It is readonly in a literal
       read as constant — `as const`, an argument for a `const` type
       parameter — and only a literal that initializes a variable with no
       annotation is known not to be, so only that one answers. A key

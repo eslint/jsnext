@@ -789,18 +789,29 @@ TNext>` for a `Generator<number>`. A base that is an array is
           `{ [text]: 1, a: "s" }`, a union made here. That is answered
           where every property is a string, a number, a bigint, or a
           boolean — a literal written as the value, or a name, a
-          member, a call, or a template of one of those types — and
-          the `typeId` is `TYPE_NONE` for a literal with any other
-          property, a member under a symbol, or a name whose type is
-          a literal. A number's is made of the properties under a
+          member, a call, or a template of one of those types — or
+          `null` or `undefined`, which are themselves:
+          `number | null` for `{ [text]: 1, a: null }`. A property
+          typed by a class or an interface of the file is answered
+          where every property is that one type, `null` and
+          `undefined` aside, since the checker reduces the union by
+          comparing structures and the queries do not. A property
+          that is the empty object literal needs no comparing: every
+          type but `null` and `undefined` is a subtype of `{}`, so
+          `{ [count]: 1, 5: {} }` answers `{}`, beside functions and
+          methods too. The `typeId` is `TYPE_NONE` for a literal with
+          any other property — an array, an object literal with
+          properties, an accessor, a function with no `{}` beside it
+          — or a name whose type is a literal. A number's is made of the properties under a
           number alone — a key computed from a number, and a name a
           number reads back as, `5`, `"5"`, `0x10`, `Infinity`, and
           not `"5.0"` or `5n` — so `{ [count]: 1, a: "s", 5: true }`
           answers `number | boolean`; and a symbol's of those under a
           symbol. Each is answered where every such property is one of
-          the four types, and a name written with an escape leaves a
-          number's `TYPE_NONE`. A string's beside a symbol's is
-          `TYPE_NONE` too. The signature is
+          those types, and a name written with an escape leaves a
+          number's `TYPE_NONE`. A string's is made of every property
+          under no symbol, so one beside a symbol's is typed without
+          the members under a symbol. The signature is
           listed for a literal that initializes a
           variable with no annotation, which is known not to be read
           as constant. A literal that is one spread and nothing else,

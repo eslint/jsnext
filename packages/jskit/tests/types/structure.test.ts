@@ -566,14 +566,16 @@ quoted; written; named; keyed; escaped; method; literal; object; all; under; cal
 		expect(indexesAt(code, "escaped;")).toEqual(["[number]: unknown"]);
 		expect(indexesAt(code, "method;")).toEqual(["[number]: unknown"]);
 		expect(indexesAt(code, "literal;")).toEqual(["[number]: unknown"]);
+
+		// Every one of those is a subtype of `{}`.
 		expect(indexesAt(code, "object;")).toEqual([
-			"[string]: unknown",
-			"[number]: unknown",
+			"[string]: {}",
+			"[number]: {}",
 		]);
 
 		// A symbol's is typed by the members under a symbol alone.
 		expect(indexesAt(code, "all;")).toEqual([
-			"[string]: unknown",
+			"[string]: string | number",
 			"[number]: string",
 			"[symbol]: boolean",
 		]);
@@ -616,13 +618,17 @@ one; same; every; method; getter; named; declared; nothing; list; symbol; negati
 			"getter",
 			"named",
 			"declared",
-			"nothing",
 			"list",
-			"symbol",
 			"negative",
 		]) {
 			expect(indexesAt(code, `${name};`)).toEqual(["[string]: unknown"]);
 		}
+
+		// `null` is itself, and a member under a symbol is no part of it.
+		expect(indexesAt(code, "nothing;")).toEqual([
+			"[string]: number | null",
+		]);
+		expect(indexesAt(code, "symbol;")).toEqual(["[string]: number"]);
 	});
 
 	it("lists what an object literal spreads in of a class's instance", () => {

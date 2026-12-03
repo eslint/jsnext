@@ -16,7 +16,9 @@
 import {
 	AstReader,
 	MKIND_CONSTRUCTOR,
+	MKIND_GET,
 	MKIND_MASK,
+	MKIND_SET,
 	MKIND_SHIFT,
 	MODULE_GLOBAL,
 	MODULE_KIND_MASK,
@@ -477,6 +479,12 @@ const WIDENED_VALUES: readonly number[] = [
 	TYPE_BIGINT,
 	TYPE_BOOLEAN,
 ];
+
+/**
+ * What `#widenedValue()` answers for a function: an object type that is
+ * not compared with any other, and is no type ID.
+ */
+const VALUE_FUNCTION = -1;
 
 /**
  * Whether a name is one a number is written as, `5` and `Infinity`: the
@@ -6540,11 +6548,7 @@ export class Types<TNode extends number = number> {
 				 */
 				const typed =
 					key === 0
-						? (unrecorded.computed &
-								~(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) ===
-							0
-							? unrecorded.values
-							: null
+						? unrecorded.values
 						: key === 1
 							? unrecorded.numeric
 							: unrecorded.symbolic;
@@ -6743,17 +6747,47 @@ export class Types<TNode extends number = number> {
 	 * a literal written as the value, by the type it widens to, and a
 	 * name, a member, a call, or a template whose type is one of those
 	 * already. A name whose type is a literal may be widened or kept,
-	 * which nothing here says.
+	 * which nothing here says. `null` and `undefined` are themselves,
+	 * and so is a name, a member, or a call typed by a reference to a
+	 * class or an interface of the file, which is answered as the
+	 * reference. An object literal with no property, `{}`, is its own
+	 * type, and a function or a method is `VALUE_FUNCTION`.
 	 * @param value The node index of the property's value.
+	 * @param property The node index of the property.
 	 * @returns The type's ID, or `TYPE_NONE` for any other value.
 	 */
-	#widenedValue(value: number): number {
+	#widenedValue(value: number, property: number): number {
 		const buffer = this.#buffer;
 		const reader = this.#reader;
 		const kind = value === 0 ? 0 : reader.kind(value);
 
+		if (kind === N_ObjectExpression) {
+			const stated = buffer.typeOfNode(typeNodeHandle(reader, value));
+
+			return reader.listSize(reader.field(value, NODE_A)) === 0 &&
+				this.#isEmptyObject(stated)
+				? stated
+				: TYPE_NONE;
+		}
+
+		// An accessor's value is what it returns, and not the function.
+		if (
+			kind === N_FunctionExpression ||
+			kind === N_ArrowFunctionExpression
+		) {
+			const method =
+				(reader.flags(property) & MKIND_MASK) >>> MKIND_SHIFT;
+
+			return method === MKIND_GET || method === MKIND_SET
+				? TYPE_NONE
+				: VALUE_FUNCTION;
+		}
+
 		if (kind === N_Literal) {
-			return this.#candidate(value, kind);
+			return buffer.typeOfNode(typeNodeHandle(reader, value)) ===
+				TYPE_NULL
+				? TYPE_NULL
+				: this.#candidate(value, kind);
 		}
 
 		if (
@@ -6765,11 +6799,67 @@ export class Types<TNode extends number = number> {
 			return TYPE_NONE;
 		}
 
-		const type = this.#resolved(
-			buffer.typeOfNode(typeNodeHandle(reader, value)),
-		);
+		const stated = buffer.typeOfNode(typeNodeHandle(reader, value));
+		const type = this.#resolved(stated);
+
+		if (type === TYPE_NULL || type === TYPE_UNDEFINED) {
+			return type;
+		}
+
+		// A class's instances or an interface's, by the reference to it.
+		if (
+			kind !== N_TemplateLiteral &&
+			stated >= TYPE_INTRINSIC_COUNT &&
+			type >= TYPE_INTRINSIC_COUNT &&
+			(buffer.typeField(stated, TY_SHAPE) & TYS_REFERENCE) !== 0 &&
+			buffer.typeField(type, TY_FLAGS) === TYF_OBJECT &&
+			(buffer.typeField(type, TY_SHAPE) & (TYS_CLASS | TYS_INTERFACE)) !==
+				0
+		) {
+			return stated;
+		}
 
 		return WIDENED_VALUES.indexOf(type) === -1 ? TYPE_NONE : type;
+	}
+
+	/**
+	 * Whether a type is the empty object type, `{}`: an object type with
+	 * no member, no signature, and nothing its record leaves out.
+	 * @param type The type ID.
+	 * @returns `true` when it is.
+	 */
+	#isEmptyObject(type: number): boolean {
+		const buffer = this.#buffer;
+
+		return (
+			type >= TYPE_INTRINSIC_COUNT &&
+			buffer.typeField(type, TY_FLAGS) === TYF_OBJECT &&
+			buffer.typeField(type, TY_SHAPE) === TYS_ANONYMOUS &&
+			buffer.typeField(type, TY_MEMBER_COUNT) === 0
+		);
+	}
+
+	/**
+	 * Whether a property of an object literal is under a symbol: a key
+	 * computed from a well-known symbol, or from a value typed `symbol`.
+	 * @param property The property's node index.
+	 * @returns `true` when it is.
+	 */
+	#isUnderSymbol(property: number): boolean {
+		const reader = this.#reader;
+
+		if ((reader.flags(property) & NF_COMPUTED) === 0) {
+			return false;
+		}
+
+		const first = reader.field(property, NODE_A);
+		const key = this.#buffer.typeOfNode(typeNodeHandle(reader, first));
+
+		return (
+			this.#symbolKey(first) !== null ||
+			(this.#literalKey(key) === null &&
+				this.#computedIndex(key) === TMF_INDEX_SYMBOL)
+		);
 	}
 
 	/**
@@ -6788,14 +6878,71 @@ export class Types<TNode extends number = number> {
 
 	/**
 	 * The types an index signature is typed by, in the order a union
-	 * lists them.
+	 * lists them: the primitives, then a class or an interface, then
+	 * `null` and `undefined`.
+	 *
+	 * The checker reduces the union by subtype, and a primitive is a
+	 * subtype of an object type with no member it lacks, `{}`, as one
+	 * object type may be of another. Neither is compared here, so an
+	 * object type is listed only where it is the one type there is
+	 * besides `null` and `undefined`.
+	 *
+	 * The one comparison that needs no structure is with `{}`: every
+	 * type here but `null` and `undefined` is a subtype of it, so where
+	 * a property is `{}` that is all the union keeps of them.
 	 * @param types The types, `null` when not known.
-	 * @returns The same types in order, `null` as it was given.
+	 * @returns The same types in order, `null` as it was given and where
+	 *      the union is not one this can reduce.
 	 */
 	#ordered(types: number[] | null): number[] | null {
-		return types === null
-			? null
-			: WIDENED_VALUES.filter(type => types.indexOf(type) !== -1);
+		if (types === null) {
+			return null;
+		}
+
+		let ordered = WIDENED_VALUES.filter(type => types.indexOf(type) !== -1);
+		let object = TYPE_NONE;
+		let empty = TYPE_NONE;
+		let reduced = true;
+
+		for (let i = 0; i < types.length; i++) {
+			if (types[i] === VALUE_FUNCTION) {
+				reduced = false;
+				continue;
+			}
+
+			if (types[i] < TYPE_INTRINSIC_COUNT) {
+				continue;
+			}
+
+			if (this.#isEmptyObject(types[i])) {
+				empty = types[i];
+				continue;
+			}
+
+			reduced &&=
+				ordered.length === 0 &&
+				(object === TYPE_NONE ||
+					this.#isSameType(object, types[i], LOOKUP_DEPTH));
+			object = types[i];
+		}
+
+		if (empty !== TYPE_NONE) {
+			ordered = [empty];
+		} else if (!reduced) {
+			return null;
+		} else if (object !== TYPE_NONE) {
+			ordered.push(object);
+		}
+
+		if (types.indexOf(TYPE_NULL) !== -1) {
+			ordered.push(TYPE_NULL);
+		}
+
+		if (types.indexOf(TYPE_UNDEFINED) !== -1) {
+			ordered.push(TYPE_UNDEFINED);
+		}
+
+		return ordered;
 	}
 
 	/**
@@ -6859,12 +7006,15 @@ export class Types<TNode extends number = number> {
 
 				const value = this.#widenedValue(
 					reader.field(property, NODE_B),
+					property,
 				);
 
-				if (value === TYPE_NONE) {
-					values = null;
-				} else if (values !== null && values.indexOf(value) === -1) {
-					values.push(value);
+				// A member under a symbol is no part of a string's index.
+				if (!this.#isUnderSymbol(property)) {
+					values =
+						value === TYPE_NONE
+							? null
+							: this.#gathered(values, value);
 				}
 
 				if ((reader.flags(property) & NF_COMPUTED) === 0) {
@@ -6898,9 +7048,7 @@ export class Types<TNode extends number = number> {
 					const symbol = this.#symbolKey(first);
 					const name = symbol ?? this.#literalKey(key);
 
-					// A member under a symbol is no part of a string's index.
 					if (symbol !== null) {
-						values = null;
 						symbolic =
 							value === TYPE_NONE
 								? null
