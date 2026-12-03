@@ -1,0 +1,211 @@
+/**
+ * @fileoverview The members of a class or an interface of the standard
+ * library, read by type: `get` on a `Map<string, number>` is
+ * `(key: string) => number | undefined`. They are read from the library's
+ * own buffer, mounted beside the file's, with the reference's type
+ * arguments in place of the library's type parameters.
+ */
+
+import { describe, expect, it } from "vitest";
+import {
+	analyze,
+	inferTypes,
+	parse,
+	TMF_METHOD,
+	TMF_OPTIONAL,
+	TMF_READONLY,
+	TMF_SYMBOL,
+	Types,
+} from "../../src/index.js";
+import { typesOf } from "./helpers.js";
+
+/**
+ * A reference to a name where it is read alone, `name;`.
+ * @param code The source text.
+ * @param name The name.
+ * @returns The reference.
+ */
+function use(
+	code: string,
+	name: string,
+): { type: string; start: number; end: number } {
+	const start = new RegExp(`(?<![\\w$])${name};`, "u").exec(code)!.index;
+
+	return { type: "Identifier", start, end: start + name.length };
+}
+
+/**
+ * The type of a member of a name, spelled out.
+ * @param queries The queries.
+ * @param code The source text.
+ * @param name The name.
+ * @param member The member's name.
+ * @returns The type as text, `null` for a member with none.
+ */
+function memberOf(
+	queries: Types,
+	code: string,
+	name: string,
+	member: string,
+): string | null {
+	const type = queries.getPropertyTypeId(use(code, name), member);
+
+	return type === 0 ? null : queries.typeToStringById(type);
+}
+
+const CODE = `declare const map: Map<string, number>; declare const list: string[]; declare const fixed: readonly number[];
+declare const promise: Promise<boolean>; declare const match: RegExpMatchArray; declare const set: Set<{ a: 1 }>;
+declare const date: Date; declare const pair: [1, 2]; declare const text: string; declare const error: Error;
+map; list; fixed; promise; match; set; date; pair; text; error;`;
+
+describe("a member of a type of the standard library", () => {
+	it("has the library's type, with the type arguments in it", () => {
+		const { queries } = typesOf(CODE);
+
+		expect(memberOf(queries, CODE, "map", "get")).toBe(
+			"(string) => number | undefined",
+		);
+		expect(memberOf(queries, CODE, "map", "has")).toBe(
+			"(string) => boolean",
+		);
+		expect(memberOf(queries, CODE, "map", "size")).toBe("number");
+		expect(memberOf(queries, CODE, "map", "forEach")).toBe(
+			"((number, string, Map<string, number>) => void, any) => void",
+		);
+		expect(memberOf(queries, CODE, "set", "has")).toBe(
+			"({ a: 1 }) => boolean",
+		);
+		expect(memberOf(queries, CODE, "promise", "finally")).toBe(
+			"((() => void) | undefined | null) => Promise<boolean>",
+		);
+		expect(memberOf(queries, CODE, "date", "getTime")).toBe("() => number");
+		expect(memberOf(queries, CODE, "error", "message")).toBe("string");
+
+		// A member no declaration of the type writes.
+		expect(memberOf(queries, CODE, "map", "nope")).toBeNull();
+	});
+
+	it("is read under a well-known symbol too", () => {
+		const { queries } = typesOf(CODE);
+
+		expect(memberOf(queries, CODE, "map", "[Symbol.iterator]")).toBe(
+			"() => MapIterator<[string, number]>",
+		);
+		expect(memberOf(queries, CODE, "list", "[Symbol.iterator]")).toBe(
+			"() => ArrayIterator<string>",
+		);
+		expect(memberOf(queries, CODE, "promise", "[Symbol.toStringTag]")).toBe(
+			"string",
+		);
+
+		// A primitive's, from the interface the library boxes it as.
+		expect(memberOf(queries, CODE, "text", "[Symbol.iterator]")).toBe(
+			"() => StringIterator<string>",
+		);
+		expect(
+			queries.getPropertyFlags(use(CODE, "text"), "[Symbol.iterator]"),
+		).toBe(TMF_METHOD | TMF_SYMBOL);
+		expect(memberOf(queries, CODE, "text", "toUpperCase")).toBe(
+			"() => string",
+		);
+	});
+
+	it("is read off an array as `Array` and `ReadonlyArray` declare it", () => {
+		const { queries } = typesOf(CODE);
+
+		expect(memberOf(queries, CODE, "list", "push")).toBe(
+			"(string[]) => number",
+		);
+		expect(memberOf(queries, CODE, "list", "at")).toBe(
+			"(number) => string | undefined",
+		);
+		expect(memberOf(queries, CODE, "list", "length")).toBe("number");
+		expect(memberOf(queries, CODE, "fixed", "includes")).toBe(
+			"(number, number | undefined) => boolean",
+		);
+		expect(memberOf(queries, CODE, "fixed", "push")).toBeNull();
+
+		// A tuple has members an array does not, and is not read as one.
+		expect(memberOf(queries, CODE, "pair", "push")).toBeNull();
+	});
+
+	it("is read through a base the library writes", () => {
+		const { queries } = typesOf(CODE);
+
+		expect(memberOf(queries, CODE, "match", "index")).toBe("number");
+		expect(memberOf(queries, CODE, "match", "push")).toBe(
+			"(string[]) => number",
+		);
+		expect(memberOf(queries, CODE, "match", "length")).toBe("number");
+	});
+
+	it("has the flags it is declared with", () => {
+		const { queries } = typesOf(CODE);
+
+		expect(queries.getPropertyFlags(use(CODE, "map"), "size")).toBe(
+			TMF_READONLY,
+		);
+		expect(queries.getPropertyFlags(use(CODE, "map"), "get")).toBe(
+			TMF_METHOD,
+		);
+		expect(queries.getPropertyFlags(use(CODE, "error"), "cause")).toBe(
+			TMF_OPTIONAL,
+		);
+		expect(
+			queries.getPropertyFlags(use(CODE, "map"), "[Symbol.iterator]"),
+		).toBe(TMF_METHOD | TMF_SYMBOL);
+		expect(queries.getPropertyFlags(use(CODE, "map"), "nope")).toBe(0);
+
+		// The library's declaration is in no file the queries were given.
+		expect(
+			queries.getPropertyDeclaration(use(CODE, "map"), "get"),
+		).toBeNull();
+	});
+
+	it("is answered as declared where the argument cannot be written in", () => {
+		const { queries } = typesOf(CODE);
+
+		// A method with type parameters of its own.
+		expect(memberOf(queries, CODE, "list", "map")).toBe(
+			"((T, number, T[]) => U, any) => U[]",
+		);
+	});
+
+	it("is not read for a type the program adds to", () => {
+		const code = `interface Map<K, V> { get(key: K, fallback: V): V }
+declare const map: Map<string, number>; declare const set: Set<string>;
+map; set;`;
+		const parsed = parse(code);
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "script" })),
+			parsed,
+		);
+
+		expect(memberOf(queries, code, "map", "has")).toBeNull();
+		expect(memberOf(queries, code, "set", "has")).toBe(
+			"(string) => boolean",
+		);
+
+		// Nor for one a buffer given as a global adds to.
+		const added = parse(
+			`interface Set<T> { has(value: T, deep: boolean): boolean }`,
+		);
+		const globals = [
+			inferTypes(added, analyze(added, { sourceType: "script" })),
+		];
+		const reading = `declare const set: Set<string>; declare const map: Map<string, 1>; set; map;`;
+		const read = parse(reading);
+		const given = new Types(
+			inferTypes(read, analyze(read, { sourceType: "module" }), {
+				globals,
+			}),
+			read,
+			{ globals },
+		);
+
+		expect(memberOf(given, reading, "set", "add")).toBeNull();
+		expect(memberOf(given, reading, "map", "has")).toBe(
+			"(string) => boolean",
+		);
+	});
+});

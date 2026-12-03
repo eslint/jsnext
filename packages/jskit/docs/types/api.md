@@ -494,10 +494,20 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       script's primitive still lists its members, the library's and
       then the script's, on the terms below. A
       module's own `interface String` is another type, and changes
-      nothing. A member under a well-known symbol is asked for by the
-      name it is listed under, `[Symbol.iterator]`, and answers for a
-      class, an interface, or a type literal the program declares or
-      imports from a file whose buffer was given;
+      nothing. A class or an interface of the standard library has
+      the members the library declares, with the reference's type
+      arguments in them: `get` on a `Map<string, number>` answers
+      `(key: string) => number | undefined`, and an array is read as
+      `Array` or `ReadonlyArray`, `push` on a `string[]`. Those too
+      are types the `Types` object keeps beside the buffer. Nothing
+      for a tuple, for a type declared inside a namespace of the
+      library's, `Intl.NumberFormat`, and for a type the file or a
+      buffer given as a global adds to. A member under a well-known
+      symbol is asked for by the name it is listed under,
+      `[Symbol.iterator]`, and answers for a class, an interface, or a
+      type literal the program declares or imports from a file whose
+      buffer was given, for a type of the library, and for a
+      primitive;
       `getPropertyDeclaration(node, name)` — the node that declares the
       member, as a node index: a property or method signature, a class
       member, a parameter property, an object literal's property, an
@@ -668,9 +678,9 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           `[Symbol.iterator]`, for a type of this file, for one read
           from another file's buffer, and for one of the library's,
           `Map` among them. `getPropertyTypeId()` answers for it on a
-          class, an interface, or a type literal, and `TYPE_NONE` on a
-          type of the library, a primitive, and an object literal,
-          where it is a name only. `null` for
+          class, an interface, a type literal, a type of the library,
+          and a primitive, and `TYPE_NONE` on an object literal, where
+          it is a name only. `null` for
           a type that extends one declared in a file no buffer was
           given for; for a class whose `extends` the walk has no
           class for; for a name with a declaration whose scope is not

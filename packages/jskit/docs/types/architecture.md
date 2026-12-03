@@ -2312,11 +2312,43 @@ a symbol, and a string likewise, and each list copied into the made pool.
 A mounted record has no node, and a mounted symbol names its type and
 nothing in the program's scopes — which is what the walk writes for a type
 it brought in from the library, so every query reads one as it reads the
-other. `mount()` copies what that buffer holds and no more: unions, string
-literals, and object types that are not generic, tuples, or predicates.
+other.
 `src/types/boxed-types.spec.ts` fails when a member is typed any other
 way, as it fails when the committed buffer is not the one the walk writes
 today. `npm run build:lib-types` regenerates it after the library's.
+
+#### A library type's members
+
+A member of a class or an interface of the library is read by type from
+the library's own buffer, which `mount()` copies in the same way the
+first time one is asked about — every record of it, since a member's type
+may name any other: a type parameter with its constraint and default, a
+template literal type's texts, a tuple's markers, a predicate, and each
+type's type parameters, signatures, and `TP_EXTRA` list. Every symbol of
+that buffer is the library's here, `TYO_LIB`, so a reference inside it
+reads as a reference to the library does in any file: by name, and
+followed by no query but this one. Several buffers are mounted side by
+side, each with its strings past the one before.
+
+`propertyTypeIdById()`, `propertyFlagsById()`, and `propertyIdById()`
+find the record by the name a reference carries — `Array` or
+`ReadonlyArray` for an array — and read the member as they read one of
+the file's: through the bases the library writes, and with the
+reference's type arguments in place of the record's type parameters,
+which a record declared more than once has a set of for each
+declaration. A member whose type cannot be written out with the
+arguments, a method with type parameters of its own, is answered as the
+library declares it. A member under a well-known symbol is on the
+record's list, and a primitive's is read from the library's record of
+its boxing interface, since the buffer made ahead of time for the
+primitives is an object literal's and has no such list.
+
+Not read this way: a tuple, which has members by position; a type
+declared inside a namespace, which a name alone does not find; and a
+type the file declares more of or a buffer given as a global adds to,
+where the library's signature of a member may be one of several. The
+lists of names — `propertyNamesById()` and the rest — still come from
+the library's names alone, as [described below](#members-under-a-symbol).
 
 Which interface a type is boxed as is read off its flags. An enum's
 member is a number literal or a string literal as well as an enum
@@ -2490,9 +2522,9 @@ TNext>`, has them in the library's own type parameters, and is
   `propertyTypeIdById()`, `propertyFlagsById()`, and
   `propertyDeclarationById()` read it, through bases as they read a
   member under a name — and where a type of another file's buffer is
-  listed from. A member of a library type or of a primitive is still a
-  name alone, since no query reads a library type's members by type, and
-  so is one of an object literal.
+  listed from. A member of a library type or of a primitive is read off
+  the same list of [the library's own record](#a-library-types-members),
+  and one of an object literal is still a name alone.
 - **A union.** The names the checker finds in every constituent, and it
   finds a name in more ways than a constituent's list of members: through
   an index signature, by `string` for any name and by `number` for a

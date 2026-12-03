@@ -1134,6 +1134,12 @@ export class Types<TNode extends number = number> {
 	#boxOffset = -1;
 
 	/**
+	 * What to add to a type's ID in the standard library's buffer for its
+	 * ID here, `-1` until the library's buffer is mounted.
+	 */
+	#libOffset = -1;
+
+	/**
 	 * The handle of each class and interface declared inside a function
 	 * or a class, to the type parameters of what it is declared inside,
 	 * outermost first — `null` where those are not known. Built on the
@@ -3755,7 +3761,7 @@ export class Types<TNode extends number = number> {
 			type = next;
 		}
 
-		type = this.#memberHolder(type);
+		type = this.#holder(type, name);
 
 		const first = buffer.typeField(type, TY_MEMBER_FIRST);
 		const count = buffer.typeField(type, TY_MEMBER_COUNT);
@@ -3978,15 +3984,14 @@ export class Types<TNode extends number = number> {
 			return type;
 		}
 
-		// A group for each declaration: how many, then the parameters.
+		// How many one declaration has, then each declaration's.
 		const run = buffer.typeParameters(declaration);
 		const size = buffer.listCount(run);
+		const group = size === 0 ? 0 : buffer.listItem(run, 0);
 
-		for (let at = 0; at < size; at += buffer.listItem(run, at) + 1) {
-			const group = buffer.listItem(run, at);
-
+		for (let at = 1; group !== 0 && at + group <= size; at += group) {
 			for (let i = 0; i < group; i++) {
-				if (buffer.listItem(run, at + 1 + i) !== type) {
+				if (buffer.listItem(run, at + i) !== type) {
 					continue;
 				}
 
@@ -4011,7 +4016,7 @@ export class Types<TNode extends number = number> {
 			return -1;
 		}
 
-		type = this.#memberHolder(this.#resolved(type));
+		type = this.#holder(this.#resolved(type), name);
 
 		const first = this.#buffer.typeField(type, TY_MEMBER_FIRST);
 		const count = this.#buffer.typeField(type, TY_MEMBER_COUNT);
@@ -5647,6 +5652,99 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
+	 * The record a member of a type is read from: the library's own for
+	 * a type of the library's, and for a primitive what
+	 * `#memberHolder()` answers — or, for a member under a well-known
+	 * symbol, which that record leaves out, the library's record of the
+	 * interface the primitive is boxed as.
+	 * @param type The type ID, with every reference this buffer can
+	 *      follow followed.
+	 * @param name The member's name.
+	 * @returns The ID of the record to read the member from.
+	 */
+	#holder(type: number, name: string): number {
+		const library = this.#libHolder(type);
+
+		if (library !== TYPE_NONE) {
+			return library;
+		}
+
+		const held = this.#memberHolder(type);
+
+		if (held === type || !name.startsWith("[")) {
+			return held;
+		}
+
+		const entry = libTypes().exportOf(BOX_INTERFACES[this.#boxOf(type)]);
+
+		if (entry === -1) {
+			return held;
+		}
+
+		if (this.#libOffset === -1) {
+			this.#libOffset = this.#buffer.mount(libTypes().reader, true);
+		}
+
+		return libTypes().reader.exportField(entry, EX_TYPE) + this.#libOffset;
+	}
+
+	/**
+	 * The record of the standard library's that holds a type's members,
+	 * with an ID here: the class or interface a reference names, and
+	 * `Array` or `ReadonlyArray` for an array. The library's buffer is
+	 * mounted beside this one the first time one is asked for.
+	 * @param type The type ID, with every reference this buffer can
+	 *      follow followed.
+	 * @returns The record's type ID here, or `TYPE_NONE` for a type that
+	 *      is not the library's, a tuple, and a type the program adds to.
+	 */
+	#libHolder(type: number): number {
+		const buffer = this.#buffer;
+		const shape = buffer.typeField(type, TY_SHAPE);
+		let declared: number;
+		let name: string;
+
+		if ((shape & (TYS_ARRAY | TYS_TUPLE)) === TYS_ARRAY) {
+			name = (shape & TYS_READONLY) !== 0 ? "ReadonlyArray" : "Array";
+
+			// Filled by the pass over the program that finds what is apart.
+			this.#isDeclaredApart(TYPE_NONE);
+
+			const library = libTypes();
+			const entry = library.exportOf(name);
+
+			declared =
+				entry === -1 || this.#declaredNames.has(name)
+					? TYPE_NONE
+					: library.reader.exportField(entry, EX_TYPE);
+		} else if ((shape & TYS_REFERENCE) !== 0) {
+			declared = this.#libRecord(type);
+			name =
+				declared === TYPE_NONE
+					? ""
+					: buffer.string(
+							buffer.symbolField(
+								buffer.typeField(type, TY_SYMBOL) - 1,
+								SY_NAME,
+							),
+						);
+		} else {
+			return TYPE_NONE;
+		}
+
+		// What a script adds may be another signature of the same member.
+		if (declared === TYPE_NONE || this.#addedTo(name).length !== 0) {
+			return TYPE_NONE;
+		}
+
+		if (this.#libOffset === -1) {
+			this.#libOffset = buffer.mount(libTypes().reader, true);
+		}
+
+		return declared + this.#libOffset;
+	}
+
+	/**
 	 * What the type parameters of the declaration a type names stand for:
 	 * the type arguments the reference writes, and the default of each
 	 * parameter it leaves out.
@@ -5681,6 +5779,18 @@ export class Types<TNode extends number = number> {
 			type = next;
 		}
 
+		/*
+		 * A type of the library's: the reference's arguments, or the
+		 * element of an array, which is what its list holds.
+		 */
+		const library = this.#libHolder(type);
+
+		if (library !== TYPE_NONE) {
+			args = buffer.typeField(type, TY_DATA0);
+			type = library;
+			hops++;
+		}
+
 		const run = buffer.typeParameters(type);
 		const size = buffer.listCount(run);
 
@@ -5689,13 +5799,12 @@ export class Types<TNode extends number = number> {
 		}
 
 		const map: Substitution = { own: [], from: [], to: [] };
+		const group = buffer.listItem(run, 0);
 
-		// A group for each declaration: how many, then the parameters.
-		for (let at = 0; at < size; at += buffer.listItem(run, at) + 1) {
-			const group = buffer.listItem(run, at);
-
+		// How many one declaration has, then each declaration's.
+		for (let at = 1; at + group <= size; at += group) {
 			for (let i = 0; i < group; i++) {
-				const parameter = buffer.listItem(run, at + 1 + i);
+				const parameter = buffer.listItem(run, at + i);
 				let argument =
 					i < buffer.listCount(args)
 						? buffer.listItem(args, i)
@@ -6579,7 +6688,7 @@ export class Types<TNode extends number = number> {
 
 		const buffer = this.#buffer;
 
-		type = this.#memberHolder(this.#resolved(type));
+		type = this.#holder(this.#resolved(type), name);
 
 		const extra = buffer.extraMembers(type);
 		const size = buffer.listCount(extra);
