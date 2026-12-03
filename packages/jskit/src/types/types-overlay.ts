@@ -13,7 +13,9 @@
  * buffer's records in beside this one's, each ID in them moved past this
  * buffer's own, so that a type of the other buffer has an ID here and
  * answers every query. That is how a primitive's members are read:
- * `boxed-types.ts` has them in a buffer of their own.
+ * `boxed-types.ts` has them in a buffer of their own. It is how a member
+ * of a class or an interface of the standard library is read too, from
+ * the library's own buffer.
  *
  * Nothing here writes to the buffer. A made type's ID means something to the
  * one `Types` instance that made it, and to nothing else that reads the
@@ -31,8 +33,13 @@ import {
 	TM_NAME,
 	TM_NODE,
 	TM_TYPE,
+	TYF_BIGINT_LITERAL,
+	TYF_ENUM_LITERAL,
+	TYF_INTERSECTION,
+	TYF_NUMBER_LITERAL,
 	TYF_OBJECT,
 	TYF_STRING_LITERAL,
+	TYF_TEMPLATE_LITERAL,
 	TYF_TYPE_PARAMETER,
 	TYF_UNION,
 	TYPES_H_STRING_COUNT,
@@ -40,7 +47,9 @@ import {
 	TYPE_SYMBOL_WORDS,
 	TYPE_WORDS,
 	TYO_LIB,
+	TYS_PREDICATE,
 	TYS_REFERENCE,
+	TYS_TUPLE,
 	TY_DATA0,
 	TY_DATA1,
 	TY_FLAGS,
@@ -88,6 +97,15 @@ export class TypesOverlay extends TypesBufferReader {
 	/** Mounted overloaded function to the pool handle of its call order. */
 	readonly #orders = new Map<number, number>();
 
+	/** Mounted type to the pool handle of its type parameters. */
+	readonly #parameters = new Map<number, number>();
+
+	/** Mounted type to the function it is called through. */
+	readonly #calls = new Map<number, number>();
+
+	/** Mounted type to the function `new` goes through. */
+	readonly #constructs = new Map<number, number>();
+
 	/** The names of the made symbols: a made string's ID is its index. */
 	readonly #madeStrings: string[] = [];
 
@@ -97,11 +115,14 @@ export class TypesOverlay extends TypesBufferReader {
 	/** The made references to types of the standard library, by name. */
 	readonly #libReferences = new Map<string, number>();
 
-	/** The mounted buffer, whose strings are read where they are. */
-	#mounted: TypesBufferReader | null = null;
+	/** The mounted buffers, whose strings are read where they are. */
+	readonly #mounted: TypesBufferReader[] = [];
 
-	/** How many strings the buffer holds: a mounted one's ID is past them. */
-	readonly #stringCount: number;
+	/**
+	 * The ID here of each mounted buffer's first string, and at the end
+	 * the ID the next mounted buffer's first string would have.
+	 */
+	readonly #stringBases: number[];
 
 	/**
 	 * Creates a reader over one buffer, with nothing made beside it yet.
@@ -111,7 +132,7 @@ export class TypesOverlay extends TypesBufferReader {
 	 */
 	constructor(buffer: ArrayBufferLike) {
 		super(buffer);
-		this.#stringCount = this.words[TYPES_H_STRING_COUNT];
+		this.#stringBases = [this.words[TYPES_H_STRING_COUNT]];
 	}
 
 	/**
@@ -191,11 +212,53 @@ export class TypesOverlay extends TypesBufferReader {
 			return this.#madeStrings[id - MADE_BASE];
 		}
 
-		return id < this.#stringCount
-			? super.string(id)
-			: (this.#mounted as TypesBufferReader).string(
-					id - this.#stringCount,
-				);
+		const bases = this.#stringBases;
+
+		if (id < bases[0]) {
+			return super.string(id);
+		}
+
+		let at = 0;
+
+		while (id >= bases[at + 1]) {
+			at++;
+		}
+
+		return this.#mounted[at].string(id - bases[at]);
+	}
+
+	/**
+	 * The type parameters of a type, the buffer's or a mounted one's.
+	 * @param type The type's ID.
+	 * @returns The pool handle of the groups, or `0` for a type with none.
+	 */
+	override typeParameters(type: number): number {
+		return type < this.typeCount
+			? super.typeParameters(type)
+			: (this.#parameters.get(type) ?? 0);
+	}
+
+	/**
+	 * The function a type is called through, the buffer's or a mounted
+	 * one's.
+	 * @param type The type's ID.
+	 * @returns The function's type ID, or `0`.
+	 */
+	override callSignature(type: number): number {
+		return type < this.typeCount
+			? super.callSignature(type)
+			: (this.#calls.get(type) ?? 0);
+	}
+
+	/**
+	 * The function `new` goes through, the buffer's or a mounted one's.
+	 * @param type The type's ID.
+	 * @returns The function's type ID, or `0`.
+	 */
+	override constructSignature(type: number): number {
+		return type < this.typeCount
+			? super.constructSignature(type)
+			: (this.#constructs.get(type) ?? 0);
 	}
 
 	/**
@@ -236,30 +299,38 @@ export class TypesOverlay extends TypesBufferReader {
 
 	/**
 	 * Copies another buffer's types in beside this one's, so that each has
-	 * an ID here. One buffer can be mounted, once.
+	 * an ID here. A buffer is mounted once.
 	 *
-	 * What is copied is what the walk writes for a type it brought in from
-	 * the standard library, which is all the mounted buffer may hold of a
-	 * type that is read here: unions, string literals, and object types —
-	 * functions, references, object literals — none of them generic, a
-	 * tuple, or a type predicate. A record's node is left behind with the
-	 * program it belongs to, and a symbol names its type and nothing in
-	 * this program's scopes.
+	 * Every record is copied, with each type ID, string ID, and list it
+	 * holds moved to where it is here, and so are a type's type
+	 * parameters, its signatures, and what its member run leaves out. A
+	 * record's node is left behind with the program it belongs to, and a
+	 * symbol names its type and nothing in this program's scopes.
 	 * @param source The buffer to mount.
+	 * @param library Whether it is the standard library's own buffer,
+	 *      whose every symbol is then one of the library's here.
 	 * @returns What to add to the ID a type has in `source` for its ID
 	 *      here. An intrinsic type's ID is the same in both.
 	 */
-	mount(source: TypesBufferReader): number {
+	mount(source: TypesBufferReader, library = false): number {
 		const offset =
 			this.typeCount +
 			this.#records.length / TYPE_WORDS -
 			TYPE_INTRINSIC_COUNT;
-		const strings = this.#stringCount;
+		const bases = this.#stringBases;
+		const strings = bases[bases.length - 1];
 		const pool = this.#pool;
 		const base = this.words.length;
 
-		// Past the buffer's members and any made here before this.
+		// Past the buffer's members and symbols, and any made before this.
 		const members = this.memberCount + this.#members.length / MEMBER_WORDS;
+		const symbols =
+			this.symbolCount + this.#symbols.length / TYPE_SYMBOL_WORDS;
+
+		/** A list's items are type IDs, string IDs, or neither. */
+		const TYPED = 1;
+		const STRINGS = 2;
+		const PLAIN = 0;
 
 		/**
 		 * The ID here of a type of the mounted buffer.
@@ -272,10 +343,10 @@ export class TypesOverlay extends TypesBufferReader {
 		/**
 		 * Copies a list of the mounted buffer into the made pool.
 		 * @param handle The list's pool handle there.
-		 * @param typed Whether its items are type IDs.
+		 * @param items What its items are.
 		 * @returns The copy's pool handle here, `0` for the empty list.
 		 */
-		const copied = (handle: number, typed: boolean): number => {
+		const copied = (handle: number, items: number): number => {
 			if (handle === 0) {
 				return 0;
 			}
@@ -288,30 +359,71 @@ export class TypesOverlay extends TypesBufferReader {
 			for (let i = 0; i < count; i++) {
 				const item = source.listItem(handle, i);
 
-				pool.push(typed ? moved(item) : item);
+				pool.push(
+					items === TYPED
+						? moved(item)
+						: items === STRINGS
+							? item + strings
+							: item,
+				);
 			}
 
 			return made;
 		};
 
-		this.#mounted = source;
+		this.#mounted.push(source);
+		bases.push(strings + source.words[TYPES_H_STRING_COUNT]);
 
 		for (let type = TYPE_INTRINSIC_COUNT; type < source.typeCount; type++) {
 			const flags = source.typeField(type, TY_FLAGS);
+			const shape = source.typeField(type, TY_SHAPE);
 			const symbol = source.typeField(type, TY_SYMBOL);
 			const count = source.typeField(type, TY_MEMBER_COUNT);
+			const first = source.typeField(type, TY_DATA0);
+			const second = source.typeField(type, TY_DATA1);
+			let data0: number;
+			let data1: number;
 
-			// A literal's value is a string; anything else lists types.
-			const literal = flags === TYF_STRING_LITERAL;
+			// What the two words hold turns on what the record is.
+			if ((flags & (TYF_UNION | TYF_INTERSECTION)) !== 0) {
+				data0 = copied(first, TYPED);
+				data1 = second;
+			} else if (
+				flags === TYF_STRING_LITERAL ||
+				flags === TYF_NUMBER_LITERAL ||
+				flags === TYF_BIGINT_LITERAL
+			) {
+				data0 = first + strings;
+				data1 = second;
+			} else if (flags === TYF_ENUM_LITERAL) {
+				data0 = first + strings;
+				data1 = moved(second);
+			} else if (flags === TYF_TYPE_PARAMETER) {
+				data0 = moved(first);
+				data1 = moved(second);
+			} else if ((flags & TYF_TEMPLATE_LITERAL) !== 0) {
+				data0 = copied(first, STRINGS);
+				data1 = copied(second, TYPED);
+			} else if ((flags & TYF_OBJECT) === 0) {
+				data0 = first;
+				data1 = second;
+			} else if ((shape & TYS_PREDICATE) !== 0) {
+				data0 = first;
+				data1 = moved(second);
+			} else if ((shape & TYS_TUPLE) !== 0) {
+				data0 = copied(first, TYPED);
+				data1 = copied(second, PLAIN);
+			} else {
+				data0 = copied(first, TYPED);
+				data1 = moved(second);
+			}
 
 			this.#records.push(
 				flags,
-				source.typeField(type, TY_SHAPE),
-				symbol === 0 ? 0 : symbol + this.symbolCount,
-				literal
-					? source.typeField(type, TY_DATA0) + strings
-					: copied(source.typeField(type, TY_DATA0), true),
-				literal ? 0 : moved(source.typeField(type, TY_DATA1)),
+				shape,
+				symbol === 0 ? 0 : symbol + symbols,
+				data0,
+				data1,
 				count === 0
 					? 0
 					: source.typeField(type, TY_MEMBER_FIRST) + members,
@@ -321,13 +433,36 @@ export class TypesOverlay extends TypesBufferReader {
 
 			const markers = source.parameterMarkers(type);
 			const order = source.callOrder(type);
+			const parameters = source.typeParameters(type);
+			const called = source.callSignature(type);
+			const constructed = source.constructSignature(type);
 
 			if (markers !== 0) {
-				this.#markers.set(type + offset, copied(markers, false));
+				this.#markers.set(type + offset, copied(markers, PLAIN));
 			}
 
 			if (order !== 0) {
-				this.#orders.set(type + offset, copied(order, true));
+				this.#orders.set(type + offset, copied(order, TYPED));
+			}
+
+			if (called !== 0) {
+				this.#calls.set(type + offset, moved(called));
+			}
+
+			if (constructed !== 0) {
+				this.#constructs.set(type + offset, moved(constructed));
+			}
+
+			// How many one declaration has, then each declaration's.
+			if (parameters !== 0) {
+				const size = source.listCount(parameters);
+
+				this.#parameters.set(type + offset, base + pool.length);
+				pool.push(size, source.listItem(parameters, 0));
+
+				for (let at = 1; at < size; at++) {
+					pool.push(moved(source.listItem(parameters, at)));
+				}
 			}
 
 			// Groups laid out as members are, after a word that is neither.
@@ -369,7 +504,7 @@ export class TypesOverlay extends TypesBufferReader {
 
 			this.#symbols.push(
 				source.symbolField(symbol, SY_NAME) + strings,
-				source.symbolField(symbol, SY_ORIGIN),
+				library ? TYO_LIB : source.symbolField(symbol, SY_ORIGIN),
 				specifier === 0 ? 0 : specifier + strings,
 				0,
 				0,
