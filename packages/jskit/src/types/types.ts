@@ -324,6 +324,13 @@ interface Structure {
 	/** The records that hold members: the type's own, then each base's. */
 	records: number[];
 
+	/**
+	 * What the type parameters of each record stand for, where the record
+	 * was reached through a reference that gives them type arguments;
+	 * `null` for a record read as it is declared.
+	 */
+	maps: (Substitution | null)[];
+
 	/** The names of the members no record of the buffer holds. */
 	names: string[];
 
@@ -335,6 +342,18 @@ interface Structure {
 	 * standard library declares, whose types have no ID in the buffer.
 	 */
 	libIndexes: number;
+}
+
+/** What some type parameters stand for, as `#substituted()` takes it. */
+interface Substitution {
+	/** The type parameters nothing is known to stand for. */
+	own: number[];
+
+	/** The type parameters known. */
+	from: number[];
+
+	/** What each of `from` stands for. */
+	to: number[];
 }
 
 /** What is known of a class or an interface of the standard library. */
@@ -3579,7 +3598,7 @@ export class Types<TNode extends number = number> {
 	 * @returns The property's type ID, `TYPE_NONE` when unknown.
 	 */
 	propertyTypeIdById(type: number, name: string): number {
-		return this.#propertyType(type, name, LOOKUP_DEPTH);
+		return this.#propertyType(type, name, LOOKUP_DEPTH, null);
 	}
 
 	/**
@@ -3705,22 +3724,26 @@ export class Types<TNode extends number = number> {
 	 * @param type The type ID.
 	 * @param name The property's name.
 	 * @param depth How many hops remain.
+	 * @param outer What the type parameters around the type stand for:
+	 *      those of the type that lists it as a base.
 	 * @returns The property's type ID, `TYPE_NONE` when unknown.
 	 */
-	#propertyType(type: number, name: string, depth: number): number {
+	#propertyType(
+		type: number,
+		name: string,
+		depth: number,
+		outer: Substitution | null,
+	): number {
 		if (type === TYPE_NONE || depth === 0) {
 			return TYPE_NONE;
 		}
 
 		const buffer = this.#buffer;
 
-		type = this.#apparent(type);
+		// What the reference's type arguments stand in for.
+		const map = this.#argumentMap(type, outer);
 
-		/*
-		 * References are followed one at a time, to keep the arguments
-		 * written on the one that names the declaration itself.
-		 */
-		let args = 0;
+		type = this.#apparent(type);
 
 		for (let hop = 0; hop < LOOKUP_DEPTH; hop++) {
 			const next = this.#hop(type);
@@ -3729,10 +3752,6 @@ export class Types<TNode extends number = number> {
 				break;
 			}
 
-			args =
-				buffer.typeField(type, TY_DATA1) === TYPE_NONE
-					? buffer.typeField(type, TY_DATA0)
-					: 0;
 			type = next;
 		}
 
@@ -3780,17 +3799,44 @@ export class Types<TNode extends number = number> {
 		if (!declared && (shape & (TYS_CLASS | TYS_INTERFACE)) !== 0) {
 			const bases = buffer.typeField(type, TY_DATA0);
 
-			for (let i = 0; i < buffer.listCount(bases) && !declared; i++) {
+			// A base's member is its own reference's arguments' to settle.
+			for (let i = 0; i < buffer.listCount(bases); i++) {
 				found = this.#propertyType(
 					buffer.listItem(bases, i),
 					name,
 					depth - 1,
+					map,
 				);
-				declared = found !== TYPE_NONE;
+
+				if (found !== TYPE_NONE) {
+					return found;
+				}
 			}
 		}
 
-		return args === 0 ? found : this.#argumentFor(type, args, found);
+		if (map === null || found === TYPE_NONE) {
+			return found;
+		}
+
+		const made = this.#substituted(
+			found,
+			map.own,
+			map.from,
+			map.to,
+			LOOKUP_DEPTH,
+		);
+
+		if (made !== UNSUBSTITUTED) {
+			return made;
+		}
+
+		/*
+		 * A type parameter nothing stands for is not known; any other
+		 * type that is not written out is answered as declared.
+		 */
+		return buffer.typeField(found, TY_FLAGS) === TYF_TYPE_PARAMETER
+			? TYPE_NONE
+			: found;
 	}
 
 	/**
@@ -4900,7 +4946,10 @@ export class Types<TNode extends number = number> {
 				signatures.push({
 					keyTypeId:
 						key === TMF_INDEX_STRING ? TYPE_STRING : TYPE_NUMBER,
-					typeId: buffer.memberField(member, TM_TYPE),
+					typeId: this.#mapped(
+						buffer.memberField(member, TM_TYPE),
+						structure.maps[i],
+					),
 					readonly: (flags & TMF_READONLY) !== 0,
 				});
 			}
@@ -5586,14 +5635,116 @@ export class Types<TNode extends number = number> {
 	#structure(type: number): Structure | null {
 		const structure: Structure = {
 			records: [],
+			maps: [],
 			names: [],
 			indexes: [],
 			libIndexes: 0,
 		};
 
-		return this.#collectStructure(type, structure, LOOKUP_DEPTH)
+		return this.#collectStructure(type, structure, LOOKUP_DEPTH, null)
 			? structure
 			: null;
+	}
+
+	/**
+	 * What the type parameters of the declaration a type names stand for:
+	 * the type arguments the reference writes, and the default of each
+	 * parameter it leaves out.
+	 * @param type The type ID, as it was found: a reference, where it
+	 *      gives type arguments.
+	 * @param outer What the type parameters the arguments may mention
+	 *      stand for, `null` where they are read as written.
+	 * @returns The substitution, or `null` for a type that is no
+	 *      reference to a declaration with type parameters.
+	 */
+	#argumentMap(
+		type: number,
+		outer: Substitution | null,
+	): Substitution | null {
+		const buffer = this.#buffer;
+		let args = 0;
+		let hops = 0;
+
+		type = this.#apparent(type);
+
+		for (; hops < LOOKUP_DEPTH; hops++) {
+			const next = this.#hop(type);
+
+			if (next === type) {
+				break;
+			}
+
+			args =
+				buffer.typeField(type, TY_DATA1) === TYPE_NONE
+					? buffer.typeField(type, TY_DATA0)
+					: 0;
+			type = next;
+		}
+
+		const run = buffer.typeParameters(type);
+		const size = buffer.listCount(run);
+
+		if (hops === 0 || size === 0) {
+			return null;
+		}
+
+		const map: Substitution = { own: [], from: [], to: [] };
+
+		// A group for each declaration: how many, then the parameters.
+		for (let at = 0; at < size; at += buffer.listItem(run, at) + 1) {
+			const group = buffer.listItem(run, at);
+
+			for (let i = 0; i < group; i++) {
+				const parameter = buffer.listItem(run, at + 1 + i);
+				let argument =
+					i < buffer.listCount(args)
+						? buffer.listItem(args, i)
+						: buffer.typeField(parameter, TY_DATA1);
+
+				if (argument !== TYPE_NONE && outer !== null) {
+					argument = this.#substituted(
+						argument,
+						outer.own,
+						outer.from,
+						outer.to,
+						LOOKUP_DEPTH,
+					);
+				}
+
+				if (argument === TYPE_NONE || argument === UNSUBSTITUTED) {
+					map.own.push(parameter);
+				} else {
+					map.from.push(parameter);
+					map.to.push(argument);
+				}
+			}
+		}
+
+		return map;
+	}
+
+	/**
+	 * A type a record states, with what the record's type parameters
+	 * stand for in their place.
+	 * @param type The type ID as declared.
+	 * @param map What the type parameters stand for, or `null`.
+	 * @returns The type's ID, `TYPE_NONE` where it mentions a type
+	 *      parameter in a way that is not written out.
+	 */
+	#mapped(type: number, map: Substitution | null): number {
+		if (map === null || type === TYPE_NONE) {
+			return type;
+		}
+
+		const made = this.#substituted(
+			type,
+			map.own,
+			map.from,
+			map.to,
+			LOOKUP_DEPTH,
+		);
+
+		return made === UNSUBSTITUTED ? TYPE_NONE : made;
 	}
 
 	/**
@@ -5601,18 +5752,22 @@ export class Types<TNode extends number = number> {
 	 * @param type The type ID.
 	 * @param structure What is found so far, added to.
 	 * @param depth How many bases remain to follow.
+	 * @param outer What the type parameters around the type stand for:
+	 *      those of the type that lists it as a base.
 	 * @returns `false` when part of the structure is out of reach.
 	 */
 	#collectStructure(
 		type: number,
 		structure: Structure,
 		depth: number,
+		outer: Substitution | null,
 	): boolean {
 		if (type === TYPE_NONE || depth === 0) {
 			return false;
 		}
 
 		const buffer = this.#buffer;
+		const map = this.#argumentMap(type, outer);
 
 		type = this.#memberHolder(this.#resolved(type));
 
@@ -5714,16 +5869,19 @@ export class Types<TNode extends number = number> {
 			const bases = this.#basesOf(part);
 
 			structure.records.push(part);
+			structure.maps.push(map);
 
 			if (
 				bases === null ||
-				!this.#collectUnrecorded(part, structure, depth)
+				!this.#collectUnrecorded(part, structure, depth, map)
 			) {
 				return false;
 			}
 
 			for (let j = 0; j < bases.length; j++) {
-				if (!this.#collectStructure(bases[j], structure, depth - 1)) {
+				if (
+					!this.#collectStructure(bases[j], structure, depth - 1, map)
+				) {
 					return false;
 				}
 			}
@@ -5738,12 +5896,14 @@ export class Types<TNode extends number = number> {
 	 * @param type The record's type ID.
 	 * @param structure What is found so far, added to.
 	 * @param depth How many bases remain to follow.
+	 * @param map What the record's type parameters stand for, or `null`.
 	 * @returns `false` when the record leaves out something unknown.
 	 */
 	#collectUnrecorded(
 		type: number,
 		structure: Structure,
 		depth: number,
+		map: Substitution | null,
 	): boolean {
 		const buffer = this.#buffer;
 
@@ -5796,7 +5956,17 @@ export class Types<TNode extends number = number> {
 		}
 
 		for (let i = 0; i < unrecorded.indexes.length; i++) {
-			structure.indexes.push(unrecorded.indexes[i]);
+			const index = unrecorded.indexes[i];
+
+			structure.indexes.push(
+				map === null
+					? index
+					: {
+							keyTypeId: index.keyTypeId,
+							typeId: this.#mapped(index.typeId, map),
+							readonly: index.readonly,
+						},
+			);
 		}
 
 		return unrecorded.spreads.length === 0 && unrecorded.computed === 0
@@ -5996,6 +6166,7 @@ export class Types<TNode extends number = number> {
 		const resolved = this.#resolved(type);
 		const spread: Structure = {
 			records: [],
+			maps: [],
 			names: [],
 			indexes: [],
 			libIndexes: 0,
@@ -6006,7 +6177,7 @@ export class Types<TNode extends number = number> {
 			(buffer.typeField(resolved, TY_SHAPE) &
 				(TYS_CLASS | TYS_INTERFACE | TYS_ANONYMOUS)) ===
 				0 ||
-			!this.#collectStructure(resolved, spread, depth - 1) ||
+			!this.#collectStructure(resolved, spread, depth - 1, null) ||
 			spread.libIndexes !== 0
 		) {
 			return null;
