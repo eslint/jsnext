@@ -586,9 +586,18 @@ The rules are fixed and conservative. The ones worth knowing:
   looked up on the list a type keeps of what its member run leaves out,
   through a reference's target with the reference's type arguments, a
   type parameter's constraint, and the bases of a class or an interface.
-  Only a type this file declares answers that way — an array, a
-  primitive, an import, a union, an object literal, and a type of the
-  library's have no type for such a read.
+  A primitive is read from the library's record of its boxed interface,
+  and a reference to a type another buffer declares — an array is one,
+  to the library's `Array` — from that buffer's list, with the
+  reference's type arguments standing in and through the bases written
+  there. A union is the union of what every constituent has, and
+  nothing where one has none. A read from another buffer is declined
+  where that record is not all there is: a type merged from several
+  declarations, a library interface a globals buffer adds to, and a
+  global the file itself declares again, at its top level or in
+  `declare global`. A tuple, an intersection, an enum, an import
+  binding, an object literal, and a static member have no type for
+  such a read.
 - **An arrow function with an expression body** returns that expression,
   so one with no return annotation takes the body's type as its return
   type once the expression pass has typed the body: one literal widened as

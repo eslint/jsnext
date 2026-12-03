@@ -1533,6 +1533,9 @@ export class TypesWalker {
 	/** The other buffers of the module each source describes. */
 	readonly #otherPartsOf = new Map<ForeignSource, readonly ForeignTypes[]>();
 
+	/** Whether the file may itself declare more of each global asked about. */
+	readonly #addedGlobals = new Map<string, boolean>();
+
 	/** The type of each function several buffers of `#globals` declare. */
 	readonly #globalFunctions = new Map<string, number>();
 
@@ -9717,9 +9720,12 @@ export class TypesWalker {
 
 	/**
 	 * The type of a member under a well-known symbol, `x[Symbol.iterator]`,
-	 * read off the list a type keeps of what its member run leaves out.
-	 * Only a type this file declares answers: a union, an array, a
-	 * primitive, an import, and a type of the library's do not.
+	 * read off the list a type keeps of what its member run leaves out:
+	 * this file's own record, or the record of the buffer that declares
+	 * the type — the standard library's for an array and for the
+	 * interface a primitive is boxed as. A union has the member every
+	 * constituent has. A tuple, an intersection, an enum, an import
+	 * binding, and an object literal do not answer.
 	 * @param type The object's type ID.
 	 * @param name The string ID of the member's name, `[Symbol.iterator]`.
 	 * @param depth How many more types the lookup may go through.
@@ -9735,11 +9741,32 @@ export class TypesWalker {
 			return TYPE_ANY;
 		}
 
+		const builder = this.#builder;
+
+		// A primitive has the members of the interface it is boxed as.
+		const boxed = this.#boxedName(type);
+
+		if (boxed !== null) {
+			const library = this.#library;
+			const declared =
+				library === null
+					? TYPE_NONE
+					: this.#foreignDeclared(library, boxed);
+
+			return library === null || declared === TYPE_NONE
+				? TYPE_NONE
+				: this.#foreignSymbolMember(
+						library,
+						declared,
+						builder.stringAt(name),
+						depth,
+					);
+		}
+
 		if (type < TYPE_INTRINSIC_COUNT) {
 			return TYPE_NONE;
 		}
 
-		const builder = this.#builder;
 		const flags = builder.typeField(type, TY_FLAGS);
 		const shape = builder.typeField(type, TY_SHAPE);
 
@@ -9752,23 +9779,57 @@ export class TypesWalker {
 			);
 		}
 
+		// A union has what every constituent has.
+		if ((flags & TYF_UNION) !== 0) {
+			const pool = builder.typeField(type, TY_DATA0);
+			const count = builder.poolCount(pool);
+			const parts: number[] = [];
+
+			for (let i = 0; i < count; i++) {
+				const found = this.#symbolMember(
+					builder.poolItem(pool, i),
+					name,
+					depth - 1,
+				);
+
+				if (found === TYPE_NONE) {
+					return TYPE_NONE;
+				}
+
+				parts.push(found);
+			}
+
+			return this.#union(parts, 0);
+		}
+
 		if (flags !== TYF_OBJECT || (shape & TYS_TUPLE) !== 0) {
 			return TYPE_NONE;
 		}
 
 		if ((shape & TYS_REFERENCE) !== 0) {
-			// An array's and an import's are declared in another file.
-			if ((shape & (TYS_ARRAY | TYS_FOREIGN)) !== 0) {
+			// An import binding standing where a value does is no instance.
+			if ((shape & TYS_FOREIGN) !== 0) {
 				return TYPE_NONE;
 			}
 
 			const symbol = builder.typeField(type, TY_SYMBOL);
 			const target = builder.symbolField(symbol - 1, SY_TARGET);
 
+			// A name this file does not declare is read where it is declared.
 			if (
 				target === 0 ||
-				builder.symbolField(symbol - 1, SY_ORIGIN) !== TYO_LOCAL
+				(builder.symbolField(symbol - 1, SY_ORIGIN) !== TYO_LOCAL &&
+					!this.#importedAliases.has(target - 1))
 			) {
+				return this.#foreignReferenceSymbolMember(
+					type,
+					symbol - 1,
+					builder.stringAt(name),
+					depth,
+				);
+			}
+
+			if (builder.symbolField(symbol - 1, SY_ORIGIN) !== TYO_LOCAL) {
 				return TYPE_NONE;
 			}
 
@@ -9821,6 +9882,229 @@ export class TypesWalker {
 					return found;
 				}
 			}
+		}
+
+		return TYPE_NONE;
+	}
+
+	/**
+	 * A member under a well-known symbol read through a reference to a
+	 * type another buffer declares: `[Symbol.iterator]` on a
+	 * `Map<string, number>`, and on a `string[]`, which is the
+	 * library's `Array`. `#foreignReferenceMember()`, for a symbol.
+	 * @param reference The reference's type ID.
+	 * @param symbol Our symbol ID for the name it references.
+	 * @param name The member's name, `[Symbol.iterator]`.
+	 * @param depth How many bases remain to follow.
+	 * @returns The member's type ID, `TYPE_NONE` when the buffer is out of
+	 *      reach, says nothing of such a member, or is not the whole of
+	 *      the type.
+	 */
+	#foreignReferenceSymbolMember(
+		reference: number,
+		symbol: number,
+		name: string,
+		depth: number,
+	): number {
+		const source = this.#sourceOf(symbol);
+		const builder = this.#builder;
+
+		if (source === null) {
+			return TYPE_NONE;
+		}
+
+		const declared =
+			this.#hiddenDeclared.get(symbol) ??
+			this.#foreignDeclared(
+				source,
+				builder.stringAt(builder.symbolField(symbol, SY_NAME)),
+			);
+
+		if (declared === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		const found = this.#foreignSymbolMember(source, declared, name, depth);
+
+		if (found < TYPE_INTRINSIC_COUNT) {
+			return found;
+		}
+
+		let memo = this.#appliedMemo.get(reference);
+		const known = memo?.get(found);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		const type = this.#applyForeign(
+			source,
+			declared,
+			builder.typeField(reference, TY_DATA0),
+			found,
+		);
+
+		if (memo === undefined) {
+			memo = new Map();
+			this.#appliedMemo.set(reference, memo);
+		}
+
+		memo.set(found, type);
+
+		return type;
+	}
+
+	/**
+	 * Whether the file may itself declare more of a global: a name one of
+	 * its `declare global` blocks declares, or one a statement at its
+	 * top level does, which in a script is the global.
+	 * @param name The global's name.
+	 * @returns `true` when it does.
+	 */
+	#addsToGlobal(name: string): boolean {
+		let adds = this.#addedGlobals.get(name);
+
+		if (adds === undefined) {
+			const reader = this.#reader;
+			const body = reader.field(reader.root, NODE_A);
+			const size = reader.listSize(body);
+
+			adds = this.#ownGlobalNames()?.has(name) === true;
+
+			for (let i = 0; i < size && !adds; i++) {
+				adds = this.#declaresName(reader.listItem(body, i), name);
+			}
+
+			this.#addedGlobals.set(name, adds);
+		}
+
+		return adds;
+	}
+
+	/**
+	 * The type of a member under a well-known symbol of a class or
+	 * interface another buffer holds, brought into this one:
+	 * `#foreignMember()`, read off the list beside the member run. A
+	 * type another buffer or the file itself adds to is not read, since
+	 * what is added may be an overload of the member.
+	 * @param source The buffer.
+	 * @param declared The class's or interface's type ID in that buffer.
+	 * @param name The member's name, `[Symbol.iterator]`.
+	 * @param depth How many bases remain to follow.
+	 * @returns The type ID in this buffer, in terms of the declaration's
+	 *      own type parameters; `TYPE_NONE` when no such member is in
+	 *      reach.
+	 */
+	#foreignSymbolMember(
+		source: ForeignSource,
+		declared: number,
+		name: string,
+		depth: number,
+	): number {
+		if (
+			depth === 0 ||
+			this.#mergedParts(source, declared).length !== 0 ||
+			(source === this.#library &&
+				this.#globals.length !== 0 &&
+				this.#addedTo(source, declared).length !== 0) ||
+			this.#isAddedTo(source, declared)
+		) {
+			return TYPE_NONE;
+		}
+
+		const reader = source.types.reader;
+
+		if (source.origin === TYO_LIB || source.origin === TYO_GLOBAL) {
+			const named = reader.typeField(declared, TY_SYMBOL);
+
+			if (
+				named !== 0 &&
+				this.#addsToGlobal(
+					reader.string(reader.symbolField(named - 1, SY_NAME)),
+				)
+			) {
+				return TYPE_NONE;
+			}
+		}
+
+		const extra = reader.listItems(reader.extraMembers(declared));
+
+		for (let i = 1; i < extra.length; i += MEMBER_WORDS) {
+			const flags = extra[i + TM_FLAGS];
+
+			if (
+				(flags & TMF_SYMBOL) !== 0 &&
+				reader.string(extra[i + TM_NAME]) === name
+			) {
+				const type = this.#importType(
+					source,
+					extra[i + TM_TYPE],
+					FOREIGN_DEPTH,
+				);
+
+				// An optional member may be absent, as one under a name.
+				return type !== TYPE_NONE && (flags & TMF_OPTIONAL) !== 0
+					? this.#union([type, TYPE_UNDEFINED], 0)
+					: type;
+			}
+		}
+
+		const bases = reader.listItems(reader.typeField(declared, TY_DATA0));
+
+		for (let i = 0; i < bases.length; i++) {
+			let base = bases[i];
+			let args = 0;
+
+			// A base named with type arguments is a reference to follow.
+			if ((reader.typeField(base, TY_SHAPE) & TYS_REFERENCE) !== 0) {
+				const symbol = reader.typeField(base, TY_SYMBOL) - 1;
+				const target = reader.symbolField(symbol, SY_TARGET);
+
+				args = reader.typeField(base, TY_DATA0);
+				base =
+					target === 0
+						? Math.max(source.types.recordOf(symbol), TYPE_NONE)
+						: reader.declaredType(target - 1);
+			}
+
+			if (
+				base === TYPE_NONE ||
+				(reader.typeField(base, TY_SHAPE) &
+					(TYS_CLASS | TYS_INTERFACE)) ===
+					0 ||
+				(reader.typeField(base, TY_SHAPE) & TYS_REFERENCE) !== 0
+			) {
+				continue;
+			}
+
+			const found = this.#foreignSymbolMember(
+				source,
+				base,
+				name,
+				depth - 1,
+			);
+
+			if (found === TYPE_NONE) {
+				continue;
+			}
+
+			if (found < TYPE_INTRINSIC_COUNT) {
+				return found;
+			}
+
+			const written = reader.listItems(args);
+			const local: number[] = [];
+
+			for (let j = 0; j < written.length; j++) {
+				local.push(this.#importType(source, written[j], FOREIGN_DEPTH));
+			}
+
+			return this.#applyForeign(
+				source,
+				base,
+				local.length === 0 ? 0 : this.#builder.poolList(local),
+				found,
+			);
 		}
 
 		return TYPE_NONE;

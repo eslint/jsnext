@@ -1202,6 +1202,9 @@ pub struct TypesWalker<'a, 'b> {
     /// it.
     library_added: HashMap<u32, Vec<usize>>,
 
+    /// Whether the file may itself declare more of each global asked about.
+    added_globals: HashMap<Vec<u16>, bool>,
+
     /// The type of each function several buffers of `globals` declare.
     global_functions: HashMap<Vec<u16>, u32>,
 
@@ -1651,6 +1654,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             part_sources: HashMap::new(),
             part_hidden: HashMap::new(),
             library_added: HashMap::new(),
+            added_globals: HashMap::new(),
             global_functions: HashMap::new(),
             joined: HashMap::new(),
             hidden_declared: HashMap::new(),
@@ -8156,9 +8160,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// The type of a member under a well-known symbol,
     /// `x[Symbol.iterator]`, read off the list a type keeps of what its
-    /// member run leaves out. Only a type this file declares answers: a
-    /// union, an array, a primitive, an import, and a type of the
-    /// library's do not.
+    /// member run leaves out: this file's own record, or the record of the
+    /// buffer that declares the type — the standard library's for an array
+    /// and for the interface a primitive is boxed as. A union has the
+    /// member every constituent has. A tuple, an intersection, an enum, an
+    /// import binding, and an object literal do not answer.
     fn symbol_member(&mut self, type_id: u32, name: u32, depth: u32) -> u32 {
         if type_id == TYPE_NONE || depth == 0 {
             return TYPE_NONE;
@@ -8167,6 +8173,23 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // Whatever is read off an `any` is `any`, by any key.
         if type_id == TYPE_ANY {
             return TYPE_ANY;
+        }
+
+        // A primitive has the members of the interface it is boxed as.
+        if let Some(boxed) = self.boxed_name(type_id) {
+            let Some(library) = self.library else {
+                return TYPE_NONE;
+            };
+            let units: Vec<u16> = boxed.encode_utf16().collect();
+            let declared = self.foreign_declared(library, &units);
+
+            if declared == TYPE_NONE {
+                return TYPE_NONE;
+            }
+
+            let member = self.builder.string_at(name).to_vec();
+
+            return self.foreign_symbol_member(library, declared, &member, depth);
         }
 
         if type_id < TYPE_INTRINSIC_COUNT {
@@ -8183,20 +8206,50 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.symbol_member(constraint, name, depth - 1);
         }
 
+        // A union has what every constituent has.
+        if (flags & TYF_UNION) != 0 {
+            let pool = self.builder.type_field(type_id, TY_DATA0);
+            let count = self.builder.pool_count(pool);
+            let mut parts: Vec<u32> = Vec::with_capacity(count as usize);
+
+            for i in 0..count {
+                let part = self.builder.pool_item(pool, i);
+                let found = self.symbol_member(part, name, depth - 1);
+
+                if found == TYPE_NONE {
+                    return TYPE_NONE;
+                }
+
+                parts.push(found);
+            }
+
+            return self.union(&parts, 0);
+        }
+
         if flags != TYF_OBJECT || (shape & TYS_TUPLE) != 0 {
             return TYPE_NONE;
         }
 
         if (shape & TYS_REFERENCE) != 0 {
-            // An array's and an import's are declared in another file.
-            if (shape & (TYS_ARRAY | TYS_FOREIGN)) != 0 {
+            // An import binding standing where a value does is no instance.
+            if (shape & TYS_FOREIGN) != 0 {
                 return TYPE_NONE;
             }
 
             let symbol = self.builder.type_field(type_id, TY_SYMBOL);
             let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
+            let origin = self.builder.symbol_field(symbol - 1, SY_ORIGIN);
 
-            if target == 0 || self.builder.symbol_field(symbol - 1, SY_ORIGIN) != TYO_LOCAL {
+            // A name this file does not declare is read where it is declared.
+            if target == 0
+                || (origin != TYO_LOCAL && !self.imported_aliases.contains_key(&(target - 1)))
+            {
+                let member = self.builder.string_at(name).to_vec();
+
+                return self.foreign_reference_symbol_member(type_id, symbol - 1, &member, depth);
+            }
+
+            if origin != TYO_LOCAL {
                 return TYPE_NONE;
             }
 
@@ -8246,6 +8299,188 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     return found;
                 }
             }
+        }
+
+        TYPE_NONE
+    }
+
+    /// A member under a well-known symbol read through a reference to a
+    /// type another buffer declares: `[Symbol.iterator]` on a
+    /// `Map<string, number>`, and on a `string[]`, which is the library's
+    /// `Array`. `foreign_reference_member()`, for a symbol.
+    fn foreign_reference_symbol_member(
+        &mut self,
+        reference: u32,
+        symbol: u32,
+        name: &[u16],
+        depth: u32,
+    ) -> u32 {
+        let Some(source) = self.source_of(symbol) else {
+            return TYPE_NONE;
+        };
+        let declared = match self.hidden_declared.get(&symbol) {
+            Some(&hidden) => hidden,
+            None => {
+                let declared_name = self
+                    .builder
+                    .string_at(self.builder.symbol_field(symbol, SY_NAME))
+                    .to_vec();
+
+                self.foreign_declared(source, &declared_name)
+            }
+        };
+
+        if declared == TYPE_NONE {
+            return TYPE_NONE;
+        }
+
+        let found = self.foreign_symbol_member(source, declared, name, depth);
+
+        if found < TYPE_INTRINSIC_COUNT {
+            return found;
+        }
+
+        if let Some(&known) = self.applied_memo.get(&(reference, found)) {
+            return known;
+        }
+
+        let args = self.builder.type_field(reference, TY_DATA0);
+        let type_id = self.apply_foreign(source, declared, args, found);
+
+        self.applied_memo.insert((reference, found), type_id);
+
+        type_id
+    }
+
+    /// Whether the file may itself declare more of a global: a name one of
+    /// its `declare global` blocks declares, or one a statement at its top
+    /// level does, which in a script is the global.
+    fn adds_to_global(&mut self, name: &[u16]) -> bool {
+        if let Some(&adds) = self.added_globals.get(name) {
+            return adds;
+        }
+
+        let ast = self.ast;
+        let body = ast.field(ast.root, NODE_A);
+        let size = ast.raw_list_size(body);
+        let adds = self
+            .own_globals
+            .as_ref()
+            .is_some_and(|own| own.contains_key(name))
+            || (0..size).any(|i| self.declares_name(ast.raw_list_item(body, i), name));
+
+        self.added_globals.insert(name.to_vec(), adds);
+
+        adds
+    }
+
+    /// The type of a member under a well-known symbol of a class or
+    /// interface another buffer holds, brought into this one:
+    /// `foreign_member()`, read off the list beside the member run. A type
+    /// another buffer or the file itself adds to is not read, since what
+    /// is added may be an overload of the member.
+    fn foreign_symbol_member(
+        &mut self,
+        source: usize,
+        declared: u32,
+        name: &[u16],
+        depth: u32,
+    ) -> u32 {
+        if depth == 0
+            || !self.merged_parts(source, declared).is_empty()
+            || (self.library == Some(source)
+                && !self.globals.is_empty()
+                && !self.added_to(source, declared).is_empty())
+            || self.is_added_to(source, declared)
+        {
+            return TYPE_NONE;
+        }
+
+        let types = self.sources[source].types;
+        let origin = self.sources[source].origin;
+
+        if origin == TYO_LIB || origin == TYO_GLOBAL {
+            let named = types.type_field(declared, TY_SYMBOL);
+
+            if named != 0 {
+                let global = types.string(types.symbol_field(named - 1, SY_NAME)).to_vec();
+
+                if self.adds_to_global(&global) {
+                    return TYPE_NONE;
+                }
+            }
+        }
+
+        let extra = types.list_items(types.extra_members(declared));
+        let mut at = 1;
+
+        while at < extra.len() {
+            let flags = extra[at + TM_FLAGS];
+
+            if (flags & TMF_SYMBOL) != 0 && types.string(extra[at + TM_NAME]) == name {
+                let type_id = self.import_type(source, extra[at + TM_TYPE], FOREIGN_DEPTH);
+
+                // An optional member may be absent, as one under a name.
+                return if type_id != TYPE_NONE && (flags & TMF_OPTIONAL) != 0 {
+                    self.union(&[type_id, TYPE_UNDEFINED], 0)
+                } else {
+                    type_id
+                };
+            }
+
+            at += MEMBER_WORDS;
+        }
+
+        let bases = types.list_items(types.type_field(declared, TY_DATA0));
+
+        for &written_base in &bases {
+            let mut base = written_base;
+            let mut args = 0;
+
+            // A base named with type arguments is a reference to follow.
+            if (types.type_field(base, TY_SHAPE) & TYS_REFERENCE) != 0 {
+                let symbol = types.type_field(base, TY_SYMBOL) - 1;
+                let target = types.symbol_field(symbol, SY_TARGET);
+
+                args = types.type_field(base, TY_DATA0);
+                base = if target == 0 {
+                    types.record_of(symbol).unwrap_or(TYPE_NONE)
+                } else {
+                    types.declared_type(target - 1)
+                };
+            }
+
+            if base == TYPE_NONE
+                || (types.type_field(base, TY_SHAPE) & (TYS_CLASS | TYS_INTERFACE)) == 0
+                || (types.type_field(base, TY_SHAPE) & TYS_REFERENCE) != 0
+            {
+                continue;
+            }
+
+            let found = self.foreign_symbol_member(source, base, name, depth - 1);
+
+            if found == TYPE_NONE {
+                continue;
+            }
+
+            if found < TYPE_INTRINSIC_COUNT {
+                return found;
+            }
+
+            let written = types.list_items(args);
+            let mut local: Vec<u32> = Vec::with_capacity(written.len());
+
+            for &argument in &written {
+                local.push(self.import_type(source, argument, FOREIGN_DEPTH));
+            }
+
+            let pool = if local.is_empty() {
+                0
+            } else {
+                self.builder.pool_list(&local)
+            };
+
+            return self.apply_foreign(source, base, pool, found);
         }
 
         TYPE_NONE
