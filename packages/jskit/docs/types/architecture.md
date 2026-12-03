@@ -2488,8 +2488,11 @@ TNext>`, has them in the library's own type parameters, and is
     answers `Base<T>`: `TypesOverlay.libReferenceTo()` makes the
     reference, and `libTypeParameter()` a type parameter that carries
     the name and nothing else. An argument that is neither that, an
-    intrinsic type, nor a bare name of the library's leaves the bases
-    `null`, and so does an array, which is a shape no name makes.
+    intrinsic type, nor a bare name of the library's is the library's
+    own record of the base, [mounted](#a-library-types-members). An
+    array is a shape no name makes, so `RegExpMatchArray`'s base is
+    made of an array the library's buffer holds, with the element the
+    base is written with: `string[]`.
 
 - **A class of another file.** A class the walk copied from another
   file's buffer has no declaration here to read. Its record lists the

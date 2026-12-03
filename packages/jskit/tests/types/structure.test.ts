@@ -1141,7 +1141,8 @@ declare const aggregate: AggregateError;
 declare const generator: Generator<number>;
 declare const entries: ArrayIterator<string>;
 declare const match: RegExpMatchArray;
-typed; aggregate; generator; entries; match;`;
+declare const strings: TemplateStringsArray;
+typed; aggregate; generator; entries; match; strings;`;
 		const fixture = typesOf(code);
 
 		/**
@@ -1207,8 +1208,17 @@ typed; aggregate; generator; entries; match;`;
 			"IteratorObject<T, BuiltinIteratorReturn, unknown>",
 		]);
 
-		// An array is no name with type arguments.
-		expect(at("match")).toBeNull();
+		// An array is an array, made beside the buffer as a reference is.
+		const [array] = at("match")!;
+
+		expect(queries.typeToStringById(array)).toBe("string[]");
+		expect(queries.isArrayById(array)).toBe(true);
+		expect(queries.typeNameById(array)).toBe("Array");
+		expect(queries.propertyNamesById(array)).toContain("push");
+		expect(at("match")).toEqual([array]);
+		expect(at("strings")!.map(id => queries.typeToStringById(id))).toEqual([
+			"readonly string[]",
+		]);
 	});
 
 	it("ends the chain at a type of the standard library that extends nothing", () => {
