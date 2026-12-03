@@ -115,6 +115,16 @@ f(listed);`,
 		]);
 	});
 
+	it("is not claimed for a primitive, a bare type parameter, or an import", () => {
+		expect(
+			statements(
+				`import { Far } from "./far"; declare const far: Far; declare const n: number; declare const nothing: null;
+function bare<T>(value: T) { return value[Symbol.iterator]; }
+n[Symbol.iterator]; far[Symbol.iterator]; bare(1); nothing?.[Symbol.iterator];`,
+			),
+		).toEqual(["unknown", "unknown", "unknown", "unknown"]);
+	});
+
 	it("is not an array's element, under any symbol", () => {
 		expect(
 			statements(
