@@ -20,10 +20,12 @@ import { AstReader, native, supplySource } from "../parse/index.js";
 import { ScopeBufferReader } from "../scope/index.js";
 import { ForeignTypes } from "./foreign-types.js";
 import { libTypes } from "./lib-types.js";
-import { inferFile } from "./program.js";
+import { inferFile, moduleSpecifiersOf } from "./program.js";
 import type { ProgramFile, ProgramHost } from "./program.js";
+import { EX_NAME } from "./types-buffer.js";
 import { TypesBuilder } from "./types-builder.js";
 import { TypesWalker } from "./types-walker.js";
+import { isWellKnownLibType } from "./well-known.js";
 
 export { TypesBufferReader } from "./types-buffer-reader.js";
 export {
@@ -291,6 +293,75 @@ export function inferTypes(
 	return builder.finish();
 }
 
+/** A run of characters that could be an identifier. */
+const WORD = /[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]*/gu;
+
+/** A name that is one identifier and nothing else. */
+const IDENTIFIER = /^[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]*$/u;
+
+/** What the files inferred in one turn of the first round write. */
+interface Written {
+	/** Every run of characters in them that could be an identifier. */
+	words: Set<string>;
+
+	/** The text of each. */
+	texts: string[];
+
+	/** The module specifiers they write. */
+	specifiers: Set<string>;
+
+	/**
+	 * Whether an identifier could be written in a way the text does not
+	 * show: with an escape, or in a file whose text is out of reach.
+	 */
+	opaque: boolean;
+
+	/** Whether a string could be: any of them writes a backslash. */
+	escaped: boolean;
+}
+
+/**
+ * Reads what a list of files write, to say which names they could mean.
+ * @param files The files, with their parse buffers.
+ * @returns The words, the text, and the specifiers.
+ */
+function writtenIn<Id>(files: Iterable<ProgramFile<Id>>): Written {
+	const written: Written = {
+		words: new Set(),
+		texts: [],
+		specifiers: new Set(),
+		opaque: false,
+		escaped: false,
+	};
+
+	for (const file of files) {
+		let text: string;
+
+		try {
+			text = new AstReader(file.parsed).source;
+		} catch {
+			written.opaque = true;
+			written.escaped = true;
+			continue;
+		}
+
+		// An escape spells a name the text does not.
+		written.opaque ||= text.includes("\\u");
+		written.escaped ||= text.includes("\\");
+		written.texts.push(text);
+
+		for (const word of text.match(WORD) ?? []) {
+			written.words.add(word);
+		}
+
+		for (const specifier of moduleSpecifiersOf(file.parsed)) {
+			written.specifiers.add(specifier);
+		}
+	}
+
+	return written;
+}
+
 /**
  * Infers the types of a program's files, each after the files it imports.
  *
@@ -334,13 +405,20 @@ export function inferProgramTypes<Id>(
 	/*
 	 * A file of `globals` may name what any other declares, one listed
 	 * after it too, and `inferTypes()` takes the others' buffers up
-	 * front. So where there are several, each is inferred twice: first
-	 * with those before it, into a map of its own, which is enough to
-	 * say what each declares; then with what that round made of every
-	 * other, which is the buffer kept.
+	 * front. So where there are several, each is inferred first with
+	 * those before it, into a map of its own, which is enough to say
+	 * what each declares. One that could name nothing a later file
+	 * declares has read all it would read, and that buffer is kept; any
+	 * other is inferred again, with what the first round made of every
+	 * other.
 	 */
 	const early = ids.length > 1 ? new Map(files) : files;
 	const drafts: (ArrayBuffer | null)[] = [];
+
+	// What each turn of the first round read, and what its file declares.
+	const turns: Id[][] = [];
+	const declares: { names: string[]; modules: string[] }[] = [];
+	const known = new Set(early.keys());
 
 	for (const id of ids) {
 		inferFile(
@@ -354,6 +432,16 @@ export function inferProgramTypes<Id>(
 		);
 
 		const file = early.get(id);
+		const turn: Id[] = [];
+		const names: string[] = [];
+		const modules: string[] = [];
+
+		for (const read of early.keys()) {
+			if (!known.has(read)) {
+				known.add(read);
+				turn.push(read);
+			}
+		}
 
 		drafts.push(file === undefined ? null : file.types);
 
@@ -361,16 +449,114 @@ export function inferProgramTypes<Id>(
 			globals.push(file.types);
 
 			const declared = globalTypes([file.types])[0];
+			const listed = declared.globals;
 
 			if (!declared.isModule) {
 				for (const name of declared.modules.keys()) {
 					ambient.add(name);
 				}
 			}
+
+			for (const name of declared.modules.keys()) {
+				modules.push(name);
+			}
+
+			if (listed !== null) {
+				for (let i = 0; i < listed.entries.length; i++) {
+					names.push(
+						listed.reader.string(
+							listed.reader.exportField(
+								listed.entries[i],
+								EX_NAME,
+							),
+						),
+					);
+				}
+			}
 		}
+
+		turns.push(turn);
+		declares.push({ names, modules });
 	}
 
 	if (early !== files) {
+		const library = libTypes();
+		const settled: boolean[] = [];
+
+		// The files a cache held: every turn reads what they name.
+		const before = writtenIn(files.values());
+		const written: Written[] = [];
+
+		for (let i = 0; i < ids.length; i++) {
+			const turn: ProgramFile<Id>[] = [];
+
+			for (let j = 0; j < turns[i].length; j++) {
+				turn.push(early.get(turns[i][j])!);
+			}
+
+			written.push(writtenIn(turn));
+		}
+
+		/*
+		 * A turn read the globals of the files before it and no others,
+		 * so its buffers stand where nothing it could name is declared
+		 * after it: no word of its files, of those before it, or of the
+		 * library's own, and no module it writes a specifier for.
+		 */
+		for (let i = 0; i < ids.length; i++) {
+			let stands = turns[i].length !== 0;
+
+			// A module the file declares itself, where it also names it.
+			for (let m = 0; m < declares[i].modules.length && stands; m++) {
+				stands = !written[i].specifiers.has(declares[i].modules[m]);
+			}
+
+			for (let j = i + 1; j < ids.length && stands; j++) {
+				const { names, modules } = declares[j];
+
+				for (let n = 0; n < names.length && stands; n++) {
+					const name = names[n];
+
+					stands =
+						library.exportOf(name) === -1 &&
+						!isWellKnownLibType(name) &&
+						IDENTIFIER.test(name) &&
+						!before.opaque &&
+						!before.words.has(name);
+
+					for (let k = 0; k <= i && stands; k++) {
+						stands =
+							!written[k].opaque && !written[k].words.has(name);
+					}
+				}
+
+				for (let m = 0; m < modules.length && stands; m++) {
+					const name = modules[m];
+
+					// A pattern fits specifiers it is no part of.
+					stands =
+						!name.includes("*") &&
+						!before.escaped &&
+						!before.texts.some(text => text.includes(name));
+
+					for (let k = 0; k <= i && stands; k++) {
+						stands =
+							!written[k].escaped &&
+							!written[k].texts.some(text => text.includes(name));
+					}
+				}
+			}
+
+			settled.push(stands);
+		}
+
+		// Kept as they are, before any other is inferred again.
+		for (let i = 0; i < ids.length; i++) {
+			for (let j = 0; settled[i] && j < turns[i].length; j++) {
+				files.set(turns[i][j], early.get(turns[i][j])!);
+			}
+		}
+
 		globals.length = 0;
 
 		for (let i = 0; i < ids.length; i++) {

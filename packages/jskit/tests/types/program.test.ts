@@ -507,15 +507,12 @@ describe("the globals of a program", () => {
 		});
 		const files = inferProgramTypes(["/main.ts"], host);
 
-		// The globals first, in the order given, and then once more.
+		// The globals first, in the order given: none names a later one's.
 		expect(read).toEqual([
 			"/ambient.ts",
 			"/more.ts",
 			"/module.ts",
 			"/absent.ts",
-			"/ambient.ts",
-			"/more.ts",
-			"/module.ts",
 			"/main.ts",
 			"/far.ts",
 		]);
@@ -555,6 +552,144 @@ describe("the globals of a program", () => {
 				"string",
 			]);
 		}
+	});
+
+	it("are read again only where a file could name what a later one declares", () => {
+		/**
+		 * The files a program's host is asked for.
+		 * @param files Each file's text, by path.
+		 * @param globals The files of globals, in order.
+		 * @returns The paths, in the order asked.
+		 */
+		function readsOf(
+			files: Record<string, string>,
+			globals: string[],
+		): string[] {
+			const { host, read } = hostOf(files, {
+				globals,
+				resolve: specifier =>
+					specifier.startsWith("./")
+						? `/${specifier.slice(2)}.ts`
+						: `/${specifier}.ts`,
+			});
+
+			inferProgramTypes([], host);
+
+			return read;
+		}
+
+		// The first names `Later`; the second names nothing after it.
+		expect(
+			readsOf(
+				{
+					"/a.ts": "declare const x: Later;",
+					"/b.ts": "interface Later { size: number }",
+				},
+				["/a.ts", "/b.ts"],
+			),
+		).toEqual(["/a.ts", "/b.ts", "/a.ts"]);
+		expect(
+			readsOf(
+				{
+					"/a.ts": "declare const x: Later;",
+					"/b.ts": "interface Later { size: number }",
+				},
+				["/b.ts", "/a.ts"],
+			),
+		).toEqual(["/b.ts", "/a.ts"]);
+
+		// A name an earlier file leads to, and one a file it imports writes.
+		expect(
+			readsOf(
+				{
+					"/k.ts": "interface A { b: B }",
+					"/i.ts": "declare const a: A;",
+					"/j.ts": "interface B { c: 1 }",
+				},
+				["/k.ts", "/i.ts", "/j.ts"],
+			),
+		).toEqual(["/k.ts", "/i.ts", "/j.ts", "/k.ts", "/i.ts"]);
+		expect(
+			readsOf(
+				{
+					"/i.ts":
+						"import { make } from './m'; declare global { const x: ReturnType<typeof make>; }",
+					"/m.ts": "export function make(): B { return null!; }",
+					"/j.ts": "interface B { c: 1 }",
+				},
+				["/i.ts", "/j.ts"],
+			),
+		).toEqual(["/i.ts", "/m.ts", "/j.ts", "/i.ts", "/m.ts"]);
+
+		// A later file that adds to the library is read by every file.
+		expect(
+			readsOf(
+				{
+					"/i.ts": "declare const n: number;",
+					"/j.ts": "interface Array<T> { last: T }",
+				},
+				["/i.ts", "/j.ts"],
+			),
+		).toEqual(["/i.ts", "/j.ts", "/i.ts"]);
+
+		// A module declared later, by name and by a pattern.
+		expect(
+			readsOf(
+				{
+					"/i.ts":
+						"declare module 'uses' { export { v } from 'pkg'; }",
+					"/j.ts": "declare module 'pkg' { export const v: 1; }",
+					"/pkg.ts": "export const v = 2;",
+				},
+				["/i.ts", "/j.ts"],
+			),
+		).toEqual(["/i.ts", "/pkg.ts", "/j.ts", "/i.ts"]);
+		expect(
+			readsOf(
+				{
+					"/i.ts": "interface P { p: 1 }",
+					"/j.ts": "declare module '*.css' { export const k: 1; }",
+				},
+				["/i.ts", "/j.ts"],
+			),
+		).toEqual(["/i.ts", "/j.ts", "/i.ts"]);
+
+		// A module the file declares and imports is its own declaration.
+		expect(
+			readsOf(
+				{
+					"/i.ts":
+						"declare module 'own' { export const v: 1; } declare module 'uses' { import { v } from 'own'; export const t: typeof v; }",
+					"/j.ts": "interface Z { z: 1 }",
+					"/own.ts": "export const v = 2;",
+				},
+				["/i.ts", "/j.ts"],
+			),
+		).toEqual(["/i.ts", "/own.ts", "/j.ts", "/i.ts"]);
+
+		// An escape could spell any name.
+		expect(
+			readsOf(
+				{
+					"/i.ts": "declare const e: \\u0042;",
+					"/j.ts": "interface B { c: 1 }",
+				},
+				["/i.ts", "/j.ts"],
+			),
+		).toEqual(["/i.ts", "/j.ts", "/i.ts"]);
+	});
+
+	it("are what a second reading would make of them", () => {
+		const scripts = {
+			"/p.ts": "interface P { p: 1 } declare const p: P;",
+			"/q.ts": "interface Q { q: P } declare const q: Q;",
+			"/main.ts": "p.p; q.q.p;",
+		};
+		const { host, read } = hostOf(scripts, { globals: ["/p.ts", "/q.ts"] });
+		const files = inferProgramTypes(["/main.ts"], host);
+
+		expect(read).toEqual(["/p.ts", "/q.ts", "/main.ts"]);
+		expect(statements(files.get("/main.ts")!)).toEqual(["1", "1"]);
 	});
 
 	it("are read once where there is one, and once where they are kept", () => {
