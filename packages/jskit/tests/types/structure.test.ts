@@ -299,9 +299,12 @@ declare const g: Renamed;
 declare const h: Intl.NumberFormat;
 a; b; c; d; e; f; g; h;`;
 
-		for (const name of ["a", "b", "d", "e", "g", "h"]) {
+		for (const name of ["a", "b", "d", "e", "g"]) {
 			expect(propertiesAt(code, `${name};`)).toBeNull();
 		}
+
+		// One several blocks of a namespace of the library's add to is in reach.
+		expect(propertiesAt(code, "h;")).toContain("formatToParts");
 
 		// A base of the library's is in reach, symbol members and all.
 		expect(propertiesAt(code, "c;")).toContain("[Symbol.iterator]");

@@ -503,9 +503,10 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       arguments in them: `get` on a `Map<string, number>` answers
       `(key: string) => number | undefined`, and an array is read as
       `Array` or `ReadonlyArray`, `push` on a `string[]`. Those too
-      are types the `Types` object keeps beside the buffer. Nothing
-      for a tuple, for a type a namespace of the library's declares
-      more than once, `Intl.NumberFormat`, and for a type the file or a
+      are types the `Types` object keeps beside the buffer. A type
+      several blocks of a namespace of the library's add to,
+      `Intl.NumberFormat`, is one type with every block's members.
+      Nothing for a tuple, and for a type the file or a
       buffer given as a global adds to. A member under a well-known
       symbol is asked for by the name it is listed under,
       `[Symbol.iterator]`, and answers for a class, an interface, or a
