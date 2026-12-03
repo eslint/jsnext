@@ -9062,6 +9062,9 @@ export class Types<TNode extends number = number> {
 		const widened: number[] = [];
 		const bases: number[] = [];
 
+		// Those of them a constraint kept the literal for.
+		const kept: number[] = [];
+
 		for (let i = 0; i < declared.length; i++) {
 			const argument = i < size ? reader.listItem(args, i) : 0;
 			const kind = argument === 0 ? 0 : reader.kind(argument);
@@ -9125,6 +9128,39 @@ export class Types<TNode extends number = number> {
 				continue;
 			}
 
+			/*
+			 * And one that stays as it is: a type parameter constrained to
+			 * a primitive keeps a literal of it, `"a"` for `T extends
+			 * string`.
+			 */
+			if (
+				kind === N_Literal &&
+				this.#parameterMarker(signature, i) !== PARAMETER_REST &&
+				own.indexOf(declared[i]) !== -1 &&
+				buffer.typeField(declared[i], TY_FLAGS) === TYF_TYPE_PARAMETER
+			) {
+				const literal = this.#resolved(
+					buffer.typeOfNode(typeNodeHandle(reader, argument)),
+				);
+				const base = this.#candidate(argument, kind);
+
+				if (
+					base === TYPE_NONE ||
+					WIDENED_VALUES.indexOf(base) === -1 ||
+					this.#resolved(buffer.typeField(declared[i], TY_DATA0)) !==
+						base ||
+					!this.#unify(declared[i], literal, from, to, LOOKUP_DEPTH)
+				) {
+					return false;
+				}
+
+				widened.push(declared[i]);
+				bases.push(literal);
+				kept.push(declared[i]);
+
+				continue;
+			}
+
 			if (
 				this.#parameterMarker(signature, i) === PARAMETER_REST ||
 				(kind !== N_Identifier &&
@@ -9154,6 +9190,10 @@ export class Types<TNode extends number = number> {
 
 		for (let i = known; i < from.length; i++) {
 			const parts: number[] = [];
+
+			if (kept.indexOf(from[i]) !== -1) {
+				continue;
+			}
 
 			if (
 				own.indexOf(from[i]) === -1 ||

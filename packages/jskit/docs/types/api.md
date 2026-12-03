@@ -595,7 +595,11 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       type parameter and nothing more, declared in this file without
       `const`, which the return type does not mention, and where
       every other argument for the same type parameter is another
-      such literal or a value of the widened type.
+      such literal or a value of the widened type. A type parameter
+      constrained to the literal's own primitive keeps it instead:
+      `bound("a")` through `function bound<T extends string>(x: T)`
+      answers `("a") => void`, where that literal is the one
+      argument for the type parameter.
       A call a `?.` may stop short answers the same way, returning
       the call's type with the `undefined` the `?.` adds. Where a
       type parameter a parameter mentions is still not known — one
