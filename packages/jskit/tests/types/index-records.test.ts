@@ -134,7 +134,7 @@ keyed; pattern; both; named; mixed; sub; literal; gen; kls; derived; returned;`,
 		// Through a base, a type literal, and a class.
 		expect(indexesOf(fixture, "sub")).toEqual(["[symbol]: number"]);
 		expect(indexesOf(fixture, "literal")).toEqual(["[symbol]: string"]);
-		expect(indexesOf(fixture, "gen")).toEqual(["[symbol]: T"]);
+		expect(indexesOf(fixture, "gen")).toEqual(["[symbol]: string"]);
 		expect(indexesOf(fixture, "kls")).toEqual(["[symbol]: number"]);
 		expect(indexesOf(fixture, "derived")).toEqual(["[symbol]: number"]);
 		expect(indexesOf(fixture, "returned")).toEqual(["[symbol]: number"]);

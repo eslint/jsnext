@@ -309,13 +309,51 @@ describe("a property read through type arguments", () => {
 		).toBe("boolean");
 	});
 
-	it("leaves a type that holds a parameter deeper as declared", () => {
+	it("puts an argument where a type holds the parameter deeper", () => {
 		expect(
 			property(
 				`class Box<T> { list!: T[] } declare const b: Box<string>; b;`,
 				"list",
 			),
-		).toBe("T[]");
+		).toBe("string[]");
+
+		// Through a base whose arguments mention the type's own parameter.
+		expect(
+			property(
+				`interface Gen<T> { a: T | 1; [Symbol.iterator](): Iterator<T> }
+				interface Sub<U> extends Gen<U[]> { s: U }
+				declare const sub: Sub<number>;
+				sub;`,
+				"a",
+			),
+		).toBe("number[] | 1");
+		expect(
+			property(
+				`interface Gen<T> { [Symbol.iterator](): Iterator<T> }
+				interface Sub<U> extends Gen<U[]> { s: U }
+				declare const sub: Sub<number>;
+				sub;`,
+				"[Symbol.iterator]",
+			),
+		).toBe("() => Iterator<number[]>");
+	});
+
+	it("leaves a type it cannot write out with the argument as declared", () => {
+		// A method with type parameters of its own.
+		expect(
+			property(
+				`class Box<T> { map<U>(f: (x: T) => U): U { return f(null!); } } declare const b: Box<string>; b;`,
+				"map",
+			),
+		).toBe("((T) => U) => U");
+
+		// A parameter nothing is inferred for is `unknown`, as the checker has it.
+		expect(
+			property(
+				`class Box<T> { list!: T[]; one!: T } const b = new Box(); b;`,
+				"list",
+			),
+		).toBe("unknown[]");
 	});
 
 	it("still reads a plain member, a missing one, and no type at all", () => {

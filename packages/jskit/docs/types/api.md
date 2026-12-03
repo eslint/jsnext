@@ -469,12 +469,15 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       a reference it cannot follow answers `0`. `getTypeName(node)` and
       `getTypeOrigin(node)` — the written name and where it was declared;
       `getPropertyTypeId(node, name)` — the type a member is declared
-      with, read through `extends` bases. Where that is a type parameter
-      of the class or interface, the answer is the type argument written
-      for it: `value` on a `Box<string>` is `string`. A parameter given
-      no argument answers with its default, or with nothing. A type that
-      holds a parameter any deeper, `T[]`, is answered as declared, since
-      a query cannot write a new type. A primitive has the members of the
+      with, read through `extends` bases. Where that mentions a type
+      parameter of the class or interface, the answer has the type
+      argument written for it in its place: `value` on a `Box<string>`
+      is `string`, and `list: T[]` is `string[]`, through a base
+      whose own arguments mention the parameter too. A parameter given
+      no argument answers with its default, or with nothing. A type the
+      queries do not write out with the argument — a method with type
+      parameters of its own, an intersection — is answered as declared.
+      A primitive has the members of the
       interface the standard library boxes it as: `toUpperCase` on a
       `string`, a string literal, or a template literal type answers
       `() => string`, and `number`, `boolean`, `bigint`, and `symbol`
@@ -736,7 +739,10 @@ TNext>` for a `Generator<number>`. `null` where a type
           and one written as a name has those of what the name stands
           for, the library's `PropertyKey` among them. A type read
           from another file's buffer lists them as the file that
-          declares it does. An array is read by number, so
+          declares it does. A signature's type has the reference's type
+          arguments in it, `[symbol]: string` for a `Gen<string>`
+          declared `[key: symbol]: T`, and `TYPE_NONE` where the
+          queries cannot write that type out. An array is read by number, so
           `readonly string[]` answers with one readonly signature from
           `number` to `string`; an array literal typed by what is
           around it has `TYPE_NONE` for the `typeId`, since its
