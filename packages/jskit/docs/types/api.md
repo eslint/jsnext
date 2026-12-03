@@ -515,7 +515,15 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       are types the `Types` object keeps beside the buffer. A type
       several blocks of a namespace of the library's add to,
       `Intl.NumberFormat`, is one type with every block's members.
-      Nothing for a tuple, and for a type the file or a
+      A tuple is read as an `Array`, or a `ReadonlyArray`, of the
+      union of its elements: `push` on a `[1, 2]` answers
+      `(...items: (1 | 2)[]) => number`. Its own members are read off its
+      elements: the member at a position before any rest element,
+      `1` for `0` on a `[1, 2]`, and `length` where a rest element
+      makes it a `number`. The `length` of a tuple with no rest
+      element is not answered, nor any member of a tuple with an
+      element this cannot name, `[...T, 1]`.
+      Nothing for a type the file or a
       buffer given as a global adds to. A member under a well-known
       symbol is asked for by the name it is listed under,
       `[Symbol.iterator]`, and answers for a class, an interface, or a
