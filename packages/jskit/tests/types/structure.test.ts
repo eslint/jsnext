@@ -514,17 +514,70 @@ byString; byNumber; bySymbol; byUnion; byBoth; byAny; constant;`;
 		]);
 		expect(indexesAt(code, "byUnion;")).toEqual(["[string]: number"]);
 
-		// Any other is typed by some of them, which is the checker's to say.
-		expect(indexesAt(code, "byNumber;")).toEqual(["[number]: unknown"]);
-		expect(indexesAt(code, "bySymbol;")).toEqual(["[symbol]: unknown"]);
+		// Any other is typed by those under a key of its kind.
+		expect(indexesAt(code, "byNumber;")).toEqual([
+			"[number]: number | boolean",
+		]);
+		expect(indexesAt(code, "bySymbol;")).toEqual(["[symbol]: number"]);
 		expect(indexesAt(code, "byBoth;")).toEqual([
-			"[string]: unknown",
-			"[number]: unknown",
+			"[string]: string | number",
+			"[number]: string",
 		]);
 
 		// `any` may be a number, and a constant's signature is readonly.
 		expect(propertiesAt(code, "byAny;")).toBeNull();
 		expect(propertiesAt(code, "constant;")).toBeNull();
+	});
+
+	it("types a number's index signature by the properties under a number", () => {
+		const code = `declare const text: string; declare const count: number; declare const sym: symbol;
+declare const five: 5; declare const kept: "a"; declare const big: bigint;
+const quoted = { [count]: 1, "5": "s", "5.0": true };
+const written = { [count]: 1, 0x10: "s", 1_0: true, 5n: big };
+const named = { [count]: 1, Infinity: "s", x: true };
+const keyed = { [count]: 1, [five]: "s", ["x"]: true };
+const escaped = { [count]: 1, "\\x35": "s" };
+const method = { [count]: 1, 5() {} };
+const literal = { [count]: 1, 5: kept };
+const object = { [text]: 1, 5: {}, [count]: 1 };
+const all = { [text]: 1, [count]: "x", [sym]: true };
+const under = { [sym]: 1, [Symbol.iterator]: "s", 5: true };
+const called = { [sym]: 1, [Symbol.iterator]() {} };
+quoted; written; named; keyed; escaped; method; literal; object; all; under; called;`;
+
+		// A name is a number's where a number reads back as it.
+		expect(indexesAt(code, "quoted;")).toEqual([
+			"[number]: string | number",
+		]);
+		expect(indexesAt(code, "written;")).toEqual([
+			"[number]: string | number | boolean",
+		]);
+		expect(indexesAt(code, "named;")).toEqual([
+			"[number]: string | number",
+		]);
+		expect(indexesAt(code, "keyed;")).toEqual([
+			"[number]: string | number",
+		]);
+
+		// One whose name or type is not told leaves the signature untyped.
+		expect(indexesAt(code, "escaped;")).toEqual(["[number]: unknown"]);
+		expect(indexesAt(code, "method;")).toEqual(["[number]: unknown"]);
+		expect(indexesAt(code, "literal;")).toEqual(["[number]: unknown"]);
+		expect(indexesAt(code, "object;")).toEqual([
+			"[string]: unknown",
+			"[number]: unknown",
+		]);
+
+		// A symbol's is typed by the members under a symbol alone.
+		expect(indexesAt(code, "all;")).toEqual([
+			"[string]: unknown",
+			"[number]: string",
+			"[symbol]: boolean",
+		]);
+		expect(indexesAt(code, "under;")).toEqual([
+			"[symbol]: string | number",
+		]);
+		expect(indexesAt(code, "called;")).toEqual(["[symbol]: unknown"]);
 	});
 
 	it("types the index signature a computed key makes by the properties", () => {

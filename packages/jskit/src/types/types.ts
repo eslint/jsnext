@@ -448,6 +448,17 @@ interface Unrecorded {
 	 * member under a symbol.
 	 */
 	values: number[] | null;
+
+	/**
+	 * The same of the properties a number's index signature is typed
+	 * by: those under a name that is a number's, and under a key
+	 * computed from a number. `null` where one of them is anything but
+	 * the four, or its name cannot be told from its text.
+	 */
+	numeric: number[] | null;
+
+	/** The same of the properties under a symbol, a symbol's index. */
+	symbolic: number[] | null;
 }
 
 /** The types `Unrecorded.values` holds, in the order a union lists them. */
@@ -457,6 +468,16 @@ const WIDENED_VALUES: readonly number[] = [
 	TYPE_BIGINT,
 	TYPE_BOOLEAN,
 ];
+
+/**
+ * Whether a name is one a number is written as, `5` and `Infinity`: the
+ * checker's `isNumericLiteralName()`.
+ * @param name The name.
+ * @returns `true` when it is.
+ */
+function isNumericName(name: string): boolean {
+	return String(Number(name)) === name;
+}
 
 /** What an object brings to the object literal it is spread into. */
 interface Spread {
@@ -6346,15 +6367,26 @@ export class Types<TNode extends number = number> {
 				/*
 				 * A string's index is typed by every property the literal
 				 * writes, widened: `string | number` for
-				 * `{ [text]: 1, a: "s" }`. A number's and a symbol's are
-				 * typed by some of them, which is not told apart here.
+				 * `{ [text]: 1, a: "s" }`. A number's is typed by those
+				 * under a number, by name or by key, and a symbol's by
+				 * those under a symbol.
 				 */
+				const typed =
+					key === 0
+						? (unrecorded.computed &
+								~(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) ===
+							0
+							? unrecorded.values
+							: null
+						: key === 1
+							? unrecorded.numeric
+							: unrecorded.symbolic;
+
 				structure.indexes.push({
 					keyTypeId: COMPUTED_INDEX_KEYS[key],
 					typeId:
-						unrecorded.computed === TMF_INDEX_STRING &&
-						unrecorded.values !== null
-							? this.#unionOf(unrecorded.values, false)
+						typed !== null && typed.length > 0
+							? this.#unionOf(typed, false)
 							: TYPE_NONE,
 					readonly: false,
 				});
@@ -6572,6 +6604,32 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
+	 * Adds a property's type to those an index signature is typed by.
+	 * @param types The types so far, `null` once one was not known.
+	 * @param type The type to add.
+	 * @returns The types, `null` as it was given.
+	 */
+	#gathered(types: number[] | null, type: number): number[] | null {
+		if (types !== null && types.indexOf(type) === -1) {
+			types.push(type);
+		}
+
+		return types;
+	}
+
+	/**
+	 * The types an index signature is typed by, in the order a union
+	 * lists them.
+	 * @param types The types, `null` when not known.
+	 * @returns The same types in order, `null` as it was given.
+	 */
+	#ordered(types: number[] | null): number[] | null {
+		return types === null
+			? null
+			: WIDENED_VALUES.filter(type => types.indexOf(type) !== -1);
+	}
+
+	/**
 	 * Reads off a declaration what its record leaves out: a member
 	 * under a well-known symbol, an index signature keyed by a symbol or
 	 * a template pattern, and for an object literal a member under a
@@ -6594,6 +6652,8 @@ export class Types<TNode extends number = number> {
 			computed: 0,
 			size: 0,
 			values: null,
+			numeric: null,
+			symbolic: null,
 		};
 
 		// A record of another file's: the list its buffer wrote says.
@@ -6608,6 +6668,8 @@ export class Types<TNode extends number = number> {
 			const properties = reader.field(node, NODE_A);
 			const size = reader.listSize(properties);
 			let values: number[] | null = [];
+			let numeric: number[] | null = [];
+			let symbolic: number[] | null = [];
 
 			for (let i = 0; i < size; i++) {
 				const property = reader.listItem(properties, i);
@@ -6615,6 +6677,8 @@ export class Types<TNode extends number = number> {
 
 				if (reader.kind(property) === N_SpreadElement) {
 					values = null;
+					numeric = null;
+					symbolic = null;
 					unrecorded.spreads.push(
 						this.#resolved(
 							buffer.typeOfNode(typeNodeHandle(reader, first)),
@@ -6634,6 +6698,30 @@ export class Types<TNode extends number = number> {
 					values.push(value);
 				}
 
+				if ((reader.flags(property) & NF_COMPUTED) === 0) {
+					/*
+					 * A name written as it is: a number's where a number
+					 * is written — and not a bigint, `5n` — or a string
+					 * or a name that reads as one. An escape leaves the
+					 * name untold.
+					 */
+					const text = reader.text(first);
+					const quoted = text.startsWith('"') || text.startsWith("'");
+					const plain = quoted ? text.slice(1, -1) : text;
+
+					if (
+						text.includes("\\") ||
+						(quoted || reader.kind(first) !== N_Literal
+							? isNumericName(plain)
+							: !text.endsWith("n"))
+					) {
+						numeric =
+							value === TYPE_NONE || text.includes("\\")
+								? null
+								: this.#gathered(numeric, value);
+					}
+				}
+
 				if ((reader.flags(property) & NF_COMPUTED) !== 0) {
 					const key = buffer.typeOfNode(
 						typeNodeHandle(reader, first),
@@ -6644,9 +6732,20 @@ export class Types<TNode extends number = number> {
 					// A member under a symbol is no part of a string's index.
 					if (symbol !== null) {
 						values = null;
+						symbolic =
+							value === TYPE_NONE
+								? null
+								: this.#gathered(symbolic, value);
 					}
 
 					if (name !== null) {
+						if (symbol === null && isNumericName(name)) {
+							numeric =
+								value === TYPE_NONE
+									? null
+									: this.#gathered(numeric, value);
+						}
+
 						unrecorded.names.push(name);
 						continue;
 					}
@@ -6674,16 +6773,25 @@ export class Types<TNode extends number = number> {
 					}
 
 					unrecorded.computed |= index;
+
+					if (index === TMF_INDEX_NUMBER) {
+						numeric =
+							value === TYPE_NONE
+								? null
+								: this.#gathered(numeric, value);
+					} else if (index !== TMF_INDEX_STRING) {
+						symbolic =
+							value === TYPE_NONE
+								? null
+								: this.#gathered(symbolic, value);
+					}
 				}
 			}
 
 			unrecorded.size = size;
-			unrecorded.values =
-				values === null
-					? null
-					: WIDENED_VALUES.filter(
-							type => values.indexOf(type) !== -1,
-						);
+			unrecorded.values = this.#ordered(values);
+			unrecorded.numeric = this.#ordered(numeric);
+			unrecorded.symbolic = this.#ordered(symbolic);
 
 			return unrecorded;
 		}
