@@ -171,6 +171,43 @@ describe("a member of a type of the standard library", () => {
 		);
 	});
 
+	it("is read for a type a namespace of the library declares once", () => {
+		const code = `declare const collator: Intl.Collator; declare const segments: Intl.Segments; declare const locale: Intl.Locale;
+declare const format: Intl.NumberFormat; declare const options: Intl.DateTimeFormatOptions;
+collator; segments; locale; format; options;`;
+		const { queries } = typesOf(code);
+
+		expect(queries.getPropertyNames(use(code, "collator"))).toEqual([
+			"compare",
+			"resolvedOptions",
+		]);
+		expect(queries.getBaseTypeIds(use(code, "collator"))).toEqual([]);
+		expect(queries.getIndexSignatures(use(code, "collator"))).toEqual([]);
+		expect(memberOf(queries, code, "collator", "resolvedOptions")).toBe(
+			"() => ResolvedCollatorOptions",
+		);
+
+		// Its members under a symbol are read off the record's own list.
+		expect(queries.getPropertyNames(use(code, "segments"))).toEqual([
+			"containing",
+			"[Symbol.iterator]",
+		]);
+		expect(queries.getPropertyNames(use(code, "locale"))).toContain(
+			"language",
+		);
+
+		/*
+		 * One the library adds to in a later version's `namespace Intl`
+		 * has a record for each, and no one of them is the type.
+		 */
+		for (const name of ["format", "options"]) {
+			expect(queries.getPropertyNames(use(code, name))).toBeNull();
+			expect(queries.getBaseTypeIds(use(code, name))).toBeNull();
+			expect(queries.getIndexSignatures(use(code, name))).toBeNull();
+			expect(memberOf(queries, code, name, "format")).toBeNull();
+		}
+	});
+
 	it("is not read for a type the program adds to", () => {
 		const code = `interface Map<K, V> { get(key: K, fallback: V): V }
 declare const map: Map<string, number>; declare const set: Set<string>;

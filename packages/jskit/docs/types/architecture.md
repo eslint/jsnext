@@ -2343,8 +2343,21 @@ record's list, and a primitive's is read from the library's record of
 its boxing interface, since the buffer made ahead of time for the
 primitives is an object literal's and has no such list.
 
-Not read this way: a tuple, which has members by position; a type
-declared inside a namespace, which a name alone does not find; and a
+A type declared inside a namespace of the library's, `Intl.Collator`,
+is found by its own name where the library declares it once. The library
+adds to `Intl.NumberFormat` in a `namespace Intl` block for each version
+of the language, and the walk makes a record of each block's interface
+without merging them — a namespace names the first, and nothing leads to
+the rest — so a name more than one class or interface of the buffer
+carries is no type any one record is, and every query that reads the
+record answers "no idea" for it: the members, the bases, the index
+signatures. Only its type arguments are read, since every declaration
+writes the same type parameters. A record found this way has its
+members under a symbol on its own `TP_EXTRA` list, where a record at the
+library's top is looked up in the list made beside the buffer.
+
+Not read this way: a tuple, which has members by position; a type a
+namespace declares more than once; and a
 type the file declares more of or a buffer given as a global adds to,
 where the library's signature of a member may be one of several. The
 lists of names — `propertyNamesById()` and the rest — still come from
