@@ -4720,9 +4720,22 @@ export class Types<TNode extends number = number> {
 				continue;
 			}
 
-			// An array is a type of its own shape, which no name makes here.
+			/*
+			 * An array is a type of its own shape, which no name makes
+			 * here: it is made of an array the library's buffer holds.
+			 */
 			if (name === "Array" || name === "ReadonlyArray") {
-				return null;
+				const array = this.#libArray(
+					this.#libMounted(args[0]),
+					name === "ReadonlyArray",
+				);
+
+				if (array === TYPE_NONE) {
+					return null;
+				}
+
+				bases.push(array);
+				continue;
 			}
 
 			/*
@@ -4730,18 +4743,57 @@ export class Types<TNode extends number = number> {
 			 * its own type parameters: `IteratorObject<T, TReturn, TNext>`
 			 * for a `Generator`, whatever it is a generator of.
 			 */
-			for (let j = 0; j < args.length; j++) {
-				args[j] = this.#libWritten(args[j]);
+			let named = true;
 
-				if (args[j] === TYPE_NONE) {
-					return null;
-				}
+			for (let j = 0; j < args.length && named; j++) {
+				args[j] = this.#libWritten(args[j]);
+				named = args[j] !== TYPE_NONE;
 			}
 
-			bases.push(this.#buffer.libReferenceTo(name, args));
+			// An argument that is more than a name is the library's as well.
+			bases.push(
+				named
+					? this.#buffer.libReferenceTo(name, args)
+					: this.#libMounted(written[i]),
+			);
 		}
 
 		return bases;
+	}
+
+	/**
+	 * An array of some type, made from one the library's buffer holds.
+	 * @param element The element's type ID here.
+	 * @param fixed Whether it is a `readonly` array.
+	 * @returns The array's type ID, `TYPE_NONE` where the library's
+	 *      buffer holds no array to make it from.
+	 */
+	#libArray(element: number, fixed: boolean): number {
+		const buffer = this.#buffer;
+		const reader = libTypes().reader;
+		const shape = TYS_REFERENCE | TYS_ARRAY | (fixed ? TYS_READONLY : 0);
+
+		for (let type = TYPE_INTRINSIC_COUNT; type < reader.typeCount; type++) {
+			if (reader.typeField(type, TY_SHAPE) === shape) {
+				return buffer.derived(this.#libMounted(type), [element], 0);
+			}
+		}
+
+		return TYPE_NONE;
+	}
+
+	/**
+	 * The ID here of a type of the standard library's buffer, which is
+	 * mounted beside this one the first time one is asked for.
+	 * @param type The type's ID in the library's buffer.
+	 * @returns Its ID here.
+	 */
+	#libMounted(type: number): number {
+		if (this.#libOffset === -1) {
+			this.#libOffset = this.#buffer.mount(libTypes().reader, true);
+		}
+
+		return type < TYPE_INTRINSIC_COUNT ? type : type + this.#libOffset;
 	}
 
 	/**
@@ -5681,11 +5733,7 @@ export class Types<TNode extends number = number> {
 			return held;
 		}
 
-		if (this.#libOffset === -1) {
-			this.#libOffset = this.#buffer.mount(libTypes().reader, true);
-		}
-
-		return libTypes().reader.exportField(entry, EX_TYPE) + this.#libOffset;
+		return this.#libMounted(libTypes().reader.exportField(entry, EX_TYPE));
 	}
 
 	/**
@@ -5737,11 +5785,7 @@ export class Types<TNode extends number = number> {
 			return TYPE_NONE;
 		}
 
-		if (this.#libOffset === -1) {
-			this.#libOffset = buffer.mount(libTypes().reader, true);
-		}
-
-		return declared + this.#libOffset;
+		return this.#libMounted(declared);
 	}
 
 	/**

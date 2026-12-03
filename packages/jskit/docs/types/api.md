@@ -732,10 +732,8 @@ mixin(Base)`, answers with the instance type of the class
           extends with type arguments has them as the declaration
           writes them, in the library's own type parameters, as a
           generic class of the file does: `IteratorObject<T, TReturn,
-TNext>` for a `Generator<number>`. `null` where a type
-          argument is neither an intrinsic type, a type parameter, nor
-          a bare name of the library's, and where the base is an
-          array. A class another file declares
+TNext>` for a `Generator<number>`. A base that is an array is
+          one, `string[]` for a `RegExpMatchArray`. A class another file declares
           answers with what it extends, where that file's buffer was
           given: a class of that file, or a type of the library's.
         - `getIndexSignatures(node)` — the type's index signatures,
