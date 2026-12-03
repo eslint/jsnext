@@ -79,6 +79,8 @@ import {
 	N_ObjectExpression,
 	N_SpreadElement,
 	N_TSIndexSignature,
+	N_TSCallSignatureDeclaration,
+	N_TSConstructSignatureDeclaration,
 	N_TSMethodSignature,
 	N_TSNumberKeyword,
 	N_TSPropertySignature,
@@ -343,6 +345,12 @@ interface Structure {
 	 * standard library declares, whose types have no ID in the buffer.
 	 */
 	libIndexes: number;
+
+	/**
+	 * Whether a record has a call or a construct signature. A value of
+	 * such a type is a function, with a function's members besides.
+	 */
+	callable: boolean;
 }
 
 /** What some type parameters stand for, as `#substituted()` takes it. */
@@ -5138,7 +5146,8 @@ export class Types<TNode extends number = number> {
 			];
 		}
 
-		const structure = this.#structure(type);
+		// A function's members are no index signature of the type's.
+		const structure = this.#structure(type, true);
 
 		// An index signature of the library's has a type with no ID here.
 		return structure === null || structure.libIndexes !== 0
@@ -5918,19 +5927,23 @@ export class Types<TNode extends number = number> {
 	 * own and then that of every type it extends, nearest first, and
 	 * what its declarations write that no record holds.
 	 * @param type The type ID.
+	 * @param callable Whether a type with a call or a construct signature
+	 *      will do: what is asked is not about its members.
 	 * @returns The structure, or `null` when the type is not an object
 	 *      type whose whole structure is known.
 	 */
-	#structure(type: number): Structure | null {
+	#structure(type: number, callable = false): Structure | null {
 		const structure: Structure = {
 			records: [],
 			maps: [],
 			names: [],
 			indexes: [],
 			libIndexes: 0,
+			callable: false,
 		};
 
-		return this.#collectStructure(type, structure, LOOKUP_DEPTH, null)
+		return this.#collectStructure(type, structure, LOOKUP_DEPTH, null) &&
+			(callable || !structure.callable)
 			? structure
 			: null;
 	}
@@ -6260,11 +6273,19 @@ export class Types<TNode extends number = number> {
 			buffer.typeField(type, TY_FLAGS) !== TYF_OBJECT ||
 			(shape & (TYS_CLASS | TYS_INTERFACE | TYS_ANONYMOUS)) === 0 ||
 			(shape &
-				~(TYS_CLASS | TYS_INTERFACE | TYS_ANONYMOUS | TYS_INEXACT)) !==
+				~(
+					TYS_CLASS |
+					TYS_INTERFACE |
+					TYS_ANONYMOUS |
+					TYS_INEXACT |
+					TYS_CALLABLE
+				)) !==
 				0
 		) {
 			return false;
 		}
+
+		structure.callable ||= (shape & TYS_CALLABLE) !== 0;
 
 		// A base reached along two paths is listed once.
 		if (structure.records.indexOf(type) !== -1) {
@@ -6595,6 +6616,7 @@ export class Types<TNode extends number = number> {
 			names: [],
 			indexes: [],
 			libIndexes: 0,
+			callable: false,
 		};
 
 		if (
@@ -6603,7 +6625,8 @@ export class Types<TNode extends number = number> {
 				(TYS_CLASS | TYS_INTERFACE | TYS_ANONYMOUS)) ===
 				0 ||
 			!this.#collectStructure(resolved, spread, depth - 1, null) ||
-			spread.libIndexes !== 0
+			spread.libIndexes !== 0 ||
+			spread.callable
 		) {
 			return null;
 		}
@@ -6986,12 +7009,20 @@ export class Types<TNode extends number = number> {
 					continue;
 				}
 
+				// The record's shape says it has one, and no list does.
+				if (
+					memberKind === N_TSCallSignatureDeclaration ||
+					memberKind === N_TSConstructSignatureDeclaration
+				) {
+					continue;
+				}
+
 				const indexes =
 					memberKind === N_TSIndexSignature
 						? this.#indexSignaturesAt(member)
 						: null;
 
-				// A call signature, or a key that is no key type this reads.
+				// A key that is no key type this reads.
 				if (indexes === null) {
 					return null;
 				}
