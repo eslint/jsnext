@@ -791,6 +791,28 @@ const PRIMITIVE_KINDS = [
 	TYF_BOOLEAN,
 ];
 
+/**
+ * One block of a namespace that several blocks declare, and what all of
+ * them export between them: a name read inside any one of them may be
+ * what another exports.
+ */
+interface SharedBlock {
+	/** Where the block's `TSModuleDeclaration` starts. */
+	start: number;
+
+	/** Where it ends. */
+	end: number;
+
+	/** Scope symbol ID of what the namespace exports as a type, by name. */
+	types: Map<string, number>;
+
+	/** The same, of what it exports as a value. */
+	values: Map<string, number>;
+
+	/** The same, of the namespaces it exports. */
+	spaces: Map<string, number>;
+}
+
 /** An interface's declarations so far, for merging the ones that follow. */
 interface InterfaceMerge {
 	/** The interface's type ID. */
@@ -1748,6 +1770,26 @@ export class TypesWalker {
 	readonly #interfaces = new Map<number, InterfaceMerge>();
 
 	/**
+	 * Scope symbol ID to every declaration of an interface that several
+	 * blocks of one namespace export: the `TSInterfaceDeclaration` nodes, in
+	 * source order. The scope analysis gives each block's a symbol of its
+	 * own, and the walk reads them all as the first's.
+	 */
+	readonly #sharedInterfaces = new Map<number, number[]>();
+
+	/**
+	 * Scope symbol ID to the scope symbols it stands for: those of the
+	 * later blocks' declarations of a name several blocks export.
+	 */
+	readonly #sharedSymbols = new Map<number, number[]>();
+
+	/**
+	 * Every block of a namespace that several blocks declare, an outer one
+	 * before those inside it. Empty for most files.
+	 */
+	readonly #sharedBlocks: SharedBlock[] = [];
+
+	/**
 	 * Overloaded type ID to its signatures in the order a call tries them.
 	 * Only a record whose order differs from the one it lists has an entry.
 	 */
@@ -2287,6 +2329,8 @@ export class TypesWalker {
 	 * @returns Nothing.
 	 */
 	build(): void {
+		this.#shareBlocks([0], 0);
+		this.#sharedBlocks.sort((a, b) => a.start - b.start);
 		this.#findDeprecated();
 		this.#declare(this.#reader.root);
 
@@ -3601,6 +3645,423 @@ export class TypesWalker {
 	}
 
 	/**
+	 * Gives what several blocks of one namespace export under one name one
+	 * scope symbol, the first's, where the checker merges them: an
+	 * interface each block declares, and a namespace each block declares.
+	 * `namespace Intl { interface NumberFormat { … } }` written once for
+	 * each version of the language is one `NumberFormat`. The scope
+	 * analysis gives each block a scope of its own, so each declaration has
+	 * a symbol of its own there; from here on the identifier that declares
+	 * a later one declares the first, and a reference to a later one
+	 * resolves to the first.
+	 *
+	 * A block exports what it writes `export` before, and an ambient one
+	 * everything, unless it holds a list of exported names. Only a name
+	 * whose every declaration in its block is an interface, or is a
+	 * namespace, is shared: a class beside it keeps what it had. An
+	 * interface may have a variable of its name beside it,
+	 * `var NumberFormat: NumberFormatConstructor`, which the name goes on
+	 * meaning as a value.
+	 * @param blocks The `TSModuleDeclaration` node of each block of one
+	 *      namespace, in source order; `0` alone for the program, and an
+	 *      ambient module's alone.
+	 * @param ambient A bit for each block, from the lowest: whether it is
+	 *      ambient.
+	 * @returns Nothing.
+	 */
+	#shareBlocks(blocks: readonly number[], ambient: number): void {
+		const reader = this.#reader;
+		const interfaces = new Map<string, number[]>();
+		const first = new Map<string, number>();
+		const namespaces = new Map<number, number[]>();
+
+		for (let i = 0; i < blocks.length; i++) {
+			const list = this.#blockList(blocks[i]);
+			const size = reader.listSize(list);
+			const declared = (ambient & (1 << i)) !== 0;
+			const all = declared && this.#exportsAll(list);
+
+			for (let j = 0; j < size; j++) {
+				let statement = reader.listItem(list, j);
+				let exported = all;
+
+				if (reader.kind(statement) === N_ExportNamedDeclaration) {
+					statement = reader.field(statement, NODE_A);
+					exported = true;
+				}
+
+				const kind = statement === 0 ? 0 : reader.kind(statement);
+
+				if (
+					kind !== N_TSInterfaceDeclaration &&
+					kind !== N_TSModuleDeclaration
+				) {
+					continue;
+				}
+
+				const id = reader.field(statement, NODE_A);
+				const inside =
+					declared || (reader.flags(statement) & NF_DECLARE) !== 0;
+				let symbol =
+					reader.kind(id) === N_Identifier &&
+					!(
+						kind === N_TSModuleDeclaration &&
+						this.#ast.isGlobalModule(statement)
+					)
+						? this.#declaredSymbol(id)
+						: -1;
+
+				// A block of no namespace the walk reads is read by itself.
+				if (symbol === -1) {
+					if (kind === N_TSModuleDeclaration) {
+						this.#shareBlocks([statement], inside ? 1 : 0);
+					}
+
+					continue;
+				}
+
+				if (exported && blocks.length > 1) {
+					const name =
+						(kind === N_TSInterfaceDeclaration ? "i:" : "n:") +
+						this.#ast.name(id);
+					const shared = first.get(name);
+					let known = shared === symbol;
+
+					if (shared === undefined) {
+						known = this.#declaresOnly(
+							symbol,
+							kind,
+							kind === N_TSInterfaceDeclaration,
+						);
+
+						if (known) {
+							first.set(name, symbol);
+						}
+					} else if (
+						!known &&
+						this.#declaresOnly(
+							symbol,
+							kind,
+							kind === N_TSInterfaceDeclaration,
+						)
+					) {
+						this.#shareSymbol(symbol, shared);
+						symbol = shared;
+						known = true;
+					}
+
+					if (known && kind === N_TSInterfaceDeclaration) {
+						let nodes = interfaces.get(name);
+
+						if (nodes === undefined) {
+							nodes = [];
+							interfaces.set(name, nodes);
+						}
+
+						nodes.push(statement);
+
+						if (nodes.length > 1) {
+							this.#sharedInterfaces.set(symbol, nodes);
+						}
+					}
+				}
+
+				if (kind === N_TSModuleDeclaration) {
+					let inner = namespaces.get(symbol);
+
+					if (inner === undefined) {
+						inner = [];
+						namespaces.set(symbol, inner);
+					}
+
+					// The block, then whether it is ambient.
+					inner.push(statement, inside ? 1 : 0);
+				}
+			}
+		}
+
+		if (blocks.length > 1) {
+			this.#shareExports(blocks, ambient);
+		}
+
+		for (const inner of namespaces.values()) {
+			const nodes: number[] = [];
+			let bits = 0;
+
+			// A bit for each block is all there is room for.
+			for (let i = 0; i < inner.length && nodes.length < 31; i += 2) {
+				bits |= inner[i + 1] << nodes.length;
+				nodes.push(inner[i]);
+			}
+
+			this.#shareBlocks(nodes, bits);
+		}
+	}
+
+	/**
+	 * Notes what the blocks of one namespace export between them, for a
+	 * name read in one block and declared in another: the first
+	 * declaration of each name as a type, as a value, and as a namespace.
+	 * @param blocks The `TSModuleDeclaration` node of each block.
+	 * @param ambient A bit for each block: whether it is ambient.
+	 * @returns Nothing.
+	 */
+	#shareExports(blocks: readonly number[], ambient: number): void {
+		const reader = this.#reader;
+		const types = new Map<string, number>();
+		const values = new Map<string, number>();
+		const spaces = new Map<string, number>();
+
+		for (let i = 0; i < blocks.length; i++) {
+			const list = this.#blockList(blocks[i]);
+			const size = reader.listSize(list);
+			const all = (ambient & (1 << i)) !== 0 && this.#exportsAll(list);
+
+			for (let j = 0; j < size; j++) {
+				let statement = reader.listItem(list, j);
+				let exported = all;
+
+				if (reader.kind(statement) === N_ExportNamedDeclaration) {
+					statement = reader.field(statement, NODE_A);
+					exported = true;
+				}
+
+				if (statement === 0 || !exported) {
+					continue;
+				}
+
+				const kind = reader.kind(statement);
+
+				this.#eachDeclaredName(statement, id => {
+					const symbol = this.#declaredSymbol(id);
+					const name = this.#ast.name(id);
+
+					if (symbol === -1) {
+						return;
+					}
+
+					if (kind === N_TSModuleDeclaration) {
+						if (!spaces.has(name)) {
+							spaces.set(name, symbol);
+						}
+
+						return;
+					}
+
+					if (
+						kind !== N_TSInterfaceDeclaration &&
+						kind !== N_TSTypeAliasDeclaration &&
+						!values.has(name)
+					) {
+						values.set(name, symbol);
+					}
+
+					if (
+						(kind === N_TSInterfaceDeclaration ||
+							kind === N_TSTypeAliasDeclaration ||
+							kind === N_ClassDeclaration ||
+							kind === N_TSEnumDeclaration) &&
+						!types.has(name)
+					) {
+						types.set(name, symbol);
+					}
+				});
+			}
+
+			this.#sharedBlocks.push({
+				start: reader.start(blocks[i]),
+				end: reader.end(blocks[i]),
+				types,
+				values,
+				spaces,
+			});
+		}
+	}
+
+	/**
+	 * What a name read inside a block of a namespace is where another
+	 * block of the namespace exports it: `A` in
+	 * `namespace N { const a: A }` beside `namespace N { export interface A
+	 * { } }`. The scope analysis reads each block by itself, and resolves
+	 * such a name to whatever a scope around the namespace declares, or to
+	 * nothing. A name the block itself declares, or something inside it
+	 * does, is nearer and is left as it is.
+	 * @param ident The identifier node index.
+	 * @param namespaceFlag `RF_VALUE` or `RF_TYPE`: which meaning of the
+	 *      name to find, `0` for any.
+	 * @returns The scope symbol ID, `-1` when no block around the name
+	 *      has such an export nearer than what the name resolves to.
+	 */
+	#sharedExport(ident: number, namespaceFlag: number): number {
+		const reader = this.#reader;
+		const scope = this.#scope;
+		const shared = this.#sharedBlocks;
+
+		if (reader.kind(ident) !== N_Identifier) {
+			return -1;
+		}
+
+		const refs = scope.referencesAtIdentifier(this.#handle(ident));
+		const at = reader.start(ident);
+		let name: string | null = null;
+
+		// Innermost first: the one that starts last.
+		for (let i = shared.length - 1; i >= 0; i--) {
+			const block = shared[i];
+
+			if (block.start > at || block.end <= at) {
+				continue;
+			}
+
+			// What the name resolves to inside the block is nearer.
+			for (let j = 0; j < refs.length; j++) {
+				const resolved = scope.referenceField(refs[j], R_RESOLVED);
+
+				if (resolved === 0 || this.#isLibGlobal(resolved - 1)) {
+					continue;
+				}
+
+				const defs = scope.listItems(
+					scope.symbolField(resolved - 1, V_DEFINITIONS),
+				);
+				const start =
+					defs.length === 0
+						? -1
+						: reader.start(
+								this.#nodeAt(
+									scope.definitionField(defs[0], D_NODE),
+								),
+							);
+
+				if (start >= block.start && start < block.end) {
+					return -1;
+				}
+			}
+
+			name ??= this.#ast.name(ident);
+
+			let found =
+				namespaceFlag === RF_VALUE ? undefined : block.types.get(name);
+
+			if (found === undefined && namespaceFlag !== RF_TYPE) {
+				found = block.values.get(name);
+			}
+
+			found ??= block.spaces.get(name);
+
+			if (found !== undefined) {
+				return found;
+			}
+		}
+
+		return -1;
+	}
+
+	/**
+	 * Whether an ambient block exports everything it declares: one with
+	 * no export of its own that is no declaration, `export {}` or
+	 * `export =`.
+	 * @param list The block's statement list handle.
+	 * @returns `true` when it has none.
+	 */
+	#exportsAll(list: number): boolean {
+		const reader = this.#reader;
+		const size = reader.listSize(list);
+
+		for (let i = 0; i < size; i++) {
+			const statement = reader.listItem(list, i);
+			const kind = reader.kind(statement);
+
+			if (
+				kind === N_ExportAllDeclaration ||
+				kind === N_ExportDefaultDeclaration ||
+				kind === N_TSExportAssignment ||
+				(kind === N_ExportNamedDeclaration &&
+					reader.field(statement, NODE_A) === 0)
+			) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * The statement list of a namespace declaration's block.
+	 * @param node The `TSModuleDeclaration` node's index, `0` for the
+	 *      program.
+	 * @returns The list handle, `0` for a declaration with no block.
+	 */
+	#blockList(node: number): number {
+		const reader = this.#reader;
+
+		if (node === 0) {
+			return reader.field(reader.root, NODE_A);
+		}
+
+		const body = reader.field(node, NODE_B);
+
+		return body === 0 || reader.kind(body) !== N_TSModuleBlock
+			? 0
+			: reader.field(body, NODE_A);
+	}
+
+	/**
+	 * Whether every declaration of a scope symbol is of one kind.
+	 * @param symbol The scope symbol ID.
+	 * @param kind The node kind.
+	 * @param variables Whether a variable's declaration may be among them.
+	 * @returns `true` when each definition's node is of that kind.
+	 */
+	#declaresOnly(symbol: number, kind: number, variables: boolean): boolean {
+		const scope = this.#scope;
+		const defs = scope.listItems(scope.symbolField(symbol, V_DEFINITIONS));
+
+		for (let i = 0; i < defs.length; i++) {
+			const declared = this.#reader.kind(
+				this.#nodeAt(scope.definitionField(defs[i], D_NODE)),
+			);
+
+			if (
+				declared !== kind &&
+				!(variables && declared === N_VariableDeclarator)
+			) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Makes one scope symbol stand for another: what declares the one
+	 * declares the other, and a reference to it resolves to the other.
+	 * @param symbol The scope symbol ID to replace.
+	 * @param shared The scope symbol ID that stands for it.
+	 * @returns Nothing.
+	 */
+	#shareSymbol(symbol: number, shared: number): void {
+		const scope = this.#scope;
+		const idents = scope.listItems(
+			scope.symbolField(symbol, V_IDENTIFIERS),
+		);
+
+		const others = this.#sharedSymbols.get(shared);
+
+		if (others === undefined) {
+			this.#sharedSymbols.set(shared, [symbol]);
+		} else {
+			others.push(symbol);
+		}
+
+		this.#canonical[symbol] = shared;
+
+		for (let i = 0; i < idents.length; i++) {
+			this.#symbolOfIdent.set(idents[i], shared);
+		}
+	}
+
+	/**
 	 * Visits each statement of a namespace declaration's body, with an
 	 * `export` in front of a declaration taken off.
 	 * @param node The `TSModuleDeclaration` node's index.
@@ -4657,6 +5118,15 @@ export class TypesWalker {
 			return false;
 		}
 
+		// Every block's declarations, for a name several blocks share.
+		const others = this.#sharedSymbols.get(symbol);
+
+		for (let i = 0; others !== undefined && i < others.length; i++) {
+			if (!this.#findsDeprecated(others[i])) {
+				return false;
+			}
+		}
+
 		const defs = scope.listItems(scope.symbolField(symbol, V_DEFINITIONS));
 		let overloaded = false;
 
@@ -4787,7 +5257,17 @@ export class TypesWalker {
 			const resolved = scope.referenceField(i, R_RESOLVED);
 			const ident = scope.referenceField(i, R_IDENTIFIER);
 
-			if (resolved === 0) {
+			// What another block of the namespace around it exports.
+			const shared =
+				this.#sharedBlocks.length === 0
+					? -1
+					: this.#sharedExport(this.#nodeAt(ident), 0);
+
+			if (shared !== -1) {
+				if (this.#isDeprecatedSymbol(shared)) {
+					this.#builder.addDeprecated(ident);
+				}
+			} else if (resolved === 0) {
 				const name = scope.string(scope.referenceField(i, R_NAME));
 
 				// A name nothing declares is the library's, if anything's.
@@ -4802,8 +5282,8 @@ export class TypesWalker {
 					}
 				}
 			} else if (
-				this.#isDeprecatedSymbol(resolved - 1) &&
-				this.#symbolOfIdent.get(ident) !== resolved - 1
+				this.#isDeprecatedSymbol(this.#canonical[resolved - 1]) &&
+				this.#symbolOfIdent.get(ident) !== this.#canonical[resolved - 1]
 			) {
 				this.#builder.addDeprecated(ident);
 			}
@@ -4963,6 +5443,15 @@ export class TypesWalker {
 		const refs = this.#scope.referencesAtIdentifier(this.#handle(ident));
 		let fallback = -1;
 
+		// Another block of the namespace around it may export the name.
+		if (this.#sharedBlocks.length !== 0 && refs.length !== 0) {
+			const shared = this.#sharedExport(ident, namespaceFlag);
+
+			if (shared !== -1) {
+				return shared;
+			}
+		}
+
 		for (let i = 0; i < refs.length; i++) {
 			const resolved = this.#scope.referenceField(refs[i], R_RESOLVED);
 
@@ -4998,7 +5487,11 @@ export class TypesWalker {
 	#isUnresolved(ident: number): boolean {
 		const refs = this.#scope.referencesAtIdentifier(this.#handle(ident));
 
-		if (refs.length === 0) {
+		if (
+			refs.length === 0 ||
+			(this.#sharedBlocks.length !== 0 &&
+				this.#sharedExport(ident, 0) !== -1)
+		) {
 			return false;
 		}
 
@@ -8122,17 +8615,25 @@ export class TypesWalker {
 		const given = args === 0 ? 0 : builder.poolCount(args);
 		const defs = scope.listItems(scope.symbolField(symbol, V_DEFINITIONS));
 		const imported = this.#importedAliases.get(symbol);
+		const shared = this.#sharedInterfaces.get(symbol);
 		const from: number[] = [];
 		const to: number[] = [];
+		let lists = shared === undefined ? defs.length : shared.length;
 
 		// An imported alias has one list, and no declaration here to read.
-		for (let i = 0; i < (imported === undefined ? defs.length : 1); i++) {
+		if (imported !== undefined) {
+			lists = 1;
+		}
+
+		for (let i = 0; i < lists; i++) {
 			let parameters = imported;
 
 			if (parameters === undefined) {
-				const node = this.#nodeAt(
-					scope.definitionField(defs[i], D_NODE),
-				);
+				// Every block's declaration, for an interface several share.
+				const node =
+					shared === undefined
+						? this.#nodeAt(scope.definitionField(defs[i], D_NODE))
+						: shared[i];
 				const kind = reader.kind(node);
 
 				if (
@@ -15262,6 +15763,13 @@ export class TypesWalker {
 	 */
 	#isLibReference(ident: number): boolean {
 		const refs = this.#scope.referencesAtIdentifier(this.#handle(ident));
+
+		if (
+			this.#sharedBlocks.length !== 0 &&
+			this.#sharedExport(ident, 0) !== -1
+		) {
+			return false;
+		}
 
 		for (let i = 0; i < refs.length; i++) {
 			const resolved = this.#scope.referenceField(refs[i], R_RESOLVED);

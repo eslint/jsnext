@@ -2352,20 +2352,19 @@ its boxing interface, since the buffer made ahead of time for the
 primitives is an object literal's and has no such list.
 
 A type declared inside a namespace of the library's, `Intl.Collator`,
-is found by its own name where the library declares it once. The library
-adds to `Intl.NumberFormat` in a `namespace Intl` block for each version
-of the language, and the walk makes a record of each block's interface
-without merging them — a namespace names the first, and nothing leads to
-the rest — so a name more than one class or interface of the buffer
-carries is no type any one record is, and every query that reads the
-record answers "no idea" for it: the members, the bases, the index
-signatures. Only its type arguments are read, since every declaration
-writes the same type parameters. A record found this way has its
+is found by its own name. The library adds to `Intl.NumberFormat` in a
+`namespace Intl` block for each version of the language, and the walk
+makes one record of them all, as it does of
+[an interface several blocks of any namespace declare](#a-namespace-written-in-several-blocks).
+A name more than one class or interface of the buffer still carries is
+no type any one record is, and every query that reads the record answers
+"no idea" for it: the members, the bases, the index signatures. Only its
+type arguments are read, since every declaration writes the same type
+parameters. A record found this way has its
 members under a symbol on its own `TP_EXTRA` list, where a record at the
 library's top is looked up in the list made beside the buffer.
 
-Not read this way: a tuple, which has members by position; a type a
-namespace declares more than once; and a
+Not read this way: a tuple, which has members by position; and a
 type the file declares more of or a buffer given as a global adds to,
 where the library's signature of a member may be one of several. The
 lists of names — `propertyNamesById()` and the rest — still come from
@@ -2913,6 +2912,53 @@ working as designed.
     has seen them all, and every declaration's node answers with that one
     type. A class that already owns the name keeps it: an interface that
     follows a class adds nothing to the class's instance type.
+
+### A namespace written in several blocks
+
+`namespace N { … }` written twice is one namespace, and the scope
+analysis gives each block a scope of its own: an interface both blocks
+declare has two scope symbols, and a name one block reads and the other
+declares resolves to whatever is around the namespace, or to nothing.
+The walk joins them before its declaration pass, in `#shareBlocks()`,
+which reads the program's statements and each namespace's blocks
+together, outermost first.
+
+- **An interface each block exports is one interface.** The identifier
+  that declares a later one is made to declare the first's scope symbol,
+  and a reference to a later one resolves to the first, so everything
+  above — one record, every declaration's members in source order,
+  overloads joined — applies as it does to two declarations in one
+  scope. Each declaration's type parameters take the reference's
+  arguments. A namespace each block exports is joined the same way, so
+  `N.M.A` is one interface however `N` and `M` are split. A block
+  exports what it writes `export` before, and an ambient block
+  everything it declares unless it holds an export that is no
+  declaration, `export {}` — the checker's rule. A name is joined only
+  where every declaration of it in its block is an interface, with or
+  without a variable of the name beside it
+  (`var NumberFormat: NumberFormatConstructor`), or is a namespace: a
+  class and an interface in different blocks stay two records, and so do
+  the blocks of a namespace with a dotted name, `namespace N.M`, or of
+  one written inside a function.
+- **A name read in one block may be what another exports.** Where a
+  reference sits inside a block of a namespace with several, and what it
+  resolves to is not declared inside that block, the walk looks the name
+  up among what the namespace's blocks export between them — as a type,
+  as a value, or as a namespace, whichever the reference asks for — and
+  then in each namespace further out, before taking what the scope
+  analysis found. That is the order the checker resolves in, and it is
+  what makes `interface Date` in one block of a namespace the `Date`
+  another block of it means, rather than the library's.
+- **A joined name is deprecated where every block says so.** The
+  checker reports a use of an interface some declaration of which is
+  marked `@deprecated`; the walk claims it only where each block's
+  declaration is, which is never more than the checker does. A name
+  another block exports is deprecated or not by that export, not by a
+  name of the library's that is spelled the same.
+
+Both are what the library's own `namespace Intl` needs: it is written
+once for each version of the language, each block adding members to
+`NumberFormat` and naming types an earlier block declared.
 
 ## Conformance
 

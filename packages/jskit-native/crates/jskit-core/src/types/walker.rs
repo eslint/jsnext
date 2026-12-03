@@ -277,6 +277,20 @@ const OPEN_ENTRY: MemberEntry = MemberEntry {
     node: 0,
 };
 
+/// What the blocks of one namespace that several blocks declare export
+/// between them: a name read inside any one of them may be what another
+/// exports.
+struct SharedExports {
+    /// Scope symbol ID of what the namespace exports as a type, by name.
+    types: HashMap<Vec<u16>, u32>,
+
+    /// The same, of what it exports as a value.
+    values: HashMap<Vec<u16>, u32>,
+
+    /// The same, of the namespaces it exports.
+    spaces: HashMap<Vec<u16>, u32>,
+}
+
 /// An interface's declarations so far, for merging the ones that follow.
 struct InterfaceMerge {
     /// The interface's type ID.
@@ -926,6 +940,24 @@ pub struct TypesWalker<'a, 'b> {
     /// Scope symbol ID to its index in `interfaces`.
     interface_of: HashMap<u32, usize>,
 
+    /// Scope symbol ID to every declaration of an interface that several
+    /// blocks of one namespace export: the `TSInterfaceDeclaration` nodes,
+    /// in source order. The scope analysis gives each block's a symbol of
+    /// its own, and the walk reads them all as the first's.
+    shared_interfaces: HashMap<u32, Vec<u32>>,
+
+    /// Scope symbol ID to the scope symbols it stands for: those of the
+    /// later blocks' declarations of a name several blocks export.
+    shared_symbols: HashMap<u32, Vec<u32>>,
+
+    /// Every block of a namespace that several blocks declare, an outer one
+    /// before those inside it: where its `TSModuleDeclaration` starts and
+    /// ends, and its index in `shared_exports`. Empty for most files.
+    shared_blocks: Vec<(u32, u32, usize)>,
+
+    /// What the blocks of each such namespace export between them.
+    shared_exports: Vec<SharedExports>,
+
     /// Overloaded type ID to its signatures in the order a call tries them.
     /// Only a record whose order differs from the one it lists has an entry.
     candidates: HashMap<u32, Vec<u32>>,
@@ -1534,6 +1566,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             overloads: Vec::new(),
             interfaces: Vec::new(),
             interface_of: HashMap::new(),
+            shared_interfaces: HashMap::new(),
+            shared_symbols: HashMap::new(),
+            shared_blocks: Vec::new(),
+            shared_exports: Vec::new(),
             candidates: HashMap::new(),
             declared_enums: HashSet::new(),
             declared_aliases: HashSet::new(),
@@ -1664,6 +1700,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// Runs both passes over the whole program.
     pub fn build(&mut self) {
+        self.share_blocks(&[0], 0);
+        self.shared_blocks.sort_by_key(|block| block.0);
         self.find_own_globals();
         self.find_deprecated();
         self.declare(self.ast.root);
@@ -2860,6 +2898,366 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
     }
 
+    /// Gives what several blocks of one namespace export under one name one
+    /// scope symbol, the first's, where the checker merges them: an
+    /// interface each block declares, and a namespace each block declares.
+    /// `namespace Intl { interface NumberFormat { … } }` written once for
+    /// each version of the language is one `NumberFormat`. The scope
+    /// analysis gives each block a scope of its own, so each declaration has
+    /// a symbol of its own there; from here on the identifier that declares
+    /// a later one declares the first, and a reference to a later one
+    /// resolves to the first.
+    ///
+    /// A block exports what it writes `export` before, and an ambient one
+    /// everything, unless it holds a list of exported names. Only a name
+    /// whose every declaration in its block is an interface, or is a
+    /// namespace, is shared: a class beside it keeps what it had. An
+    /// interface may have a variable of its name beside it,
+    /// `var NumberFormat: NumberFormatConstructor`, which the name goes on
+    /// meaning as a value.
+    ///
+    /// `blocks` is the `TSModuleDeclaration` node of each block of one
+    /// namespace, in source order; `0` alone for the program, and an
+    /// ambient module's alone. `ambient` has a bit for each block, from the
+    /// lowest: whether it is ambient.
+    fn share_blocks(&mut self, blocks: &[u32], ambient: u32) {
+        let ast = self.ast;
+        let mut interfaces: HashMap<Vec<u16>, Vec<u32>> = HashMap::new();
+        let mut first: HashMap<(bool, Vec<u16>), u32> = HashMap::new();
+        let mut namespaces: Vec<(u32, Vec<u32>)> = Vec::new();
+
+        for (i, &block) in blocks.iter().enumerate() {
+            let list = self.block_list(block);
+            let size = ast.raw_list_size(list);
+            let declared = (ambient & (1 << i)) != 0;
+            let all = declared && self.exports_all(list);
+
+            for j in 0..size {
+                let mut statement = ast.raw_list_item(list, j);
+                let mut exported = all;
+
+                if ast.kind(statement) == N_EXPORT_NAMED_DECLARATION {
+                    statement = ast.field(statement, NODE_A);
+                    exported = true;
+                }
+
+                if statement == 0 {
+                    continue;
+                }
+
+                let kind = ast.kind(statement);
+
+                if kind != N_TS_INTERFACE_DECLARATION && kind != N_TS_MODULE_DECLARATION {
+                    continue;
+                }
+
+                let id = ast.field(statement, NODE_A);
+                let inside = declared || (ast.flags(statement) & NF_DECLARE) != 0;
+                let found = if ast.kind(id) == N_IDENTIFIER
+                    && !(kind == N_TS_MODULE_DECLARATION && ast.is_global_module(statement))
+                {
+                    self.declared_symbol(id)
+                } else {
+                    -1
+                };
+
+                // A block of no namespace the walk reads is read by itself.
+                if found == -1 {
+                    if kind == N_TS_MODULE_DECLARATION {
+                        self.share_blocks(&[statement], u32::from(inside));
+                    }
+
+                    continue;
+                }
+
+                let mut symbol = found as u32;
+
+                if exported && blocks.len() > 1 {
+                    let name = ast.name(id);
+                    let key = (kind == N_TS_INTERFACE_DECLARATION, name.clone());
+                    let mut known = true;
+
+                    match first.get(&key).copied() {
+                        None => {
+                            known =
+                                self.declares_only(symbol, kind, kind == N_TS_INTERFACE_DECLARATION);
+
+                            if known {
+                                first.insert(key, symbol);
+                            }
+                        }
+                        Some(shared) => {
+                            if shared != symbol {
+                                known =
+                                    self.declares_only(symbol, kind, kind == N_TS_INTERFACE_DECLARATION);
+
+                                if known {
+                                    self.share_symbol(symbol, shared);
+                                    symbol = shared;
+                                }
+                            }
+                        }
+                    }
+
+                    if known && kind == N_TS_INTERFACE_DECLARATION {
+                        let nodes = interfaces.entry(name).or_default();
+
+                        nodes.push(statement);
+
+                        if nodes.len() > 1 {
+                            self.shared_interfaces.insert(symbol, nodes.clone());
+                        }
+                    }
+                }
+
+                if kind == N_TS_MODULE_DECLARATION {
+                    let at = match namespaces.iter().position(|entry| entry.0 == symbol) {
+                        Some(at) => at,
+                        None => {
+                            namespaces.push((symbol, Vec::new()));
+                            namespaces.len() - 1
+                        }
+                    };
+
+                    // The block, then whether it is ambient.
+                    namespaces[at].1.push(statement);
+                    namespaces[at].1.push(u32::from(inside));
+                }
+            }
+        }
+
+        if blocks.len() > 1 {
+            self.share_exports(blocks, ambient);
+        }
+
+        for (_, inner) in &namespaces {
+            let mut nodes: Vec<u32> = Vec::new();
+            let mut bits = 0u32;
+            let mut i = 0;
+
+            // A bit for each block is all there is room for.
+            while i < inner.len() && nodes.len() < 31 {
+                bits |= inner[i + 1] << nodes.len();
+                nodes.push(inner[i]);
+                i += 2;
+            }
+
+            self.share_blocks(&nodes, bits);
+        }
+    }
+
+    /// Notes what the blocks of one namespace export between them, for a
+    /// name read in one block and declared in another: the first
+    /// declaration of each name as a type, as a value, and as a namespace.
+    fn share_exports(&mut self, blocks: &[u32], ambient: u32) {
+        let ast = self.ast;
+        let mut exports = SharedExports {
+            types: HashMap::new(),
+            values: HashMap::new(),
+            spaces: HashMap::new(),
+        };
+        let group = self.shared_exports.len();
+
+        for (i, &block) in blocks.iter().enumerate() {
+            let list = self.block_list(block);
+            let size = ast.raw_list_size(list);
+            let all = (ambient & (1 << i)) != 0 && self.exports_all(list);
+
+            for j in 0..size {
+                let mut statement = ast.raw_list_item(list, j);
+                let mut exported = all;
+
+                if ast.kind(statement) == N_EXPORT_NAMED_DECLARATION {
+                    statement = ast.field(statement, NODE_A);
+                    exported = true;
+                }
+
+                if statement == 0 || !exported {
+                    continue;
+                }
+
+                let kind = ast.kind(statement);
+
+                for id in self.declared_names(statement) {
+                    let symbol = self.declared_symbol(id);
+
+                    if symbol == -1 {
+                        continue;
+                    }
+
+                    let symbol = symbol as u32;
+                    let name = ast.name(id);
+
+                    if kind == N_TS_MODULE_DECLARATION {
+                        exports.spaces.entry(name).or_insert(symbol);
+                        continue;
+                    }
+
+                    if kind != N_TS_INTERFACE_DECLARATION && kind != N_TS_TYPE_ALIAS_DECLARATION {
+                        exports.values.entry(name.clone()).or_insert(symbol);
+                    }
+
+                    if kind == N_TS_INTERFACE_DECLARATION
+                        || kind == N_TS_TYPE_ALIAS_DECLARATION
+                        || kind == N_CLASS_DECLARATION
+                        || kind == N_TS_ENUM_DECLARATION
+                    {
+                        exports.types.entry(name).or_insert(symbol);
+                    }
+                }
+            }
+
+            self.shared_blocks
+                .push((ast.start(block), ast.end(block), group));
+        }
+
+        self.shared_exports.push(exports);
+    }
+
+    /// What a name read inside a block of a namespace is where another
+    /// block of the namespace exports it: `A` in
+    /// `namespace N { const a: A }` beside `namespace N { export interface A
+    /// { } }`. The scope analysis reads each block by itself, and resolves
+    /// such a name to whatever a scope around the namespace declares, or to
+    /// nothing. A name the block itself declares, or something inside it
+    /// does, is nearer and is left as it is.
+    ///
+    /// `namespace_flag` is `RF_VALUE` or `RF_TYPE`, which meaning of the
+    /// name to find, or `0` for any. Returns `-1` when no block around the
+    /// name has such an export nearer than what the name resolves to.
+    fn shared_export(&self, ident: u32, namespace_flag: u32) -> i64 {
+        let ast = self.ast;
+
+        if ast.kind(ident) != N_IDENTIFIER {
+            return -1;
+        }
+
+        let refs = self.references_at(self.handle(ident));
+        let at = ast.start(ident);
+        let mut name: Option<Vec<u16>> = None;
+
+        // Innermost first: the one that starts last.
+        for &(start, end, group) in self.shared_blocks.iter().rev() {
+            if start > at || end <= at {
+                continue;
+            }
+
+            // What the name resolves to inside the block is nearer.
+            for &reference in &refs {
+                let resolved = self.reference_field(reference, R_RESOLVED);
+
+                if resolved == 0 || self.is_lib_global(resolved - 1) {
+                    continue;
+                }
+
+                let defs = scope_symbol_field(self.scope_words, resolved - 1, V_DEFINITIONS);
+
+                if scope_list_count(self.scope_words, defs) == 0 {
+                    continue;
+                }
+
+                let def = scope_list_item(self.scope_words, defs, 0);
+                let declared =
+                    ast.start(self.node_at(scope_definition_field(self.scope_words, def, D_NODE)));
+
+                if declared >= start && declared < end {
+                    return -1;
+                }
+            }
+
+            let name = name.get_or_insert_with(|| ast.name(ident));
+            let exports = &self.shared_exports[group];
+            let mut found = if namespace_flag == RF_VALUE {
+                None
+            } else {
+                exports.types.get(name)
+            };
+
+            if found.is_none() && namespace_flag != RF_TYPE {
+                found = exports.values.get(name);
+            }
+
+            if let Some(&symbol) = found.or_else(|| exports.spaces.get(name)) {
+                return i64::from(symbol);
+            }
+        }
+
+        -1
+    }
+
+    /// Whether an ambient block exports everything it declares: one with
+    /// no export of its own that is no declaration, `export {}` or
+    /// `export =`.
+    fn exports_all(&self, list: u32) -> bool {
+        let ast = self.ast;
+
+        for i in 0..ast.raw_list_size(list) {
+            let statement = ast.raw_list_item(list, i);
+            let kind = ast.kind(statement);
+
+            if kind == N_EXPORT_ALL_DECLARATION
+                || kind == N_EXPORT_DEFAULT_DECLARATION
+                || kind == N_TS_EXPORT_ASSIGNMENT
+                || (kind == N_EXPORT_NAMED_DECLARATION && ast.field(statement, NODE_A) == 0)
+            {
+                return false;
+            }
+        }
+
+        true
+    }
+
+    /// The statement list of a namespace declaration's block, the
+    /// program's for `0`; `0` for a declaration with no block.
+    fn block_list(&self, node: u32) -> u32 {
+        let ast = self.ast;
+
+        if node == 0 {
+            return ast.field(ast.root, NODE_A);
+        }
+
+        let body = ast.field(node, NODE_B);
+
+        if body == 0 || ast.kind(body) != N_TS_MODULE_BLOCK {
+            0
+        } else {
+            ast.field(body, NODE_A)
+        }
+    }
+
+    /// Whether every declaration of a scope symbol is of one node kind,
+    /// a variable's declaration aside where `variables` says so.
+    fn declares_only(&self, symbol: u32, kind: u32, variables: bool) -> bool {
+        let defs = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
+
+        for i in 0..scope_list_count(self.scope_words, defs) {
+            let def = scope_list_item(self.scope_words, defs, i);
+            let declared = self
+                .ast
+                .kind(self.node_at(scope_definition_field(self.scope_words, def, D_NODE)));
+
+            if declared != kind && !(variables && declared == N_VARIABLE_DECLARATOR) {
+                return false;
+            }
+        }
+
+        true
+    }
+
+    /// Makes one scope symbol stand for another: what declares the one
+    /// declares the other, and a reference to it resolves to the other.
+    fn share_symbol(&mut self, symbol: u32, shared: u32) {
+        let idents = scope_symbol_field(self.scope_words, symbol, V_IDENTIFIERS);
+
+        self.shared_symbols.entry(shared).or_default().push(symbol);
+        self.canonical[symbol as usize] = shared;
+
+        for i in 0..scope_list_count(self.scope_words, idents) {
+            self.symbol_of_ident
+                .insert(scope_list_item(self.scope_words, idents, i), shared);
+        }
+    }
+
     /// Each statement of a namespace declaration's body, with an `export`
     /// in front of a declaration taken off, and whether one was there.
     fn namespace_statements(&self, node: u32) -> Vec<(u32, bool)> {
@@ -3760,6 +4158,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return false;
         }
 
+        // Every block's declarations, for a name several blocks share.
+        if let Some(others) = self.shared_symbols.get(&symbol).cloned() {
+            for other in others {
+                if !self.finds_deprecated(other) {
+                    return false;
+                }
+            }
+        }
+
         let defs_pool = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
         let count = scope_list_count(self.scope_words, defs_pool);
         let mut overloaded = false;
@@ -3811,7 +4218,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let resolved = self.reference_field(i, R_RESOLVED);
             let ident = self.reference_field(i, R_IDENTIFIER);
 
-            if resolved == 0 {
+            // What another block of the namespace around it exports.
+            let shared = if self.shared_blocks.is_empty() {
+                -1
+            } else {
+                self.shared_export(self.node_at(ident), 0)
+            };
+
+            if shared != -1 {
+                if self.is_deprecated_symbol(shared as u32) {
+                    self.builder.add_deprecated(ident);
+                }
+            } else if resolved == 0 {
                 let name = scope_string(self.scope_words, self.reference_field(i, R_NAME));
 
                 // A name nothing declares is the library's, if anything's.
@@ -3825,8 +4243,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         self.builder.add_deprecated(ident);
                     }
                 }
-            } else if self.is_deprecated_symbol(resolved - 1)
-                && self.symbol_of_ident.get(&ident) != Some(&(resolved - 1))
+            } else if self.is_deprecated_symbol(self.canonical[resolved as usize - 1])
+                && self.symbol_of_ident.get(&ident) != Some(&self.canonical[resolved as usize - 1])
             {
                 self.builder.add_deprecated(ident);
             }
@@ -4011,6 +4429,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let refs = self.references_at(self.handle(ident));
         let mut fallback: i64 = -1;
 
+        // Another block of the namespace around it may export the name.
+        if !self.shared_blocks.is_empty() && !refs.is_empty() {
+            let shared = self.shared_export(ident, namespace_flag);
+
+            if shared != -1 {
+                return shared;
+            }
+        }
+
         for &reference in &refs {
             let resolved = self.reference_field(reference, R_RESOLVED);
 
@@ -4045,7 +4472,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     fn is_unresolved(&self, ident: u32) -> bool {
         let refs = self.references_at(self.handle(ident));
 
-        if refs.is_empty() {
+        if refs.is_empty()
+            || (!self.shared_blocks.is_empty() && self.shared_export(ident, 0) != -1)
+        {
             return false;
         }
 
@@ -6726,8 +7155,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         };
         let defs_pool = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
         let imported = self.imported_aliases.get(&symbol).cloned();
+        let shared = self.shared_interfaces.get(&symbol).cloned();
         let count = if imported.is_some() {
             1
+        } else if let Some(nodes) = &shared {
+            nodes.len() as u32
         } else {
             scope_list_count(self.scope_words, defs_pool)
         };
@@ -6739,9 +7171,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let parameters = match &imported {
                 Some(list) => list.clone(),
                 None => {
-                    let def = scope_list_item(self.scope_words, defs_pool, i);
-                    let node =
-                        self.node_at(scope_definition_field(self.scope_words, def, D_NODE));
+                    // Every block's declaration, for an interface several share.
+                    let node = match &shared {
+                        Some(nodes) => nodes[i as usize],
+                        None => {
+                            let def = scope_list_item(self.scope_words, defs_pool, i);
+
+                            self.node_at(scope_definition_field(self.scope_words, def, D_NODE))
+                        }
+                    };
                     let kind = ast.kind(node);
 
                     if kind != N_CLASS_DECLARATION
@@ -12678,6 +13116,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// Whether an identifier names a global the `lib` option declared.
     fn is_lib_reference(&self, ident: u32) -> bool {
         let refs = self.references_at(self.handle(ident));
+
+        if !self.shared_blocks.is_empty() && self.shared_export(ident, 0) != -1 {
+            return false;
+        }
 
         for &reference in &refs {
             let resolved = self.reference_field(reference, R_RESOLVED);

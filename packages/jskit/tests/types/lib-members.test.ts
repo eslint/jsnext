@@ -195,17 +195,67 @@ collator; segments; locale; format; options;`;
 		expect(queries.getPropertyNames(use(code, "locale"))).toContain(
 			"language",
 		);
+	});
+
+	it("is read for a type several blocks of a namespace add to", () => {
+		const code = `declare const format: Intl.NumberFormat; declare const options: Intl.DateTimeFormatOptions;
+declare const plural: Intl.PluralRules;
+format; options; plural;`;
+		const { queries } = typesOf(code);
 
 		/*
-		 * One the library adds to in a later version's `namespace Intl`
-		 * has a record for each, and no one of them is the type.
+		 * The library adds to these in a `namespace Intl` for each
+		 * version of the language, and each is one type with them all.
 		 */
-		for (const name of ["format", "options"]) {
-			expect(queries.getPropertyNames(use(code, name))).toBeNull();
-			expect(queries.getBaseTypeIds(use(code, name))).toBeNull();
-			expect(queries.getIndexSignatures(use(code, name))).toBeNull();
-			expect(memberOf(queries, code, name, "format")).toBeNull();
-		}
+		expect(queries.getPropertyNames(use(code, "format"))).toEqual([
+			"format",
+			"resolvedOptions",
+			"formatToParts",
+			"formatRange",
+			"formatRangeToParts",
+		]);
+		expect(queries.getBaseTypeIds(use(code, "format"))).toEqual([]);
+		expect(queries.getIndexSignatures(use(code, "format"))).toEqual([]);
+		expect(memberOf(queries, code, "format", "format")).toBe(
+			"{ (number): string; (number | bigint): string; (number | bigint | StringNumericLiteral): string; }",
+		);
+		expect(memberOf(queries, code, "format", "formatRange")).toBe(
+			"(number | bigint | StringNumericLiteral, number | bigint | StringNumericLiteral) => string",
+		);
+		expect(memberOf(queries, code, "format", "resolvedOptions")).toBe(
+			"() => ResolvedNumberFormatOptions",
+		);
+
+		expect(queries.getPropertyNames(use(code, "options"))).toEqual([
+			"localeMatcher",
+			"weekday",
+			"era",
+			"year",
+			"month",
+			"day",
+			"hour",
+			"minute",
+			"second",
+			"timeZoneName",
+			"formatMatcher",
+			"hour12",
+			"timeZone",
+			"calendar",
+			"dayPeriod",
+			"numberingSystem",
+			"dateStyle",
+			"timeStyle",
+			"hourCycle",
+			"fractionalSecondDigits",
+		]);
+		expect(memberOf(queries, code, "options", "dateStyle")).toBe(
+			'"full" | "long" | "medium" | "short" | undefined',
+		);
+
+		// A name one block reads is what another declares.
+		expect(memberOf(queries, code, "plural", "select")).toBe(
+			"(number) => LDMLPluralRule",
+		);
 	});
 
 	it("is not read for a type the program adds to", () => {
