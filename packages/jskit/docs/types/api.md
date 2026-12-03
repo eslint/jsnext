@@ -806,8 +806,13 @@ TNext>` for a `Generator<number>`. A base that is an array is
           as constant. A literal that is one spread and nothing else,
           `{ ...indexed }`, has the signatures of what it spreads,
           none of them readonly, and one with anything beside the
-          spread has none. An empty list is "declares none". `null` on
-          the terms `getPropertyNames()` keeps; for a type that
+          spread has none. A type with a call or a construct
+          signature lists its own, `[symbol]: 1` for
+          `{ (): void; [key: symbol]: 1 }`, though its members are not
+          listed: a function's members add no index signature. An
+          empty list is "declares none". `null` on
+          the terms `getPropertyNames()` keeps, a call signature
+          aside; for a type that
           declares a signature keyed by anything else, an enum or a
           name nothing declares; for a
           type of the library that has one, `string` among them, whose
