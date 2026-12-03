@@ -317,31 +317,75 @@ export function inferProgramTypes<Id>(
 	const missing = new Set<Id>();
 	const globals: ArrayBuffer[] = [];
 	const ambient = new Set<string>();
+	const ids = host.globals === undefined ? [] : [...host.globals];
 
-	if (host.globals !== undefined) {
-		for (const id of host.globals) {
+	/*
+	 * A file of `globals` may name what any other declares, one listed
+	 * after it too, and `inferTypes()` takes the others' buffers up
+	 * front. So where there are several, each is inferred twice: first
+	 * with those before it, into a map of its own, which is enough to
+	 * say what each declares; then with what that round made of every
+	 * other, which is the buffer kept.
+	 */
+	const early = ids.length > 1 ? new Map(files) : files;
+	const drafts: (ArrayBuffer | null)[] = [];
+
+	for (const id of ids) {
+		inferFile(
+			id,
+			host,
+			early,
+			missing,
+			globals.slice(),
+			ambient,
+			inferTypes,
+		);
+
+		const file = early.get(id);
+
+		drafts.push(file === undefined ? null : file.types);
+
+		if (file !== undefined) {
+			globals.push(file.types);
+
+			const declared = globalTypes([file.types])[0];
+
+			if (!declared.isModule) {
+				for (const name of declared.modules.keys()) {
+					ambient.add(name);
+				}
+			}
+		}
+	}
+
+	if (early !== files) {
+		globals.length = 0;
+
+		for (let i = 0; i < ids.length; i++) {
+			const others: ArrayBuffer[] = [];
+
+			for (let j = 0; j < drafts.length; j++) {
+				const draft = drafts[j];
+
+				if (j !== i && draft !== null) {
+					others.push(draft);
+				}
+			}
+
 			inferFile(
-				id,
+				ids[i],
 				host,
 				files,
 				missing,
-				globals.slice(),
+				others,
 				ambient,
 				inferTypes,
 			);
 
-			const file = files.get(id);
+			const file = files.get(ids[i]);
 
 			if (file !== undefined) {
 				globals.push(file.types);
-
-				const declared = globalTypes([file.types])[0];
-
-				if (!declared.isModule) {
-					for (const name of declared.modules.keys()) {
-						ambient.add(name);
-					}
-				}
 			}
 		}
 	}

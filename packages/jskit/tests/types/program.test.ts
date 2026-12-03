@@ -507,12 +507,15 @@ describe("the globals of a program", () => {
 		});
 		const files = inferProgramTypes(["/main.ts"], host);
 
-		// The globals first, in the order given.
+		// The globals first, in the order given, and then once more.
 		expect(read).toEqual([
 			"/ambient.ts",
 			"/more.ts",
 			"/module.ts",
 			"/absent.ts",
+			"/ambient.ts",
+			"/more.ts",
+			"/module.ts",
 			"/main.ts",
 			"/far.ts",
 		]);
@@ -521,6 +524,55 @@ describe("the globals of a program", () => {
 			"boolean",
 			"string",
 		]);
+	});
+
+	it("are given to each other, whichever is listed first", () => {
+		const scripts = {
+			"/first.ts": `declare const fromLater: Later; declare const size: Later["size"]; fromLater.size; size;`,
+			"/later.ts": `interface Later { size: number; back: Early } declare const early: Early; early.name;`,
+			"/early.ts": `interface Early { name: string }`,
+			"/main.ts": `fromLater.size; fromLater.back.name; size; early.name;`,
+		};
+
+		for (const globals of [
+			["/first.ts", "/later.ts", "/early.ts"],
+			["/early.ts", "/later.ts", "/first.ts"],
+			["/later.ts", "/first.ts", "/early.ts"],
+		]) {
+			const { host } = hostOf(scripts, { globals });
+			const files = inferProgramTypes(["/main.ts"], host);
+
+			// Each reads what a file listed after it declares.
+			expect(statements(files.get("/first.ts")!)).toEqual([
+				"number",
+				"number",
+			]);
+			expect(statements(files.get("/later.ts")!)).toEqual(["string"]);
+			expect(statements(files.get("/main.ts")!)).toEqual([
+				"number",
+				"string",
+				"number",
+				"string",
+			]);
+		}
+	});
+
+	it("are read once where there is one, and once where they are kept", () => {
+		const one = hostOf(sources, { globals: ["/ambient.ts"] });
+
+		inferProgramTypes(["/main.ts"], one.host);
+		expect(one.read).toEqual(["/ambient.ts", "/main.ts", "/far.ts"]);
+
+		const cache = new Map<string, ProgramFile<string>>();
+		const kept = hostOf(sources, {
+			globals: ["/ambient.ts", "/more.ts"],
+			cache,
+		});
+
+		inferProgramTypes(["/main.ts"], kept.host);
+		kept.read.length = 0;
+		inferProgramTypes(["/main.ts"], kept.host);
+		expect(kept.read).toEqual([]);
 	});
 
 	it("declare modules no file is looked up for", () => {

@@ -305,7 +305,11 @@ options, and where a file lives out of the toolkit:
   the host knows it.
 - **`globals`** — the files whose globals every file can name, for
   `inferTypes()`'s option of the same name. Each is inferred before any
-  other file, in the order given, with the globals of those before it.
+  other file, with the globals of every other, one listed after it
+  too. Several take two rounds for that: the first, with those before
+  each, says what each declares, and the second infers each with what
+  the first made of the rest. `read()` is called twice for each of
+  them then, and once where there is one or `cache` has them.
   A specifier that names an ambient module one of them declares is
   never handed to `resolve()`, and is in no file's `imports`: it means
   the declaration, whatever file there may be.

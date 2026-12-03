@@ -105,8 +105,9 @@ export interface ProgramHost<Id> {
 
 	/**
 	 * The files whose globals every file of the program can name. Each is
-	 * inferred before any other file, in the order given, with the
-	 * globals of those before it.
+	 * inferred before any other file, with the globals of every other:
+	 * one listed after it too. Where there are several, that takes two
+	 * rounds, and the host is asked to read each of them twice.
 	 */
 	globals?: Iterable<Id>;
 
