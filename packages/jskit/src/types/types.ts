@@ -950,6 +950,53 @@ function needsBrackets(text: string): boolean {
 /** What `nestedLibTypes()` found, once it has looked. */
 let nestedLib: Map<string, number> | undefined;
 
+/** What `wholeNestedLibTypes()` found, once it has looked. */
+let wholeNestedLib: Map<string, number> | undefined;
+
+/**
+ * The classes and interfaces the standard library declares inside its
+ * namespaces whose one record is all of them. The library declares
+ * `Intl.NumberFormat` in several `namespace Intl` blocks, one for each
+ * version of the language that added to it, and the walk makes a record
+ * of each block's: a namespace names the first, and the members the
+ * others add are in records nothing leads to. So a name is whole only
+ * where no other class or interface of the buffer carries it.
+ * @returns Each such name's record in the library's buffer.
+ */
+function wholeNestedLibTypes(): Map<string, number> {
+	if (wholeNestedLib !== undefined) {
+		return wholeNestedLib;
+	}
+
+	const reader = libTypes().reader;
+	const counts = new Map<string, number>();
+
+	for (let type = TYPE_INTRINSIC_COUNT; type < reader.typeCount; type++) {
+		const symbol = reader.typeField(type, TY_SYMBOL);
+		const shape = reader.typeField(type, TY_SHAPE);
+
+		if (
+			symbol !== 0 &&
+			(shape & (TYS_CLASS | TYS_INTERFACE)) !== 0 &&
+			(shape & TYS_REFERENCE) === 0
+		) {
+			const name = reader.string(reader.symbolField(symbol - 1, SY_NAME));
+
+			counts.set(name, (counts.get(name) ?? 0) + 1);
+		}
+	}
+
+	wholeNestedLib = new Map();
+
+	for (const [name, type] of nestedLibTypes()) {
+		if (type !== TYPE_NONE && counts.get(name) === 1) {
+			wholeNestedLib.set(name, type);
+		}
+	}
+
+	return wholeNestedLib;
+}
+
 /**
  * The classes and interfaces the standard library declares inside its
  * namespaces, `Intl.NumberFormat` and the like, by their own names. A
@@ -4890,9 +4937,11 @@ export class Types<TNode extends number = number> {
 
 		const library = libTypes();
 		const entry = library.exportOf(name);
+
+		// A name the library does not declare at its top may be inside.
 		const declared =
 			entry === -1
-				? TYPE_NONE
+				? (wholeNestedLibTypes().get(name) ?? TYPE_NONE)
 				: library.reader.exportField(entry, EX_TYPE);
 
 		return declared !== TYPE_NONE &&
@@ -4901,6 +4950,51 @@ export class Types<TNode extends number = number> {
 				0
 			? declared
 			: TYPE_NONE;
+	}
+
+	/**
+	 * The names of the members a record of the library's declares under
+	 * a well-known symbol. The list beside the buffer has them by the
+	 * record's name, for a name the library declares at its top; a
+	 * record inside a namespace is read off its own `TP_EXTRA` list,
+	 * since two namespaces may declare one name.
+	 * @param record The record's type ID in the library's buffer.
+	 * @returns The names, or `null` for a record that leaves out
+	 *      something else as well.
+	 */
+	#libSymbolNames(record: number): readonly string[] | null {
+		const library = libTypes();
+		const reader = library.reader;
+		const symbol = reader.typeField(record, TY_SYMBOL);
+
+		if (symbol === 0) {
+			return null;
+		}
+
+		const name = reader.string(reader.symbolField(symbol - 1, SY_NAME));
+		const entry = library.exportOf(name);
+
+		if (entry !== -1 && reader.exportField(entry, EX_TYPE) === record) {
+			return libSymbolMembers(name);
+		}
+
+		const extra = reader.extraMembers(record);
+		const size = reader.listCount(extra);
+		const names: string[] = [];
+
+		if (size === 0 || reader.listItem(extra, 0) !== 1) {
+			return null;
+		}
+
+		for (let at = 1; at < size; at += MEMBER_WORDS) {
+			if ((reader.listItem(extra, at + TM_FLAGS) & TMF_SYMBOL) === 0) {
+				return null;
+			}
+
+			names.push(reader.string(reader.listItem(extra, at + TM_NAME)));
+		}
+
+		return names;
 	}
 
 	/**
@@ -7194,15 +7288,7 @@ export class Types<TNode extends number = number> {
 
 			// What the record leaves out: members under a symbol, or more.
 			const symbols =
-				(shape & TYS_INEXACT) === 0
-					? []
-					: symbol === 0
-						? null
-						: libSymbolMembers(
-								reader.string(
-									reader.symbolField(symbol - 1, SY_NAME),
-								),
-							);
+				(shape & TYS_INEXACT) === 0 ? [] : this.#libSymbolNames(record);
 
 			if (
 				depth === 0 ||
