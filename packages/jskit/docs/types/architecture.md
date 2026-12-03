@@ -580,7 +580,15 @@ The rules are fixed and conservative. The ones worth knowing:
   literal type names a member, so `o["a"]` is `o.a` and `tuple["0"]` is
   its first element; a key of type `string` or `number` is read through
   an index signature; a tuple is read by position through a number
-  literal, and an array by element through anything that is not a string.
+  literal, and an array by element through anything that is neither a
+  string nor a symbol. A key written as a well-known symbol,
+  `made[Symbol.iterator]`, names the member declared under it: it is
+  looked up on the list a type keeps of what its member run leaves out,
+  through a reference's target with the reference's type arguments, a
+  type parameter's constraint, and the bases of a class or an interface.
+  Only a type this file declares answers that way — an array, a
+  primitive, an import, a union, an object literal, and a type of the
+  library's have no type for such a read.
 - **An arrow function with an expression body** returns that expression,
   so one with no return annotation takes the body's type as its return
   type once the expression pass has typed the body: one literal widened as

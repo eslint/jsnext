@@ -7646,6 +7646,103 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         TYPE_NONE
     }
 
+    /// The type of a member under a well-known symbol,
+    /// `x[Symbol.iterator]`, read off the list a type keeps of what its
+    /// member run leaves out. Only a type this file declares answers: a
+    /// union, an array, a primitive, an import, and a type of the
+    /// library's do not.
+    fn symbol_member(&mut self, type_id: u32, name: u32, depth: u32) -> u32 {
+        if type_id == TYPE_NONE || depth == 0 {
+            return TYPE_NONE;
+        }
+
+        // Whatever is read off an `any` is `any`, by any key.
+        if type_id == TYPE_ANY {
+            return TYPE_ANY;
+        }
+
+        if type_id < TYPE_INTRINSIC_COUNT {
+            return TYPE_NONE;
+        }
+
+        let flags = self.builder.type_field(type_id, TY_FLAGS);
+        let shape = self.builder.type_field(type_id, TY_SHAPE);
+
+        // A type parameter has the members its constraint has.
+        if flags == TYF_TYPE_PARAMETER {
+            let constraint = self.builder.type_field(type_id, TY_DATA0);
+
+            return self.symbol_member(constraint, name, depth - 1);
+        }
+
+        if flags != TYF_OBJECT || (shape & TYS_TUPLE) != 0 {
+            return TYPE_NONE;
+        }
+
+        if (shape & TYS_REFERENCE) != 0 {
+            // An array's and an import's are declared in another file.
+            if (shape & (TYS_ARRAY | TYS_FOREIGN)) != 0 {
+                return TYPE_NONE;
+            }
+
+            let symbol = self.builder.type_field(type_id, TY_SYMBOL);
+            let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
+
+            if target == 0 || self.builder.symbol_field(symbol - 1, SY_ORIGIN) != TYO_LOCAL {
+                return TYPE_NONE;
+            }
+
+            let declared = self.builder.declared_type(target - 1);
+            let found = self.symbol_member(declared, name, depth - 1);
+
+            return self.applied(type_id, target - 1, found);
+        }
+
+        let extra = self.builder.extra_members(type_id);
+        let length = if extra == 0 {
+            0
+        } else {
+            self.builder.pool_count(extra)
+        };
+        let mut at = 1;
+
+        while at < length {
+            let found = self.builder.pool_item(extra, at + TM_FLAGS as u32);
+
+            if (found & TMF_SYMBOL) != 0
+                && self.builder.pool_item(extra, at + TM_NAME as u32) == name
+            {
+                let stated = self.builder.pool_item(extra, at + TM_TYPE as u32);
+
+                // An optional member may be absent, as one under a name.
+                return if stated != TYPE_NONE && (found & TMF_OPTIONAL) != 0 {
+                    self.union(&[stated, TYPE_UNDEFINED], 0)
+                } else {
+                    stated
+                };
+            }
+
+            at += MEMBER_WORDS as u32;
+        }
+
+        // Heritage: `extends` bases of classes and interfaces.
+        if (shape & (TYS_CLASS | TYS_INTERFACE)) != 0 && (shape & TYS_CONSTRUCTOR) == 0 {
+            let pool = self.builder.type_field(type_id, TY_DATA0);
+            let count = self.builder.pool_count(pool);
+
+            for i in 0..count {
+                let base = self.builder.pool_item(pool, i);
+                let found = self.symbol_member(base, name, depth - 1);
+
+                if found != TYPE_NONE {
+                    return found;
+                }
+            }
+        }
+
+        TYPE_NONE
+    }
+
     /// The type a computed read produces, from the object's type and the
     /// key's. A key of one literal type names a member; a `string` or a
     /// `number` key is read through an index signature; a tuple is read by
@@ -7676,8 +7773,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         // A string key names a member — `arr["length"]` is a number — and
-        // only an index reads an element.
-        if (shape & TYS_ARRAY) != 0 && (flags & TYF_STRING_LIKE) == 0 {
+        // only an index reads an element. A symbol is no index either.
+        if (shape & TYS_ARRAY) != 0
+            && (flags & (TYF_STRING_LIKE | TYF_SYMBOL | TYF_UNIQUE_SYMBOL)) == 0
+        {
             let pool = self.builder.type_field(target, TY_DATA0);
 
             return if self.builder.pool_count(pool) > 0 {
@@ -24134,7 +24233,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let index = self.express_apart(property);
 
             if object != TYPE_NONE {
-                type_id = self.keyed_member(object, index);
+                // `x[Symbol.iterator]` names a member, as `x.name` does.
+                let symbolic = self.symbol_name(property);
+
+                type_id = if symbolic == 0 {
+                    self.keyed_member(object, index)
+                } else {
+                    self.symbol_member(object, symbolic, MEMBER_LOOKUP_DEPTH)
+                };
             }
         } else if object != TYPE_NONE {
             let name = ast.name(property);

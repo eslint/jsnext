@@ -9143,6 +9143,117 @@ export class TypesWalker {
 	}
 
 	/**
+	 * The type of a member under a well-known symbol, `x[Symbol.iterator]`,
+	 * read off the list a type keeps of what its member run leaves out.
+	 * Only a type this file declares answers: a union, an array, a
+	 * primitive, an import, and a type of the library's do not.
+	 * @param type The object's type ID.
+	 * @param name The string ID of the member's name, `[Symbol.iterator]`.
+	 * @param depth How many more types the lookup may go through.
+	 * @returns The type ID, `TYPE_NONE` when unknown.
+	 */
+	#symbolMember(type: number, name: number, depth: number): number {
+		if (type === TYPE_NONE || depth === 0) {
+			return TYPE_NONE;
+		}
+
+		// Whatever is read off an `any` is `any`, by any key.
+		if (type === TYPE_ANY) {
+			return TYPE_ANY;
+		}
+
+		if (type < TYPE_INTRINSIC_COUNT) {
+			return TYPE_NONE;
+		}
+
+		const builder = this.#builder;
+		const flags = builder.typeField(type, TY_FLAGS);
+		const shape = builder.typeField(type, TY_SHAPE);
+
+		// A type parameter has the members its constraint has.
+		if (flags === TYF_TYPE_PARAMETER) {
+			return this.#symbolMember(
+				builder.typeField(type, TY_DATA0),
+				name,
+				depth - 1,
+			);
+		}
+
+		if (flags !== TYF_OBJECT || (shape & TYS_TUPLE) !== 0) {
+			return TYPE_NONE;
+		}
+
+		if ((shape & TYS_REFERENCE) !== 0) {
+			// An array's and an import's are declared in another file.
+			if ((shape & (TYS_ARRAY | TYS_FOREIGN)) !== 0) {
+				return TYPE_NONE;
+			}
+
+			const symbol = builder.typeField(type, TY_SYMBOL);
+			const target = builder.symbolField(symbol - 1, SY_TARGET);
+
+			if (
+				target === 0 ||
+				builder.symbolField(symbol - 1, SY_ORIGIN) !== TYO_LOCAL
+			) {
+				return TYPE_NONE;
+			}
+
+			return this.#applied(
+				type,
+				target - 1,
+				this.#symbolMember(
+					builder.declaredType(target - 1),
+					name,
+					depth - 1,
+				),
+			);
+		}
+
+		const extra = builder.extraMembers(type);
+		const length = extra === 0 ? 0 : builder.poolCount(extra);
+
+		for (let i = 1; i < length; i += MEMBER_WORDS) {
+			const found = builder.poolItem(extra, i + TM_FLAGS);
+
+			if (
+				(found & TMF_SYMBOL) !== 0 &&
+				builder.poolItem(extra, i + TM_NAME) === name
+			) {
+				const stated = builder.poolItem(extra, i + TM_TYPE);
+
+				// An optional member may be absent, as one under a name.
+				return stated !== TYPE_NONE && (found & TMF_OPTIONAL) !== 0
+					? this.#union([stated, TYPE_UNDEFINED], 0)
+					: stated;
+			}
+		}
+
+		// Heritage: `extends` bases of classes and interfaces.
+		if (
+			(shape & (TYS_CLASS | TYS_INTERFACE)) !== 0 &&
+			(shape & TYS_CONSTRUCTOR) === 0
+		) {
+			const pool = builder.typeField(type, TY_DATA0);
+			const count = builder.poolCount(pool);
+
+			for (let i = 0; i < count; i++) {
+				const found = this.#symbolMember(
+					builder.poolItem(pool, i),
+					name,
+					depth - 1,
+				);
+
+				if (found !== TYPE_NONE) {
+					return found;
+				}
+			}
+		}
+
+		return TYPE_NONE;
+	}
+
+	/**
 	 * The type a computed read produces, from the object's type and the
 	 * key's. A key of one literal type names a member; a `string` or a
 	 * `number` key is read through an index signature; a tuple is read by
@@ -9172,9 +9283,12 @@ export class TypesWalker {
 
 		/*
 		 * A string key names a member — `arr["length"]` is a number — and
-		 * only an index reads an element.
+		 * only an index reads an element. A symbol is no index either.
 		 */
-		if ((shape & TYS_ARRAY) !== 0 && (flags & TYF_STRING_LIKE) === 0) {
+		if (
+			(shape & TYS_ARRAY) !== 0 &&
+			(flags & (TYF_STRING_LIKE | TYF_SYMBOL_LIKE)) === 0
+		) {
 			const pool = builder.typeField(target, TY_DATA0);
 
 			return builder.poolCount(pool) > 0
@@ -28649,7 +28763,17 @@ export class TypesWalker {
 			const index = this.#expressApart(property);
 
 			if (object !== TYPE_NONE) {
-				type = this.#keyedMember(object, index);
+				// `x[Symbol.iterator]` names a member, as `x.name` does.
+				const symbolic = this.#symbolName(property);
+
+				type =
+					symbolic === 0
+						? this.#keyedMember(object, index)
+						: this.#symbolMember(
+								object,
+								symbolic,
+								MEMBER_LOOKUP_DEPTH,
+							);
 			}
 		} else if (object !== TYPE_NONE) {
 			// A read inside this one keeps its own marks.
