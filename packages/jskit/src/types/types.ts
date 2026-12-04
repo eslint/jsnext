@@ -1195,6 +1195,12 @@ export class Types<TNode extends number = number> {
 	/** The globals each buffer given as one declares, indexed. */
 	readonly #globals: ForeignTypes[] = [];
 
+	/**
+	 * How many of `#globals` are scripts, which come first: the rest
+	 * are the `declare global` blocks of modules.
+	 */
+	#scriptGlobals = 0;
+
 	/** Typed nodes by start offset, built on the first `NodeRef` query. */
 	#handlesByStart: Map<number, number[]> | null = null;
 
@@ -1340,6 +1346,8 @@ export class Types<TNode extends number = number> {
 				(foreign.isModule ? blocks : this.#globals).push(declared);
 			}
 		}
+
+		this.#scriptGlobals = this.#globals.length;
 
 		for (let i = 0; i < blocks.length; i++) {
 			this.#globals.push(blocks[i]);
@@ -8436,6 +8444,12 @@ export class Types<TNode extends number = number> {
 		const ambient: boolean[] = [];
 		const implicit: boolean[] = [];
 
+		// Whether each is the file's `declare global`, or the body of it.
+		const worldwide: boolean[] = [];
+
+		// The declarations of each name written straight into such a body.
+		const blocked = new Map<string, number[]>();
+
 		// The declarations of each name in each scope, and the names in doubt.
 		const scoped = new Map<string, Map<string, number[]>>();
 		const doubted = new Set<string>();
@@ -8454,6 +8468,7 @@ export class Types<TNode extends number = number> {
 				opened.pop();
 				ambient.pop();
 				implicit.pop();
+				worldwide.pop();
 			}
 
 			const top = ends.length - 1;
@@ -8530,6 +8545,17 @@ export class Types<TNode extends number = number> {
 					const declared = scopes.get(scope ?? "?") ?? [];
 
 					this.#declaredNames.add(name);
+
+					if (
+						around >= 0 &&
+						kinds[around] === N_TSModuleBlock &&
+						worldwide[around]
+					) {
+						const inside = blocked.get(name) ?? [];
+
+						inside.push(node);
+						blocked.set(name, inside);
+					}
 					declared.push(node);
 					scopes.set(scope ?? "?", declared);
 					scoped.set(name, scopes);
@@ -8589,6 +8615,17 @@ export class Types<TNode extends number = number> {
 			opened.push(node);
 			ambient.push(isAmbient);
 			implicit.push(isImplicit);
+			worldwide.push(
+				kind === N_TSModuleDeclaration
+					? top < 0 &&
+							(reader.flags(node) & MODULE_KIND_MASK) >>>
+								MODULE_KIND_SHIFT ===
+								MODULE_GLOBAL
+					: kind === N_TSModuleBlock &&
+							top >= 0 &&
+							kinds[top] === N_TSModuleDeclaration &&
+							worldwide[top],
+			);
 		}
 
 		for (const [name, scopes] of scoped) {
@@ -8651,7 +8688,218 @@ export class Types<TNode extends number = number> {
 			}
 		}
 
+		this.#joinGlobals(found, scoped, isScript ? null : blocked);
+
 		return found;
+	}
+
+	/**
+	 * Whether a buffer given as a global declares a class or an
+	 * interface under a name.
+	 * @param name The name.
+	 * @param from The first of `#globals` to ask.
+	 * @returns `true` when one does.
+	 */
+	#globalDeclares(name: string, from: number): boolean {
+		for (let i = from; i < this.#globals.length; i++) {
+			const entry = this.#globals[i].exportOf(name);
+			const declared =
+				entry === -1
+					? TYPE_NONE
+					: this.#globals[i].reader.exportField(entry, EX_TYPE);
+
+			if (
+				declared !== TYPE_NONE &&
+				(this.#globals[i].reader.typeField(declared, TY_SHAPE) &
+					(TYS_CLASS | TYS_INTERFACE)) !==
+					0
+			) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * The record a class's or an interface's declaration made.
+	 * @param node The declaration's node index.
+	 * @returns The record's type ID, a class's instance type, or
+	 *      `TYPE_NONE`.
+	 */
+	#recordOfDeclaration(node: number): number {
+		const buffer = this.#buffer;
+		const typed = buffer.typeOfNode(typeNodeHandle(this.#reader, node));
+
+		return this.#reader.kind(node) === N_ClassDeclaration &&
+			typed !== TYPE_NONE
+			? buffer.typeField(typed, TY_DATA1)
+			: typed;
+	}
+
+	/**
+	 * Places what the file says of a global other files declare too,
+	 * which is one type with what they say.
+	 *
+	 * A script's own class or interface at its top level is one with a
+	 * global of its name, and which declaration comes first is the order
+	 * the program lists its files in, so its records are not the whole
+	 * type and no list of them is.
+	 *
+	 * A module's `declare global` block adds to the global after every
+	 * script, so the copy the walk made from the scripts and then the
+	 * block's interfaces are the type, in that order — where the block's
+	 * are all the file says of the name, none has type parameters or a
+	 * base, no member is written on both sides, and no other module's
+	 * block adds to the name, since which module comes first is again
+	 * the program's order. The queries have to be given the globals the
+	 * walk was to know that.
+	 * @param found The record of each declaration to its type's records,
+	 *      added to.
+	 * @param scoped The declarations of each name, by scope.
+	 * @param blocked The declarations of each name written straight
+	 *      into a `declare global` block, `null` for a script.
+	 * @returns Nothing.
+	 */
+	#joinGlobals(
+		found: Map<number, number[] | null>,
+		scoped: Map<string, Map<string, number[]>>,
+		blocked: Map<string, number[]> | null,
+	): void {
+		const buffer = this.#buffer;
+
+		if (blocked === null) {
+			if (this.#globals.length === 0) {
+				return;
+			}
+
+			for (const [name, scopes] of scoped) {
+				const declared = scopes.get("");
+
+				if (declared === undefined || !this.#globalDeclares(name, 0)) {
+					continue;
+				}
+
+				for (let i = 0; i < declared.length; i++) {
+					const record = this.#recordOfDeclaration(declared[i]);
+
+					if (record !== TYPE_NONE) {
+						found.set(record, null);
+					}
+				}
+			}
+
+			return;
+		}
+
+		if (blocked.size === 0) {
+			return;
+		}
+
+		// The copy the walk made of each global it read from a buffer.
+		const copies = new Map<string, number>();
+
+		for (let type = TYPE_INTRINSIC_COUNT; type < buffer.typeCount; type++) {
+			const shape = buffer.typeField(type, TY_SHAPE);
+			const named = buffer.typeField(type, TY_SYMBOL);
+
+			if (
+				named !== 0 &&
+				buffer.typeField(type, TY_FLAGS) === TYF_OBJECT &&
+				(shape & (TYS_CLASS | TYS_INTERFACE)) !== 0 &&
+				(shape & TYS_REFERENCE) === 0 &&
+				buffer.typeField(type, TY_NODE) === 0 &&
+				buffer.symbolField(named - 1, SY_TARGET) === 0 &&
+				buffer.symbolField(named - 1, SY_ORIGIN) === TYO_GLOBAL
+			) {
+				const name = buffer.string(
+					buffer.symbolField(named - 1, SY_NAME),
+				);
+
+				if (!copies.has(name)) {
+					copies.set(name, type);
+				}
+			}
+		}
+
+		for (const [name, nodes] of blocked) {
+			const copy = copies.get(name);
+
+			if (copy === undefined) {
+				continue;
+			}
+
+			const scopes = scoped.get(name);
+			const records: number[] = [copy];
+			const taken = new Set<string>();
+			let known =
+				this.#globals.length !== 0 &&
+				!this.#globalDeclares(name, this.#scriptGlobals) &&
+				scopes !== undefined &&
+				scopes.size === 1 &&
+				scopes.get("?")?.length === nodes.length &&
+				buffer.typeParameters(copy) === 0;
+
+			for (let i = 0; i < records.length && known; i++) {
+				// The copy's members, then those of each block's interface.
+				if (i === 0) {
+					for (let n = 0; n < nodes.length; n++) {
+						const record = this.#recordOfDeclaration(nodes[n]);
+
+						if (
+							record === TYPE_NONE ||
+							(buffer.typeField(record, TY_SHAPE) &
+								~TYS_INEXACT) !==
+								TYS_INTERFACE ||
+							buffer.typeParameters(record) !== 0 ||
+							buffer.listCount(
+								buffer.typeField(record, TY_DATA0),
+							) !== 0
+						) {
+							known = false;
+						} else if (records.indexOf(record) === -1) {
+							records.push(record);
+						}
+					}
+				}
+
+				const first = buffer.typeField(records[i], TY_MEMBER_FIRST);
+				const count = buffer.typeField(records[i], TY_MEMBER_COUNT);
+
+				for (let member = first; member < first + count; member++) {
+					if (
+						(buffer.memberField(member, TM_FLAGS) &
+							(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !==
+						0
+					) {
+						// Two index signatures may be for one key.
+						known &&= i === 0;
+						continue;
+					}
+
+					const written = buffer.string(
+						buffer.memberField(member, TM_NAME),
+					);
+
+					// A member two write is an overload, or written twice.
+					known &&= !taken.has(written);
+					taken.add(written);
+				}
+
+				// And so may a member under a symbol be, beside the run.
+				known &&= i === 0 || buffer.extraMembers(records[i]) === 0;
+			}
+
+			for (let i = 0; i < nodes.length; i++) {
+				const record = this.#recordOfDeclaration(nodes[i]);
+
+				if (record !== TYPE_NONE) {
+					found.set(record, known ? records : null);
+				}
+			}
+
+			found.set(copy, known ? records : null);
+		}
 	}
 
 	/**

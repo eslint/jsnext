@@ -120,3 +120,173 @@ describe("the order a global's declarations merge in", () => {
 		).toBe("{ (number): 2; (string): 1; }");
 	});
 });
+
+describe("what a file itself adds to a global other files declare", () => {
+	const BLOCK =
+		"export {};\ndeclare global { interface Settings { mine: 1 } }\ndeclare const s: Settings; s;";
+
+	/**
+	 * The names listed for the first expression statement.
+	 * @param code The source text.
+	 * @param globals The source of each file whose globals it can name.
+	 * @returns The names, `null` where they are not listed.
+	 */
+	function listed(code: string, globals: string[]): string[] | null {
+		return answers(code, globals)[0].names;
+	}
+
+	it("lists a module's block after every script", () => {
+		expect(listed(BLOCK, ["interface Settings { theirs: 2 }"])).toEqual([
+			"theirs",
+			"mine",
+		]);
+		expect(
+			listed(BLOCK, [
+				"interface Settings { theirs: 2 }",
+				"interface Settings { more: 3 }",
+			]),
+		).toEqual(["theirs", "more", "mine"]);
+	});
+
+	it("lists a block after a class, and for what the class makes", () => {
+		expect(
+			answers(`${BLOCK} new Settings();`, [
+				"declare class Settings { k: 2 }",
+			]).map(answer => answer.names),
+		).toEqual([
+			["k", "mine"],
+			["k", "mine"],
+		]);
+	});
+
+	it("lists every declaration the file's blocks hold", () => {
+		const scripts = ["interface Settings { theirs: 2 }"];
+
+		expect(
+			listed(
+				"export {};\ndeclare global { interface Settings { mine: 1 } }\ndeclare global { interface Settings { more: 1 } }\ndeclare const s: Settings; s;",
+				scripts,
+			),
+		).toEqual(["theirs", "mine", "more"]);
+		expect(
+			listed(
+				"export {};\ndeclare global { interface Settings { mine: 1 } interface Settings { more: 1 } }\ndeclare const s: Settings; s;",
+				scripts,
+			),
+		).toEqual(["theirs", "mine", "more"]);
+	});
+
+	it("lists a base's members and a symbol's after the block's", () => {
+		expect(
+			listed(BLOCK, [
+				"interface Base { b: 1 }\ninterface Settings extends Base { theirs: 2; [Symbol.toPrimitive]: 1 }",
+			]),
+		).toEqual(["theirs", "mine", "[Symbol.toPrimitive]", "b"]);
+	});
+
+	it("lists them for a type that extends the global", () => {
+		expect(
+			listed(
+				"export {};\ndeclare global { interface Settings { mine: 1 } }\ninterface Mine extends Settings { own: 1 }\ndeclare const m: Mine; m;",
+				["interface Settings { theirs: 2 }"],
+			),
+		).toEqual(["own", "theirs", "mine"]);
+	});
+
+	it("lists a block's alone where no other file declares the name", () => {
+		expect(listed(BLOCK, ["interface Other { o: 1 }"])).toEqual(["mine"]);
+	});
+
+	it("does not list where another module's block adds to the name", () => {
+		expect(
+			listed(BLOCK, [
+				"interface Settings { theirs: 2 }",
+				"export {};\ndeclare global { interface Settings { others: 3 } }",
+			]),
+		).toBeNull();
+	});
+
+	it("does not list where the queries are not given the globals", () => {
+		const buffers = [typesOf("interface Settings { theirs: 2 }")];
+		const parsed = parse(BLOCK, { source: true });
+		const queries = new Types(typesOf(BLOCK, { globals: buffers }), parsed);
+		const statement = toAST(parsed).body.at(-1);
+
+		expect(
+			statement?.type === "ExpressionStatement"
+				? queries.getPropertyNames(statement.expression)
+				: [],
+		).toBeNull();
+	});
+
+	it("does not list where the two sides may say one thing twice", () => {
+		const cases: [string, string][] = [
+			// A method both write is overloaded.
+			[
+				"m(a: number): number",
+				"interface Settings { m(a: string): string }",
+			],
+			// A type parameter of each is a record of its own.
+			["mine: 1", "interface Settings<T> { theirs: T }"],
+			[
+				"mine: 1; [k: string]: number",
+				"interface Settings { theirs: 2 }",
+			],
+			[
+				"mine: 1; [Symbol.iterator]: 3",
+				"interface Settings { theirs: 2 }",
+			],
+		];
+
+		for (const [members, script] of cases) {
+			expect(
+				listed(
+					`export {};\ndeclare global { interface Settings${script.includes("<T>") ? "<T>" : ""} { ${members} } }\ndeclare const s: Settings${script.includes("<T>") ? "<1>" : ""}; s;`,
+					[script],
+				),
+			).toBeNull();
+		}
+	});
+
+	it("does not list where a block's interface extends another", () => {
+		expect(
+			listed(
+				"export {};\ninterface Local { l: 1 }\ndeclare global { interface Settings extends Local { mine: 1 } }\ndeclare const s: Settings; s;",
+				["interface Settings { theirs: 2 }"],
+			),
+		).toBeNull();
+	});
+
+	it("does not list where the file declares the name elsewhere too", () => {
+		expect(
+			listed(
+				"export {};\ndeclare global { interface Settings { mine: 1 } }\nnamespace N { export interface Settings { n: 1 } }\ndeclare const s: Settings; s;",
+				["interface Settings { theirs: 2 }"],
+			),
+		).toBeNull();
+	});
+
+	it("does not list a script's own declaration of a global", () => {
+		const scripts = ["interface Settings { a: 1 }"];
+
+		expect(
+			listed(
+				"interface Settings { c: 1 }\ndeclare const s: Settings; s;",
+				scripts,
+			),
+		).toBeNull();
+		expect(
+			answers(
+				"class Settings { c = 1 }\ndeclare const s: Settings; s; new Settings();",
+				scripts,
+			).map(answer => answer.names),
+		).toEqual([null, null]);
+		// A name no script given declares is the file's alone.
+		expect(
+			listed(
+				"interface Mine { c: 1 }\ndeclare const s: Mine; s;",
+				scripts,
+			),
+		).toEqual(["c"]);
+	});
+});

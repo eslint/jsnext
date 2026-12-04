@@ -249,5 +249,82 @@
     "main.ts": "interface Settings { c: 1; [Symbol.asyncIterator]: 7 } declare const s: Settings; s; s[Symbol.iterator]; s[Symbol.asyncIterator];",
     "one.d.ts": "interface Settings { a: 1; [Symbol.iterator]: 2 }",
     "two.d.ts": "interface Settings { b: 3; [Symbol.toPrimitive]: 4 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { mine: 1 } }\ndeclare const s: Settings; s; s.mine; s.theirs;",
+    "one.d.ts": "interface Settings { theirs: 2 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { mine: 1 } }\ndeclare const s: Settings; s; s.mine; s.theirs; s.more;",
+    "one.d.ts": "interface Settings { theirs: 2 }",
+    "two.d.ts": "interface Settings { more: 3 }"
+  },
+  {
+    "main.ts": "interface Settings { c: 1 } declare const s: Settings; s; s.c; s.a;",
+    "one.d.ts": "interface Settings { a: 1 }"
+  },
+  {
+    "main.ts": "interface Settings { c: 1; [Symbol.asyncIterator]: 7 } declare const s: Settings; s; s[Symbol.iterator]; s[Symbol.asyncIterator];",
+    "one.d.ts": "interface Settings { a: 1; [Symbol.iterator]: 2 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Mine { mine: 1 } }\ndeclare const s: Mine; s; s.mine;"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { mine: 1 } }\ndeclare const s: Settings; s; s.mine; s.k; new Settings();",
+    "one.d.ts": "declare class Settings { k: 2 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { mine: 1 } }\ndeclare const s: Settings; s; s.mine; s.theirs; s.others;",
+    "one.d.ts": "interface Settings { theirs: 2 }",
+    "mod.d.ts": "export {};\ndeclare global { interface Settings { others: 3 } }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { m(a: number): number; mine: 1 } }\ndeclare const s: Settings; s; s.m; s.mine;",
+    "one.d.ts": "interface Settings { m(a: string): string }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Box<T> { mine: T[] } }\ndeclare const s: Box<string>; s; s.mine; s.value;",
+    "one.d.ts": "interface Box<T> { value: T }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { mine: 1 } }\ndeclare global { interface Settings { more: 1 } }\ndeclare const s: Settings; s;",
+    "one.d.ts": "interface Settings { theirs: 2 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { mine: 1 } interface Settings { more: 1 } }\ndeclare const s: Settings; s; s.more;",
+    "one.d.ts": "interface Settings { theirs: 2 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { mine: 1; [Symbol.iterator]: 3 } }\ndeclare const s: Settings; s;",
+    "one.d.ts": "interface Settings { theirs: 2; [Symbol.toPrimitive]: 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { mine: 1 } }\ndeclare const s: Settings; s; s[Symbol.toPrimitive];",
+    "one.d.ts": "interface Settings { theirs: 2; [Symbol.toPrimitive]: 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { mine: 1 } }\ndeclare const s: Settings; s; interface Mine extends Settings { own: 1 } declare const m: Mine; m; class K implements Settings { theirs = 2 as const; mine = 1 as const; z = 1 } new K();",
+    "one.d.ts": "interface Base { b: 1 } interface Settings extends Base { theirs: 2 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { mine: 1; [k: string]: number } }\ndeclare const s: Settings; s;",
+    "one.d.ts": "interface Settings { theirs: 2 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { mine: 1 } }\ndeclare const s: Settings; s;",
+    "one.d.ts": "interface Settings { theirs: 2; [k: string]: number }"
+  },
+  {
+    "main.ts": "export {};\ninterface Local { l: 1 }\ndeclare global { interface Settings extends Local { mine: 1 } }\ndeclare const s: Settings; s;",
+    "one.d.ts": "interface Settings { theirs: 2 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { mine: 1 } }\nnamespace N { export interface Settings { n: 1 } export declare const x: Settings; }\ndeclare const s: Settings; s; N.x;",
+    "one.d.ts": "interface Settings { theirs: 2 }"
+  },
+  {
+    "main.ts": "class Settings { c = 1 } declare const s: Settings; s; new Settings();",
+    "one.d.ts": "interface Settings { a: 1 }"
   }
 ]
