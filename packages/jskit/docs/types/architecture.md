@@ -3141,7 +3141,21 @@ A list is graded as one claim. `Types` lists what a type holds only where
 it holds all of it, so each list it gives is compared whole with the
 checker's:
 
-- the property names with `getPropertiesOfType()`, as a set. Where the
+- the property names with `getPropertiesOfType()`: the same names in
+  the same order. The order is the one the checker binds members in,
+  which `Types` works out when it is asked rather than reading it from
+  the buffer: what a type's declarations write, in the order written,
+  the members under a name before the members under a symbol, and then
+  what each base has that is not yet listed, a class's base before an
+  interface's; and for an object literal its properties as written, the
+  part written or spread in last listed first where it spreads. Three
+  kinds of list are compared as sets instead. A union's order turns on
+  which constituent the checker made first. An intersection is no type
+  the analysis lists, so a list graded against one — `this` narrowed to
+  a subclass is `this & Sub` to the checker — is the list of another
+  type. And a module's exports are listed as written, where the checker
+  binds its functions first. A type of the library's that a file adds
+  to is compared by the names added alone, in no order. Where the
   analysis holds a union and the checker has fewer constituents at the
   node — it narrowed the union, or reduced it to the one type the others
   are subtypes of — the two lists are of different types and are not

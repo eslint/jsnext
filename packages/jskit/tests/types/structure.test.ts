@@ -319,7 +319,7 @@ class Both extends Base { p = 1; }
 declare const both: Both;
 both;`;
 
-		expect(propertiesAt(code, "both;")).toEqual(["p", "base", "q", "e"]);
+		expect(propertiesAt(code, "both;")).toEqual(["q", "p", "base", "e"]);
 	});
 
 	it("reads the declarations of one scope as the one type they are", () => {
@@ -469,10 +469,10 @@ spread; twice; computed; again;`;
 		expect(propertiesAt(code, "spread;")).toEqual(["a", "z"]);
 		expect(propertiesAt(code, "twice;")).toEqual([
 			"b",
-			"a",
-			"z",
 			"s",
 			"method",
+			"a",
+			"z",
 		]);
 		expect(propertiesAt(code, "computed;")).toEqual([
 			"named",
@@ -482,10 +482,10 @@ spread; twice; computed; again;`;
 		]);
 		expect(propertiesAt(code, "again;")).toEqual([
 			"more",
-			"plain",
 			"named",
 			"quoted",
 			"7",
+			"plain",
 		]);
 	});
 
@@ -983,6 +983,153 @@ value;`;
 				),
 			),
 		).toEqual(["number", "string"]);
+	});
+
+	it("lists a type's members in the checker's order", () => {
+		const code = `declare const key: unique symbol; const made = Symbol("m");
+interface I { [key]: 1; a: 2 } interface I { b: 3; [made]: 4; a2(): void }
+declare const i: I;
+interface Extra { e: boolean; [made]: 1 }
+class Base { base = 1; [key] = 2; m() {} }
+interface Both extends Extra { q: number }
+class Both extends Base { p = 1; [Symbol.iterator]() { return [1].values(); } }
+declare const both: Both;
+interface A1 { x: 1; shared: 1 } interface A2 { y: 1; shared: 1 }
+interface D extends A1, A2 { z: 1; y: 1 } declare const d: D;
+class P { constructor(public first: number, private second: string) {} third = 1; get g() { return 1; } set g(v) {} over(a: string): void; over(a: number): void; over(a: any) {} static s = 1; fourth = 2 }
+declare const p: P;
+class C1 { a = 1; b = 2 } class C2 extends C1 { b = 3; c = 4 }
+class C3 extends C2 { a = 5; d = 6 } declare const c3: C3;
+interface FromClass extends C2 { e: 1 } declare const fc: FromClass;
+type L = { [made]: 1; l1: 1; [key]: 2; l2: 2 }; declare const l: L;
+i; both; d; p; c3; fc; l;`;
+
+		// Every declaration's named members, then those under a symbol.
+		expect(propertiesAt(code, "i;")).toEqual([
+			"a",
+			"b",
+			"a2",
+			"[key]",
+			"[made]",
+		]);
+		expect(propertiesAt(code, "l;")).toEqual([
+			"l1",
+			"l2",
+			"[made]",
+			"[key]",
+		]);
+
+		// What the type declares, then what the class extends, then
+		// what the interface does.
+		expect(propertiesAt(code, "both;")).toEqual([
+			"q",
+			"p",
+			"[Symbol.iterator]",
+			"base",
+			"m",
+			"[key]",
+			"e",
+			"[made]",
+		]);
+		expect(propertiesAt(code, "d;")).toEqual(["z", "y", "x", "shared"]);
+		expect(propertiesAt(code, "p;")).toEqual([
+			"first",
+			"second",
+			"third",
+			"g",
+			"over",
+			"fourth",
+		]);
+
+		// A name a subclass repeats stands where the subclass has it.
+		expect(propertiesAt(code, "c3;")).toEqual(["a", "d", "b", "c"]);
+		expect(propertiesAt(code, "fc;")).toEqual(["e", "b", "c", "a"]);
+	});
+
+	it("keeps a literal's order once a primitive's members are read", () => {
+		const code = `const made = Symbol();
+const p = { a: 1, [made]: "s", b: 2 };
+made; p;`;
+		const fixture = typesOf(code);
+		const at = (
+			name: string,
+		): { type: "Identifier"; start: number; end: number } => {
+			const start = code.lastIndexOf(`${name};`);
+
+			return { type: "Identifier", start, end: start + name.length };
+		};
+
+		// Reading a symbol's members brings in the boxed interfaces.
+		expect(fixture.queries.getPropertyNames(at("made"))).toContain(
+			"description",
+		);
+		expect(fixture.queries.getPropertyNames(at("p"))).toEqual([
+			"a",
+			"[made]",
+			"b",
+		]);
+	});
+
+	it("lists what an object literal spreads in the checker's order", () => {
+		const code = `declare const key: unique symbol; const made = Symbol("m");
+const base = { [key]: 1, a: 2, [Symbol.toStringTag]: 1 };
+const other = { z: 1, a: "o", y: 2 };
+declare const maybe: { m1: 1; a: 2 } | undefined;
+interface Shape { s: string; method(): void; opt?: number; [made]: 1 }
+declare const shape: Shape;
+const s1 = { ...base, b: 3 }; const s2 = { b: 3, ...base };
+const s3 = { x: 1, ...other, w: 2, ...base, v: 3 };
+const s4 = { ...other, ...base }; const s5 = { a: 0, ...maybe, c: 1 };
+const s6 = { ...shape, s: 1, q: 2 }; const s9 = { ...{ n1: 1, n2: 2 }, n0: 0 };
+const s10 = { [made]: 1, ...base, [key]: 2 };
+s1; s2; s3; s4; s5; s6; s9; s10;`;
+
+		// The last part's names come first, and each part before it
+		// adds the names not yet listed.
+		expect(propertiesAt(code, "s1;")).toEqual([
+			"b",
+			"[key]",
+			"a",
+			"[Symbol.toStringTag]",
+		]);
+		expect(propertiesAt(code, "s2;")).toEqual([
+			"[key]",
+			"a",
+			"[Symbol.toStringTag]",
+			"b",
+		]);
+		expect(propertiesAt(code, "s3;")).toEqual([
+			"v",
+			"[key]",
+			"a",
+			"[Symbol.toStringTag]",
+			"w",
+			"z",
+			"y",
+			"x",
+		]);
+		expect(propertiesAt(code, "s4;")).toEqual([
+			"[key]",
+			"a",
+			"[Symbol.toStringTag]",
+			"z",
+			"y",
+		]);
+		expect(propertiesAt(code, "s5;")).toEqual(["c", "m1", "a"]);
+		expect(propertiesAt(code, "s6;")).toEqual([
+			"s",
+			"q",
+			"method",
+			"opt",
+			"[made]",
+		]);
+		expect(propertiesAt(code, "s9;")).toEqual(["n0", "n1", "n2"]);
+		expect(propertiesAt(code, "s10;")).toEqual([
+			"[key]",
+			"a",
+			"[Symbol.toStringTag]",
+			"[made]",
+		]);
 	});
 });
 

@@ -718,9 +718,19 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           initialized with `Symbol()`, is listed as `[key]` for an
           object literal, a class, an interface, and a type literal,
           and `getPropertyTypeId()` answers for it as for a member
-          under a well-known symbol. An object literal lists its members in
+          under a well-known symbol. The names come in the order the checker
+          lists them. A class, an interface, or a type literal lists
+          what its declarations write, in the order written, the
+          members under a name before those under a symbol, and then
+          what each base adds, a class's base before the bases of an
+          interface of its name. An object literal lists its members in
           the order written, those under a computed key where they
-          stand, and a name written twice where it is first written.
+          stand, and a name written twice where it is first written;
+          where it spreads, what is written or spread in last comes
+          first, and each part before it adds the names not yet
+          listed, so `{ a: 1, ...o, b: 2 }` lists `b`, then what `o`
+          has, then `a`. The order of a union's names, and of what a
+          module exports, is not the checker's.
           A type is `null` where two
           symbols share the name, or the key is a symbol imported or
           declared by a class, and one read from another file's buffer

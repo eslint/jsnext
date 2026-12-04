@@ -100,7 +100,7 @@ const o = { ...base, b: 3 }; const p = { [key]: "x", ...base };
 o; p;`,
 			),
 		).toEqual([
-			["b", "a", "[key]"],
+			["b", "[key]", "a"],
 			["[key]", "a"],
 		]);
 	});
