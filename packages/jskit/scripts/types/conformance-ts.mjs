@@ -950,21 +950,17 @@ function gradeProperties(names, type, checker, sourceFile) {
 
 /**
  * Whether the order the analysis lists a type's members in is held to
- * the checker's. It is for every type but three kinds. A union's order
+ * the checker's. It is for every type but two kinds. A union's order
  * turns on which constituent the checker made first, which the analysis
- * does not claim to know. An intersection is no type the analysis lists
- * the members of, so a list graded against one is the list of some
- * other type: `this` narrowed to a subclass, say, which the checker
- * reads as `this & Sub`. And a module's exports are listed as written,
- * where the checker binds its functions first.
+ * does not claim to know. And an intersection is no type the analysis
+ * lists the members of, so a list graded against one is the list of
+ * some other type: `this` narrowed to a subclass, say, which the
+ * checker reads as `this & Sub`.
  * @param type The checker's type.
  * @returns `false` for a list that is graded as a set.
  */
 function orderIsRead(type) {
-	return (
-		!type.isUnionOrIntersection() &&
-		((type.symbol?.flags ?? 0) & ts.SymbolFlags.Module) === 0
-	);
+	return !type.isUnionOrIntersection();
 }
 
 /**

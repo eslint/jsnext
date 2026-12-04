@@ -290,6 +290,33 @@ x; b.d; N.v; L.y; L.z;`,
 		);
 	});
 
+	test("inferTypes parity: a module's exports in the order they are bound", () => {
+		const modules = [
+			"export const a = 1; export function f() {} export class C {} export const b = 2; export function g() {} export enum E { X } export namespace Inner { export const i = 1 } export let c = 3; export interface I { x: 1 } export type T = 1; export default function d() {}",
+			"const a = 1; function f() {} function g() {} const z = 2; export { z, a as renamed, g }; export { f }; export function h() {} export const [p, q] = [1, 2]; export const { r, s: t } = { r: 1, s: 2 }; export function over(a: string): void; export function over(a: number): void; export function over(a: any) {} export declare function dec(): void; export async function* gen() {} export var v = 1, w = 2;",
+			"export namespace N { export const a = 1; export function f() {} export class C {} export function g() {} export const b = 2 } export declare namespace D { const a: 1; function f(): void; const b: 2; function g(): void; class K {} } if (true) { } export function late() {} export const first = 1; export namespace N { export function h() {} export const c = 3 }",
+			'declare function anyFn(): any; export const a = 1; export const u = anyFn().foo.bar; export let w; export const fnres = (() => { if (a) return 1; return "s"; })(); export var later = w;',
+			'export const a = 1; export { x } from "nowhere"; export * from "nowhere2"; import { y } from "nowhere3"; export { y }; import * as ns from "nowhere4"; export { ns }; import type { T } from "nowhere5"; export { T };',
+			"export const a = 1; export type { Foo }; interface Foo { x: 1 } export declare namespace OnlyTypes { type X = 1 } export declare namespace Empty {} export enum E { A } export declare const enum CE { A } export import Alias = E; export default 1;",
+			'const api = { join() {}, sep: "/" }; export = api;',
+			"enum E { A } class C { static s = 1 } namespace N { export const v = 1 }\nimport AE = E; import AC = C; import AN = N; import AV = N.v;\nAE.A; AC.s; AN.v; AV; AE;",
+		];
+
+		for (const code of modules) {
+			const parsed = jskit.parse(code);
+			const scope = jskit.analyze(parsed);
+
+			assertParity(() => jskit.inferTypes(parsed, scope));
+
+			const whole = jskit.parse('export * as whole from "./other";');
+			const imports = { "./other": jskit.inferTypes(parsed, scope) };
+
+			assertParity(() =>
+				jskit.inferTypes(whole, jskit.analyze(whole), { imports }),
+			);
+		}
+	});
+
 	test("inferTypes parity: a global another file declares", () => {
 		const ambient = jskit.parse(
 			[

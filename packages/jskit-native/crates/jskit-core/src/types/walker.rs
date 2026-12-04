@@ -1920,13 +1920,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // The specifier each of them names, as a string ID plus one.
         let mut star_specifiers: Vec<u32> = Vec::new();
 
-        for i in 0..size {
-            let statement = ast.raw_list_item(list, i);
+        // A module's function declarations are bound before anything
+        // else in it, so the names they export come first, as the
+        // checker lists them. A script's globals are listed as written.
+        for pass in (if is_module { 0 } else { 1 })..2 {
+            for i in 0..size {
+                let statement = ast.raw_list_item(list, i);
 
-            if is_module {
-                self.export_statement(statement, &mut stars, &mut star_specifiers);
-            } else {
-                self.export_declared(statement);
+                if !is_module {
+                    self.export_declared(statement);
+                } else if self.is_bound_first(statement) == (pass == 0) {
+                    self.export_statement(statement, &mut stars, &mut star_specifiers);
+                }
             }
         }
 
@@ -1938,6 +1943,25 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         // A script declares these modules; a module adds to them.
         self.write_ambient();
+    }
+
+    /// Whether a statement is a function declaration, exported or not:
+    /// what a module or a block binds before its other statements.
+    fn is_bound_first(&self, statement: u32) -> bool {
+        let ast = self.ast;
+        let mut kind = ast.kind(statement);
+
+        if kind == N_EXPORT_NAMED_DECLARATION || kind == N_EXPORT_DEFAULT_DECLARATION {
+            let declaration = ast.field(statement, NODE_A);
+
+            kind = if declaration == 0 {
+                0
+            } else {
+                ast.kind(declaration)
+            };
+        }
+
+        kind == N_FUNCTION_DECLARATION || kind == N_TS_DECLARE_FUNCTION
     }
 
     /// The `declare global { }` blocks at the top level of a module:
@@ -2215,8 +2239,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         symbol as u32,
                         PART_WHOLE,
                     );
+
+                    return;
                 }
             }
+
+            // Something is assigned, and what it is is not known.
+            self.export_foreign(EXPORT_ASSIGN.encode_utf16().collect(), 0, 0, 0);
 
             return;
         }
@@ -2314,6 +2343,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         } else if ast.kind(statement) != N_EXPORT_NAMED_DECLARATION {
             return;
+        } else if declaration != 0 && ast.kind(declaration) == N_TS_IMPORT_EQUALS_DECLARATION {
+            // `export import A = B`: a name, and what it is is not known.
+            let id = ast.field(declaration, NODE_A);
+
+            if id != 0 && ast.kind(id) == N_IDENTIFIER {
+                let name = ast.name(id).to_vec();
+
+                self.export_foreign(name, 0, 0, 0);
+            }
         } else if declaration != 0 {
             self.export_declared(declaration);
         } else if ast.field(statement, NODE_C) == 0 {
@@ -2492,19 +2530,26 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut stars: Vec<usize> = Vec::new();
         let mut star_specifiers: Vec<u32> = Vec::new();
 
-        for i in 0..size {
-            let statement = ast.raw_list_item(list, i);
+        // The function declarations first, as in a file that is a module.
+        for pass in 0..2 {
+            for i in 0..size {
+                let statement = ast.raw_list_item(list, i);
 
-            match ast.kind(statement) {
-                N_EXPORT_ALL_DECLARATION
-                | N_EXPORT_NAMED_DECLARATION
-                | N_EXPORT_DEFAULT_DECLARATION
-                | N_TS_EXPORT_ASSIGNMENT => {
-                    self.export_statement(statement, &mut stars, &mut star_specifiers);
+                if self.is_bound_first(statement) != (pass == 0) {
+                    continue;
                 }
-                _ => {
-                    if every {
-                        self.export_declared(statement);
+
+                match ast.kind(statement) {
+                    N_EXPORT_ALL_DECLARATION
+                    | N_EXPORT_NAMED_DECLARATION
+                    | N_EXPORT_DEFAULT_DECLARATION
+                    | N_TS_EXPORT_ASSIGNMENT => {
+                        self.export_statement(statement, &mut stars, &mut star_specifiers);
+                    }
+                    _ => {
+                        if every {
+                            self.export_declared(statement);
+                        }
                     }
                 }
             }
@@ -2930,8 +2975,42 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// namespace. A pattern declares several and is passed over, and so is
     /// a module named by a string.
     fn export_name(&mut self, id: u32, part: u32) {
-        if id == 0 || self.ast.kind(id) != N_IDENTIFIER {
+        let ast = self.ast;
+
+        if id == 0 {
             return;
+        }
+
+        match ast.kind(id) {
+            N_OBJECT_PATTERN | N_ARRAY_PATTERN => {
+                let list = ast.field(id, NODE_A);
+                let size = ast.raw_list_size(list);
+
+                for i in 0..size {
+                    let item = ast.raw_list_item(list, i);
+
+                    // A property binds what its value does.
+                    let bound = if item != 0 && ast.kind(item) == N_PROPERTY {
+                        ast.field(item, NODE_B)
+                    } else {
+                        item
+                    };
+
+                    self.export_name(bound, part);
+                }
+
+                return;
+            }
+
+            N_ASSIGNMENT_PATTERN | N_REST_ELEMENT => {
+                self.export_name(ast.field(id, NODE_A), part);
+
+                return;
+            }
+
+            N_IDENTIFIER => {}
+
+            _ => return,
         }
 
         let symbol = self.declared_symbol(id);
@@ -14691,6 +14770,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 TYPE_NONE
             }
 
+            // `import A = B.C` names an entity, a value, a type, or a
+            // namespace, and is no expression with a type of its own.
+            N_TS_IMPORT_EQUALS_DECLARATION => TYPE_NONE,
+
             N_SWITCH_CASE => {
                 let test = ast.field(node, NODE_A);
 
@@ -16917,19 +17000,33 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let entered = self.enter_copy(source);
         let mut names: Vec<u32> = Vec::new();
         let mut values: Vec<u32> = Vec::new();
+        let mut inexact = false;
 
         self.copying = true;
 
-        // Every member's type first, so that the run is contiguous.
+        // Every member's type first, so that the run is contiguous. A
+        // name that is a value is a member whatever is known of its
+        // type, and one that is a type or a namespace of types is none.
+        // The object does not hold every member where the module assigns
+        // what it exports, exports all of a file no buffer was given
+        // for, or exports a name that is not known to be either.
         for &i in types.entries() {
-            let value = if is_ascii_name(types.string(types.export_field(i, EX_NAME)), EXPORT_ASSIGN)
-            {
-                TYPE_NONE
-            } else {
-                self.import_type(source, types.export_field(i, EX_VALUE), FOREIGN_DEPTH)
-            };
+            let exported = types.string(types.export_field(i, EX_NAME));
+            let meaning =
+                types.export_field(i, EX_FLAGS) & (EXF_VALUE | EXF_TYPE | EXF_NAMESPACE);
 
-            if value != TYPE_NONE {
+            if is_ascii_name(exported, EXPORT_ASSIGN)
+                || is_ascii_name(exported, EXPORT_STAR)
+                || meaning == 0
+            {
+                inexact = true;
+                continue;
+            }
+
+            if (meaning & EXF_VALUE) != 0 {
+                let value =
+                    self.import_type(source, types.export_field(i, EX_VALUE), FOREIGN_DEPTH);
+
                 names.push(types.export_field(i, EX_NAME));
                 values.push(value);
             }
@@ -16954,7 +17051,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let id = self.builder.intern(&name);
         let made = self.builder.add_type(
             TYF_OBJECT,
-            TYS_ANONYMOUS,
+            TYS_ANONYMOUS | (if inexact { TYS_INEXACT } else { 0 }),
             0,
             0,
             0,

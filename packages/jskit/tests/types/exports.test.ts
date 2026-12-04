@@ -59,15 +59,18 @@ export declare function g(): void;
 export const [d, e] = [1, 2];
 const hidden = true;`),
 		).toEqual([
+			// The functions first, as the checker binds them.
+			"f: (string) => number / -",
+			"g: () => void / -",
 			"a: 1 / -",
 			"b: string / -",
 			"c: number | null / -",
-			"f: (string) => number / -",
 			"C: typeof C / C",
 			"I: - / I",
 			"T: - / string | number",
 			"E: E / E",
-			"g: () => void / -",
+			"d: number / -",
+			"e: number / -",
 		]);
 	});
 

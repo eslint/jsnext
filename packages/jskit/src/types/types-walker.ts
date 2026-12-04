@@ -2581,13 +2581,20 @@ export class TypesWalker {
 		// The specifier each of them names, as a string ID plus one.
 		const starSpecifiers: number[] = [];
 
-		for (let i = 0; i < size; i++) {
-			const statement = reader.listItem(list, i);
+		/*
+		 * A module's function declarations are bound before anything
+		 * else in it, so the names they export come first, as the
+		 * checker lists them. A script's globals are listed as written.
+		 */
+		for (let pass = isModule ? 0 : 1; pass < 2; pass++) {
+			for (let i = 0; i < size; i++) {
+				const statement = reader.listItem(list, i);
 
-			if (isModule) {
-				this.#exportStatement(statement, stars, starSpecifiers);
-			} else {
-				this.#exportDeclared(statement);
+				if (!isModule) {
+					this.#exportDeclared(statement);
+				} else if (this.#isBoundFirst(statement) === (pass === 0)) {
+					this.#exportStatement(statement, stars, starSpecifiers);
+				}
 			}
 		}
 
@@ -2599,6 +2606,29 @@ export class TypesWalker {
 
 		// A script declares these modules; a module adds to them.
 		this.#writeAmbient();
+	}
+
+	/**
+	 * Whether a statement is a function declaration, exported or not:
+	 * what a module or a block binds before its other statements.
+	 * @param statement The statement's node index.
+	 * @returns `true` for `function f() {}`, `declare function f(): void`,
+	 *      and either after `export` or `export default`.
+	 */
+	#isBoundFirst(statement: number): boolean {
+		const reader = this.#reader;
+		let kind = reader.kind(statement);
+
+		if (
+			kind === N_ExportNamedDeclaration ||
+			kind === N_ExportDefaultDeclaration
+		) {
+			const declaration = reader.field(statement, NODE_A);
+
+			kind = declaration === 0 ? 0 : reader.kind(declaration);
+		}
+
+		return kind === N_FunctionDeclaration || kind === N_TSDeclareFunction;
 	}
 
 	/**
@@ -2921,8 +2951,13 @@ export class TypesWalker {
 
 				if (symbol !== -1) {
 					this.#export(EXPORT_ASSIGN, symbol, PART_WHOLE);
+
+					return;
 				}
 			}
+
+			// Something is assigned, and what it is is not known.
+			this.#exportForeign(EXPORT_ASSIGN, 0, 0, 0);
 
 			return;
 		}
@@ -3022,6 +3057,16 @@ export class TypesWalker {
 			}
 		} else if (reader.kind(statement) !== N_ExportNamedDeclaration) {
 			return;
+		} else if (
+			declaration !== 0 &&
+			reader.kind(declaration) === N_TSImportEqualsDeclaration
+		) {
+			// `export import A = B`: a name, and what it is is not known.
+			const id = reader.field(declaration, NODE_A);
+
+			if (id !== 0 && reader.kind(id) === N_Identifier) {
+				this.#exportForeign(this.#ast.name(id), 0, 0, 0);
+			}
 		} else if (declaration !== 0) {
 			this.#exportDeclared(declaration);
 		} else if (reader.field(statement, NODE_C) === 0) {
@@ -3224,23 +3269,30 @@ export class TypesWalker {
 		const stars: ForeignSource[] = [];
 		const starSpecifiers: number[] = [];
 
-		for (let i = 0; i < size; i++) {
-			const statement = reader.listItem(list, i);
+		// The function declarations first, as in a file that is a module.
+		for (let pass = 0; pass < 2; pass++) {
+			for (let i = 0; i < size; i++) {
+				const statement = reader.listItem(list, i);
 
-			switch (reader.kind(statement)) {
-				case N_ExportAllDeclaration:
-				case N_ExportNamedDeclaration:
-				case N_ExportDefaultDeclaration:
-				case N_TSExportAssignment:
-					this.#exportStatement(statement, stars, starSpecifiers);
-					break;
+				if (this.#isBoundFirst(statement) !== (pass === 0)) {
+					continue;
+				}
 
-				default:
-					if (every) {
-						this.#exportDeclared(statement);
-					}
+				switch (reader.kind(statement)) {
+					case N_ExportAllDeclaration:
+					case N_ExportNamedDeclaration:
+					case N_ExportDefaultDeclaration:
+					case N_TSExportAssignment:
+						this.#exportStatement(statement, stars, starSpecifiers);
+						break;
 
-					break;
+					default:
+						if (every) {
+							this.#exportDeclared(statement);
+						}
+
+						break;
+				}
 			}
 		}
 
@@ -4381,16 +4433,51 @@ export class TypesWalker {
 	}
 
 	/**
-	 * Lists the name an identifier declares. A pattern declares several
-	 * and is passed over, and so is a module named by a string.
+	 * Lists the name an identifier declares, and each name a pattern
+	 * does. A module named by a string is passed over.
 	 * @param id The declaring node's index, `0` for none.
 	 * @param part What its declaration makes the name: `EXF_VALUE`,
 	 *      `EXF_TYPE`, both, or `0` for a namespace.
 	 * @returns Nothing.
 	 */
 	#exportName(id: number, part: number): void {
-		if (id === 0 || this.#reader.kind(id) !== N_Identifier) {
+		const reader = this.#reader;
+
+		if (id === 0) {
 			return;
+		}
+
+		switch (reader.kind(id)) {
+			case N_ObjectPattern:
+			case N_ArrayPattern: {
+				const list = reader.field(id, NODE_A);
+				const size = reader.listSize(list);
+
+				for (let i = 0; i < size; i++) {
+					const item = reader.listItem(list, i);
+
+					// A property binds what its value does.
+					this.#exportName(
+						item !== 0 && reader.kind(item) === N_Property
+							? reader.field(item, NODE_B)
+							: item,
+						part,
+					);
+				}
+
+				return;
+			}
+
+			case N_AssignmentPattern:
+			case N_RestElement:
+				this.#exportName(reader.field(id, NODE_A), part);
+				return;
+
+			case N_Identifier:
+				break;
+
+			default:
+				return;
 		}
 
 		const symbol = this.#declaredSymbol(id);
@@ -17234,6 +17321,13 @@ export class TypesWalker {
 
 				return TYPE_NONE;
 
+			/*
+			 * `import A = B.C` names an entity, a value, a type, or a
+			 * namespace, and is no expression with a type of its own.
+			 */
+			case N_TSImportEqualsDeclaration:
+				return TYPE_NONE;
+
 			case N_SwitchCase: {
 				const test = reader.field(node, NODE_A);
 
@@ -19835,27 +19929,47 @@ export class TypesWalker {
 		const known = source.known;
 		const names: number[] = [];
 		const types: number[] = [];
+		let inexact = false;
 
 		source.known = source.rewritten;
 		this.#copying = true;
 
-		// Every member's type first, so that the run is contiguous.
+		/*
+		 * Every member's type first, so that the run is contiguous. A
+		 * name that is a value is a member whatever is known of its
+		 * type, and one that is a type or a namespace of types is none.
+		 * The object does not hold every member where the module assigns
+		 * what it exports, exports all of a file no buffer was given
+		 * for, or exports a name that is not known to be either.
+		 */
 		const entries = source.types.entries;
 
 		for (let i = 0; i < entries.length; i++) {
-			const value =
-				foreign.string(foreign.exportField(entries[i], EX_NAME)) ===
-				EXPORT_ASSIGN
-					? TYPE_NONE
-					: this.#importType(
-							source,
-							foreign.exportField(entries[i], EX_VALUE),
-							FOREIGN_DEPTH,
-						);
+			const exported = foreign.string(
+				foreign.exportField(entries[i], EX_NAME),
+			);
+			const meaning =
+				foreign.exportField(entries[i], EX_FLAGS) &
+				(EXF_VALUE | EXF_TYPE | EXF_NAMESPACE);
 
-			if (value !== TYPE_NONE) {
+			if (
+				exported === EXPORT_ASSIGN ||
+				exported === EXPORT_STAR ||
+				meaning === 0
+			) {
+				inexact = true;
+				continue;
+			}
+
+			if ((meaning & EXF_VALUE) !== 0) {
 				names.push(foreign.exportField(entries[i], EX_NAME));
-				types.push(value);
+				types.push(
+					this.#importType(
+						source,
+						foreign.exportField(entries[i], EX_VALUE),
+						FOREIGN_DEPTH,
+					),
+				);
 			}
 		}
 
@@ -19881,7 +19995,7 @@ export class TypesWalker {
 			builder.intern(name),
 			builder.addType(
 				TYF_OBJECT,
-				TYS_ANONYMOUS,
+				TYS_ANONYMOUS | (inexact ? TYS_INEXACT : 0),
 				0,
 				0,
 				0,

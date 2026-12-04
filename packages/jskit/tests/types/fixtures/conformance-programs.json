@@ -132,5 +132,51 @@
   {
     "main.ts": "import { I, key as theirs, o, K } from \"./far\"; declare const key: unique symbol; declare const i: I; declare const k: K;\ninterface Mine extends I { [key]: 2 } declare const m: Mine; class Sub extends K { [key]: 3 = 3 } declare const s: Sub; const own = { [key]: 4, ...o };\ni[key]; i[theirs]; o[key]; o[theirs]; m[key]; m[theirs]; s[key]; s[theirs]; k[key]; own[key]; i; o; m; s; k; own;",
     "far.ts": "export declare const key: unique symbol; export interface I { [key]: 1; a: 2 } export const o = { [key]: \"far\" }; export class K { [key]: boolean = true; b = 1 }"
+  },
+  {
+    "main.ts": "import { whole } from \"./helper\"; whole;",
+    "helper.ts": "export * as whole from \"./other\";",
+    "other.ts": "export const a = 1; export function f() {} export class C {} export const b = 2; export function g() {} export enum E { X } export namespace Inner { export const i = 1 } export let c = 3; export interface I { x: 1 } export type T = 1; export default function d() {}"
+  },
+  {
+    "main.ts": "import { whole } from \"./helper\"; whole;",
+    "helper.ts": "export * as whole from \"./other\";",
+    "other.ts": "const a = 1; function f() {} function g() {} const z = 2; export { z, a as renamed, g }; export { f }; export function h() {} export const [p, q] = [1, 2]; export const { r, s: t } = { r: 1, s: 2 }; export function over(a: string): void; export function over(a: number): void; export function over(a: any) {} export declare function dec(): void; export async function* gen() {} export var v = 1, w = 2;"
+  },
+  {
+    "main.ts": "import { whole } from \"./helper\"; whole;",
+    "helper.ts": "export * as whole from \"./other\";",
+    "other.ts": "export namespace N { export const a = 1; export function f() {} export class C {} export function g() {} export const b = 2 } export declare namespace D { const a: 1; function f(): void; const b: 2; function g(): void; class K {} } if (true) { } export function late() {} export const first = 1; export namespace N { export function h() {} export const c = 3 }"
+  },
+  {
+    "main.ts": "import { whole } from \"./helper\"; whole;",
+    "helper.ts": "export * as whole from \"./other\";",
+    "other.ts": "export const a = 1; export * from \"./third\"; export function f() {} export { x as y } from \"./third\"; export abstract class Abs {} export declare const dc: number; export function g() {} namespace Merged { export const m = 1 } function Merged() {} export { Merged }; export namespace NF { export const q = 1 } export function NF() {}",
+    "third.ts": "export const t1 = 1; export function tf() {} export const x = 2; export const a = 9;"
+  },
+  {
+    "main.ts": "import { all, two, ex } from \"./helper\"; all; two; ex;",
+    "helper.ts": "export * as all from \"pkg\"; export * as two from \"twice\"; export * as ex from \"explicit\";",
+    "ambient.d.ts": "declare module \"pkg\" {\n\texport const version: string;\n\tfunction make(): Options;\n\tconst fn: () => void;\n\tinterface Options { depth: number }\n\tenum Kind { A, B }\n\tnamespace ns { const inner: boolean; function g(): void; namespace deep { const d: 1 } }\n\tclass Box<T> { value: T }\n\tfunction over(a: string): void;\n\tconst mid: 1;\n\tfunction over(a: number): void;\n\ttype Id = string;\n}\ndeclare module \"twice\" { export const first: 1; function tf(): void }\ndeclare module \"twice\" { export const second: 2; function tg(): void }\ndeclare module \"explicit\" {\n\tconst hidden: number;\n\tconst shown: string;\n\tfunction h(): void;\n\texport { shown, h };\n\texport function g(): 1;\n}\n"
+  },
+  {
+    "main.ts": "import { whole } from \"./helper\"; whole;",
+    "helper.ts": "export * as whole from \"./other\";",
+    "other.ts": "declare function anyFn(): any; export const a = 1; export const u = anyFn().foo.bar; export let w; export const fnres = (() => { if (a) return 1; return \"s\"; })(); export var later = w;"
+  },
+  {
+    "main.ts": "import { whole } from \"./helper\"; whole;",
+    "helper.ts": "export * as whole from \"./other\";",
+    "other.ts": "export const a = 1; export { x } from \"nowhere\"; export * from \"nowhere2\"; import { y } from \"nowhere3\"; export { y }; import * as ns from \"nowhere4\"; export { ns }; import type { T } from \"nowhere5\"; export { T };"
+  },
+  {
+    "main.ts": "import { whole } from \"./helper\"; whole;",
+    "helper.ts": "export * as whole from \"./other\";",
+    "other.ts": "export const a = 1; export type { Foo }; interface Foo { x: 1 } export declare namespace OnlyTypes { type X = 1 } export declare namespace Empty {} export enum E { A } export declare const enum CE { A } export import Alias = E; export default 1;"
+  },
+  {
+    "main.ts": "import { whole } from \"./helper\"; whole;",
+    "helper.ts": "export * as whole from \"./other\";",
+    "other.ts": "const api = { join() {}, sep: \"/\" }; export = api;"
   }
 ]

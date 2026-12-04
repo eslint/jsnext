@@ -1523,8 +1523,19 @@ the specifier gives it, and a default export under `default`. A **script**
 — a file with no `import` and no `export`, the same test the language
 applies — makes every name it declares at its top level a global, and
 lists those instead; that is how a declaration file for a global library
-reads. Either way a name is listed once, by its first export, in source
-order. A name a destructuring pattern declares is not listed.
+reads. Either way a name is listed once, by its first export, and a name
+a destructuring pattern declares is listed like any other. A script's
+names are in source order. A module's are in the order the checker binds
+them, which is what the order of a namespace object's properties is: the
+function declarations it exports where they are declared first, then
+everything else in source order. The body of an ambient module and of a
+`declare global` block is ordered the same way.
+
+Two exports are listed without a meaning, because the file alone does not
+say what they are: `export import A = B`, under `A`, and an
+`export =` of anything but a name the file declares, under `export=`.
+`import A = B.C` itself names an entity rather than an expression, so
+nothing in it is given a type.
 
 A name the file exports **from another file** — `export { x } from "y"`,
 a name imported and then exported — is listed with where it comes from:
@@ -1946,6 +1957,15 @@ buffer that lists it, because a reader of that buffer was given no `./c`.
 The value's type is brought in, and a class or an interface is
 [copied](#copies-of-foreign-types), with every class or interface the
 export mentions.
+
+The type of `all` in `export * as all from "./c"` is an anonymous
+object with a member for every **value** `./c` lists, in the order it
+lists them — a value whose type is not known is a member all the same,
+and a name that is only a type or a namespace is none. The object is
+marked inexact, so that its members are not a list, where `./c` lists
+something this walk cannot see through: an `export =`, an
+`export *` of a file it was not given, or a name with no meaning
+recorded.
 
 #### Copies of foreign types
 
@@ -3156,14 +3176,14 @@ checker's:
   the buffer: what a type's declarations write, in the order written,
   the members under a name before the members under a symbol, and then
   what each base has that is not yet listed, a class's base before an
-  interface's; and for an object literal its properties as written, the
-  part written or spread in last listed first where it spreads. Three
+  interface's; for an object literal its properties as written, the
+  part written or spread in last listed first where it spreads; and for
+  a module its exports as the walk listed them, functions first. Two
   kinds of list are compared as sets instead. A union's order turns on
   which constituent the checker made first. An intersection is no type
   the analysis lists, so a list graded against one — `this` narrowed to
   a subclass is `this & Sub` to the checker — is the list of another
-  type. And a module's exports are listed as written, where the checker
-  binds its functions first. A type of the library's that a file adds
+  type. A type of the library's that a file adds
   to is compared by the names added alone, in no order. Where the
   analysis holds a union and the checker has fewer constituents at the
   node — it narrowed the union, or reduced it to the one type the others
