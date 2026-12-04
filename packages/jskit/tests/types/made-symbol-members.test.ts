@@ -332,10 +332,17 @@ Plain[Symbol.hasInstance]; Sub[Symbol.hasInstance]; Deep[Symbol.hasInstance]; De
 			statements(
 				`declare const loose: symbol; const alias = Symbol.hasInstance; declare function mixin<T>(base: T): T;
 class Open { static [loose] = 1 } class Alias { static [alias](v: unknown) { return false; } } class Base {}
-class ViaMixin extends mixin(Base) {} class Arr extends Array<number> {} function f() {}
-Open[Symbol.hasInstance]; Alias[Symbol.hasInstance]; ViaMixin[Symbol.hasInstance]; Arr[Symbol.hasInstance]; f[Symbol.hasInstance];`,
+class ViaMixin extends mixin(Base) {} class Arr extends Array<number> { static [loose] = 1 } function f() {}
+Open[Symbol.hasInstance]; Alias[Symbol.hasInstance]; ViaMixin[Symbol.hasInstance]; Arr[Symbol.hasInstance]; Arr[Symbol.species]; f[Symbol.hasInstance];`,
 			),
-		).toEqual(["unknown", "unknown", "unknown", "unknown", "unknown"]);
+		).toEqual([
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+		]);
 	});
 
 	it("is read by an index signature where no member is under the symbol", () => {

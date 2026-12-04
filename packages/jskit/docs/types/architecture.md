@@ -612,7 +612,17 @@ The rules are fixed and conservative. The ones worth knowing:
   goes on to be read as any other computed key is. A
   static member is read off the class itself, `Made[Symbol.hasInstance]`,
   from the list its constructor keeps and from those of the classes of
-  this file it extends. A class is a function too, so one with no such
+  this file it extends. A class that extends one of the standard
+  library's, `class Arr extends Array<number>`, has for a base
+  constructor the interface that types the library's value of that
+  name, `ArrayConstructor`, so `Arr[Symbol.species]` is read from
+  that interface in the library's buffer by
+  `#libraryStaticSymbol()` — and where the interface is known to
+  declare no such member, `ErrorConstructor` for
+  `Sub[Symbol.hasInstance]`, from `Function`. Known means
+  `#foreignLacksSymbols()`: nothing adds to the interface, it has no
+  index signature, and its record leaves out its call and construct
+  signatures alone. A class is a function too, so one with no such
   member has `Function`'s, `Plain[Symbol.hasInstance]`, read from the
   library's buffer once the class and every class it extends are known
   to declare none: `#openStatics` holds the classes that are not, one

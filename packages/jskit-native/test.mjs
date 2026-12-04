@@ -1110,6 +1110,34 @@ x; b.d; N.v; L.y; L.z;`,
 		}
 	});
 
+	test("inferTypes parity: a symbol read off a class that extends a library class", () => {
+		const typesOf = (code, options) => {
+			const parsed = jskit.parse(code);
+
+			return jskit.inferTypes(parsed, jskit.analyze(parsed), options);
+		};
+		const added = typesOf(
+			"interface ErrorConstructor { [Symbol.hasInstance]: 1 } interface SetConstructor { extra: 1 }",
+		);
+		const sources = [
+			"class Arr extends Array<number> {} class P extends Promise<number> {} class M extends Map<string, number> {} class S extends Set<number> {} class R extends RegExp {} class G<T> extends Array<T> {} class AB extends ArrayBuffer {}\nArr[Symbol.species]; P[Symbol.species]; M[Symbol.species]; S[Symbol.species]; R[Symbol.species]; G[Symbol.species]; AB[Symbol.species]; Arr[Symbol.hasInstance]; G[Symbol.hasInstance];",
+			"class Sub extends Error {} class Deep extends Sub {} class E2 extends TypeError {} class D extends Date {} class O extends Object {} class F extends Function {} class U8 extends Uint8Array {} class St extends String {} class WM extends WeakMap<object, 1> {}\nSub[Symbol.hasInstance]; Deep[Symbol.hasInstance]; E2[Symbol.hasInstance]; D[Symbol.hasInstance]; D[Symbol.species]; O[Symbol.hasInstance]; F[Symbol.hasInstance]; U8[Symbol.species]; U8[Symbol.hasInstance]; St[Symbol.iterator]; WM[Symbol.species];",
+			"class Own extends Array<number> { static [Symbol.hasInstance](v: unknown) { return true; } } class Under extends Own {} class Sp extends Array<number> { static get [Symbol.species]() { return Array; } } const made = Symbol(); class K extends Map<1, 2> { static [made] = 1 }\nOwn[Symbol.hasInstance]; Own[Symbol.species]; Under[Symbol.hasInstance]; Under[Symbol.species]; Sp[Symbol.species]; K[made]; K[Symbol.species]; Own[made];",
+			"interface ErrorConstructor { [Symbol.hasInstance]: 1 } interface Function { [Symbol.species]: 2 } class Sub extends Error {} class A extends Date {}\nSub[Symbol.hasInstance]; A[Symbol.species]; A[Symbol.hasInstance];",
+			"export {};\nclass Error { static [Symbol.hasInstance] = 1 as const } class Sub extends Error {} declare const Map: { new (): { a: 1 } }; class M extends Map {} declare const Promise: { new (): Promise<1>; [Symbol.species]: 7 }; class P extends Promise {}\nSub[Symbol.hasInstance]; M[Symbol.species]; M[Symbol.hasInstance]; P[Symbol.species];",
+		];
+
+		for (const code of sources) {
+			for (const options of [
+				undefined,
+				{ lib: false },
+				{ globals: [added] },
+			]) {
+				assertParity(() => typesOf(code, options));
+			}
+		}
+	});
+
 	test("inferTypes parity: a member under a symbol another file made", () => {
 		const typesOf = (code, options) => {
 			const parsed = jskit.parse(code);

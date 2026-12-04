@@ -8579,8 +8579,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         // A class's constructor inherits the static members of the classes
-        // its instance extends: those of this file, since a base of
-        // another has its statics there. One that extends nothing is a
+        // its instance extends: those of this file, and what the
+        // standard library's constructor of a class of its own declares,
+        // since a base of another file has its statics there. One that
+        // extends nothing is a
         // function like any other, and has what `Function` declares,
         // `[Symbol.hasInstance]` say, where every static member it has
         // is known.
@@ -8597,12 +8599,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             for i in 0..count {
                 let mut extended = self.builder.pool_item(pool, i);
+                let mut library = TYPE_NONE;
 
                 // A base written with type arguments is a reference.
                 if (self.builder.type_field(extended, TY_SHAPE) & TYS_REFERENCE) != 0 {
                     let named = self.builder.type_field(extended, TY_SYMBOL) - 1;
                     let target = self.builder.symbol_field(named, SY_TARGET);
 
+                    // A static member under an unnamed key may be this one.
+                    library = if !self.open_statics.contains(&instance) {
+                        self.library_static_symbol(named, name, depth - 1)
+                    } else {
+                        TYPE_NONE
+                    };
                     extended = if target == 0
                         || self.builder.symbol_field(named, SY_ORIGIN) != TYO_LOCAL
                     {
@@ -8614,7 +8623,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 let found = match self.constructors.get(&extended).copied() {
                     Some(base) => self.symbol_member(base, name, depth - 1),
-                    None => TYPE_NONE,
+                    None => library,
                 };
 
                 // A base answers for itself, `Function` and all.
@@ -8660,6 +8669,157 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         TYPE_NONE
+    }
+
+    /// A member under a well-known symbol of the constructor of a class
+    /// the standard library declares, `Array[Symbol.species]`: what the
+    /// interface that types the value of that name declares,
+    /// `ArrayConstructor`, and where it surely declares none, what
+    /// `Function` does, as for any function.
+    fn library_static_symbol(&mut self, named: u32, name: u32, depth: u32) -> u32 {
+        let Some(library) = self.library else {
+            return TYPE_NONE;
+        };
+
+        if depth == 0
+            || self.builder.symbol_field(named, SY_ORIGIN) != TYO_LIB
+            || self.is_made_name(name)
+        {
+            return TYPE_NONE;
+        }
+
+        let types = self.sources[library].types;
+        let written = self
+            .builder
+            .string_at(self.builder.symbol_field(named, SY_NAME))
+            .to_vec();
+        let mut value = match types.export_of(&written) {
+            Some(entry) => types.export_field(entry, EX_VALUE),
+            None => TYPE_NONE,
+        };
+
+        // The value is typed by a name: the interface of its constructor.
+        if value >= TYPE_INTRINSIC_COUNT && (types.type_field(value, TY_SHAPE) & TYS_REFERENCE) != 0
+        {
+            let target = types.symbol_field(types.type_field(value, TY_SYMBOL) - 1, SY_TARGET);
+
+            value = if target == 0 {
+                TYPE_NONE
+            } else {
+                types.declared_type(target - 1)
+            };
+        }
+
+        if value < TYPE_INTRINSIC_COUNT
+            || types.type_field(value, TY_FLAGS) != TYF_OBJECT
+            || (types.type_field(value, TY_SHAPE) & !(TYS_INEXACT | TYS_CALLABLE)) != TYS_INTERFACE
+            || types.type_parameters(value) != 0
+        {
+            return TYPE_NONE;
+        }
+
+        let member = self.builder.string_at(name).to_vec();
+        let found = self.foreign_symbol_member(library, value, &member, depth);
+
+        if found != TYPE_NONE || !self.foreign_lacks_symbols(library, value, depth) {
+            return found;
+        }
+
+        let units: Vec<u16> = "Function".encode_utf16().collect();
+        let declared = self.foreign_declared(library, &units);
+
+        if declared == TYPE_NONE {
+            TYPE_NONE
+        } else {
+            self.foreign_symbol_member(library, declared, &member, depth)
+        }
+    }
+
+    /// Whether an interface of the standard library is known to have
+    /// nothing a symbol is read by but the members
+    /// `foreign_symbol_member()` reads: a record that leaves out no more
+    /// than its call and construct signatures, that nothing adds to,
+    /// with no index signature, and whose bases are all the same. A
+    /// record marked inexact with no list of what it leaves out is one
+    /// with signatures alone, since the library computes no key but
+    /// from a well-known symbol, which makes a list.
+    fn foreign_lacks_symbols(&mut self, source: usize, declared: u32, depth: u32) -> bool {
+        let types = self.sources[source].types;
+        let shape = types.type_field(declared, TY_SHAPE);
+        let extra = types.list_items(types.extra_members(declared));
+
+        // What an inexact record leaves out is listed, or not known.
+        if depth == 0
+            || (shape & !(TYS_INEXACT | TYS_CALLABLE)) != TYS_INTERFACE
+            || ((shape & TYS_INEXACT) != 0
+                && if extra.is_empty() {
+                    (shape & TYS_CALLABLE) == 0
+                } else {
+                    extra[0] != 1
+                })
+            || (self.library == Some(source)
+                && !self.globals.is_empty()
+                && !self.added_to(source, declared).is_empty())
+            || self.is_added_to(source, declared)
+            || !self.merged_parts(source, declared).is_empty()
+        {
+            return false;
+        }
+
+        let named = types.type_field(declared, TY_SYMBOL);
+
+        if named == 0 {
+            return false;
+        }
+
+        let global = types.string(types.symbol_field(named - 1, SY_NAME)).to_vec();
+
+        if self.adds_to_global(&global) {
+            return false;
+        }
+
+        let first = types.type_field(declared, TY_MEMBER_FIRST);
+        let count = types.type_field(declared, TY_MEMBER_COUNT);
+
+        for member in first..first + count {
+            if (types.member_field(member, TM_FLAGS) & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) != 0 {
+                return false;
+            }
+        }
+
+        let mut at = 1;
+
+        // A signature keyed by a symbol is kept beside the run.
+        while at < extra.len() {
+            if (extra[at + TM_FLAGS] & TMF_SYMBOL) == 0 {
+                return false;
+            }
+
+            at += MEMBER_WORDS;
+        }
+
+        let bases = types.list_items(types.type_field(declared, TY_DATA0));
+
+        for &written_base in &bases {
+            let mut base = written_base;
+
+            // A base named with type arguments is a reference to follow.
+            if (types.type_field(base, TY_SHAPE) & TYS_REFERENCE) != 0 {
+                let target = types.symbol_field(types.type_field(base, TY_SYMBOL) - 1, SY_TARGET);
+
+                base = if target == 0 {
+                    TYPE_NONE
+                } else {
+                    types.declared_type(target - 1)
+                };
+            }
+
+            if base == TYPE_NONE || !self.foreign_lacks_symbols(source, base, depth - 1) {
+                return false;
+            }
+        }
+
+        true
     }
 
     /// What a type's index signature says a symbol holds, `only[key]` for

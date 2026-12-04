@@ -10191,8 +10191,10 @@ export class TypesWalker {
 
 		/*
 		 * A class's constructor inherits the static members of the classes
-		 * its instance extends: those of this file, since a base of
-		 * another has its statics there. One that extends nothing is a
+		 * its instance extends: those of this file, and what the
+		 * standard library's constructor of a class of its own declares,
+		 * since a base of another file has its statics there. One that
+		 * extends nothing is a
 		 * function like any other, and has what `Function` declares,
 		 * `[Symbol.hasInstance]` say, where every static member it has
 		 * is known.
@@ -10210,6 +10212,7 @@ export class TypesWalker {
 
 			for (let i = 0; i < count; i++) {
 				let extended = builder.poolItem(pool, i);
+				let library = TYPE_NONE;
 
 				// A base written with type arguments is a reference.
 				if (
@@ -10219,6 +10222,10 @@ export class TypesWalker {
 					const named = builder.typeField(extended, TY_SYMBOL) - 1;
 					const target = builder.symbolField(named, SY_TARGET);
 
+					// A static member under an unnamed key may be this one.
+					library = !this.#openStatics.has(instance)
+						? this.#libraryStaticSymbol(named, name, depth - 1)
+						: TYPE_NONE;
 					extended =
 						target === 0 ||
 						builder.symbolField(named, SY_ORIGIN) !== TYO_LOCAL
@@ -10229,7 +10236,7 @@ export class TypesWalker {
 				const base = this.#constructors.get(extended);
 				const found =
 					base === undefined
-						? TYPE_NONE
+						? library
 						: this.#symbolMember(base, name, depth - 1);
 
 				// A base answers for itself, `Function` and all.
@@ -10279,6 +10286,177 @@ export class TypesWalker {
 		}
 
 		return TYPE_NONE;
+	}
+
+	/**
+	 * A member under a well-known symbol of the constructor of a class
+	 * the standard library declares, `Array[Symbol.species]`: what the
+	 * interface that types the value of that name declares,
+	 * `ArrayConstructor`, and where it surely declares none, what
+	 * `Function` does, as for any function.
+	 * @param named The symbol ID of the class's name.
+	 * @param name The string ID of the symbol's name, `[Symbol.species]`.
+	 * @param depth How many bases remain to follow.
+	 * @returns The type ID, or `TYPE_NONE` where the name is not the
+	 *      library's or the member is not in reach.
+	 */
+	#libraryStaticSymbol(named: number, name: number, depth: number): number {
+		const builder = this.#builder;
+		const library = this.#library;
+
+		if (
+			library === null ||
+			depth === 0 ||
+			builder.symbolField(named, SY_ORIGIN) !== TYO_LIB ||
+			this.#isMadeName(name)
+		) {
+			return TYPE_NONE;
+		}
+
+		const reader = library.types.reader;
+		const entry = library.types.exportOf(
+			builder.stringAt(builder.symbolField(named, SY_NAME)),
+		);
+		let value =
+			entry === -1 ? TYPE_NONE : reader.exportField(entry, EX_VALUE);
+
+		// The value is typed by a name: the interface of its constructor.
+		if (
+			value >= TYPE_INTRINSIC_COUNT &&
+			(reader.typeField(value, TY_SHAPE) & TYS_REFERENCE) !== 0
+		) {
+			const target = reader.symbolField(
+				reader.typeField(value, TY_SYMBOL) - 1,
+				SY_TARGET,
+			);
+
+			value = target === 0 ? TYPE_NONE : reader.declaredType(target - 1);
+		}
+
+		if (
+			value < TYPE_INTRINSIC_COUNT ||
+			reader.typeField(value, TY_FLAGS) !== TYF_OBJECT ||
+			(reader.typeField(value, TY_SHAPE) &
+				~(TYS_INEXACT | TYS_CALLABLE)) !==
+				TYS_INTERFACE ||
+			reader.typeParameters(value) !== 0
+		) {
+			return TYPE_NONE;
+		}
+
+		const member = builder.stringAt(name);
+		const found = this.#foreignSymbolMember(library, value, member, depth);
+
+		if (
+			found !== TYPE_NONE ||
+			!this.#foreignLacksSymbols(library, value, depth)
+		) {
+			return found;
+		}
+
+		const declared = this.#foreignDeclared(library, "Function");
+
+		return declared === TYPE_NONE
+			? TYPE_NONE
+			: this.#foreignSymbolMember(library, declared, member, depth);
+	}
+
+	/**
+	 * Whether an interface of the standard library is known to have
+	 * nothing a symbol is read by but the members
+	 * `#foreignSymbolMember()` reads: a record that leaves out no more
+	 * than its call and construct signatures, that nothing adds to,
+	 * with no index signature, and whose bases are all the same. A
+	 * record marked inexact with no list of what it leaves out is one
+	 * with signatures alone, since the library computes no key but
+	 * from a well-known symbol, which makes a list.
+	 * @param source The library's buffer.
+	 * @param declared The interface's type ID in that buffer.
+	 * @param depth How many bases remain to follow.
+	 * @returns `true` only where no other such member can be there.
+	 */
+	#foreignLacksSymbols(
+		source: ForeignSource,
+		declared: number,
+		depth: number,
+	): boolean {
+		const reader = source.types.reader;
+		const shape = reader.typeField(declared, TY_SHAPE);
+		const extra = reader.listItems(reader.extraMembers(declared));
+
+		if (
+			depth === 0 ||
+			(shape & ~(TYS_INEXACT | TYS_CALLABLE)) !== TYS_INTERFACE ||
+			// What an inexact record leaves out is listed, or not known.
+			((shape & TYS_INEXACT) !== 0 &&
+				(extra.length === 0
+					? (shape & TYS_CALLABLE) === 0
+					: extra[0] !== 1)) ||
+			(source === this.#library &&
+				this.#globals.length !== 0 &&
+				this.#addedTo(source, declared).length !== 0) ||
+			this.#isAddedTo(source, declared) ||
+			this.#mergedParts(source, declared).length !== 0
+		) {
+			return false;
+		}
+
+		const named = reader.typeField(declared, TY_SYMBOL);
+
+		if (
+			named === 0 ||
+			this.#addsToGlobal(
+				reader.string(reader.symbolField(named - 1, SY_NAME)),
+			)
+		) {
+			return false;
+		}
+
+		const first = reader.typeField(declared, TY_MEMBER_FIRST);
+		const count = reader.typeField(declared, TY_MEMBER_COUNT);
+
+		for (let member = first; member < first + count; member++) {
+			if (
+				(reader.memberField(member, TM_FLAGS) &
+					(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !==
+				0
+			) {
+				return false;
+			}
+		}
+
+		// A signature keyed by a symbol is kept beside the run.
+		for (let i = 1; i < extra.length; i += MEMBER_WORDS) {
+			if ((extra[i + TM_FLAGS] & TMF_SYMBOL) === 0) {
+				return false;
+			}
+		}
+
+		const bases = reader.listItems(reader.typeField(declared, TY_DATA0));
+
+		for (let i = 0; i < bases.length; i++) {
+			let base = bases[i];
+
+			// A base named with type arguments is a reference to follow.
+			if ((reader.typeField(base, TY_SHAPE) & TYS_REFERENCE) !== 0) {
+				const target = reader.symbolField(
+					reader.typeField(base, TY_SYMBOL) - 1,
+					SY_TARGET,
+				);
+
+				base =
+					target === 0 ? TYPE_NONE : reader.declaredType(target - 1);
+			}
+
+			if (
+				base === TYPE_NONE ||
+				!this.#foreignLacksSymbols(source, base, depth - 1)
+			) {
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	/**
