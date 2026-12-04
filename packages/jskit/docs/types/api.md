@@ -552,7 +552,8 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       an unknown member;
       `getPropertyFlags(node, name)` — the member's `TMF_*` flags:
       optional, readonly, method, getter, setter, and for a class member
-      `TMF_PRIVATE` or `TMF_PROTECTED` and `TMF_STATIC`, and
+      `TMF_PRIVATE` or `TMF_PROTECTED` and `TMF_STATIC`,
+      `TMF_ACCESSOR` for a field written `accessor`, and
       `TMF_DEPRECATED` for a member marked `@deprecated`. A static member
       is a property of the class's own name, never of an instance, and
       `#x` is not `private`: it is told by its name. A primitive's
@@ -695,7 +696,8 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           `{ ...o, a: 1 }`, where that is an object type whose own
           structure is known: every member but the methods, accessors,
           and private members of a class, so `{ ...new Point() }`
-          lists the fields of `Point`. A spread of a union lists what
+          lists the fields of `Point`, one under a symbol among them
+          and one written `accessor` not. A spread of a union lists what
           every constituent's spread has, and one of an object or
           `undefined` lists the object's. It lists a member under a
           computed key whose type is one string literal, or a number

@@ -185,6 +185,11 @@ pub const TMF_SYMBOL: u32 = 8192;
 /// ID of the key.
 pub const TMF_INDEX_KEYED: u32 = 16384;
 
+/// A class field written `accessor`, which is a getter and a setter over
+/// a private field: a property as any other to read and to write, and
+/// one a spread leaves behind, as it does every accessor of a class.
+pub const TMF_ACCESSOR: u32 = 32768;
+
 /// Words per symbol record.
 pub const TYPE_SYMBOL_WORDS: usize = 5;
 pub const SY_NAME: usize = 0;

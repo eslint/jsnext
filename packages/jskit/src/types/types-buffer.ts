@@ -275,6 +275,13 @@ export const TMF_SYMBOL = 8192;
  */
 export const TMF_INDEX_KEYED = 16384;
 
+/**
+ * A class field written `accessor`, which is a getter and a setter over
+ * a private field: a property as any other to read and to write, and
+ * one a spread leaves behind, as it does every accessor of a class.
+ */
+export const TMF_ACCESSOR = 32768;
+
 /*
  * An export is a name and the two things a name can mean. A module exports
  * what its `export` declarations name, a default export under `default`;
