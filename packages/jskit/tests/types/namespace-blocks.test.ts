@@ -296,15 +296,15 @@ new N.A().a; new N.A().b; N.A.s; N.v.a; N.v.b;`),
 		).toEqual(["1", "2", "1", "1", "2"]);
 	});
 
-	it("leaves a class of the name what it was", () => {
+	it("joins a class of the name with the interface, and no dotted name", () => {
 		expect(
 			statements(`declare namespace N { class A { a: 1 } }
 declare namespace N { interface A { b: 2 } }
 declare const x: N.A;
 x.a; x.b;`),
-		).toEqual(["1", "unknown"]);
+		).toEqual(["1", "2"]);
 
-		// And a namespace written with a dotted name.
+		// A namespace written with a dotted name is read by itself.
 		expect(
 			statements(`declare namespace N.M { interface A { a: 1 } }
 declare namespace N { namespace M { interface A { b: 2 } } }
