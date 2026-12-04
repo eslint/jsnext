@@ -619,7 +619,35 @@ describe("the globals of a program", () => {
 				},
 				["/i.ts", "/j.ts"],
 			),
-		).toEqual(["/i.ts", "/m.ts", "/j.ts", "/i.ts", "/m.ts"]);
+		).toEqual(["/i.ts", "/m.ts", "/j.ts"]);
+
+		// Two modules that each import, the first naming the second's.
+		expect(
+			readsOf(
+				{
+					"/i.ts":
+						"import { make } from './m'; declare global { const x: ReturnType<typeof make>; const viaJ: Later; }",
+					"/m.ts": "export function make(): 1 { return 1; }",
+					"/j.ts":
+						"import { size } from './n'; declare global { interface Later { size: typeof size } }",
+					"/n.ts": "export const size = 2;",
+				},
+				["/i.ts", "/j.ts"],
+			),
+		).toEqual(["/i.ts", "/m.ts", "/j.ts", "/n.ts"]);
+
+		// A file of globals that another imports is read as before.
+		expect(
+			readsOf(
+				{
+					"/i.ts":
+						"import { b } from './j'; declare global { const x: typeof b; }",
+					"/j.ts":
+						"export const b = 1; declare global { interface B { c: 1 } }",
+				},
+				["/i.ts", "/j.ts"],
+			),
+		).toEqual(["/i.ts", "/j.ts", "/i.ts", "/j.ts"]);
 
 		// A later file that adds to the library is read by every file.
 		expect(
@@ -677,6 +705,44 @@ describe("the globals of a program", () => {
 				["/i.ts", "/j.ts"],
 			),
 		).toEqual(["/i.ts", "/j.ts"]);
+	});
+
+	it("are read through what a planned file imports", () => {
+		// What the first imports names an interface the second declares.
+		const sources = {
+			"/i.ts":
+				"import { made } from './m'; declare global { const viaJ: Later; const keep: typeof made; }",
+			"/m.ts":
+				"export const made: Later = null!; export function use() { return made.size; }",
+			"/j.ts":
+				"import { size } from './n'; declare global { interface Later { size: 2; n: typeof size } }",
+			"/n.ts": "export const size = 2;",
+			"/main.ts":
+				"import { made, use } from './m'; viaJ.size; made.size; use(); made;",
+		};
+
+		for (const globals of [
+			["/i.ts", "/j.ts"],
+			["/j.ts", "/i.ts"],
+		]) {
+			const { host, read } = hostOf(sources, { globals });
+			const files = inferProgramTypes(["/main.ts"], host);
+
+			// Each file is read once, in either order.
+			expect(read.slice().sort(), globals.join()).toEqual([
+				"/i.ts",
+				"/j.ts",
+				"/m.ts",
+				"/main.ts",
+				"/n.ts",
+			]);
+			expect(statements(files.get("/main.ts")!), globals.join()).toEqual([
+				"2",
+				"2",
+				"number",
+				"Later",
+			]);
+		}
 	});
 
 	it("are what a second reading would make of them", () => {

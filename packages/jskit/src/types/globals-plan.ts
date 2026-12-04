@@ -12,8 +12,17 @@
 
 import { AstReader } from "../parse/index.js";
 import { libTypes } from "./lib-types.js";
-import { declaredNamesOf, moduleSpecifiersOf } from "./program.js";
-import type { DeclaredNames, ProgramFile, ProgramHost } from "./program.js";
+import {
+	declaredNamesOf,
+	moduleSpecifiersOf,
+	neededModuleSpecifiersOf,
+} from "./program.js";
+import type {
+	DeclaredNames,
+	ProgramFile,
+	ProgramHost,
+	ProgramSource,
+} from "./program.js";
 import { isWellKnownLibType } from "./well-known.js";
 
 /** A run of characters that could be an identifier. */
@@ -164,19 +173,84 @@ export interface GlobalsPlan {
 }
 
 /**
+ * The files a file of `globals` is inferred with: itself, and every
+ * file its imports lead to, which are inferred ahead of it in its turn.
+ * They are found as `inferFile()` finds them, by the specifiers a name
+ * needs, each resolved by the host.
+ * @param root The file of `globals`.
+ * @param source Its buffers.
+ * @param host The host, which is asked to resolve and to read.
+ * @param files The files inferred so far.
+ * @param globals Every file of `globals`.
+ * @returns The buffers of each, the file's own first, or `null` where
+ *      an import leads to a file of `globals` or to one already
+ *      inferred, whose buffer was made with globals not known here.
+ */
+function turnOf<Id>(
+	root: Id,
+	source: ProgramSource,
+	host: ProgramHost<Id>,
+	files: ReadonlyMap<Id, ProgramFile<Id>>,
+	globals: ReadonlySet<Id>,
+): ProgramSource[] | null {
+	const turn = [source];
+	const seen = new Set<Id>([root]);
+	const ids = [root];
+
+	for (let at = 0; at < turn.length; at++) {
+		const specifiers = neededModuleSpecifiersOf(
+			turn[at].parsed,
+			turn[at].scope,
+			turn[at].text,
+		);
+
+		for (let i = 0; i < specifiers.length; i++) {
+			const target = host.resolve(specifiers[i], ids[at]);
+
+			if (target === null || seen.has(target)) {
+				continue;
+			}
+
+			if (globals.has(target) || files.has(target)) {
+				return null;
+			}
+
+			seen.add(target);
+
+			const read = host.read(target);
+
+			// A file that cannot be read is inferred by nothing.
+			if (read !== null) {
+				turn.push(read);
+				ids.push(target);
+			}
+		}
+	}
+
+	return turn;
+}
+
+/**
  * Says, before any file of `globals` is inferred, which of them could
  * name which, so that each is inferred as few times as that allows.
  *
- * It answers only where every file is one that reads no other file: a
- * turn is then the file alone, and what it could name is in its own
- * text. A file names another where a word of it is a name the other
- * declares, and what it names names things in turn, since a buffer
- * brings in what its own declarations refer to.
+ * A file's turn is the file and every file its imports lead to, and
+ * what it could name is in the text of those. A file names another
+ * where a word of its turn is a name the other declares, and what it
+ * names names things in turn, since a buffer brings in what its own
+ * declarations refer to.
+ *
+ * It answers only where each turn is known before anything is
+ * inferred. An import that leads to a file of `globals`, or to a file
+ * already inferred, is not: nor is any import where a file of
+ * `globals` declares a module, `declare module "name"`, which stands
+ * in for the file a specifier would mean once its buffer is made.
  * @param ids The files of `globals`, two or more.
- * @param host The host, which is asked to read each.
+ * @param host The host, which is asked to read each, and to resolve
+ *      and read what each imports.
  * @param files The files inferred so far.
  * @returns The plan, or `null` where a file is cached, listed twice,
- *      unreadable, or writes a module specifier.
+ *      or unreadable, or a turn is not known.
  */
 export function planGlobals<Id>(
 	ids: readonly Id[],
@@ -185,23 +259,39 @@ export function planGlobals<Id>(
 ): GlobalsPlan | null {
 	const written: Written[] = [];
 	const declared: DeclaredNames[] = [];
+	const globals = new Set(ids);
+	let modules = false;
+	let imports = false;
 
-	if (new Set(ids).size !== ids.length) {
+	if (globals.size !== ids.length) {
 		return null;
 	}
 
 	for (let i = 0; i < ids.length; i++) {
 		const source = files.has(ids[i]) ? null : host.read(ids[i]);
 
-		if (
-			source === null ||
-			moduleSpecifiersOf(source.parsed, source.text).length !== 0
-		) {
+		if (source === null) {
 			return null;
 		}
 
-		written.push(writtenIn([source]));
-		declared.push(declaredNamesOf(source.parsed));
+		const names = declaredNamesOf(source.parsed);
+
+		modules ||= names.modules.length !== 0;
+		imports ||= moduleSpecifiersOf(source.parsed, source.text).length !== 0;
+
+		// A module one of them declares may be what another imports.
+		if (modules && imports) {
+			return null;
+		}
+
+		const turn = turnOf(ids[i], source, host, files, globals);
+
+		if (turn === null) {
+			return null;
+		}
+
+		written.push(writtenIn(turn));
+		declared.push(names);
 	}
 
 	// Which file each names, and then through any number of others.

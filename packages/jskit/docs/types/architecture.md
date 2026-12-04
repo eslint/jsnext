@@ -2086,16 +2086,18 @@ purpose, and a test holds the kept buffers byte for byte to the ones a
 second inference writes.
 
 That rule is applied after the first round, to what each turn turned out
-to read. Where every file of `globals` reads no other file — none
-writes a module specifier, which is how a script of declarations is
-written — a turn is the file alone, and `planGlobals()` in
-`globals-plan.ts` settles the same question before anything is
-inferred. `declaredNamesOf()` lists what a file could declare off its
+to read. Where the files of every turn are known ahead, `planGlobals()`
+in `globals-plan.ts` settles the same question before anything is
+inferred. A turn is a file of `globals` and every file its imports
+lead to, found as `inferFile()` finds them: the specifiers a name
+needs, each resolved by the host, and so on through the files those
+mean. A script of declarations writes no specifier and is the whole of
+its turn. `declaredNamesOf()` lists what a file could declare off its
 syntax: the name of every declaration at any depth, which holds its
 globals and is more than them on purpose, and every `declare module`
-by name. A file names another where a word of its text is one of those
-names, and names whatever that file names in turn, since a buffer
-brings in what its own declarations refer to. Three cases follow from
+by name. A file names another where a word in the text of its turn is
+one of those names, and names whatever that file names in turn, since a
+buffer brings in what its own declarations refer to. Three cases follow from
 what the two rounds would do. A file that names nothing listed after it
 is inferred once, in its place, with the buffers before it. A file that
 names a later one, and that no file names, is inferred once after the
@@ -2103,9 +2105,19 @@ rest: its first-round buffer would have been read by nothing. Only a
 file that both names a later one and is named has a first-round buffer
 that something reads and a last one that differs, and is inferred
 twice. The host is asked for each file once, since what it hands over
-is kept from the planning to the inference. A file with a specifier, a
-cached file, and one that cannot be read leave no plan, and the two
-rounds run as described above.
+is kept from the planning to the inference, and so is what it resolves
+each specifier to. A file an earlier turn inferred is not inferred
+again by a later one that imports it too: every word of it was counted
+in the earlier turn, so it names nothing declared after that.
+
+There is no plan, and the two rounds run as described above, where a
+turn is not known ahead: an import leads to another file of `globals`,
+which would be inferred inside the turn, or to a cached file, whose
+buffer was made with globals nothing here knows; or one file of
+`globals` declares a module while any of them imports, since a
+declared module stands in for the file a specifier means once its
+buffer is made. A cached file of `globals` and one that cannot be read
+leave no plan either.
 
 ### Globals from other files
 
