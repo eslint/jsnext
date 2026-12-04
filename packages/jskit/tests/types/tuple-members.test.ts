@@ -202,10 +202,63 @@ describe("a tuple's members by type", () => {
 		);
 	});
 
-	it("declines the length of a tuple that spreads another", () => {
-		// `3`: the checker flattens the spread.
+	it("reads a tuple that spreads another as one tuple", () => {
+		// The checker flattens the spread.
 		expect(
-			membersOf(`declare const t: [1, ...[2, 3]]; t;`, ["length", "0"]),
+			membersOf(`declare const t: [1, ...[2, 3]]; t;`, [
+				"length",
+				"0",
+				"2",
+			]),
+		).toEqual(["3", "1", "3"]);
+		expect(
+			membersOf(`declare const t: [1, ...[2, ...[3, 4]], 5]; t;`, [
+				"length",
+				"3",
+			]),
+		).toEqual(["5", "4"]);
+		expect(
+			membersOf(`declare const t: [1, ...[2?, 3?]]; t;`, ["length"]),
+		).toEqual(["1 | 2 | 3"]);
+		expect(
+			membersOf(`declare const t: [0, ...[1, ...string[]]]; t;`, [
+				"length",
+				"1",
+			]),
+		).toEqual(["number", "1"]);
+		expect(
+			membersOf(`declare const t: readonly [...[1, 2]]; t;`, [
+				"length",
+				"push",
+			]),
+		).toEqual(["2", null]);
+		expect(
+			membersOf(`declare const t: [...readonly [1, 2]]; t;`, ["length"]),
+		).toEqual(["2"]);
+	});
+
+	it("is not read-only for the tuple it spreads being so", () => {
+		expect(
+			membersOf(`declare const t: [...readonly [1, 2]]; t;`, ["push"]),
+		).not.toEqual([null]);
+		expect(
+			membersOf(`declare const t: [0, ...readonly [1, 2]]; t;`, ["push"]),
+		).not.toEqual([null]);
+	});
+
+	it("declines the length of a tuple the checker lays out again", () => {
+		// A required element after an optional one, and a second rest.
+		expect(
+			membersOf(`declare const t: [...[1?], 2]; t;`, ["length", "0"]),
+		).toEqual([null, null]);
+		expect(
+			membersOf(`declare const t: [1?, ...[2, 3]]; t;`, ["length"]),
+		).toEqual([null]);
+		expect(
+			membersOf(`type Rest = [2, 3]; declare const t: [1, ...Rest]; t;`, [
+				"length",
+				"1",
+			]),
 		).toEqual([null, null]);
 		expect(
 			membersOf(`function f<T extends unknown[]>(t: [...T, 1]) { t; }`, [
@@ -306,8 +359,16 @@ describe("a tuple's members by name", () => {
 		).toBeNull();
 	});
 
-	it("declines a tuple that spreads anything but an array", () => {
-		expect(namesOf(`declare const t: [1, ...[2, 3]]; t;`)).toBeNull();
+	it("lists a tuple that spreads another by its positions", () => {
+		expect(
+			namesOf(`declare const t: [1, ...[2, 3]]; t;`)!.slice(0, 4),
+		).toEqual(["0", "1", "2", "length"]);
+	});
+
+	it("declines a tuple that spreads anything but an array or a tuple", () => {
+		expect(
+			namesOf(`type Rest = [2, 3]; declare const t: [1, ...Rest]; t;`),
+		).toBeNull();
 		expect(
 			namesOf(`function f<T extends unknown[]>(t: [...T, 1]) { t; }`),
 		).toBeNull();
