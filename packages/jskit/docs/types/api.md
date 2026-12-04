@@ -322,8 +322,11 @@ options, and where a file lives out of the toolkit:
   file it read, holds a global's name as a word or a module's name
   that a file listed after it declares. `read()` is called twice for
   each of those, and once for every other, where there is one, and
-  where `cache` has them. What is written is what inferring each
-  twice would write.
+  where `cache` has them. Where no file of `globals` writes a module
+  specifier, which of them names which is settled before any is
+  inferred: `read()` is called once for each, and only a file that
+  both names a later one and is named by another is inferred twice.
+  What is written is what inferring each twice would write.
   A specifier that names an ambient module one of them declares is
   never handed to `resolve()`, and is in no file's `imports`: it means
   the declaration, whatever file there may be.

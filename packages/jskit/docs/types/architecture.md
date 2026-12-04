@@ -94,6 +94,7 @@ types.ts               the classification queries, keyed by node or NodeRef
 to-type-tree.ts        the JSON debugging view
 handles.ts             the handle arithmetic, in both directions
 program.ts             a program's files, followed in dependency order
+globals-plan.ts        which files of `globals` could name which
 index.ts               inferTypes(), inferProgramTypes(), the re-exports
 ```
 
@@ -1991,6 +1992,28 @@ pattern, or where a text cannot be reached or holds a `\u` escape that
 could spell a name the search would miss. The rule is conservative on
 purpose, and a test holds the kept buffers byte for byte to the ones a
 second inference writes.
+
+That rule is applied after the first round, to what each turn turned out
+to read. Where every file of `globals` reads no other file — none
+writes a module specifier, which is how a script of declarations is
+written — a turn is the file alone, and `planGlobals()` in
+`globals-plan.ts` settles the same question before anything is
+inferred. `declaredNamesOf()` lists what a file could declare off its
+syntax: the name of every declaration at any depth, which holds its
+globals and is more than them on purpose, and every `declare module`
+by name. A file names another where a word of its text is one of those
+names, and names whatever that file names in turn, since a buffer
+brings in what its own declarations refer to. Three cases follow from
+what the two rounds would do. A file that names nothing listed after it
+is inferred once, in its place, with the buffers before it. A file that
+names a later one, and that no file names, is inferred once after the
+rest: its first-round buffer would have been read by nothing. Only a
+file that both names a later one and is named has a first-round buffer
+that something reads and a last one that differs, and is inferred
+twice. The host is asked for each file once, since what it hands over
+is kept from the planning to the inference. A file with a specifier, a
+cached file, and one that cannot be read leave no plan, and the two
+rounds run as described above.
 
 ### Globals from other files
 
