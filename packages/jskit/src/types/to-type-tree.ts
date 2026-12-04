@@ -19,6 +19,7 @@ import {
 	EX_PARAMETERS,
 	EXF_DEPRECATED,
 	EXF_GLOBAL,
+	EXF_SYMBOL,
 	EXF_MODULE,
 	EXF_TYPE,
 	EXF_VALUE,
@@ -629,6 +630,7 @@ export function toTypeTree(
 				[EXF_VALUE, "value"],
 				[EXF_TYPE, "type"],
 				[EXF_NAMESPACE, "namespace"],
+				[EXF_SYMBOL, "symbol"],
 			]),
 			from: exportSource(buffer, i),
 		});

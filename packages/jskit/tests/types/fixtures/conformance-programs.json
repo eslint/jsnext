@@ -326,5 +326,73 @@
   {
     "main.ts": "class Settings { c = 1 } declare const s: Settings; s; new Settings();",
     "one.d.ts": "interface Settings { a: 1 }"
+  },
+  {
+    "main.ts": "import { theirs, I, mine2 } from './other';\ndeclare const i: I; i[theirs]; i; i.plain; i[mine2];",
+    "other.ts": "export const theirs: unique symbol = Symbol(); export const mine2 = Symbol('m');\nexport interface I { [theirs]: 1; plain: 2; [mine2]: 3 }"
+  },
+  {
+    "main.ts": "import { theirs } from './other';\ninterface J { [theirs]: 1; p: 2 } declare const j: J; j[theirs]; j; const o = { [theirs]: 5, q: 1 }; o[theirs]; o;",
+    "other.ts": "export const theirs: unique symbol = Symbol();"
+  },
+  {
+    "main.ts": "import { theirs as t, I } from './other';\ndeclare const i: I; i[t]; i; t;",
+    "other.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1; plain: 2 }"
+  },
+  {
+    "main.ts": "import { theirs, I, X } from './other';\ndeclare const i: I; i[theirs]; i; declare const x: X; x[theirs]; x; theirs;",
+    "other.ts": "const hidden: unique symbol = Symbol();\nexport function f() { const theirs: unique symbol = Symbol(); return theirs; }\nconst theirs2 = 1;\nexport { hidden as theirs };\nexport interface I { [hidden]: 1 }\nexport type X = { [hidden]: 2; [k: symbol]: 3 };"
+  },
+  {
+    "main.ts": "import { theirs, I } from './mid';\ndeclare const i: I; i[theirs]; i;",
+    "mid.ts": "export { theirs, I } from './other';",
+    "other.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1; plain: 2 }"
+  },
+  {
+    "main.ts": "import { theirs } from './other';\nimport { I, T } from './g';\ndeclare const i: I; i[theirs]; i; declare const t: T; t[theirs]; t;",
+    "g.ts": "import { theirs } from './other';\nexport interface I { [theirs]: 1; [k: symbol]: 2 }\nexport type T = { [theirs]: 1; [k: symbol]: 2 };",
+    "other.ts": "export const theirs: unique symbol = Symbol();"
+  },
+  {
+    "main.ts": "import { theirs, I } from './other';\nfunction f() { const theirs = Symbol(); return theirs; }\ndeclare const i: I; i[theirs]; i;",
+    "other.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1; plain: 2 }"
+  },
+  {
+    "main.ts": "import { theirs, T, C, G } from './other';\ndeclare const t: T; t[theirs]; t; new C()[theirs]; new C(); C[theirs]; class D extends C {} new D()[theirs]; new D(); interface J extends T { z: 1 } declare const j: J; j[theirs]; j; declare const g: G<string>; g[theirs]; g; theirs; const copy = theirs; copy; t[copy];",
+    "other.ts": "export const theirs: unique symbol = Symbol();\nexport type T = { [theirs]: 1; a: 2 };\nexport class C { [theirs] = 'x'; static [theirs] = 5; m() {} }\nexport interface G<V> { [theirs]?: V; g: V }"
+  },
+  {
+    "main.ts": "import { theirs, other, I } from './other';\ndeclare const i: I; i[theirs]; i[other]; i;",
+    "other.ts": "export const theirs: unique symbol = Symbol(); export const other: unique symbol = Symbol();\nexport interface I { [theirs]: 1; [k: symbol]: 1 | 2 }"
+  },
+  {
+    "main.ts": "import { key } from './a';\nimport { I } from './b';\ndeclare const i: I; i[key]; i; interface L { [key]: 'l' } declare const l: L; l[key];",
+    "a.ts": "export const key: unique symbol = Symbol();",
+    "b.ts": "export const key: unique symbol = Symbol();\nexport interface I { [key]: 1; [k: symbol]: 1 | 2 }"
+  },
+  {
+    "main.ts": "import { I, J } from './mid';\nimport { theirs } from './other';\ndeclare const i: I; i[theirs]; i; declare const j: J; j[theirs]; j;",
+    "mid.ts": "import { theirs } from './other';\nexport { I } from './other';\nexport { theirs };\nexport interface J { [theirs]: 7; q: 1 }",
+    "other.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1; plain: 2 }"
+  },
+  {
+    "main.ts": "import { theirs, T } from './other';\ndeclare const t: T; t[theirs]; t;",
+    "other.ts": "export const theirs: unique symbol = Symbol();\nexport type T = { [theirs]: 1; a: 2 };"
+  },
+  {
+    "main.ts": "import { theirs, C } from './other';\nnew C()[theirs]; new C(); C[theirs]; class D extends C {} new D()[theirs]; new D();",
+    "other.ts": "export const theirs: unique symbol = Symbol();\nexport class C { [theirs] = 'x'; static [theirs] = 5; m() {} }"
+  },
+  {
+    "main.ts": "import { theirs, G } from './other';\ndeclare const g: G<string>; g[theirs]; g;",
+    "other.ts": "export const theirs: unique symbol = Symbol();\nexport interface G<V> { [theirs]?: V; g: V }"
+  },
+  {
+    "main.ts": "import { theirs, T } from './other';\ninterface J extends T { z: 1 } declare const j: J; j[theirs]; j;",
+    "other.ts": "export const theirs: unique symbol = Symbol();\nexport interface T { [theirs]: 1; a: 2 }"
+  },
+  {
+    "main.ts": "import { theirs, T } from './other';\ndeclare const t: T; const copy = theirs; copy; t[copy]; t[theirs];",
+    "other.ts": "export const theirs: unique symbol = Symbol();\nexport interface T { [theirs]: 1; a: 2 }"
   }
 ]

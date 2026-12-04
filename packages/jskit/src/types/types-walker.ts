@@ -282,6 +282,7 @@ import {
 	EXF_DEPRECATED,
 	EXPORT_ASSIGN,
 	EXF_GLOBAL,
+	EXF_SYMBOL,
 	EXF_MODULE,
 	EXF_TYPE,
 	EXF_VALUE,
@@ -1546,6 +1547,15 @@ export class TypesWalker {
 	 * constant that holds it: `undefined` until one is asked for.
 	 */
 	#madeSymbols: Map<number, string> | undefined = undefined;
+
+	/** A made symbol's name to its scope symbol ID, with `#madeSymbols`. */
+	readonly #madeByName = new Map<string, number>();
+
+	/**
+	 * Scope symbol ID of an import binding, to the buffer of the file
+	 * that made the symbol it binds, `null` for any other binding.
+	 */
+	readonly #symbolSources = new Map<number, ForeignSource | null>();
 
 	/**
 	 * Each identifier that names a made symbol as the key of a member an
@@ -4649,6 +4659,11 @@ export class TypesWalker {
 				declared,
 				parameters.length === 0 ? 0 : builder.poolList(parameters),
 				(this.#isDeprecatedSymbol(symbol) ? EXF_DEPRECATED : 0) |
+					// A symbol of the file's own, under the name it is listed by.
+					(!this.#isImported(symbol) &&
+					this.#madeSymbolNames().get(symbol) === name
+						? EXF_SYMBOL
+						: 0) |
 					meaning,
 				source,
 				sourceName,
@@ -10123,8 +10138,13 @@ export class TypesWalker {
 				(builder.symbolField(symbol - 1, SY_ORIGIN) !== TYO_LOCAL &&
 					!this.#importedAliases.has(target - 1))
 			) {
+				// A symbol of another file than the type's is no key to it.
 				if (this.#isMadeName(name)) {
-					return TYPE_NONE;
+					const from = this.#sourceOf(symbol - 1);
+
+					if (from === null || !this.#sharesSymbol(from, name)) {
+						return TYPE_NONE;
+					}
 				}
 
 				return this.#foreignReferenceSymbolMember(
@@ -10708,7 +10728,10 @@ export class TypesWalker {
 		}
 
 		if (parts.length !== 0) {
-			return this.#mergedSymbolMember(parts, source, declared, name);
+			// A made symbol is one buffer's, and these are several.
+			return name.startsWith("[Symbol.")
+				? this.#mergedSymbolMember(parts, source, declared, name)
+				: TYPE_NONE;
 		}
 
 		const extra = reader.listItems(reader.extraMembers(declared));
@@ -13236,7 +13259,7 @@ export class TypesWalker {
 			const made =
 				symbol === -1 ? undefined : this.#madeSymbolNames().get(symbol);
 
-			return made === undefined ? 0 : this.#builder.intern(`[${made}]`);
+			return made === undefined ? 0 : this.#internKey(`[${made}]`);
 		}
 
 		if (
@@ -13261,7 +13284,23 @@ export class TypesWalker {
 
 		return symbol !== -1 && !this.#isSymbolConstructor(symbol)
 			? 0
-			: this.#builder.intern(`[Symbol.${this.#ast.name(property)}]`);
+			: this.#internKey(`[Symbol.${this.#ast.name(property)}]`);
+	}
+
+	/**
+	 * Interns the name of a member under a symbol, which `0` cannot be:
+	 * `#symbolName()` answers `0` for a key that is no symbol. The
+	 * first string a file interns is given the ID after the empty
+	 * string's.
+	 * @param name The name, brackets and all.
+	 * @returns The string ID, never `0`.
+	 */
+	#internKey(name: string): number {
+		if (this.#builder.stringCount === 0) {
+			this.#builder.intern("");
+		}
+
+		return this.#builder.intern(name);
 	}
 
 	/**
@@ -13294,11 +13333,25 @@ export class TypesWalker {
 				scope.symbolField(symbol, V_DEFINITIONS),
 			);
 
-			if (
-				this.#canonical[symbol] !== symbol ||
-				defs.length !== 1 ||
-				scope.definitionField(defs[0], D_TYPE) !== this.#variableCode
-			) {
+			if (this.#canonical[symbol] !== symbol || defs.length !== 1) {
+				continue;
+			}
+
+			// A symbol another file made, imported under its own name.
+			if (scope.definitionField(defs[0], D_TYPE) === this.#importCode) {
+				if (this.#sharedSymbolSource(symbol) !== null) {
+					const name = scope.string(
+						scope.symbolField(symbol, V_NAME),
+					);
+
+					times.set(name, (times.get(name) ?? 0) + 1);
+					made.set(symbol, name);
+				}
+
+				continue;
+			}
+
+			if (scope.definitionField(defs[0], D_TYPE) !== this.#variableCode) {
 				continue;
 			}
 
@@ -13361,10 +13414,100 @@ export class TypesWalker {
 		for (const [symbol, name] of made) {
 			if (times.get(name) !== 1) {
 				made.delete(symbol);
+			} else {
+				this.#madeByName.set(name, symbol);
 			}
 		}
 
 		return made;
+	}
+
+	/**
+	 * The buffer of the file that made the symbol an import binds:
+	 * `import { key } from "./keys"`, where that file's buffer was given
+	 * and flags its export `key` with `EXF_SYMBOL`. The binding has to
+	 * be under the name the file exports, since that file lists a member
+	 * under the symbol as `[key]` and a type read from its buffer is
+	 * listed here the same way.
+	 * @param symbol The binding's scope symbol ID.
+	 * @returns The buffer, or `null` for any other symbol.
+	 */
+	#sharedSymbolSource(symbol: number): ForeignSource | null {
+		const known = this.#symbolSources.get(symbol);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		const scope = this.#scope;
+		const reader = this.#reader;
+		const defs = scope.listItems(scope.symbolField(symbol, V_DEFINITIONS));
+		let source: ForeignSource | null = null;
+
+		if (
+			defs.length === 1 &&
+			scope.definitionField(defs[0], D_TYPE) === this.#importCode
+		) {
+			const specifier = this.#nodeAt(
+				scope.definitionField(defs[0], D_NODE),
+			);
+			const local =
+				reader.kind(specifier) === N_ImportSpecifier
+					? reader.field(specifier, NODE_B)
+					: 0;
+			const builder = this.#builder;
+			const named = this.#symbolFor(symbol);
+			const exported = builder.stringAt(
+				builder.symbolField(named, SY_NAME),
+			);
+
+			// The text of the name is the name, or an escape.
+			if (
+				local !== 0 &&
+				reader.source.slice(reader.start(local), reader.end(local)) ===
+					exported
+			) {
+				const from = this.#sourceOf(named);
+				const entry =
+					from === null ? -1 : from.types.exportOf(exported);
+
+				if (
+					from !== null &&
+					entry !== -1 &&
+					(from.types.reader.exportField(entry, EX_FLAGS) &
+						EXF_SYMBOL) !==
+						0
+				) {
+					source = from;
+				}
+			}
+		}
+
+		this.#symbolSources.set(symbol, source);
+
+		return source;
+	}
+
+	/**
+	 * Whether a made symbol's name is the name of one symbol here and in
+	 * another buffer: the symbol that buffer's file made, imported here
+	 * under its own name.
+	 * @param source The buffer.
+	 * @param name The string ID of the name, `[key]`.
+	 * @returns `true` when a member the buffer lists by the name is under
+	 *      the symbol this file names by it.
+	 */
+	#sharesSymbol(source: ForeignSource, name: number): boolean {
+		this.#madeSymbolNames();
+
+		const symbol = this.#madeByName.get(
+			this.#builder.stringAt(name).slice(1, -1),
+		);
+
+		return (
+			symbol !== undefined &&
+			this.#symbolSources.get(symbol)?.types === source.types
+		);
 	}
 
 	/**
@@ -17387,6 +17530,20 @@ export class TypesWalker {
 			}
 		}
 
+		// A symbol the other file made is that one symbol here too.
+		if (exported !== null && this.#sharedSymbolSource(symbol) !== null) {
+			value = builder.addType(
+				TYF_UNIQUE_SYMBOL,
+				0,
+				0,
+				0,
+				0,
+				0,
+				0,
+				this.#handle(local),
+			);
+		}
+
 		builder.setSymbolType(symbol, value);
 		builder.setDeclaredType(symbol, declared);
 		this.#record(local, value);
@@ -20204,7 +20361,7 @@ export class TypesWalker {
 			value,
 			type,
 			parameters.length === 0 ? 0 : builder.poolList(parameters),
-			foreign.exportField(entry, EX_FLAGS),
+			foreign.exportField(entry, EX_FLAGS) & ~EXF_SYMBOL,
 			module,
 			sourceName,
 		);
@@ -23120,11 +23277,13 @@ export class TypesWalker {
 
 			/*
 			 * A member under a symbol the other file made is under no
-			 * symbol of this one, whatever this file calls its own.
+			 * symbol of this one, whatever this file calls its own,
+			 * unless this file imports that very symbol under its name.
 			 */
 			if (
 				(extra[i + TM_FLAGS] & TMF_SYMBOL) !== 0 &&
-				this.#isMadeName(extra[i + TM_NAME])
+				this.#isMadeName(extra[i + TM_NAME]) &&
+				!this.#sharesSymbol(source, extra[i + TM_NAME])
 			) {
 				extra[0] = 0;
 				extra[i + TM_FLAGS] = 0;

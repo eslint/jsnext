@@ -1110,6 +1110,60 @@ x; b.d; N.v; L.y; L.z;`,
 		}
 	});
 
+	test("inferTypes parity: a member under a symbol another file made", () => {
+		const typesOf = (code, options) => {
+			const parsed = jskit.parse(code);
+
+			return jskit.inferTypes(parsed, jskit.analyze(parsed), options);
+		};
+		const keys =
+			'export const theirs: unique symbol = Symbol(); export const made = Symbol("m"); const inner = Symbol(); export { inner as outer, inner }; export let loose = Symbol();';
+		const other = typesOf(
+			`${keys}\nexport interface I { [theirs]: 1; plain: 2; [made]: 3; [k: symbol]: 1 | 2 | 3 } export type T = { [theirs]: 1; a: 2 };\nexport class C { [theirs] = "x"; static [theirs] = 5; m() {} } export interface G<V> { [theirs]?: V; g: V } export interface In { [inner]: 1 }`,
+		);
+		const between = typesOf(
+			'import { theirs } from "./other"; export { theirs, I } from "./other"; export { theirs as again }; export interface J { [theirs]: 7; q: 1 }',
+			{ imports: { "./other": other } },
+		);
+		const twin = typesOf(
+			"export const theirs: unique symbol = Symbol(); export interface I { [theirs]: 1 }",
+		);
+		const sources = [
+			'import { theirs, made, I, T, C, G } from "./other";\ndeclare const i: I; declare const t: T; declare const g: G<string>; class D extends C {} interface J extends I { z: 1 } declare const j: J; const o = { [theirs]: 5, q: 1 }; type L = { [theirs]: "l"; [made]: 2 }; declare const l: L;\ni[theirs]; i[made]; i.plain; t[theirs]; new C()[theirs]; C[theirs]; new D()[theirs]; g[theirs]; j[theirs]; o[theirs]; l[theirs]; l[made]; i; t; new C(); new D(); g; j; o; l; theirs; const copy = theirs; copy; i[copy];',
+			'import { theirs as t, outer, inner, loose, I, In } from "./other";\ndeclare const i: I; declare const n: In; i[t]; n[outer]; n[inner]; i[loose]; i; n; t; outer; inner;',
+			'import { theirs, I } from "./other";\nfunction f() { const theirs = Symbol(); return { [theirs]: 1 }; } declare const i: I; i[theirs]; i; f();',
+			'import { theirs, again, I, J } from "./mid";\ndeclare const i: I; declare const j: J; i[theirs]; j[theirs]; j[again]; i; j;',
+			'import { theirs } from "./other"; import { I, J } from "./mid";\ndeclare const i: I; declare const j: J; i[theirs]; j[theirs]; i; j;',
+			'import { theirs } from "./twin"; import { I } from "./other";\ndeclare const i: I; i[theirs]; i; interface Mine { [theirs]: "m" } declare const m: Mine; m[theirs]; m;',
+			'import { theirs, I } from "./other"; export { theirs }; export interface K extends I { [theirs]: 1 } export const own: unique symbol = Symbol(); export type O = { [own]: 1 };',
+		];
+
+		for (const code of sources) {
+			for (const lib of [undefined, false]) {
+				assertParity(() =>
+					typesOf(code, {
+						lib,
+						imports: {
+							"./other": other,
+							"./mid": between,
+							"./twin": twin,
+						},
+					}),
+				);
+			}
+		}
+
+		// A member under a symbol that is the first string of a file.
+		for (const code of [
+			"declare const k: unique symbol;\ntype T = { [k]: 1; a: 2 };\ndeclare const t: T; t; t[k];",
+			"interface I { [Symbol.iterator]: 1; a: 2 } declare const i: I; i; i[Symbol.iterator];",
+			"declare const k: unique symbol; declare const t: { [k]: 1 }; t;",
+		]) {
+			assertParity(() => typesOf(code));
+			assertParity(() => typesOf(code, { lib: false }));
+		}
+	});
+
 	test("inferTypes parity: a symbol's static members, fields, and index signatures", () => {
 		const sources = [
 			'declare const key: unique symbol; const made = Symbol("m");\nclass K { k1 = 1; km() {} k2 = 2; [key] = 3 } declare const k: K;\nclass M { a = 1; [key]() {} get [made]() { return 1; } [Symbol.iterator] = 1; static [Symbol.species] = 2 } declare const m: M;\nclass P { private [key] = 1; protected [made] = 2; pub = 3; accessor [Symbol.toStringTag] = "x" } declare const p: P;\nclass B { [key] = 1; b = 1 } class D extends B { [made] = 2; [key] = 3; d = 1 } declare const d: D;\nclass O { [key]?: number; readonly [made] = 1; declare [Symbol.iterator]: number } declare const o: O;\nclass S { set [key](v: number) {} get [key]() { return 1; } s = 1 } declare const s: S;\nconst s7 = { q: 1, ...k, r: 2 }; const sm = { ...m }; const sp = { ...p, [key]: 5 }; const sd = { z: 1, ...d }; const so = { ...o }; const ss = { ...s }; const sn = { ...new K(), k1: 2 };\ns7; sm; sp; sd; so; ss; sn;',

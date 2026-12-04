@@ -8201,9 +8201,10 @@ export class Types<TNode extends number = number> {
 	 * is a plain `symbol`, and names nothing.
 	 * @param key The key's node index, an identifier.
 	 * @returns The name, or `null` for a key that is no such symbol: one
-	 *      another file declares, one a class declares, and one of two
-	 *      the file declares under the same name, which one name cannot
-	 *      tell apart.
+	 *      a class declares, one of two the file declares under the same
+	 *      name, which one name cannot tell apart, and one another file
+	 *      declares, unless it is imported under its own name from the
+	 *      file that made it, whose buffer was given.
 	 */
 	#madeSymbolKey(key: number): string | null {
 		const reader = this.#reader;
@@ -8234,6 +8235,20 @@ export class Types<TNode extends number = number> {
 			const named = new Map<number, string>();
 
 			for (let node = 1; node < reader.nodeCount; node++) {
+				// A symbol another file made is named by its import.
+				if (reader.kind(node) === N_ImportSpecifier) {
+					const local = reader.field(node, NODE_B);
+
+					named.set(
+						typeNodeHandle(reader, local),
+						reader.source.slice(
+							reader.start(local),
+							reader.end(local),
+						),
+					);
+					continue;
+				}
+
 				if (reader.kind(node) !== N_VariableDeclarator) {
 					continue;
 				}

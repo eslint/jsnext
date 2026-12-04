@@ -605,9 +605,11 @@ The rules are fixed and conservative. The ones worth knowing:
   its own, no index signature, and bases that are the same — since
   "not known" is not "not there". An object literal's member is read
   off the list its record keeps. A symbol the file made is a key the
-  same way, `o[key]`, but only for a member this file declares: a type
-  of another file or of the library has none under it, and a read that
-  finds no member goes on to be read as any other computed key is. A
+  same way, `o[key]`, for a member this file declares. A type of
+  the library has none under it, and a type of another file has one
+  only under [a symbol that file made and this one
+  imports](#a-symbol-another-file-made); a read that finds no member
+  goes on to be read as any other computed key is. A
   static member is read off the class itself, `Made[Symbol.hasInstance]`,
   from the list its constructor keeps and from those of the classes of
   this file it extends. A class is a function too, so one with no such
@@ -1604,6 +1606,33 @@ says the other two are settled — so a namespace of types alone carries it
 and neither of them, "neither", which no bit at all could not say. An
 interface and a namespace of one name is a type, and a value too when the
 namespace is.
+
+<a id="a-symbol-another-file-made"></a>
+
+**A symbol the file made carries `EXF_SYMBOL`** where it is exported
+under its own name: `export const key: unique symbol`, or
+`const key = Symbol(); export { key }`. A file lists a member under a
+symbol it made as `[key]`, the name of the one constant that holds it,
+and that name means a symbol in that file alone. The flag is what lets
+another file use it: a binding `import { key } from "./keys"`, under
+the name the file exports and with that file's buffer given, is the
+same symbol, so the walk types the binding as a `unique symbol` of its
+own (its record's node is the specifier's local name), names it `[key]`
+as it names a constant of its own, and keeps a member `[key]` on a
+type it reads from that same buffer — `#sharesSymbol()` — where it
+drops every other member under a made symbol and marks the list short.
+One name still tells one symbol apart: a constant of this file with
+the import's name leaves both unnamed. Only the file that makes the
+symbol sets the flag. A record that exports it under another name,
+`export { key as other }`, does not, since `[other]` names nothing in
+its lists, and a record that exports it again from the file that
+imported it does not, so a symbol reached through a file between is
+not named: two paths to one symbol would otherwise give it two names.
+
+The name of a member under a symbol is never string `0`, which is what
+`#symbolName()` answers for a key that is no symbol: where it would
+be the first string a file interns, the empty string is interned ahead
+of it.
 
 **A default export of a name no scope declares**, `export default Shape`,
 names a global. Where the standard library declares it, the record
@@ -2740,7 +2769,9 @@ TNext>`, has them in the library's own type parameters, and is
   has to be a `unique symbol`, and the
   name is the one variable declared with that type — found by the
   handle the type carries, which is the declarator's name for
-  `const key = Symbol()` and its annotation for `unique symbol`. A name
+  `const key = Symbol()`, its annotation for `unique symbol`, and
+  the local name of an import specifier for a symbol another file
+  made. A name
   two such symbols share tells neither apart, and a name written with
   an escape is not the text the checker prints, so either leaves the
   type `null`. The walk types no expression inside a type, so a key

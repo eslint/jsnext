@@ -372,6 +372,15 @@ export const EXF_MODULE = 16;
  */
 export const EXF_GLOBAL = 32;
 
+/**
+ * The exported name is a symbol the file made, a `const` that is a
+ * `unique symbol`, and the one the file's types list a member under as
+ * `[name]`. A file that imports the name from this one, under the name,
+ * names the same symbol by it. Only the file that makes the symbol says
+ * so: a record that exports it again, or under another name, does not.
+ */
+export const EXF_SYMBOL = 64;
+
 /*
  * A generic type's parameters are type records of their own, and nothing
  * in the generic type's record names them: a function's two data words

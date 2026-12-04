@@ -400,6 +400,11 @@ export class TypesBuilder {
 		return this.#types.length / TYPE_WORDS;
 	}
 
+	/** How many strings are interned so far. */
+	get stringCount(): number {
+		return this.#strings.length;
+	}
+
 	/** How many members exist so far. */
 	get memberCount(): number {
 		return this.#members.length / MEMBER_WORDS;

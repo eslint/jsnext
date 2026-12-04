@@ -118,6 +118,12 @@ impl TypesBuilder {
         (self.types.len() / TYPE_WORDS) as u32
     }
 
+    /// How many strings are interned so far.
+    #[inline]
+    pub fn string_count(&self) -> usize {
+        self.strings.len()
+    }
+
     /// How many members exist so far.
     #[inline]
     pub fn member_count(&self) -> u32 {

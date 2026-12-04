@@ -1226,6 +1226,13 @@ pub struct TypesWalker<'a, 'b> {
     /// constant that holds it: `None` until one is asked for.
     made_symbols: Option<HashMap<u32, Vec<u16>>>,
 
+    /// A made symbol's name to its scope symbol ID, with `made_symbols`.
+    made_by_name: HashMap<Vec<u16>, u32>,
+
+    /// Scope symbol ID of an import binding, to the buffer of the file
+    /// that made the symbol it binds, `None` for any other binding.
+    symbol_sources: HashMap<u32, Option<usize>>,
+
     /// Each identifier that names a made symbol as the key of a member an
     /// interface or a type literal declares, in the order met. The walk
     /// types no expression there, so each is typed once all are.
@@ -1690,6 +1697,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             part_hidden: HashMap::new(),
             library_added: HashMap::new(),
             made_symbols: None,
+            made_by_name: HashMap::new(),
+            symbol_sources: HashMap::new(),
             made_keys: Vec::new(),
             made_keys_seen: HashSet::new(),
             added_globals: HashMap::new(),
@@ -3787,11 +3796,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.builder.pool_list(&parameters)
         };
 
+        // A symbol of the file's own, under the name it is listed by.
+        let made = !self.is_imported(symbol)
+            && self
+                .made_symbol_names()
+                .get(&symbol)
+                .is_some_and(|made| *made == name);
         let flags = if self.is_deprecated_symbol(symbol) {
             EXF_DEPRECATED
         } else {
             0
-        } | meaning;
+        } | if made { EXF_SYMBOL } else { 0 }
+            | meaning;
         let index = self
             .builder
             .add_export(id, value, declared, pool, flags, source, source_name);
@@ -8508,8 +8524,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             if target == 0
                 || (origin != TYO_LOCAL && !self.imported_aliases.contains_key(&(target - 1)))
             {
+                // A symbol of another file than the type's is no key to it.
                 if self.is_made_name(name) {
-                    return TYPE_NONE;
+                    let shared = match self.source_of(symbol - 1) {
+                        Some(from) => self.shares_symbol(from, name),
+                        None => false,
+                    };
+
+                    if !shared {
+                        return TYPE_NONE;
+                    }
                 }
 
                 let member = self.builder.string_at(name).to_vec();
@@ -9012,7 +9036,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         if !parts.is_empty() {
-            return self.merged_symbol_member(&parts, source, declared, name);
+            // A made symbol is one buffer's, and these are several.
+            return if starts_with_ascii_units(name, "[Symbol.") {
+                self.merged_symbol_member(&parts, source, declared, name)
+            } else {
+                TYPE_NONE
+            };
         }
 
         let extra = types.list_items(types.extra_members(declared));
@@ -11207,7 +11236,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             name.extend_from_slice(made);
             name.push(u16::from(b']'));
 
-            return self.builder.intern(&name);
+            return self.intern_key(&name);
         }
 
         if ast.kind(key) != N_MEMBER_EXPRESSION || (ast.flags(key) & NF_COMPUTED) != 0 {
@@ -11235,7 +11264,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         name.extend_from_slice(&ast.name(property));
         name.push(u16::from(b']'));
 
-        self.builder.intern(&name)
+        self.intern_key(&name)
+    }
+
+    /// Interns the name of a member under a symbol, which `0` cannot be:
+    /// `symbol_name()` answers `0` for a key that is no symbol. The
+    /// first string a file interns is given the ID after the empty
+    /// string's.
+    fn intern_key(&mut self, name: &[u16]) -> u32 {
+        if self.builder.string_count() == 0 {
+            self.builder.intern(&[]);
+        }
+
+        self.builder.intern(name)
     }
 
     /// Every symbol the file makes that a member can be named for: a
@@ -11262,6 +11303,21 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 }
 
                 let def = scope_list_item(self.scope_words, defs, 0);
+
+                // A symbol another file made, imported under its own name.
+                if scope_definition_field(self.scope_words, def, D_TYPE) == DEF_CODE_IMPORT {
+                    if self.shared_symbol_source(symbol).is_some() {
+                        let name = scope_string(
+                            self.scope_words,
+                            scope_symbol_field(self.scope_words, symbol, V_NAME),
+                        );
+
+                        *times.entry(name.clone()).or_insert(0) += 1;
+                        made.insert(symbol, name);
+                    }
+
+                    continue;
+                }
 
                 if scope_definition_field(self.scope_words, def, D_TYPE) != DEF_CODE_VARIABLE {
                     continue;
@@ -11335,10 +11391,89 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             made.retain(|_, name| times.get(name) == Some(&1));
+
+            for (&symbol, name) in &made {
+                self.made_by_name.insert(name.clone(), symbol);
+            }
+
             self.made_symbols = Some(made);
         }
 
         self.made_symbols.as_ref().expect("just made")
+    }
+
+    /// The buffer of the file that made the symbol an import binds:
+    /// `import { key } from "./keys"`, where that file's buffer was given
+    /// and flags its export `key` with `EXF_SYMBOL`. The binding has to
+    /// be under the name the file exports, since that file lists a member
+    /// under the symbol as `[key]` and a type read from its buffer is
+    /// listed here the same way. `None` for any other symbol.
+    fn shared_symbol_source(&mut self, symbol: u32) -> Option<usize> {
+        if let Some(&known) = self.symbol_sources.get(&symbol) {
+            return known;
+        }
+
+        let ast = self.ast;
+        let defs = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
+        let mut source = None;
+
+        if scope_list_count(self.scope_words, defs) == 1 {
+            let def = scope_list_item(self.scope_words, defs, 0);
+
+            if scope_definition_field(self.scope_words, def, D_TYPE) == DEF_CODE_IMPORT {
+                let specifier =
+                    self.node_at(scope_definition_field(self.scope_words, def, D_NODE));
+                let local = if ast.kind(specifier) == N_IMPORT_SPECIFIER {
+                    ast.field(specifier, NODE_B)
+                } else {
+                    0
+                };
+                let named = self.symbol_for(symbol);
+                let exported = self
+                    .builder
+                    .string_at(self.builder.symbol_field(named, SY_NAME))
+                    .to_vec();
+
+                // The text of the name is the name, or an escape.
+                if local != 0
+                    && ast.source[ast.start(local) as usize..ast.end(local) as usize]
+                        == exported[..]
+                {
+                    if let Some(from) = self.source_of(named) {
+                        let types = self.sources[from].types;
+
+                        if let Some(entry) = types.export_of(&exported) {
+                            if (types.export_field(entry, EX_FLAGS) & EXF_SYMBOL) != 0 {
+                                source = Some(from);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        self.symbol_sources.insert(symbol, source);
+
+        source
+    }
+
+    /// Whether a made symbol's name is the name of one symbol here and in
+    /// another buffer: the symbol that buffer's file made, imported here
+    /// under its own name.
+    fn shares_symbol(&mut self, source: usize, name: u32) -> bool {
+        self.made_symbol_names();
+
+        let text = self.builder.string_at(name);
+        let Some(&symbol) = self.made_by_name.get(&text[1..text.len() - 1]) else {
+            return false;
+        };
+
+        match self.symbol_sources.get(&symbol) {
+            Some(&Some(from)) => {
+                std::ptr::eq(self.sources[from].types, self.sources[source].types)
+            }
+            _ => false,
+        }
     }
 
     /// Whether a name is one a member under a made symbol is listed by,
@@ -14744,6 +14879,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 }
             }
 
+            // A symbol the other file made is that one symbol here too.
+            if exported.is_some() && self.shared_symbol_source(symbol).is_some() {
+                let handle = self.handle(local);
+
+                value = self
+                    .builder
+                    .add_type(TYF_UNIQUE_SYMBOL, 0, 0, 0, 0, 0, 0, handle);
+            }
+
             self.builder.set_symbol_type(symbol, value);
             self.builder.set_declared_type(symbol, declared);
             self.record(local, value);
@@ -17217,7 +17361,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             value,
             declared,
             pool,
-            types.export_field(entry, EX_FLAGS),
+            types.export_field(entry, EX_FLAGS) & !EXF_SYMBOL,
             module,
             source_name,
         );
@@ -19521,8 +19665,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             extra[at + TM_NODE] = 0;
 
             // A member under a symbol the other file made is under no
-            // symbol of this one, whatever this file calls its own.
-            if (extra[at + TM_FLAGS] & TMF_SYMBOL) != 0 && self.is_made_name(extra[at + TM_NAME]) {
+            // symbol of this one, whatever this file calls its own,
+            // unless this file imports that very symbol under its name.
+            if (extra[at + TM_FLAGS] & TMF_SYMBOL) != 0
+                && self.is_made_name(extra[at + TM_NAME])
+                && !self.shares_symbol(source, extra[at + TM_NAME])
+            {
                 extra[0] = 0;
                 extra[at + TM_FLAGS] = 0;
             }
