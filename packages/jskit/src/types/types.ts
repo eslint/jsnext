@@ -339,14 +339,6 @@ interface Structure {
 	/** The names of the members no record of the buffer holds. */
 	names: string[];
 
-	/**
-	 * Where each of `names` is written, for a structure that is one
-	 * object literal's: its record, and the offset of the property each
-	 * name is under. An object literal's members are listed in the
-	 * order written, those under a computed key among the rest.
-	 */
-	written?: { record: number; positions: number[] };
-
 	/** The index signatures no record of the buffer holds. */
 	indexes: IndexSignature[];
 
@@ -446,7 +438,7 @@ interface Unrecorded {
 
 	/**
 	 * The offset of the property each of `names` is under, for an
-	 * object literal that spreads nothing in; `null` for anything else.
+	 * object literal; `null` for anything else.
 	 */
 	positions: number[] | null;
 
@@ -485,6 +477,19 @@ interface Unrecorded {
 	/** The same of the properties under a symbol, a symbol's index. */
 	symbolic: number[] | null;
 }
+
+/** What a record that leaves nothing out leaves out. */
+const NOTHING_UNRECORDED: Unrecorded = {
+	names: [],
+	positions: null,
+	indexes: [],
+	spreads: [],
+	computed: 0,
+	size: 0,
+	values: null,
+	numeric: null,
+	symbolic: null,
+};
 
 /** The types `Unrecorded.values` holds, in the order a union lists them. */
 const WIDENED_VALUES: readonly number[] = [
@@ -4338,47 +4343,251 @@ export class Types<TNode extends number = number> {
 
 		const structure = this.#structure(type);
 
-		return structure === null ? null : this.#namesOf(structure, 0);
+		if (structure === null) {
+			return null;
+		}
+
+		const names = this.#namesOf(structure, 0);
+		const ordered = this.#orderedNames(type, LOOKUP_DEPTH);
+
+		if (ordered === null) {
+			return names;
+		}
+
+		// The same names, or the order is of some other list.
+		const placed: string[] = [];
+
+		for (let i = 0; i < ordered.length; i++) {
+			if (
+				names.indexOf(ordered[i]) !== -1 &&
+				placed.indexOf(ordered[i]) === -1
+			) {
+				placed.push(ordered[i]);
+			}
+		}
+
+		return placed.length === names.length ? placed : names;
 	}
 
 	/**
-	 * The names of an object literal's members in the order written,
-	 * those under a computed key where they stand: `{ [key]: 1, a: 2 }`
-	 * lists `[key]` first, as the checker does.
-	 * @param structure The structure.
-	 * @param hidden The `TMF_*` flags of the members to leave out.
-	 * @returns The names, or `null` for a structure that is not one
-	 *      object literal's alone, or where a member has no declaration
-	 *      to place it by.
+	 * The names of a type's members in the order the checker lists
+	 * them, which is the order it binds them in.
+	 *
+	 * A class, an interface, or a type literal lists what its own
+	 * declarations write, in the order they are written — every member
+	 * under a name first, then every member under a symbol, which the
+	 * checker binds late — and then what each base has that is not yet
+	 * listed, a class's base before an interface's.
+	 *
+	 * An object literal lists its properties in the order written, one
+	 * under a computed key where it stands. A spread splits it: what is
+	 * written or spread in last is listed first, and each part before it
+	 * adds only the names not yet listed, which is how the checker folds
+	 * the parts together from the left.
+	 *
+	 * The list may hold a name the type does not list, one a spread
+	 * leaves behind say, so it orders `#namesOf()` and does not stand in
+	 * for it.
+	 * @param type The type ID.
+	 * @param depth How many bases and spreads remain to follow.
+	 * @returns The names, or `null` for a type whose order is not known.
 	 */
-	#writtenOrder(structure: Structure, hidden: number): string[] | null {
+	#orderedNames(type: number, depth: number): string[] | null {
+		if (type === TYPE_NONE || depth === 0) {
+			return null;
+		}
+
 		const buffer = this.#buffer;
 		const reader = this.#reader;
-		const written = structure.written;
 
+		type = this.#memberHolder(this.#resolved(type));
+
+		const shape = buffer.typeField(type, TY_SHAPE);
+
+		// A type of the library's is listed as its table has it.
 		if (
-			written === undefined ||
-			reader === null ||
-			structure.records.length !== 1 ||
-			structure.records[0] !== written.record ||
-			structure.names.length !== written.positions.length
+			this.#globalInterface(type) !== null ||
+			(this.#boxOffset !== -1 &&
+				type >= this.#boxOffset + TYPE_INTRINSIC_COUNT)
 		) {
 			return null;
 		}
 
-		const first = buffer.typeField(written.record, TY_MEMBER_FIRST);
-		const count = buffer.typeField(written.record, TY_MEMBER_COUNT);
-		const placed: { name: string; at: number }[] = [];
+		if ((shape & (TYS_ARRAY | TYS_TUPLE)) === TYS_ARRAY) {
+			const members = this.#libArrayMembers(
+				(shape & TYS_READONLY) !== 0 ? "ReadonlyArray" : "Array",
+			);
 
-		for (let member = first; member < first + count; member++) {
-			const flags = buffer.memberField(member, TM_FLAGS);
-			const handle = buffer.memberField(member, TM_NODE);
+			return members === null ? null : members.names;
+		}
 
-			if ((flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !== 0) {
+		if ((shape & TYS_REFERENCE) !== 0) {
+			const members = this.#libMemberNames(type);
+
+			return members === null ? null : members.names;
+		}
+
+		if (
+			buffer.typeField(type, TY_FLAGS) !== TYF_OBJECT ||
+			(shape & (TYS_CLASS | TYS_INTERFACE | TYS_ANONYMOUS)) === 0
+		) {
+			return null;
+		}
+
+		const handle = buffer.typeField(type, TY_NODE);
+		const node = handle === 0 ? 0 : typeNodeAtHandle(reader, handle);
+
+		if (handle !== 0 && reader.kind(node) === N_ObjectExpression) {
+			return this.#orderedLiteral(type, node, depth);
+		}
+
+		const parts =
+			(shape & TYS_ANONYMOUS) === 0 ? this.#declarationsOf(type) : [type];
+
+		if (parts === null) {
+			return null;
+		}
+
+		// The declarations in the order written, where each has a place.
+		const written = parts.slice();
+
+		if (written.every(part => buffer.typeField(part, TY_NODE) !== 0)) {
+			const startOf = (part: number): number =>
+				reader.start(
+					typeNodeAtHandle(reader, buffer.typeField(part, TY_NODE)),
+				);
+
+			written.sort((a, b) => startOf(a) - startOf(b));
+		}
+
+		const names: string[] = [];
+
+		for (let i = 0; i < written.length; i++) {
+			const first = buffer.typeField(written[i], TY_MEMBER_FIRST);
+			const count = buffer.typeField(written[i], TY_MEMBER_COUNT);
+
+			for (let member = first; member < first + count; member++) {
+				if (
+					(buffer.memberField(member, TM_FLAGS) &
+						(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !==
+					0
+				) {
+					continue;
+				}
+
+				const name = buffer.string(buffer.memberField(member, TM_NAME));
+
+				if (names.indexOf(name) === -1) {
+					names.push(name);
+				}
+			}
+		}
+
+		for (let i = 0; i < written.length; i++) {
+			const unrecorded = this.#unrecordedOf(written[i]);
+
+			if (unrecorded === null) {
 				return null;
 			}
 
-			if ((flags & hidden) !== 0) {
+			for (let j = 0; j < unrecorded.names.length; j++) {
+				if (names.indexOf(unrecorded.names[j]) === -1) {
+					names.push(unrecorded.names[j]);
+				}
+			}
+		}
+
+		// A class's base comes before what an interface of its name extends.
+		const heritage = written
+			.filter(
+				part => (buffer.typeField(part, TY_SHAPE) & TYS_CLASS) !== 0,
+			)
+			.concat(
+				written.filter(
+					part =>
+						(buffer.typeField(part, TY_SHAPE) & TYS_CLASS) === 0,
+				),
+			);
+
+		for (let i = 0; i < heritage.length; i++) {
+			const bases = this.#basesOf(heritage[i]);
+
+			if (bases === null) {
+				return null;
+			}
+
+			for (let j = 0; j < bases.length; j++) {
+				const inherited = this.#orderedNames(bases[j], depth - 1);
+
+				if (inherited === null) {
+					return null;
+				}
+
+				for (let k = 0; k < inherited.length; k++) {
+					if (names.indexOf(inherited[k]) === -1) {
+						names.push(inherited[k]);
+					}
+				}
+			}
+		}
+
+		return names;
+	}
+
+	/**
+	 * What a record's declaration writes that the record leaves out, read
+	 * once: nothing for a record that leaves nothing out.
+	 * @param type The record's type ID.
+	 * @returns What it leaves out, or `null` where that is not known.
+	 */
+	#unrecordedOf(type: number): Unrecorded | null {
+		if ((this.#buffer.typeField(type, TY_SHAPE) & TYS_INEXACT) === 0) {
+			return NOTHING_UNRECORDED;
+		}
+
+		let unrecorded = this.#unrecorded.get(type);
+
+		if (unrecorded === undefined) {
+			unrecorded = this.#readUnrecorded(type);
+			this.#unrecorded.set(type, unrecorded);
+		}
+
+		return unrecorded;
+	}
+
+	/**
+	 * `#orderedNames()`, for an object literal.
+	 * @param type The literal's type ID.
+	 * @param node The `ObjectExpression` node's index.
+	 * @param depth How many bases and spreads remain to follow.
+	 * @returns The names, or `null` where a spread's order is not known.
+	 */
+	#orderedLiteral(
+		type: number,
+		node: number,
+		depth: number,
+	): string[] | null {
+		const buffer = this.#buffer;
+		const reader = this.#reader;
+		const unrecorded = this.#unrecordedOf(type);
+
+		if (unrecorded === null) {
+			return null;
+		}
+
+		// The name each property is listed by, by where it is written.
+		const at = new Map<number, string>();
+		const first = buffer.typeField(type, TY_MEMBER_FIRST);
+		const count = buffer.typeField(type, TY_MEMBER_COUNT);
+
+		for (let member = first; member < first + count; member++) {
+			const handle = buffer.memberField(member, TM_NODE);
+
+			if (
+				(buffer.memberField(member, TM_FLAGS) &
+					(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !==
+				0
+			) {
 				continue;
 			}
 
@@ -4386,24 +4595,91 @@ export class Types<TNode extends number = number> {
 				return null;
 			}
 
-			placed.push({
-				name: buffer.string(buffer.memberField(member, TM_NAME)),
-				at: reader.start(typeNodeAtHandle(reader, handle)),
-			});
+			at.set(
+				reader.start(typeNodeAtHandle(reader, handle)),
+				buffer.string(buffer.memberField(member, TM_NAME)),
+			);
 		}
 
-		for (let i = 0; i < structure.names.length; i++) {
-			placed.push({ name: structure.names[i], at: written.positions[i] });
+		if (unrecorded.positions !== null) {
+			for (let i = 0; i < unrecorded.names.length; i++) {
+				at.set(unrecorded.positions[i], unrecorded.names[i]);
+			}
+		} else if (unrecorded.names.length !== 0) {
+			return null;
 		}
 
-		placed.sort((a, b) => a.at - b.at);
+		const properties = reader.field(node, NODE_A);
+		const size = reader.listSize(properties);
+		const segments: string[][] = [[]];
+		let spreads = 0;
+
+		for (let i = 0; i < size; i++) {
+			const property = reader.listItem(properties, i);
+
+			if (reader.kind(property) !== N_SpreadElement) {
+				const name = at.get(reader.start(property));
+
+				if (name !== undefined) {
+					segments[segments.length - 1].push(name);
+				}
+
+				continue;
+			}
+
+			const parts: number[] = [];
+			const objects: number[] = [];
+
+			if (
+				spreads >= unrecorded.spreads.length ||
+				!this.#flatten(
+					unrecorded.spreads[spreads++],
+					parts,
+					LOOKUP_DEPTH,
+				)
+			) {
+				return null;
+			}
+
+			for (let j = 0; j < parts.length; j++) {
+				const flags = buffer.typeField(
+					this.#resolved(parts[j]),
+					TY_FLAGS,
+				);
+
+				if (flags !== TYF_UNDEFINED && flags !== TYF_NULL) {
+					objects.push(parts[j]);
+				}
+			}
+
+			// A spread of a union of objects makes the literal a union.
+			if (objects.length > 1) {
+				return null;
+			}
+
+			if (objects.length === 1) {
+				const copied = this.#spreadOf(objects[0], depth, []);
+				const ordered = this.#orderedNames(objects[0], depth - 1);
+
+				if (copied === null || ordered === null) {
+					return null;
+				}
+
+				segments.push(
+					ordered.filter(name => copied.names.indexOf(name) !== -1),
+				);
+			}
+
+			segments.push([]);
+		}
 
 		const names: string[] = [];
 
-		for (let i = 0; i < placed.length; i++) {
-			// A name written twice is listed where it is first written.
-			if (names.indexOf(placed[i].name) === -1) {
-				names.push(placed[i].name);
+		for (let i = segments.length - 1; i >= 0; i--) {
+			for (let j = 0; j < segments[i].length; j++) {
+				if (names.indexOf(segments[i][j]) === -1) {
+					names.push(segments[i][j]);
+				}
 			}
 		}
 
@@ -4420,11 +4696,6 @@ export class Types<TNode extends number = number> {
 		const buffer = this.#buffer;
 		const records = structure.records;
 		const names: string[] = [];
-		const written = this.#writtenOrder(structure, hidden);
-
-		if (written !== null) {
-			return written;
-		}
 
 		for (let i = 0; i < records.length; i++) {
 			const first = buffer.typeField(records[i], TY_MEMBER_FIRST);
@@ -6495,19 +6766,6 @@ export class Types<TNode extends number = number> {
 			return false;
 		}
 
-		// The first names a structure is given, and so far its only ones.
-		if (
-			unrecorded.positions !== null &&
-			unrecorded.names.length !== 0 &&
-			structure.names.length === 0 &&
-			structure.written === undefined
-		) {
-			structure.written = {
-				record: type,
-				positions: unrecorded.positions,
-			};
-		}
-
 		for (let i = 0; i < unrecorded.names.length; i++) {
 			structure.names.push(unrecorded.names[i]);
 		}
@@ -7101,7 +7359,7 @@ export class Types<TNode extends number = number> {
 			let values: number[] | null = [];
 			let numeric: number[] | null = [];
 			let symbolic: number[] | null = [];
-			let positions: number[] | null = [];
+			const positions: number[] = [];
 
 			for (let i = 0; i < size; i++) {
 				const property = reader.listItem(properties, i);
@@ -7111,7 +7369,6 @@ export class Types<TNode extends number = number> {
 					values = null;
 					numeric = null;
 					symbolic = null;
-					positions = null;
 					unrecorded.spreads.push(
 						this.#resolved(
 							buffer.typeOfNode(typeNodeHandle(reader, first)),
@@ -7182,9 +7439,7 @@ export class Types<TNode extends number = number> {
 
 						unrecorded.names.push(name);
 
-						if (positions !== null) {
-							positions.push(reader.start(property));
-						}
+						positions.push(reader.start(property));
 
 						continue;
 					}

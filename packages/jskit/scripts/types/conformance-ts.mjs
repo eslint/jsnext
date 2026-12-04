@@ -941,53 +941,29 @@ function gradeProperties(names, type, checker, sourceFile) {
 		return "disagree";
 	}
 
-	// The order several files' declarations merge in is a claim too,
-	// and so is the order an object literal writes its members in.
-	return !(mergedAcrossGlobals(type) || writtenInOneLiteral(type)) ||
+	// The order is a claim too, wherever both read the one type.
+	return !orderIsRead(type) ||
 		expected.every((name, index) => name === names[index])
 		? "agree"
 		: "disagree";
 }
 
 /**
- * Whether a type is one global several of the files given as globals
- * each declare part of, and no other file does. The order of such a
- * type's members is the order the checker merges those files in, which
- * the analysis claims to list them by; any other type's list is graded
- * as a set.
+ * Whether the order the analysis lists a type's members in is held to
+ * the checker's. It is for every type but three kinds. A union's order
+ * turns on which constituent the checker made first, which the analysis
+ * does not claim to know. An intersection is no type the analysis lists
+ * the members of, so a list graded against one is the list of some
+ * other type: `this` narrowed to a subclass, say, which the checker
+ * reads as `this & Sub`. And a module's exports are listed as written,
+ * where the checker binds its functions first.
  * @param type The checker's type.
- * @returns `true` for a type merged from two or more of those files.
+ * @returns `false` for a list that is graded as a set.
  */
-function mergedAcrossGlobals(type) {
-	const declarations = (type.target ?? type).symbol?.declarations;
-
-	if (declarations === undefined) {
-		return false;
-	}
-
-	const files = new Set(
-		declarations.map(declaration => declaration.getSourceFile().fileName),
-	);
-
-	return files.size >= 2 && [...files].every(file => globalFiles.has(file));
-}
-
-/**
- * Whether a type is that of one object literal that spreads nothing
- * in. The checker lists such a type's members in the order written,
- * those under a computed key among the rest, and the analysis claims
- * the same.
- * @param type The checker's type.
- * @returns `true` for the type of an object literal with no spread.
- */
-function writtenInOneLiteral(type) {
-	const declarations = type.symbol?.declarations;
-
+function orderIsRead(type) {
 	return (
-		declarations !== undefined &&
-		declarations.length === 1 &&
-		ts.isObjectLiteralExpression(declarations[0]) &&
-		!declarations[0].properties.some(ts.isSpreadAssignment)
+		!type.isUnionOrIntersection() &&
+		((type.symbol?.flags ?? 0) & ts.SymbolFlags.Module) === 0
 	);
 }
 
