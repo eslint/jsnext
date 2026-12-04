@@ -10054,6 +10054,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// The type a tuple's syntax denotes. The record's node is always the
     /// `TSTupleType` itself, whether or not a `readonly` operator wraps it.
+    /// Whether a type is a tuple's own record, with its elements and
+    /// their markers to read, and no name that stands for one.
+    fn is_written_tuple(&self, type_id: u32) -> bool {
+        type_id >= TYPE_INTRINSIC_COUNT
+            && self.builder.type_field(type_id, TY_FLAGS) == TYF_OBJECT
+            && (self.builder.type_field(type_id, TY_SHAPE)
+                & (TYS_TUPLE | TYS_REFERENCE | TYS_DEFERRED))
+                == TYS_TUPLE
+    }
+
     fn tuple_type(&mut self, node: u32, readonly: bool) -> u32 {
         let ast = self.ast;
         let list = ast.field(node, NODE_A);
@@ -10064,13 +10074,48 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // spreads. So does this, and `readonly [...string[]]` is that
         // array made readonly. A type parameter's spread stays a tuple
         // of whatever it stands for, which is not the parameter: its
-        // `length` is a `number` whatever the constraint's is.
+        // `length` is a `number` whatever the constraint's is. And a
+        // tuple's spread is that tuple, `[...[1, 2]]`, read-only where
+        // this one is and not where the one spread is.
         if size == 1 && ast.kind(ast.raw_list_item(list, 0)) == N_TS_REST_TYPE {
             let argument = self.rest_spread(ast.raw_list_item(list, 0));
             let spread = self.convert(argument);
 
             if self.builder.type_field(spread, TY_FLAGS) == TYF_TYPE_PARAMETER {
                 return self.deferred(node);
+            }
+
+            if self.is_written_tuple(spread) {
+                if ((self.builder.type_field(spread, TY_SHAPE) & TYS_READONLY) != 0) == readonly {
+                    return spread;
+                }
+
+                let inner = self.builder.type_field(spread, TY_DATA0);
+                let mut marked = self.builder.type_field(spread, TY_DATA1);
+
+                // This node's elements are not the record's, so it says.
+                if marked == 0 {
+                    let all = vec![TUPLE_ELEMENT_FIXED; self.builder.pool_count(inner) as usize];
+
+                    marked = self.builder.pool_list(&all);
+                }
+
+                let handle = self.handle(node);
+
+                return self.builder.add_type(
+                    TYF_OBJECT,
+                    if readonly {
+                        TYS_TUPLE | TYS_READONLY
+                    } else {
+                        TYS_TUPLE
+                    },
+                    0,
+                    inner,
+                    marked,
+                    0,
+                    0,
+                    handle,
+                );
             }
 
             if !readonly {
@@ -10092,7 +10137,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         let mut elements: Vec<u32> = Vec::new();
         let mut markers: Vec<u32> = Vec::new();
-        let mut fixed = true;
+        let mut written: Vec<u32> = Vec::new();
+        let mut written_markers: Vec<u32> = Vec::new();
+        let mut spreads = false;
 
         for i in 0..size {
             let item = ast.raw_list_item(list, i);
@@ -10107,15 +10154,67 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 marker = TUPLE_ELEMENT_OPTIONAL;
             }
 
-            fixed &= marker == TUPLE_ELEMENT_FIXED;
-            markers.push(marker);
-            elements.push(self.tuple_element(item));
+            let type_id = self.tuple_element(item);
+
+            written_markers.push(marker);
+            written.push(type_id);
+
+            // A tuple spread in is its elements, where it was written.
+            if marker == TUPLE_ELEMENT_REST && self.is_written_tuple(type_id) {
+                let inner = self.builder.type_field(type_id, TY_DATA0);
+                let marked = self.builder.type_field(type_id, TY_DATA1);
+                let count = self.builder.pool_count(inner);
+
+                for j in 0..count {
+                    elements.push(self.builder.pool_item(inner, j));
+                    markers.push(if marked == 0 {
+                        TUPLE_ELEMENT_FIXED
+                    } else {
+                        self.builder.pool_item(marked, j)
+                    });
+                }
+
+                spreads = true;
+            } else {
+                markers.push(marker);
+                elements.push(type_id);
+            }
         }
 
+        // The checker lays the elements out again where they come in an
+        // order no tuple is written in — a required one after an optional
+        // one, a second rest — and that is left as it was written.
+        if spreads {
+            let mut optional = false;
+            let mut rest = false;
+
+            for &marker in &markers {
+                if marker == TUPLE_ELEMENT_REST {
+                    spreads = !rest;
+                    rest = true;
+                } else if marker == TUPLE_ELEMENT_OPTIONAL {
+                    spreads = !rest;
+                    optional = true;
+                } else {
+                    spreads = !optional;
+                }
+
+                if !spreads {
+                    break;
+                }
+            }
+
+            if !spreads {
+                elements = written;
+                markers = written_markers;
+            }
+        }
+
+        let fixed = markers.iter().all(|&marker| marker == TUPLE_ELEMENT_FIXED);
         let pool = self.builder.pool_list(&elements);
 
         // The markers are in the record, so no reader needs the node.
-        let marked = if fixed {
+        let marked = if fixed && !spreads {
             0
         } else {
             self.builder.pool_list(&markers)

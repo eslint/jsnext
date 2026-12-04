@@ -379,9 +379,18 @@ describe("tuple positions", () => {
 		expect(typeOf(code, "t[2]")).toBe("unknown");
 	});
 
-	it("claims nothing from a spread tuple on", () => {
-		// The checker flattens `...[A, B]` into positions; the record does not.
-		const code = `declare const t: [number, ...[string, boolean]]; t[0]; t[1];`;
+	it("reads a spread tuple's elements as positions of its own", () => {
+		// The checker flattens `...[A, B]` into positions, and so does this.
+		const code = `declare const t: [number, ...[string, boolean]]; t[0]; t[1]; t[2];`;
+
+		expect(typeOf(code, "t[0]")).toBe("number");
+		expect(typeOf(code, "t[1]")).toBe("string");
+		expect(typeOf(code, "t[2]")).toBe("boolean");
+	});
+
+	it("claims nothing from a spread tuple on where it is named", () => {
+		// A name may stand for a tuple the walk has not read yet.
+		const code = `type Rest = [string, boolean]; declare const t: [number, ...Rest]; t[0]; t[1];`;
 
 		expect(typeOf(code, "t[0]")).toBe("number");
 		expect(typeOf(code, "t[1]")).toBe("unknown");

@@ -11946,7 +11946,9 @@ export class TypesWalker {
 		 * spreads. So does this, and `readonly [...string[]]` is that
 		 * array made readonly. A type parameter's spread stays a tuple
 		 * of whatever it stands for, which is not the parameter: its
-		 * `length` is a `number` whatever the constraint's is.
+		 * `length` is a `number` whatever the constraint's is. And a
+		 * tuple's spread is that tuple, `[...[1, 2]]`, read-only where
+		 * this one is and not where the one spread is.
 		 */
 		if (
 			size === 1 &&
@@ -11958,6 +11960,41 @@ export class TypesWalker {
 
 			if (builder.typeField(spread, TY_FLAGS) === TYF_TYPE_PARAMETER) {
 				return this.#deferred(node);
+			}
+
+			if (this.#isWrittenTuple(spread)) {
+				if (
+					((builder.typeField(spread, TY_SHAPE) & TYS_READONLY) !==
+						0) ===
+					readonly
+				) {
+					return spread;
+				}
+
+				const inner = builder.typeField(spread, TY_DATA0);
+				let marked = builder.typeField(spread, TY_DATA1);
+
+				// This node's elements are not the record's, so it says.
+				if (marked === 0) {
+					const all: number[] = [];
+
+					for (let i = 0; i < builder.poolCount(inner); i++) {
+						all.push(TUPLE_ELEMENT_FIXED);
+					}
+
+					marked = builder.poolList(all);
+				}
+
+				return builder.addType(
+					TYF_OBJECT,
+					readonly ? TYS_TUPLE | TYS_READONLY : TYS_TUPLE,
+					0,
+					inner,
+					marked,
+					0,
+					0,
+					this.#handle(node),
+				);
 			}
 
 			if (!readonly) {
@@ -11972,9 +12009,11 @@ export class TypesWalker {
 				: this.#deferred(node);
 		}
 
-		const elements: number[] = [];
-		const markers: number[] = [];
-		let fixed = true;
+		let elements: number[] = [];
+		let markers: number[] = [];
+		const written: number[] = [];
+		const writtenMarkers: number[] = [];
+		let spreads = false;
 
 		for (let i = 0; i < size; i++) {
 			const element = reader.listItem(list, i);
@@ -11991,11 +12030,61 @@ export class TypesWalker {
 				marker = TUPLE_ELEMENT_OPTIONAL;
 			}
 
-			fixed &&= marker === TUPLE_ELEMENT_FIXED;
-			markers.push(marker);
-			elements.push(this.#tupleElement(element));
+			const type = this.#tupleElement(element);
+
+			writtenMarkers.push(marker);
+			written.push(type);
+
+			// A tuple spread in is its elements, where it was written.
+			if (marker === TUPLE_ELEMENT_REST && this.#isWrittenTuple(type)) {
+				const inner = builder.typeField(type, TY_DATA0);
+				const marked = builder.typeField(type, TY_DATA1);
+				const count = builder.poolCount(inner);
+
+				for (let j = 0; j < count; j++) {
+					elements.push(builder.poolItem(inner, j));
+					markers.push(
+						marked === 0
+							? TUPLE_ELEMENT_FIXED
+							: builder.poolItem(marked, j),
+					);
+				}
+
+				spreads = true;
+			} else {
+				markers.push(marker);
+				elements.push(type);
+			}
 		}
 
+		/*
+		 * The checker lays the elements out again where they come in an
+		 * order no tuple is written in — a required one after an optional
+		 * one, a second rest — and that is left as it was written.
+		 */
+		if (spreads) {
+			let optional = false;
+			let rest = false;
+
+			for (let i = 0; i < markers.length && spreads; i++) {
+				if (markers[i] === TUPLE_ELEMENT_REST) {
+					spreads = !rest;
+					rest = true;
+				} else if (markers[i] === TUPLE_ELEMENT_OPTIONAL) {
+					spreads = !rest;
+					optional = true;
+				} else {
+					spreads = !optional;
+				}
+			}
+
+			if (!spreads) {
+				elements = written;
+				markers = writtenMarkers;
+			}
+		}
+
+		const fixed = markers.every(marker => marker === TUPLE_ELEMENT_FIXED);
 		const pool = builder.poolList(elements);
 
 		// The markers are in the record, so no reader needs the node.
@@ -12004,10 +12093,28 @@ export class TypesWalker {
 			readonly ? TYS_TUPLE | TYS_READONLY : TYS_TUPLE,
 			0,
 			pool,
-			fixed ? 0 : builder.poolList(markers),
+			fixed && !spreads ? 0 : builder.poolList(markers),
 			0,
 			0,
 			this.#handle(node),
+		);
+	}
+
+	/**
+	 * Whether a type is a tuple's own record, with its elements and
+	 * their markers to read, and no name that stands for one.
+	 * @param type The type ID.
+	 * @returns `true` for a tuple.
+	 */
+	#isWrittenTuple(type: number): boolean {
+		const builder = this.#builder;
+
+		return (
+			type >= TYPE_INTRINSIC_COUNT &&
+			builder.typeField(type, TY_FLAGS) === TYF_OBJECT &&
+			(builder.typeField(type, TY_SHAPE) &
+				(TYS_TUPLE | TYS_REFERENCE | TYS_DEFERRED)) ===
+				TYS_TUPLE
 		);
 	}
 

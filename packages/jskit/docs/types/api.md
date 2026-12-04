@@ -558,10 +558,13 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       keeps beside the buffer too. `getPropertyNames()` lists a
       tuple as the checker does: a name for each element before a
       rest element, `length`, and then the array's other members.
+      A tuple written into another, `[1, ...[2, 3]]`, is the three
+      elements the checker flattens it into, with a `length` of `3`.
       Nothing is answered for a tuple whose rest element spreads
-      anything but an array, `[1, ...[2, 3]]` or `[...T, 1]`, since
-      the checker flattens the first into three elements and the
-      second is whatever `T` stands for, nor the names of a
+      anything else but an array — a tuple by its name, `[1, ...Rest]`,
+      or `[...T, 1]`, which is whatever `T` stands for — nor for one
+      whose elements the checker has to lay out again,
+      `[...[1?], 2]`, nor the names of a
       literal under `as const` that is not all a variable is
       initialized with: `as const` passes on the type its place
       expects, and the checker's tuple is read-only only where that

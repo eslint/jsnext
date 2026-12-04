@@ -454,8 +454,15 @@ The rules are fixed and conservative. The ones worth knowing:
   element; from a rest on, any position could hold any of the rest's
   elements or any element after it, so it reads their union. A spread tuple
   in a tuple type — `...[A, B]` — the checker flattens into fixed
-  positions, which that record does not, so indexing from one on claims
-  nothing.
+  positions, and so does the walk where the tuple is written there:
+  `[1, ...[2, 3]]` is recorded as `[1, 2, 3]`, with its own markers
+  since its positions are no longer its syntax's, read-only where the
+  outer tuple is and not where the one spread is. It is left as written,
+  and indexing from the spread on claims nothing, where the tuple is
+  named, `...Rest`, which may stand for one the walk has not read yet,
+  and where the elements come in an order no tuple is written in — a
+  required element after an optional one, a second rest element, an
+  optional one after a rest — which the checker lays out again.
 - **Optionality admits `undefined`**: `x?: T` on a parameter binds
   `T | undefined` — the argument may simply be absent — and reading an
   optional member or an optional tuple element produces `T | undefined`
