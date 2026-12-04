@@ -128,5 +128,9 @@
     "main.ts": "export {};\nf;",
     "m.ts": "export {};\ndeclare global { function f(x: string): 1; }",
     "s.ts": "declare function f(x: number): 2;"
+  },
+  {
+    "main.ts": "import { I, key as theirs, o, K } from \"./far\"; declare const key: unique symbol; declare const i: I; declare const k: K;\ninterface Mine extends I { [key]: 2 } declare const m: Mine; class Sub extends K { [key]: 3 = 3 } declare const s: Sub; const own = { [key]: 4, ...o };\ni[key]; i[theirs]; o[key]; o[theirs]; m[key]; m[theirs]; s[key]; s[theirs]; k[key]; own[key]; i; o; m; s; k; own;",
+    "far.ts": "export declare const key: unique symbol; export interface I { [key]: 1; a: 2 } export const o = { [key]: \"far\" }; export class K { [key]: boolean = true; b = 1 }"
   }
 ]

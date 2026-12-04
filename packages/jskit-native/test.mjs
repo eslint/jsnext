@@ -893,6 +893,26 @@ x; b.d; N.v; L.y; L.z;`,
 		}
 	});
 
+	test("inferTypes parity: a member under a symbol the file made", () => {
+		const sources = [
+			'declare const key: unique symbol; const made = Symbol("m"); const viaFor = Symbol.for("f");\ninterface I { [key]: 1; a: 2; [made](): void } type L = { [key]: string; readonly [made]?: number }; class C { [key] = 1; [made]() { return "x"; } x = 1; static [viaFor] = 2 }\ndeclare const i: I; declare const l: L; declare const c: C; const o = { [key]: 1, [made]: "s", a: true, [viaFor]() { return 1; } };\ni[key]; i[made]; l[key]; l[made]; c[key]; c[made]; o[key]; o[made]; o[viaFor]; i[viaFor]; C[viaFor]; i; l; c; o;',
+			'declare const key: unique symbol; interface I { [key]: 1 } declare const i: I;\nfunction f(key: string) { return i[key as never]; } function g() { const key = Symbol(); const o = { [key]: 2 }; return o[key]; } function h() { const key = "a"; type T = { [key]: 3 }; const t: T = null!; return t[key]; }\ni[key]; f; g; h;',
+			'declare const key: unique symbol; declare const other: unique symbol; interface S { [k: symbol]: number; [key]: "m" } declare const s: S; interface Only { [k: symbol]: number } declare const only: Only;\ns[key]; s[other]; only[key]; const copy = key; s[copy]; let loose = Symbol(); only[loose];',
+			'declare const key: unique symbol; interface Base { [key]: 1 } interface Sub extends Base { s: 2 } class K { [key] = "k" } class D extends K {} interface G<T> { [key]: T }\ndeclare const sub: Sub; declare const d: D; declare const g: G<boolean>; declare const u: Base | K; declare const n: Base & { z: 1 };\nsub[key]; d[key]; g[key]; u[key]; n[key]; function f<T extends Base>(x: T) { return x[key]; } f;',
+			"const made = Symbol(); const o = { [made]: 1 }; o[made] = 2; o[made]++; const { [made]: got } = o; got; delete (o as any)[made]; made in o; o;",
+			'declare const key: unique symbol; interface Base { [key]: 1; a: 2; [Symbol.toStringTag]: "t" } declare const b: Base; const o = { [key]: 1 };\nfunction f1(x: Base) { return x[key]; } function f2(x: Base) { return x.a; } function f3(x: Base) { return x[Symbol.toStringTag]; } function f4<T extends Base>(x: T) { return x.a; } function f5() { return o[key]; }\nconst v1 = b[key]; let v2 = b[key]; let v3 = b.a; let v4 = b[Symbol.toStringTag]; const arrow = () => b[key];\nf1; f2; f3; f4; f5; v1; v2; v3; v4; arrow;',
+			'declare const key: unique symbol; const base = { [key]: 1, a: 2, [Symbol.toStringTag]: 1 };\nconst before = { ...base, [key]: "x", [Symbol.toStringTag]: "t" }; const after = { [key]: "x", [Symbol.toStringTag]: "t", ...base }; const both = { [key]: true, ...base, [key]: null };\nbefore[key]; before[Symbol.toStringTag]; after[key]; after[Symbol.toStringTag]; both[key]; before; after; both;',
+		];
+
+		for (const code of sources) {
+			const parsed = jskit.parse(code);
+			const scope = jskit.analyze(parsed);
+
+			assertParity(() => jskit.inferTypes(parsed, scope));
+			assertParity(() => jskit.inferTypes(parsed, scope, { lib: false }));
+		}
+	});
+
 	test("inferTypes parity: what a member run leaves out", () => {
 		const typesOf = (code, options) => {
 			const parsed = jskit.parse(code);

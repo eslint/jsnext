@@ -742,9 +742,7 @@ declare const named: Named;
 computed; quoted; method; named; bySymbol; byString; byFloat; ofClass; ofIndexed; ofUnion; ofList; ofUnknown; ofInterface; withComputed; like; callable;`;
 
 		for (const name of [
-			"computed",
 			"quoted",
-			"method",
 			"byFloat",
 			"ofList",
 			"ofUnknown",
@@ -755,6 +753,8 @@ computed; quoted; method; named; bySymbol; byString; byFloat; ofClass; ofIndexed
 
 		// Under a symbol the file made, which the symbol's name tells apart.
 		expect(propertiesAt(code, "bySymbol;")).toEqual(["[key]"]);
+		expect(propertiesAt(code, "computed;")).toEqual(["a", "[key]"]);
+		expect(propertiesAt(code, "method;")).toEqual(["a", "[key]"]);
 		expect(propertiesAt(code, "withComputed;")).toEqual(["a", "[key]"]);
 
 		// Indexed by number, which is no property.

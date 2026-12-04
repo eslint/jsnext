@@ -716,10 +716,13 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           type of the library, and a primitive. A member under a symbol the file made,
           `{ [key]: 1 }` for a `key` declared `unique symbol` or
           initialized with `Symbol()`, is listed as `[key]` for an
-          object literal and a class, and has no type; an interface or
-          a type literal with one is `null`, and so is any type where
-          two symbols share the name, or the key is a symbol imported
-          or declared by a class. `null` for
+          object literal, a class, an interface, and a type literal,
+          and `getPropertyTypeId()` answers for it as for a member
+          under a well-known symbol. A type is `null` where two
+          symbols share the name, or the key is a symbol imported or
+          declared by a class, and one read from another file's buffer
+          is `null` where it has such a member, since that file's
+          `[key]` is no symbol of this one. `null` for
           a type that extends one declared in a file no buffer was
           given for; for a class whose `extends` the walk has no
           class for; for a name with a declaration whose scope is not
