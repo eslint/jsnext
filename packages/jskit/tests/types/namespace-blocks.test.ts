@@ -130,8 +130,66 @@ x; y; N.v;`;
 		// `N.A` and `M.A` are no types there, and each block's `A` is its own.
 		expect(namesIn(code, false)).toEqual([null, null, ["b"]]);
 
-		// Which it is, is not known where nothing says.
-		expect(namesIn(code)).toEqual([null, null, null]);
+		// A statement with neither `declare` nor `export` says so too.
+		expect(namesIn(code)).toEqual([null, null, ["b"]]);
+	});
+
+	it("is told from the text where the caller says nothing", () => {
+		/**
+		 * The names of the type a program's last `v` is annotated with,
+		 * with nothing said of the file.
+		 * @param text The source text.
+		 * @returns What `getPropertyNames()` answers.
+		 */
+		function unsaid(text: string): string[] | null {
+			const parsed = parse(text);
+			const queries = new Types(
+				inferTypes(parsed, analyze(parsed, { sourceType: "module" })),
+				parsed,
+			);
+			const start = text.lastIndexOf("v: A") + 3;
+
+			return queries.getPropertyNames({
+				type: "TSTypeReference",
+				start,
+				end: start + 1,
+			});
+		}
+
+		const blocks = `export namespace M { interface A { a: 1 } }
+export namespace M { interface A { b: 2 } export declare const v: A; }`;
+
+		// Every statement could be a declaration file's: not known.
+		expect(unsaid(blocks)).toBeNull();
+		expect(
+			unsaid(`${blocks}\ninterface I {} type T = 1; declare const c: 1;`),
+		).toBeNull();
+
+		// No declaration file has a statement that says neither.
+		expect(unsaid(`${blocks}\nconst top = 1;`)).toEqual(["b"]);
+		expect(unsaid(`${blocks}\nM.v;`)).toEqual(["b"]);
+		expect(unsaid(`${blocks}\nfunction f() {}`)).toEqual(["b"]);
+		expect(unsaid(`${blocks}\nnamespace Bare {}`)).toEqual(["b"]);
+		expect(unsaid(`${blocks}\nenum E { X }`)).toEqual(["b"]);
+
+		// The caller's word stands over the text's.
+		const parsed = parse(`${blocks}\nconst top = 1;`);
+		const said = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" }), {
+				declaration: true,
+			}),
+			parsed,
+			{ declaration: true },
+		);
+		const start = blocks.lastIndexOf("v: A") + 3;
+
+		expect(
+			said.getPropertyNames({
+				type: "TSTypeReference",
+				start,
+				end: start + 1,
+			}),
+		).toEqual(["a", "b"]);
 	});
 
 	it("exports what a list names where a block has one", () => {
