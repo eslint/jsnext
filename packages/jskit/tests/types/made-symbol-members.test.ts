@@ -216,16 +216,136 @@ sub[key]; g[key]; n[key];`,
 	});
 
 	it("is not read where the type has no member under the symbol", () => {
-		// A member nothing declares, a class's static one, a field with no
-		// annotation, and a symbol's index signature are all left alone.
+		// A member nothing declares, and a static one off an instance.
 		expect(
 			statements(
 				`declare const key: unique symbol; declare const other: unique symbol; const viaFor = Symbol.for("f");
-interface I { [key]: 1 } class C { [key] = 1; static [viaFor] = 2 } interface Only { [k: symbol]: number }
-declare const i: I; declare const c: C; declare const only: Only;
-i[other]; i[viaFor]; C[viaFor]; c[key]; only[key];`,
+interface I { [key]: 1 } class C { static [viaFor] = 2 }
+declare const i: I; declare const c: C;
+i[other]; i[viaFor]; c[viaFor]; C[key];`,
 			),
-		).toEqual(["unknown", "unknown", "unknown", "unknown", "unknown"]);
+		).toEqual(["unknown", "unknown", "unknown", "unknown"]);
+	});
+
+	it("has its initializer's type for a field that states none", () => {
+		// Widened, unless the field is `readonly` or an assertion says.
+		expect(
+			statements(
+				`declare const key: unique symbol; const made = Symbol("m"); const third = Symbol.for("t");
+class F { readonly [key] = 1; [made] = () => 1; [Symbol.iterator] = null; [Symbol.match]?: string; get [Symbol.toStringTag]() { return "x"; } get [Symbol.species]() { return 1; } set [Symbol.species](v: number) {} accessor [Symbol.split] = 1; [Symbol.unscopables] = { a: 1 } as const; [third] = [1] }
+class Sub extends F { [made] = () => 2 } class P { private [key] = 1; m() { return this[key]; } }
+declare const f: F; declare const s: Sub; declare const p: P;
+f[key]; f[made]; f[Symbol.iterator]; f[Symbol.match]; f[Symbol.toStringTag]; f[Symbol.species]; f[Symbol.split]; f[Symbol.unscopables]; f[third]; s[made]; s[key]; p.m();`,
+			),
+		).toEqual([
+			"1",
+			"() => number",
+			"null",
+			"string | undefined",
+			"string",
+			"number",
+			"number",
+			"{ readonly a: 1 }",
+			"number[]",
+			"() => number",
+			"1",
+			"number",
+		]);
+	});
+
+	it("is read off the class itself for a static member, and off the classes it extends", () => {
+		expect(
+			statements(
+				`declare const key: unique symbol; const made = Symbol("m");
+class A { static get [Symbol.species]() { return 1; } static [key] = [1]; static accessor [made] = "s"; static [Symbol.hasInstance](v: unknown): boolean { return true; } [key] = "inst" }
+class G<T> { static [key]: number; value!: T } class SubG extends G<string> { static [made] = true } class Over extends A { static [key] = "over" } const Expr = class { static [key] = 1 }; declare class Decl { static [key]: bigint }
+declare const a: A;
+A[Symbol.species]; A[key]; A[made]; A[Symbol.hasInstance]; a[key]; SubG[key]; SubG[made]; Over[key]; Over[Symbol.species]; Expr[key]; Decl[key]; new A()[key];`,
+			),
+		).toEqual([
+			"number",
+			"number[]",
+			"string",
+			"(unknown) => boolean",
+			"string",
+			"number",
+			"boolean",
+			"string",
+			"number",
+			"number",
+			"bigint",
+			"string",
+		]);
+	});
+
+	it("is not read off a class for a member it may have unseen", () => {
+		// `Function`'s own, a base this file does not declare, and a
+		// class reached through `typeof`.
+		expect(
+			statements(
+				`declare const key: unique symbol; class Plain { a = 1 } class A { static [key] = 1 } class ExtU extends Unknown { static [Symbol.species] = 1 }
+declare const M: typeof A;
+Plain[Symbol.hasInstance]; ExtU[key]; M[key]; A[Symbol.iterator];`,
+			),
+		).toEqual(["unknown", "unknown", "unknown", "unknown"]);
+	});
+
+	it("is read by an index signature where no member is under the symbol", () => {
+		// A signature keyed by `symbol`, and a string's where none is.
+		expect(
+			statements(
+				`declare const key: unique symbol; const made = Symbol("m"); declare const other: unique symbol;
+interface Only { [k: symbol]: number } interface Both { [k: symbol]: number; [key]: 1 } interface Str { [k: string]: boolean } interface Sub extends Only { a: 1 } type Lit = { [k: symbol]: string; [k: string]: unknown }; class K { [k: symbol]: bigint }
+interface G<T> { [k: symbol]: T } interface BaseM { [key]: "base" } interface SubI extends BaseM { [k: symbol]: number } interface Twice { [k: symbol]: number } interface Twice { [key]: "m" }
+declare const only: Only; declare const both: Both; declare const str: Str; declare const sub: Sub; declare const lit: Lit; declare const k: K; declare const g: G<string>; declare const subI: SubI; declare const twice: Twice;
+only[key]; only[made]; only[Symbol.iterator]; both[key]; both[made]; str[key]; sub[key]; lit[key]; lit[Symbol.iterator]; k[key]; g[key]; subI[key]; subI[other]; twice[key]; twice[other]; only[key] = 1; only?.[key];`,
+			),
+		).toEqual([
+			"number",
+			"number",
+			"number",
+			"1",
+			"number",
+			"boolean",
+			"number",
+			"string",
+			"string",
+			"bigint",
+			"string",
+			'"base"',
+			"number",
+			'"m"',
+			"number",
+			"1",
+			"number",
+		]);
+	});
+
+	it("is not read by an index signature where a member may be there unseen", () => {
+		// A base no file declares, a key that is a union or a pattern, a
+		// call signature, a type of the library, and a field with no type.
+		expect(
+			statements(
+				`declare const key: unique symbol; declare const sym: symbol;
+interface Far extends Missing { [k: symbol]: number } class Ext extends Unknown { [k: symbol]: number } interface Call { (): void; [k: string]: number } interface L extends Array<string> { [k: symbol]: number }
+interface Wide { [k: string | symbol]: bigint } interface Pat { [k: \`x\${string}\`]: 1; [k: symbol]: 2 } interface Num { [k: number]: 1 } class Bare { [key]; [k: symbol]: number } interface Only { [k: symbol]: number }
+declare const far: Far; declare const ext: Ext; declare const call: Call; declare const l: L; declare const wide: Wide; declare const pat: Pat; declare const num: Num; declare const bare: Bare; declare const only: Only;
+const o = { a: 1 }; declare const rec: Record<string, number>;
+far[key]; ext[key]; call[key]; l[key]; wide[key]; pat[key]; num[key]; bare[key]; o[key]; rec[key]; only[sym];`,
+			),
+		).toEqual([
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+		]);
 	});
 
 	it("is not read where one name does not tell the symbol apart", () => {
