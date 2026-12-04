@@ -1,0 +1,284 @@
+/**
+ * @fileoverview A member under a symbol another file made,
+ * `interface I { [key]: 1 }` for a `key` that file exports: read and
+ * listed in a file that imports the symbol under its own name from the
+ * file that made it.
+ */
+
+import { describe, expect, it } from "vitest";
+import {
+	analyze,
+	inferProgramTypes,
+	parse,
+	toAST,
+	toTypeTree,
+	Types,
+} from "../../src/index.js";
+
+/**
+ * What the queries say of every expression statement of a program's
+ * `/main.ts`.
+ * @param sources Each file's text, by path. A specifier `./x` means the
+ *      file `/x.ts`.
+ * @returns For each statement, its type and its property names.
+ */
+function answers(
+	sources: Record<string, string>,
+): { type: string; names: string[] | null }[] {
+	const files = inferProgramTypes(["/main.ts"], {
+		resolve(specifier) {
+			return specifier.startsWith("./")
+				? `/${specifier.slice(2)}.ts`
+				: null;
+		},
+		read(id) {
+			if (!(id in sources)) {
+				return null;
+			}
+
+			const parsed = parse(sources[id], { source: true });
+
+			return { parsed, scope: analyze(parsed, { sourceType: "module" }) };
+		},
+	});
+	const main = files.get("/main.ts")!;
+	const queries = new Types(main.types, main.parsed);
+	const found: { type: string; names: string[] | null }[] = [];
+
+	for (const statement of toAST(main.parsed).body) {
+		if (statement.type === "ExpressionStatement") {
+			found.push({
+				type: queries.typeToString(statement.expression as never),
+				names: queries.getPropertyNames(statement.expression),
+			});
+		}
+	}
+
+	return found;
+}
+
+const KEYS = `export const theirs: unique symbol = Symbol(); export const made = Symbol("m");`;
+
+describe("a member under a symbol another file made", () => {
+	it("is read and listed for an interface of that file", () => {
+		expect(
+			answers({
+				"/main.ts": `import { theirs, made, I } from "./other";
+declare const i: I; i[theirs]; i[made]; i.plain; i;`,
+				"/other.ts": `${KEYS}
+export interface I { [theirs]: 1; plain: 2; [made]: 3 }`,
+			}),
+		).toEqual([
+			{ type: "1", names: expect.any(Array) },
+			{ type: "3", names: expect.any(Array) },
+			{ type: "2", names: expect.any(Array) },
+			{ type: "I", names: ["plain", "[theirs]", "[made]"] },
+		]);
+	});
+
+	it("is read for a class, a class that extends it, and a generic interface", () => {
+		expect(
+			answers({
+				"/main.ts": `import { theirs, C, G } from "./other";
+class D extends C {} declare const g: G<string>;
+new C()[theirs]; new D()[theirs]; g[theirs]; new C(); new D(); g;`,
+				"/other.ts": `${KEYS}
+export class C { [theirs] = "x"; m() {} }
+export interface G<V> { [theirs]?: V; g: V }`,
+			}).map(answer => [answer.type, answer.names?.at(-1) ?? null]),
+		).toEqual([
+			["string", expect.any(String)],
+			["string", expect.any(String)],
+			["string | undefined", null],
+			["C", "[theirs]"],
+			["D", "[theirs]"],
+			["G<string>", "[theirs]"],
+		]);
+	});
+
+	it("names a member this file declares under it", () => {
+		expect(
+			answers({
+				"/main.ts": `import { theirs } from "./other";
+interface J { [theirs]: 1; p: 2 } declare const j: J; const o = { [theirs]: 5, q: 1 };
+type L = { [theirs]: "l" }; declare const l: L;
+j[theirs]; o[theirs]; l[theirs]; j; o; l; theirs;`,
+				"/other.ts": KEYS,
+			}).map(answer => [answer.type, answer.names]),
+		).toEqual([
+			["1", expect.any(Array)],
+			["number", expect.any(Array)],
+			['"l"', expect.any(Array)],
+			["J", ["p", "[theirs]"]],
+			["{ q: number }", ["[theirs]", "q"]],
+			["L", ["[theirs]"]],
+			["unique symbol", expect.any(Array)],
+		]);
+	});
+
+	it("comes before an index signature, which reads any other symbol", () => {
+		const [member, , whole] = answers({
+			"/main.ts": `import { theirs, made, I } from "./other";
+declare const i: I; i[theirs]; i[made]; i;`,
+			"/other.ts": `${KEYS}
+export interface I { [theirs]: 1; [k: symbol]: 1 | 2 }`,
+		});
+
+		expect(member.type).toBe("1");
+		expect(whole.names).toEqual(["[theirs]"]);
+	});
+
+	it("is not known under another name, or through another file", () => {
+		const other = `${KEYS}
+export interface I { [theirs]: 1; plain: 2 }`;
+		const unknown = [
+			{ type: "unknown", names: null },
+			{ type: "I", names: null },
+		];
+
+		// Imported under another name.
+		expect(
+			answers({
+				"/main.ts": `import { theirs as t, I } from "./other";
+declare const i: I; i[t]; i;`,
+				"/other.ts": other,
+			}),
+		).toEqual(unknown);
+
+		// Exported again by a file between.
+		expect(
+			answers({
+				"/main.ts": `import { theirs, I } from "./mid";
+declare const i: I; i[theirs]; i;`,
+				"/mid.ts": `export { theirs, I } from "./other";`,
+				"/other.ts": other,
+			}),
+		).toEqual(unknown);
+
+		// The symbol from the file that made it, the type from another.
+		expect(
+			answers({
+				"/main.ts": `import { theirs } from "./other"; import { I } from "./mid";
+declare const i: I; i[theirs]; i;`,
+				"/mid.ts": `import { theirs } from "./other";
+export interface I { [theirs]: 1; [k: symbol]: 2 }`,
+				"/other.ts": KEYS,
+			}),
+		).toEqual(unknown);
+
+		// Another symbol of the name in this file.
+		expect(
+			answers({
+				"/main.ts": `import { theirs, I } from "./other";
+function f() { const theirs = Symbol(); return theirs; }
+declare const i: I; i[theirs]; i;`,
+				"/other.ts": other,
+			}),
+		).toEqual(unknown);
+	});
+
+	it("is not the symbol of its name in a third file", () => {
+		expect(
+			answers({
+				"/main.ts": `import { key } from "./a"; import { I } from "./b";
+declare const i: I; i[key]; i;`,
+				"/a.ts": `export const key: unique symbol = Symbol();`,
+				"/b.ts": `export const key: unique symbol = Symbol();
+export interface I { [key]: 1; [k: symbol]: 1 | 2 }`,
+			}),
+		).toEqual([
+			{ type: "unknown", names: null },
+			{ type: "I", names: null },
+		]);
+	});
+
+	it("is not named by an export of another symbol under its name", () => {
+		expect(
+			answers({
+				"/main.ts": `import { theirs, I } from "./other";
+declare const i: I; i[theirs]; i;`,
+				"/other.ts": `const hidden: unique symbol = Symbol();
+export function f() { const theirs: unique symbol = Symbol(); return theirs; }
+export { hidden as theirs };
+export interface I { [hidden]: 1 }`,
+			}),
+		).toEqual([
+			{ type: "unknown", names: null },
+			{ type: "I", names: null },
+		]);
+	});
+});
+
+describe("an export that is a symbol the file made", () => {
+	/**
+	 * The meaning each export of a file is listed with.
+	 * @param code The file's text.
+	 * @returns Each export's name, to its meaning.
+	 */
+	function meanings(code: string): Record<string, string[]> {
+		const parsed = parse(code, { source: true });
+		const scope = analyze(parsed, { sourceType: "module" });
+		const files = inferProgramTypes(["/main.ts"], {
+			resolve: specifier => `/${specifier.slice(2)}.ts`,
+			read: id =>
+				id === "/main.ts"
+					? { parsed, scope }
+					: (() => {
+							const other = parse(
+								`export const far: unique symbol = Symbol();`,
+								{ source: true },
+							);
+
+							return {
+								parsed: other,
+								scope: analyze(other, { sourceType: "module" }),
+							};
+						})(),
+		});
+		const tree = toTypeTree(files.get("/main.ts")!.types, parsed, scope);
+
+		return Object.fromEntries(
+			tree.exports.map(entry => [entry.name, entry.meaning]),
+		);
+	}
+
+	it("says so under the symbol's own name alone", () => {
+		expect(
+			meanings(
+				`export const own: unique symbol = Symbol(); const inner = Symbol(); export { inner as outer, inner };
+export const plain = 1; export let loose = Symbol(); import { far } from "./far"; export { far };`,
+			),
+		).toEqual({
+			own: ["value", "symbol"],
+			outer: ["value"],
+			inner: ["value", "symbol"],
+			plain: ["value"],
+			loose: ["value"],
+			far: ["value"],
+		});
+	});
+});
+
+describe("a member under a symbol that is a file's first string", () => {
+	it("is listed", () => {
+		const code = `declare const k: unique symbol;
+type T = { [k]: 1; a: 2 };
+declare const t: T; t;`;
+		const parsed = parse(code);
+		const scope = analyze(parsed, { sourceType: "module" });
+		const files = inferProgramTypes(["/main.ts"], {
+			resolve: () => null,
+			read: () => ({ parsed, scope }),
+		});
+		const queries = new Types(files.get("/main.ts")!.types, parsed);
+		const start = code.lastIndexOf("t;");
+
+		expect(
+			queries.getPropertyNames({
+				type: "Identifier",
+				start,
+				end: start + 1,
+			}),
+		).toEqual(["a", "[k]"]);
+	});
+});

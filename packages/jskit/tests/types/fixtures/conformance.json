@@ -472,5 +472,9 @@
   "namespace N { interface A { a: 1 } export declare const x: A; }\nnamespace N { interface A { b: 2 } export declare const y: A; }\nN.x; N.y;",
   "export namespace N { interface A { a: 1 } export declare const x: A; export interface B { p: 1 } }\nexport namespace N { interface A { b: 2 } export declare const y: A; export interface B { q: 2 } export declare const z: B; }\nN.x; N.y; N.z;",
   "namespace N { class A { a = 1 } export const x = new A(); }\nnamespace N { class A { b = 2 } export const y = new A(); interface A { c: 3 } }\nN.x; N.y;",
-  "const top = 1;\nexport namespace O { namespace N { interface A { a: 1 } export declare const x: A; } export const ox = N.x; }\nexport namespace O { namespace N { interface A { b: 2 } export declare const y: A; } export const oy = N.y; }\nO.ox; O.oy; top;"
+  "const top = 1;\nexport namespace O { namespace N { interface A { a: 1 } export declare const x: A; } export const ox = N.x; }\nexport namespace O { namespace N { interface A { b: 2 } export declare const y: A; } export const oy = N.y; }\nO.ox; O.oy; top;",
+  "declare const k: unique symbol;\ntype T = { [k]: 1; a: 2 };\ndeclare const t: T; t; t[k];",
+  "declare const k: unique symbol;\ndeclare const t: { [k]: 1 }; t; t[k];",
+  "const theirs: unique symbol = Symbol();\ntype T = { [theirs]: 1; a: 2 };\nclass C { [theirs] = 'x'; m() {} }\nnew C()[theirs]; new C(); declare const t: T; t; t[theirs];",
+  "interface I { [Symbol.iterator]: 1; a: 2 } declare const i: I; i; i[Symbol.iterator];"
 ]

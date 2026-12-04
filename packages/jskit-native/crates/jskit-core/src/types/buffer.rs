@@ -141,6 +141,13 @@ pub const EXF_MODULE: u32 = 16;
 /// exports list its globals.
 pub const EXF_GLOBAL: u32 = 32;
 
+/// The exported name is a symbol the file made, a `const` that is a
+/// `unique symbol`, and the one the file's types list a member under as
+/// `[name]`. A file that imports the name from this one, under the name,
+/// names the same symbol by it. Only the file that makes the symbol says
+/// so: a record that exports it again, or under another name, does not.
+pub const EXF_SYMBOL: u32 = 64;
+
 /// Words per type record.
 pub const TYPE_WORDS: usize = 8;
 pub const TY_FLAGS: usize = 0;
