@@ -1794,6 +1794,21 @@ export class TypesWalker {
 	readonly #interfaces = new Map<number, InterfaceMerge>();
 
 	/**
+	 * Type ID of a class's instances, or of an interface, to the records
+	 * of the other declarations of its name: a class and an interface of
+	 * one name in one scope are one type, and each has a record of its
+	 * own.
+	 */
+	readonly #companions = new Map<number, number[]>();
+
+	/**
+	 * The type IDs among `#companions` whose name some declaration gives
+	 * type parameters. Each declaration's are its own, so a member read
+	 * off another's record would keep that one's.
+	 */
+	readonly #genericCompanions = new Set<number>();
+
+	/**
 	 * Scope symbol ID to every declaration of an interface that several
 	 * blocks of one namespace export: the `TSInterfaceDeclaration` nodes, in
 	 * source order. The scope analysis gives each block's a symbol of its
@@ -3755,10 +3770,11 @@ export class TypesWalker {
 	 * A block exports what it writes `export` before, and an ambient one
 	 * everything, unless it holds a list of exported names. Only a name
 	 * whose every declaration in its block is an interface, or is a
-	 * namespace, is shared: a class beside it keeps what it had. An
-	 * interface may have a variable of its name beside it,
-	 * `var NumberFormat: NumberFormatConstructor`, which the name goes on
-	 * meaning as a value.
+	 * namespace, is shared. An interface may have a variable of its name
+	 * beside it, `var NumberFormat: NumberFormatConstructor`, which the
+	 * name goes on meaning as a value. A class one block declares is
+	 * shared with the interfaces the others do, where no declaration of
+	 * the name has type parameters and no other block declares a class.
 	 * @param blocks The `TSModuleDeclaration` node of each block of one
 	 *      namespace, in source order; `0` alone for the program, and an
 	 *      ambient module's alone.
@@ -3791,6 +3807,7 @@ export class TypesWalker {
 
 				if (
 					kind !== N_TSInterfaceDeclaration &&
+					kind !== N_ClassDeclaration &&
 					kind !== N_TSModuleDeclaration
 				) {
 					continue;
@@ -3819,28 +3836,20 @@ export class TypesWalker {
 
 				if (exported && blocks.length > 1) {
 					const name =
-						(kind === N_TSInterfaceDeclaration ? "i:" : "n:") +
+						(kind === N_TSModuleDeclaration ? "n:" : "i:") +
 						this.#ast.name(id);
 					const shared = first.get(name);
 					let known = shared === symbol;
 
 					if (shared === undefined) {
-						known = this.#declaresOnly(
-							symbol,
-							kind,
-							kind === N_TSInterfaceDeclaration,
-						);
+						known = this.#sharesWith(symbol, symbol, kind);
 
 						if (known) {
 							first.set(name, symbol);
 						}
 					} else if (
 						!known &&
-						this.#declaresOnly(
-							symbol,
-							kind,
-							kind === N_TSInterfaceDeclaration,
-						)
+						this.#sharesWith(symbol, shared, kind)
 					) {
 						this.#shareSymbol(symbol, shared);
 						symbol = shared;
@@ -4128,6 +4137,75 @@ export class TypesWalker {
 		}
 
 		return true;
+	}
+
+	/**
+	 * Whether every declaration of a scope symbol is a class's or an
+	 * interface's with no type parameters.
+	 * @param symbol The scope symbol ID.
+	 * @returns `0` when one is not, `2` when a class is among them, and
+	 *      `1` when they are all interfaces.
+	 */
+	#declaresPlain(symbol: number): number {
+		const scope = this.#scope;
+		const reader = this.#reader;
+		const defs = scope.listItems(scope.symbolField(symbol, V_DEFINITIONS));
+		let plain = 1;
+
+		for (let i = 0; i < defs.length; i++) {
+			const node = this.#nodeAt(scope.definitionField(defs[i], D_NODE));
+			const kind = reader.kind(node);
+
+			if (kind === N_ClassDeclaration) {
+				if (reader.field(node, NODE_D) !== 0) {
+					return 0;
+				}
+
+				plain = 2;
+			} else if (
+				kind !== N_TSInterfaceDeclaration ||
+				reader.field(node, NODE_C) !== 0
+			) {
+				return 0;
+			}
+		}
+
+		return plain;
+	}
+
+	/**
+	 * Whether what one block of a namespace declares under a name is
+	 * merged with what an earlier block declares under it: a namespace
+	 * with a namespace, an interface with an interface, and a class with
+	 * interfaces where nothing has type parameters and there is one class.
+	 * @param symbol The scope symbol ID of the block's declaration.
+	 * @param shared The scope symbol ID of the earlier block's, or the
+	 *      same one to ask whether the name is shared at all.
+	 * @param kind The node kind of the block's declaration.
+	 * @returns `true` when the two are one.
+	 */
+	#sharesWith(symbol: number, shared: number, kind: number): boolean {
+		if (kind === N_TSModuleDeclaration) {
+			return this.#declaresOnly(symbol, kind, false);
+		}
+
+		if (
+			this.#declaresOnly(symbol, N_TSInterfaceDeclaration, true) &&
+			(symbol === shared ||
+				this.#declaresOnly(shared, N_TSInterfaceDeclaration, true))
+		) {
+			return true;
+		}
+
+		const plain = this.#declaresPlain(symbol);
+
+		if (plain === 0 || symbol === shared) {
+			return plain !== 0;
+		}
+
+		const other = this.#declaresPlain(shared);
+
+		return other !== 0 && plain + other < 4;
 	}
 
 	/**
@@ -9342,7 +9420,12 @@ export class TypesWalker {
 			return this.#intersection(parts, 0, false);
 		}
 
-		let found = this.#namedMember(type, name, depth);
+		let found = this.#withCompanions(
+			type,
+			this.#namedMember(type, name, depth),
+			name,
+			depth,
+		);
 
 		if (found === TYPE_NONE && this.#mergedNamespaces.length > 0) {
 			found = this.#mergedMember(type, name);
@@ -9694,8 +9777,10 @@ export class TypesWalker {
 			const count = builder.poolCount(pool);
 
 			for (let i = 0; i < count; i++) {
-				const found = this.#namedMember(
-					builder.poolItem(pool, i),
+				const base = builder.poolItem(pool, i);
+				const found = this.#withCompanions(
+					base,
+					this.#namedMember(base, name, depth - 1),
 					name,
 					depth - 1,
 				);
@@ -9707,6 +9792,49 @@ export class TypesWalker {
 		}
 
 		return TYPE_NONE;
+	}
+
+	/**
+	 * A member read off a class's or an interface's record, with what
+	 * another declaration of the name adds: a class and an interface of
+	 * one name are one type. A member two of them declare is an error
+	 * for a property and a set of overloads for a method, and neither is
+	 * read here.
+	 * @param type The record's type ID.
+	 * @param found What the record itself answered.
+	 * @param name The member's name.
+	 * @param depth How many hops remain.
+	 * @returns The member's type ID, `TYPE_NONE` when unknown.
+	 */
+	#withCompanions(
+		type: number,
+		found: number,
+		name: string,
+		depth: number,
+	): number {
+		const companions = this.#companions.get(type);
+
+		if (
+			companions === undefined ||
+			depth <= 1 ||
+			this.#genericCompanions.has(type)
+		) {
+			return found;
+		}
+
+		for (let i = 0; i < companions.length; i++) {
+			const other = this.#namedMember(companions[i], name, depth - 1);
+
+			if (other !== TYPE_NONE) {
+				if (found !== TYPE_NONE) {
+					return TYPE_NONE;
+				}
+
+				found = other;
+			}
+		}
+
+		return found;
 	}
 
 	/**
@@ -15470,6 +15598,11 @@ export class TypesWalker {
 		if (scopeSymbol !== -1) {
 			builder.setSymbolType(scopeSymbol, constructor);
 			builder.setDeclaredType(scopeSymbol, instance);
+			this.#accompany(
+				scopeSymbol,
+				instance,
+				reader.field(node, NODE_D) !== 0,
+			);
 		}
 
 		this.#nodeTypeMemo.set(node, constructor);
@@ -16013,6 +16146,42 @@ export class TypesWalker {
 	}
 
 	/**
+	 * Notes that a record is of a declaration that makes one type with
+	 * the one its name already stands for: a class declared beside an
+	 * interface, or an interface beside a class.
+	 * @param scopeSymbol The scope symbol the declaration declares.
+	 * @param type The record's type ID.
+	 * @param generic Whether the declaration has type parameters.
+	 * @returns Nothing.
+	 */
+	#accompany(scopeSymbol: number, type: number, generic: boolean): void {
+		const builder = this.#builder;
+		const declared = builder.declaredType(scopeSymbol);
+
+		if (generic) {
+			this.#genericCompanions.add(declared);
+		}
+
+		if (
+			declared === type ||
+			(builder.typeField(declared, TY_SHAPE) &
+				(TYS_CLASS | TYS_INTERFACE)) ===
+				0 ||
+			(builder.typeField(declared, TY_SHAPE) & TYS_REFERENCE) !== 0
+		) {
+			return;
+		}
+
+		const others = this.#companions.get(declared);
+
+		if (others === undefined) {
+			this.#companions.set(declared, [type]);
+		} else {
+			others.push(type);
+		}
+	}
+
+	/**
 	 * Declares an interface, or adds a later declaration to the first.
 	 * @param node The `TSInterfaceDeclaration` node's index.
 	 * @returns The interface's type ID.
@@ -16094,6 +16263,11 @@ export class TypesWalker {
 
 		if (scopeSymbol !== -1) {
 			builder.setDeclaredType(scopeSymbol, type);
+			this.#accompany(
+				scopeSymbol,
+				type,
+				reader.field(node, NODE_C) !== 0,
+			);
 
 			// A class of the same name declared first keeps the name.
 			if (builder.declaredType(scopeSymbol) === type) {

@@ -3967,6 +3967,40 @@ export class Types<TNode extends number = number> {
 			}
 		}
 
+		/*
+		 * A class and an interface of one name are one type with a record
+		 * each. A member two of them declare is an error for a property
+		 * and a set of overloads for a method, and neither is read here;
+		 * nor is one of a name with type parameters, which are each
+		 * declaration's own.
+		 */
+		if ((shape & (TYS_CLASS | TYS_INTERFACE)) !== 0 && map === null) {
+			const parts = this.#declarationsOf(type);
+
+			for (let i = 0; parts !== null && i < parts.length; i++) {
+				if (parts[i] === type) {
+					continue;
+				}
+
+				const other = this.#ownMember(parts[i], name);
+
+				if (other === -1) {
+					continue;
+				}
+
+				if (
+					declared ||
+					buffer.typeParameters(type) !== 0 ||
+					buffer.typeParameters(parts[i]) !== 0
+				) {
+					return TYPE_NONE;
+				}
+
+				found = buffer.memberField(other, TM_TYPE);
+				declared = true;
+			}
+		}
+
 		if (!declared && (shape & (TYS_CLASS | TYS_INTERFACE)) !== 0) {
 			const bases = buffer.typeField(type, TY_DATA0);
 
@@ -5329,6 +5363,59 @@ export class Types<TNode extends number = number> {
 		}
 
 		return type < TYPE_INTRINSIC_COUNT ? type : type + this.#libOffset;
+	}
+
+	/**
+	 * Whether one of the records that make a type is written between two
+	 * declarations of another: a class between two declarations of an
+	 * interface, which are one record. The checker lists the members in
+	 * the order of the declarations, and a record's are together.
+	 * @param parts The records' type IDs.
+	 * @returns `true` when the records' order is not the declarations'.
+	 */
+	#isInterleaved(parts: number[]): boolean {
+		if (parts.length < 2) {
+			return false;
+		}
+
+		const reader = this.#reader;
+		const buffer = this.#buffer;
+		const starts: number[] = [];
+		const ends: number[] = [];
+
+		for (let i = 0; i < parts.length; i++) {
+			const handle = buffer.typeField(parts[i], TY_NODE);
+			const nodes =
+				this.#interfaceNodes.get(parts[i]) ??
+				(handle === 0 ? [] : [typeNodeAtHandle(reader, handle)]);
+			let start = -1;
+			let end = -1;
+
+			for (let j = 0; j < nodes.length; j++) {
+				const at = reader.start(nodes[j]);
+
+				start = start === -1 || at < start ? at : start;
+				end = at > end ? at : end;
+			}
+
+			starts.push(start);
+			ends.push(end);
+		}
+
+		for (let i = 0; i < parts.length; i++) {
+			for (let j = 0; j < parts.length; j++) {
+				if (
+					i !== j &&
+					starts[j] !== -1 &&
+					starts[j] > starts[i] &&
+					starts[j] < ends[i]
+				) {
+					return true;
+				}
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -6853,7 +6940,7 @@ export class Types<TNode extends number = number> {
 		const parts =
 			(shape & TYS_ANONYMOUS) === 0 ? this.#declarationsOf(type) : [type];
 
-		if (parts === null) {
+		if (parts === null || this.#isInterleaved(parts)) {
 			return false;
 		}
 

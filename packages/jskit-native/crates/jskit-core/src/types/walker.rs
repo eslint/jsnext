@@ -944,6 +944,17 @@ pub struct TypesWalker<'a, 'b> {
     /// Scope symbol ID to its index in `interfaces`.
     interface_of: HashMap<u32, usize>,
 
+    /// Type ID of a class's instances, or of an interface, to the records
+    /// of the other declarations of its name: a class and an interface of
+    /// one name in one scope are one type, and each has a record of its
+    /// own.
+    companions: HashMap<u32, Vec<u32>>,
+
+    /// The type IDs among `companions` whose name some declaration gives
+    /// type parameters. Each declaration's are its own, so a member read
+    /// off another's record would keep that one's.
+    generic_companions: HashSet<u32>,
+
     /// Scope symbol ID to every declaration of an interface that several
     /// blocks of one namespace export: the `TSInterfaceDeclaration` nodes,
     /// in source order. The scope analysis gives each block's a symbol of
@@ -1604,6 +1615,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             overloads: Vec::new(),
             interfaces: Vec::new(),
             interface_of: HashMap::new(),
+            companions: HashMap::new(),
+            generic_companions: HashSet::new(),
             shared_interfaces: HashMap::new(),
             shared_symbols: HashMap::new(),
             shared_blocks: Vec::new(),
@@ -3035,10 +3048,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// A block exports what it writes `export` before, and an ambient one
     /// everything, unless it holds a list of exported names. Only a name
     /// whose every declaration in its block is an interface, or is a
-    /// namespace, is shared: a class beside it keeps what it had. An
-    /// interface may have a variable of its name beside it,
-    /// `var NumberFormat: NumberFormatConstructor`, which the name goes on
-    /// meaning as a value.
+    /// namespace, is shared. An interface may have a variable of its name
+    /// beside it, `var NumberFormat: NumberFormatConstructor`, which the
+    /// name goes on meaning as a value. A class one block declares is
+    /// shared with the interfaces the others do, where no declaration of
+    /// the name has type parameters and no other block declares a class.
     ///
     /// `blocks` is the `TSModuleDeclaration` node of each block of one
     /// namespace, in source order; `0` alone for the program, and an
@@ -3071,7 +3085,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 let kind = ast.kind(statement);
 
-                if kind != N_TS_INTERFACE_DECLARATION && kind != N_TS_MODULE_DECLARATION {
+                if kind != N_TS_INTERFACE_DECLARATION
+                    && kind != N_CLASS_DECLARATION
+                    && kind != N_TS_MODULE_DECLARATION
+                {
                     continue;
                 }
 
@@ -3098,13 +3115,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 if exported && blocks.len() > 1 {
                     let name = ast.name(id);
-                    let key = (kind == N_TS_INTERFACE_DECLARATION, name.clone());
+                    let key = (kind != N_TS_MODULE_DECLARATION, name.clone());
                     let mut known = true;
 
                     match first.get(&key).copied() {
                         None => {
-                            known =
-                                self.declares_only(symbol, kind, kind == N_TS_INTERFACE_DECLARATION);
+                            known = self.shares_with(symbol, symbol, kind);
 
                             if known {
                                 first.insert(key, symbol);
@@ -3112,8 +3128,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         }
                         Some(shared) => {
                             if shared != symbol {
-                                known =
-                                    self.declares_only(symbol, kind, kind == N_TS_INTERFACE_DECLARATION);
+                                known = self.shares_with(symbol, shared, kind);
 
                                 if known {
                                     self.share_symbol(symbol, shared);
@@ -3366,6 +3381,60 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         true
+    }
+
+    /// Whether every declaration of a scope symbol is a class's or an
+    /// interface's with no type parameters: `0` when one is not, `2` when
+    /// a class is among them, and `1` when they are all interfaces.
+    fn declares_plain(&self, symbol: u32) -> u32 {
+        let defs = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
+        let mut plain = 1;
+
+        for i in 0..scope_list_count(self.scope_words, defs) {
+            let def = scope_list_item(self.scope_words, defs, i);
+            let node = self.node_at(scope_definition_field(self.scope_words, def, D_NODE));
+            let kind = self.ast.kind(node);
+
+            if kind == N_CLASS_DECLARATION {
+                if self.ast.field(node, NODE_D) != 0 {
+                    return 0;
+                }
+
+                plain = 2;
+            } else if kind != N_TS_INTERFACE_DECLARATION || self.ast.field(node, NODE_C) != 0 {
+                return 0;
+            }
+        }
+
+        plain
+    }
+
+    /// Whether what one block of a namespace declares under a name is
+    /// merged with what an earlier block declares under it: a namespace
+    /// with a namespace, an interface with an interface, and a class with
+    /// interfaces where nothing has type parameters and there is one
+    /// class. `shared` is the earlier block's symbol, or the same one to
+    /// ask whether the name is shared at all.
+    fn shares_with(&self, symbol: u32, shared: u32, kind: u32) -> bool {
+        if kind == N_TS_MODULE_DECLARATION {
+            return self.declares_only(symbol, kind, false);
+        }
+
+        if self.declares_only(symbol, N_TS_INTERFACE_DECLARATION, true)
+            && (symbol == shared || self.declares_only(shared, N_TS_INTERFACE_DECLARATION, true))
+        {
+            return true;
+        }
+
+        let plain = self.declares_plain(symbol);
+
+        if plain == 0 || symbol == shared {
+            return plain != 0;
+        }
+
+        let other = self.declares_plain(shared);
+
+        other != 0 && plain + other < 4
     }
 
     /// Makes one scope symbol stand for another: what declares the one
@@ -7823,7 +7892,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.intersection(&parts, 0, false);
         }
 
-        let mut found = self.named_member(type_id, name, depth);
+        let own = self.named_member(type_id, name, depth);
+        let mut found = self.with_companions(type_id, own, name, depth);
 
         if found == TYPE_NONE && !self.merged_namespaces.is_empty() {
             found = self.merged_member(type_id, name);
@@ -7855,6 +7925,36 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         self.index_type(type_id, index_of_name(name) != -1, depth)
+    }
+
+    /// A member read off a class's or an interface's record, with what
+    /// another declaration of the name adds: a class and an interface of
+    /// one name are one type. A member two of them declare is an error
+    /// for a property and a set of overloads for a method, and neither is
+    /// read here.
+    fn with_companions(&mut self, type_id: u32, found: u32, name: &[u16], depth: u32) -> u32 {
+        if depth <= 1 || self.generic_companions.contains(&type_id) {
+            return found;
+        }
+
+        let Some(companions) = self.companions.get(&type_id).cloned() else {
+            return found;
+        };
+        let mut found = found;
+
+        for companion in companions {
+            let other = self.named_member(companion, name, depth - 1);
+
+            if other != TYPE_NONE {
+                if found != TYPE_NONE {
+                    return TYPE_NONE;
+                }
+
+                found = other;
+            }
+        }
+
+        found
     }
 
     /// A value a namespace exports, read off the function, class, or enum
@@ -8142,7 +8242,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             for i in 0..count {
                 let base = self.builder.pool_item(pool, i);
-                let found = self.named_member(base, name, depth - 1);
+                let own = self.named_member(base, name, depth - 1);
+                let found = self.with_companions(base, own, name, depth - 1);
 
                 if found != TYPE_NONE {
                     return found;
@@ -13169,6 +13270,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         if scope_symbol != -1 {
             self.builder.set_symbol_type(scope_symbol as u32, constructor);
             self.builder.set_declared_type(scope_symbol as u32, instance);
+            self.accompany(scope_symbol as u32, instance, ast.field(node, NODE_D) != 0);
         }
 
         self.node_type_memo.insert(node, constructor);
@@ -13639,6 +13741,26 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     }
 
     /// Declares an interface, or adds a later declaration to the first.
+    /// Notes that a record is of a declaration that makes one type with
+    /// the one its name already stands for: a class declared beside an
+    /// interface, or an interface beside a class.
+    fn accompany(&mut self, scope_symbol: u32, type_id: u32, generic: bool) {
+        let declared = self.builder.declared_type(scope_symbol);
+
+        if generic {
+            self.generic_companions.insert(declared);
+        }
+
+        if declared == type_id
+            || (self.builder.type_field(declared, TY_SHAPE) & (TYS_CLASS | TYS_INTERFACE)) == 0
+            || (self.builder.type_field(declared, TY_SHAPE) & TYS_REFERENCE) != 0
+        {
+            return;
+        }
+
+        self.companions.entry(declared).or_default().push(type_id);
+    }
+
     fn interface_record(&mut self, node: u32) -> u32 {
         let ast = self.ast;
         let id = ast.field(node, NODE_A);
@@ -13725,6 +13847,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         if scope_symbol != -1 {
             self.builder.set_declared_type(scope_symbol as u32, type_id);
+            self.accompany(scope_symbol as u32, type_id, ast.field(node, NODE_C) != 0);
 
             // A class of the same name declared first keeps the name.
             if self.builder.declared_type(scope_symbol as u32) == type_id {

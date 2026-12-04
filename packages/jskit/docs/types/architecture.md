@@ -3163,10 +3163,20 @@ together, outermost first.
   `declaration` option says. A name is joined only
   where every declaration of it in its block is an interface, with or
   without a variable of the name beside it
-  (`var NumberFormat: NumberFormatConstructor`), or is a namespace: a
-  class and an interface in different blocks stay two records, and so do
-  the blocks of a namespace with a dotted name, `namespace N.M`, or of
-  one written inside a function.
+  (`var NumberFormat: NumberFormatConstructor`), or is a namespace. The
+  blocks of a namespace with a dotted name, `namespace N.M`, or of one
+  written inside a function, are not joined.
+- **A class one block exports and the interfaces the others do are one
+  type.** They are given one scope symbol the same way, where no
+  declaration of the name has type parameters and one block alone
+  declares a class. A class and an interface keep a record each, in one
+  scope as across blocks: the name stands for the first declared, and
+  `#memberType()` reads a member the record lacks off the others'
+  records, `#companions`, for the record itself and for one a class or
+  an interface extends. A member two of them declare is an error for a
+  property and a set of overloads for a method, so it is not answered;
+  nor is anything read across where a declaration has type parameters,
+  which are each declaration's own.
 - **A name read in one block may be what another exports.** Where a
   reference sits inside a block of a namespace with several, and what it
   resolves to is not declared inside that block, the walk looks the name

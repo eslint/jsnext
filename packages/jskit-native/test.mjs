@@ -319,6 +319,40 @@ x; b.d; N.v; L.y; L.z;`,
 		}
 	});
 
+	test("inferTypes parity: a class and an interface of one name", () => {
+		const programs = [
+			"declare namespace N { class A { a: 1 } interface A { b: 2 } }\ndeclare const x: N.A; x.a; x.b; x; new N.A().b; N.A;",
+			"declare namespace N { class A { a: 1 } }\ndeclare namespace N { interface A { b: 2 } }\ndeclare const x: N.A; x.a; x.b; x; new N.A().b; new N.A(); N.A;",
+			"declare namespace N { interface A { b: 2 } }\ndeclare namespace N { class A { a: 1 } }\ndeclare const x: N.A; x.a; x.b; x; new N.A().b; new N.A();",
+			"declare class A { a: 1 } interface A { b: 2 }\ndeclare const x: A; x.a; x.b; x; new A().b; export {};",
+			"interface A { b: 2 }\ndeclare const x: A; x.a; x.b; x; new A().b; declare class A { a: 1 }\nexport {};",
+			"namespace N { export class A { a = 1 } }\nnamespace N { export interface A { b: 2 } }\ndeclare const x: N.A; x.a; x.b; x; new N.A().b;",
+			"declare namespace N { interface A { b: 2 } }\ndeclare namespace N { namespace A { const v: 1 } }\ndeclare const x: N.A; x.b; x; N.A.v; N.A;",
+			"class A { a = 1; m() { return this.b; } } interface A { b?: 2; c: string; n(): void }\ndeclare const x: A; x.a; x.b; x.c; x.n; x.n(); x; new A().b; new A().m(); export {};",
+			"class A { a = 1; m(x: number): number { return 1; } } interface A { a: number; m(x: string): string; z: 1 }\ndeclare const x: A; x.a; x.m; x.m(1); x.m('s'); x.z; export {};",
+			"class A<T> { a!: T } interface A<T> { b: T }\ndeclare const x: A<string>; x.a; x.b; export {};",
+			"class Base { base = 1 } interface Base { extra: 2 } class D extends Base { d = 3 } interface I extends Base { i: 4 }\ndeclare const d: D; d.extra; d.base; d.d; declare const i: I; i.extra; i.base; d; i; export {};",
+			"class A { a = 1 } interface A { b: 2 } interface A { c: 3 }\ndeclare const x: A; x.a; x.b; x.c; x; export {};",
+			"interface Q { q: 9 } class A { a = 1 } interface A extends Q { b: 2 }\ndeclare const x: A; x.q; x.b; x; class Z extends A {} new Z().q; export {};",
+			"function f() { class A { a = 1 } interface A { b: 2 } const x: A = new A(); x.b; return x; } f().b; f(); class A { top = 1 } declare const y: A; y.top; export {};",
+			"class A { a = 1 } interface A { b: 2 }\ndeclare const k: keyof A; k; declare const x: A; const { b, a } = x; b; a; const s = { ...x }; s; x['b']; export {};",
+			"abstract class A { abstract a: number } interface A { b: 2 }\ndeclare const x: A; x.b; class C extends A { a = 1 } new C().b; export {};",
+			"class A { static s = 1; a = 1 } interface A { b: 2; s: string }\nA.s; declare const x: A; x.s; export {};",
+			"declare namespace N { class A { a: 1 } }\ndeclare namespace N { interface A { b: 2 } }\ndeclare namespace N { const held: A; function make(): A; }\nN.held.b; N.held.a; N.held; N.make().b;",
+			"namespace N { class A { a = 1 } export const made = new A(); }\nnamespace N { export interface A { b: 2 } }\ndeclare const x: N.A; x.b; x; N.made; N.made.a;",
+			"declare namespace O { namespace N { class A { a: 1 } } }\ndeclare namespace O { namespace N { interface A { b: 2 } interface B extends A { c: 3 } } }\ndeclare const x: O.N.A; x.a; x.b; declare const y: O.N.B; y.a; y.b; y.c;",
+			"export declare namespace N { class A { a: 1; static s: 5 } }\nexport declare namespace N { interface A { b: 2 } }\ndeclare const x: N.A; x.a; x.b; N.A.s; class Sub extends N.A { own = 1 } new Sub().b; new Sub().a; new Sub().own;",
+			"declare namespace N { interface A { b: 2 } }\ndeclare namespace N { class A { a: 1 } }\ndeclare namespace N { interface A { c: 3 } }\ndeclare const x: N.A; x.a; x.b; x.c; x; new N.A().c; new N.A().a;",
+			"declare namespace N { interface A { b: 2 } var A: { new (): A } }\ndeclare namespace N { interface A { c: 3 } }\ndeclare const x: N.A; x.b; x.c; new N.A().b; new N.A().c;",
+		];
+
+		for (const code of programs) {
+			const parsed = jskit.parse(code);
+
+			assertParity(() => jskit.inferTypes(parsed, jskit.analyze(parsed)));
+		}
+	});
+
 	test("inferTypes parity: a tuple that only spreads", () => {
 		const programs = [
 			"function g<T extends [1, 2]>(x: [...T], y: T) { x[0]; x.length; x; y[0]; y.length; y; const [a] = x; a; }\nfunction h<T extends string[]>(x: [...T], y: readonly [...T]) { x[0]; x.length; x; y; y.length; }",

@@ -810,7 +810,14 @@ mixin(Base)`, answers with the instance type of the class
           arguments, `Box<string>`, stays the alias, as the checker
           names it. A class and an interface
           of one name in one scope answer together, the class's base
-          first. An empty list is "extends nothing". `null` for a
+          first, and so do a class one block of a namespace exports
+          and the interfaces its other blocks do: a member either
+          declares is read off a value of the type, `2` for `x.b`
+          with `class A { a = 1 }` beside `interface A { b: 2 }`.
+          Not a member both declare, nor one of a name with type
+          parameters; and the names are `null` where a class is
+          written between two declarations of the interface, whose
+          members the checker lists in the order of the declarations. An empty list is "extends nothing". `null` for a
           type that is neither, for a class whose `extends` the walk
           has no class for (a call it could not type, a name it
           cannot resolve), for an interface that extends an alias of
