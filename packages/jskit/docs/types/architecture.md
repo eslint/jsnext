@@ -2798,6 +2798,31 @@ TNext>`, has them in the library's own type parameters, and is
   which is where its type, flags, and declaration are read. The name
   tells a symbol apart in one file only, so a list copied from another
   file's buffer drops such a member and is marked short.
+- **A namespace.** A namespace read as a value has the properties its
+  blocks export that are values, and the walk's record of it is no list
+  of them in the checker's order: one record a block, each with the
+  members of them all. So `#namespaceNames()` reads the blocks
+  themselves. The checker binds a block's function declarations before
+  its other statements, and a namespace's blocks in the order they are
+  written, so the names are each block's functions and then its
+  variables, classes, enums, and those of its namespaces that are
+  values — `#isInstantiated()`, anything but interfaces and type
+  aliases at any depth — a name where it is first bound. A block that
+  is not ambient lists what is written `export`; an ambient one lists
+  everything, and which a block of a file that may be a declaration
+  file is, `#namespaceAmbience()` does not say, so a declaration
+  without `export` there leaves the list `null`. So does everything
+  that binds a name some other way: an import, `export import`, a list
+  `export { a }`, which also ends an ambient block's exporting of
+  everything, a pattern, and a name written with an escape. A record
+  under the namespace's symbol that is no block of it — a function, a
+  class, or an enum it is one with — leaves it `null` too; an
+  interface of the name adds no value and is passed over. At the top
+  of a script the namespace is one with any other the program declares
+  under its name, so one named as the standard library or a global
+  names anything has no list. What another file adds by
+  `declare module` or `declare global` the queries of this file are
+  not told.
 - **A union.** The names the checker finds in every constituent, and it
   finds a name in more ways than a constituent's list of members: through
   an index signature, by `string` for any name and by `number` for a

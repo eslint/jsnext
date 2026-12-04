@@ -753,7 +753,18 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           initialized with `Symbol()`, is listed as `[key]` for an
           object literal, a class, an interface, and a type literal,
           and `getPropertyTypeId()` answers for it as for a member
-          under a well-known symbol. The names come in the order the checker
+          under a well-known symbol. A namespace read as a value,
+          `N` for
+          `namespace N { export const a = 1; export function f() {} }`,
+          lists the values its blocks export — `f`, then `a`: block
+          by block as written, the function declarations of each
+          before its variables, classes, enums, and the namespaces in
+          it that are values themselves, and everything an ambient
+          block declares. It is `null` for a namespace that is one
+          with a function, a class, or an enum; for a block that
+          imports, or exports by a list; for a variable bound by a
+          pattern; and for a script's namespace under a name the
+          standard library or a global declares. The names come in the order the checker
           lists them. A class, an interface, or a type literal lists
           what its declarations write, in the order written, the
           members under a name before those under a symbol, and then

@@ -41,6 +41,9 @@ import {
 	N_SwitchStatement,
 	N_TSModuleBlock,
 	N_TSModuleDeclaration,
+	N_TSDeclareFunction,
+	N_TSEnumDeclaration,
+	N_VariableDeclaration,
 	N_TSQualifiedName,
 	N_PropertyDefinition,
 	N_TSAbstractAccessorProperty,
@@ -1223,6 +1226,15 @@ export class Types<TNode extends number = number> {
 
 	/** The `declaration` option: `true`, `false`, or not said. */
 	readonly #declarationFile: boolean | undefined;
+
+	/** Each namespace's node to whether it is ambient, once asked for. */
+	#ambience: Map<number, boolean | undefined> | null = null;
+
+	/**
+	 * The names of each namespace read as a value, by the symbol its
+	 * records carry: `null` for one whose names are not known.
+	 */
+	readonly #namespaceLists = new Map<number, string[] | null>();
 
 	/** Every name the file declares a class or an interface under. */
 	readonly #declaredNames = new Set<string>();
@@ -6778,6 +6790,403 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
+	 * Whether the file is a declaration file: what the caller said, and
+	 * where it said nothing, what the text says. Every statement at the
+	 * top of one begins with `declare` or `export`, or is an interface,
+	 * a type alias, or an import, so a file with any other is none:
+	 * `namespace N { }` with no `declare` is a namespace of a file that
+	 * runs.
+	 * @returns `true` or `false`, or `undefined` where neither says.
+	 */
+	#isDeclarationFile(): boolean | undefined {
+		const reader = this.#reader;
+		const statements = reader.field(reader.root, NODE_A);
+		let declarationFile = this.#declarationFile;
+
+		for (
+			let i = 0;
+			i < reader.listSize(statements) && declarationFile === undefined;
+			i++
+		) {
+			const statement = reader.listItem(statements, i);
+			const kind = reader.kind(statement);
+
+			if (
+				kind !== N_ImportDeclaration &&
+				kind !== N_ExportNamedDeclaration &&
+				kind !== N_ExportDefaultDeclaration &&
+				kind !== N_ExportAllDeclaration &&
+				kind !== N_TSExportAssignment &&
+				kind !== N_TSImportEqualsDeclaration &&
+				kind !== N_TSNamespaceExportDeclaration &&
+				kind !== N_TSInterfaceDeclaration &&
+				kind !== N_TSTypeAliasDeclaration &&
+				kind !== N_EmptyStatement &&
+				(reader.flags(statement) & NF_DECLARE) === 0
+			) {
+				declarationFile = false;
+			}
+		}
+
+		return declarationFile;
+	}
+
+	/**
+	 * Every namespace the file declares under a plain name, at its top
+	 * or inside another, to whether it is ambient: written `declare`,
+	 * inside one that is, or in a declaration file. An ambient namespace
+	 * exports what its body declares unasked.
+	 * @returns Each `TSModuleDeclaration` node's index to `true` or
+	 *      `false`, or to `undefined` where the file may or may not be a
+	 *      declaration file. A namespace inside `declare global` or
+	 *      `declare module "name"`, or written `namespace A.B`, is not
+	 *      among them, and neither is one at the top of a script under
+	 *      a name the standard library or a global declares, nor any
+	 *      inside it: that is one namespace with theirs.
+	 */
+	#namespaceAmbience(): Map<number, boolean | undefined> {
+		let found = this.#ambience;
+
+		if (found !== null) {
+			return found;
+		}
+
+		const reader = this.#reader;
+		const all = new Map<number, boolean | undefined>();
+		const lists = [reader.field(reader.root, NODE_A)];
+		const ambient = [this.#isDeclarationFile()];
+		let isScript = true;
+
+		found = all;
+		this.#ambience = all;
+
+		// A file with an import or an export is a module, with its own scope.
+		for (let i = 0; i < reader.listSize(lists[0]) && isScript; i++) {
+			const kind = reader.kind(reader.listItem(lists[0], i));
+
+			isScript =
+				kind !== N_ImportDeclaration &&
+				kind !== N_ExportNamedDeclaration &&
+				kind !== N_ExportDefaultDeclaration &&
+				kind !== N_ExportAllDeclaration &&
+				kind !== N_TSExportAssignment &&
+				kind !== N_TSImportEqualsDeclaration;
+		}
+
+		for (let at = 0; at < lists.length; at++) {
+			for (let i = 0; i < reader.listSize(lists[at]); i++) {
+				let node = reader.listItem(lists[at], i);
+
+				if (reader.kind(node) === N_ExportNamedDeclaration) {
+					node = reader.field(node, NODE_A);
+				}
+
+				if (
+					node === 0 ||
+					reader.kind(node) !== N_TSModuleDeclaration ||
+					reader.kind(reader.field(node, NODE_A)) !== N_Identifier
+				) {
+					continue;
+				}
+
+				if (at === 0 && isScript) {
+					const id = reader.field(node, NODE_A);
+					const name = reader.source.slice(
+						reader.start(id),
+						reader.end(id),
+					);
+					let shared = libTypes().exportOf(name) !== -1;
+
+					for (let g = 0; g < this.#globals.length && !shared; g++) {
+						shared = this.#globals[g].exportOf(name) !== -1;
+					}
+
+					if (shared) {
+						continue;
+					}
+				}
+
+				const own =
+					(reader.flags(node) & NF_DECLARE) !== 0
+						? true
+						: ambient[at];
+				const body = reader.field(node, NODE_B);
+
+				all.set(node, own);
+
+				if (body !== 0 && reader.kind(body) === N_TSModuleBlock) {
+					lists.push(reader.field(body, NODE_A));
+					ambient.push(own);
+				}
+			}
+		}
+
+		return found;
+	}
+
+	/**
+	 * Whether a namespace is a value: one whose body, or the body of a
+	 * namespace inside it, holds anything but interfaces and type
+	 * aliases.
+	 * @param node The `TSModuleDeclaration` node's index.
+	 * @returns `true` or `false`, or `null` where the body imports or
+	 *      exports by a list, which this does not follow.
+	 */
+	#isInstantiated(node: number): boolean | null {
+		const reader = this.#reader;
+		const body = reader.field(node, NODE_B);
+
+		if (body === 0 || reader.kind(body) !== N_TSModuleBlock) {
+			return null;
+		}
+
+		const list = reader.field(body, NODE_A);
+		let instantiated = false;
+
+		for (let i = 0; i < reader.listSize(list); i++) {
+			const statement = this.#namespaceStatement(
+				reader.listItem(list, i),
+			);
+
+			if (statement === -1) {
+				return null;
+			}
+
+			const kind = reader.kind(statement);
+
+			if (kind === N_TSModuleDeclaration) {
+				const inner = this.#isInstantiated(statement);
+
+				if (inner === null) {
+					return null;
+				}
+
+				instantiated ||= inner;
+			} else if (
+				kind !== N_TSInterfaceDeclaration &&
+				kind !== N_TSTypeAliasDeclaration &&
+				kind !== N_EmptyStatement
+			) {
+				instantiated = true;
+			}
+		}
+
+		return instantiated;
+	}
+
+	/**
+	 * What a statement of a namespace's body declares, past the `export`
+	 * it may be written with.
+	 * @param statement The statement's node index.
+	 * @returns The declaration's or the statement's own node index, or
+	 *      `-1` for an import, and for an export of a list, of another
+	 *      module, or by assignment.
+	 */
+	#namespaceStatement(statement: number): number {
+		const reader = this.#reader;
+		const kind = reader.kind(statement);
+
+		if (kind === N_ExportNamedDeclaration) {
+			const declaration = reader.field(statement, NODE_A);
+
+			return declaration === 0 ||
+				reader.kind(declaration) === N_TSImportEqualsDeclaration ||
+				reader.listSize(reader.field(statement, NODE_B)) !== 0 ||
+				reader.field(statement, NODE_C) !== 0
+				? -1
+				: declaration;
+		}
+
+		return kind === N_ExportAllDeclaration ||
+			kind === N_ExportDefaultDeclaration ||
+			kind === N_TSExportAssignment ||
+			kind === N_TSImportEqualsDeclaration ||
+			kind === N_ImportDeclaration ||
+			kind === N_TSNamespaceExportDeclaration
+			? -1
+			: statement;
+	}
+
+	/**
+	 * The names of a namespace read as a value, `N` for
+	 * `namespace N { export const a = 1; export function f() {} }`: what
+	 * its blocks export that is a value, in the order the checker binds
+	 * them. That is block by block as they are written, and in each the
+	 * function declarations first, then every other declaration: a
+	 * variable, a class, an enum, and a namespace that is a value itself.
+	 * A name is listed where it is first bound. An ambient block exports
+	 * everything it declares.
+	 * @param type The type ID of the namespace's record.
+	 * @returns The names, or `null` where they are not known: for a
+	 *      block that imports, or exports by a list or an assignment;
+	 *      for a variable bound by a pattern; for a name written with an
+	 *      escape; for a block that declares something it does not
+	 *      export where the file may be a declaration file; and for a
+	 *      namespace of `declare global` or `declare module "name"`.
+	 */
+	#namespaceNames(type: number): string[] | null {
+		const buffer = this.#buffer;
+		const reader = this.#reader;
+		const symbol = buffer.typeField(type, TY_SYMBOL);
+		const known = this.#namespaceLists.get(symbol);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		const ambience = this.#namespaceAmbience();
+		const blocks: number[] = [];
+		const names: string[] = [];
+		const listed = new Set<string>();
+		let whole = symbol !== 0;
+
+		// Every block of the namespace is a record under its symbol.
+		for (
+			let id = TYPE_INTRINSIC_COUNT;
+			id < buffer.typeCount && whole;
+			id++
+		) {
+			if (
+				buffer.typeField(id, TY_SYMBOL) !== symbol ||
+				buffer.typeField(id, TY_FLAGS) !== TYF_OBJECT ||
+				(buffer.typeField(id, TY_SHAPE) & TYS_REFERENCE) !== 0
+			) {
+				continue;
+			}
+
+			const handle = buffer.typeField(id, TY_NODE);
+			const node = handle === 0 ? 0 : typeNodeAtHandle(reader, handle);
+
+			// An interface of the name adds no value, and neither does the
+			// record of the types the namespace holds, which has no node.
+			// Anything else may.
+			if (
+				node === 0
+					? buffer.typeField(id, TY_SHAPE) === TYS_NAMESPACE
+					: reader.kind(node) === N_TSInterfaceDeclaration &&
+						buffer.typeField(id, TY_SHAPE) !== TYS_NAMESPACE
+			) {
+				continue;
+			}
+
+			whole =
+				node !== 0 &&
+				buffer.typeField(id, TY_SHAPE) === TYS_NAMESPACE &&
+				reader.kind(node) === N_TSModuleDeclaration &&
+				ambience.has(node);
+			blocks.push(node);
+		}
+
+		blocks.sort((a, b) => reader.start(a) - reader.start(b));
+
+		for (let b = 0; b < blocks.length && whole; b++) {
+			const ambient = ambience.get(blocks[b]);
+			const body = reader.field(blocks[b], NODE_B);
+
+			if (body === 0 || reader.kind(body) !== N_TSModuleBlock) {
+				whole = false;
+				break;
+			}
+
+			const list = reader.field(body, NODE_A);
+
+			// The function declarations are bound before the rest.
+			for (let pass = 0; pass < 2 && whole; pass++) {
+				for (let i = 0; i < reader.listSize(list) && whole; i++) {
+					const statement = reader.listItem(list, i);
+					const declaration = this.#namespaceStatement(statement);
+
+					if (declaration === -1) {
+						whole = false;
+						break;
+					}
+
+					const kind = reader.kind(declaration);
+					const first =
+						kind === N_FunctionDeclaration ||
+						kind === N_TSDeclareFunction;
+
+					if (
+						first !== (pass === 0) ||
+						(!first &&
+							kind !== N_VariableDeclaration &&
+							kind !== N_ClassDeclaration &&
+							kind !== N_TSEnumDeclaration &&
+							kind !== N_TSModuleDeclaration)
+					) {
+						continue;
+					}
+
+					// What a block does not export is its own.
+					if (declaration === statement && ambient !== true) {
+						whole = ambient === false;
+						continue;
+					}
+
+					const ids: number[] = [];
+
+					if (kind === N_VariableDeclaration) {
+						const declarators = reader.field(declaration, NODE_A);
+
+						for (let d = 0; d < reader.listSize(declarators); d++) {
+							ids.push(
+								reader.field(
+									reader.listItem(declarators, d),
+									NODE_A,
+								),
+							);
+						}
+					} else {
+						ids.push(reader.field(declaration, NODE_A));
+					}
+
+					if (kind === N_TSModuleDeclaration) {
+						const instantiated = this.#isInstantiated(declaration);
+
+						if (instantiated === null) {
+							whole = false;
+						}
+
+						if (instantiated !== true) {
+							continue;
+						}
+					}
+
+					for (let d = 0; d < ids.length; d++) {
+						if (
+							ids[d] === 0 ||
+							reader.kind(ids[d]) !== N_Identifier
+						) {
+							whole = false;
+							break;
+						}
+
+						// The name ends where its annotation begins.
+						const end = reader.field(ids[d], NODE_A);
+						const name = reader.source.slice(
+							reader.start(ids[d]),
+							end === 0 ? reader.end(ids[d]) : end,
+						);
+
+						if (name.includes("\\")) {
+							whole = false;
+						} else if (!listed.has(name)) {
+							listed.add(name);
+							names.push(name);
+						}
+					}
+				}
+			}
+		}
+
+		const answer = whole && blocks.length !== 0 ? names : null;
+
+		this.#namespaceLists.set(symbol, answer);
+
+		return answer;
+	}
+
+	/**
 	 * The recursive core of `#structure()`.
 	 * @param type The type ID.
 	 * @param structure What is found so far, added to.
@@ -6913,6 +7322,24 @@ export class Types<TNode extends number = number> {
 			}
 
 			structure.libIndexes |= members.indexes;
+
+			return true;
+		}
+
+		// A namespace of this file, by what its blocks export.
+		if (
+			buffer.typeField(type, TY_FLAGS) === TYF_OBJECT &&
+			shape === TYS_NAMESPACE
+		) {
+			const names = this.#namespaceNames(type);
+
+			if (names === null) {
+				return false;
+			}
+
+			for (let i = 0; i < names.length; i++) {
+				structure.names.push(names[i]);
+			}
 
 			return true;
 		}
@@ -8813,32 +9240,7 @@ export class Types<TNode extends number = number> {
 		 * import, so a file with any other is none: `namespace N { }`
 		 * with no `declare` is a namespace of a file that runs.
 		 */
-		let declarationFile = this.#declarationFile;
-
-		for (
-			let i = 0;
-			i < reader.listSize(statements) && declarationFile === undefined;
-			i++
-		) {
-			const statement = reader.listItem(statements, i);
-			const kind = reader.kind(statement);
-
-			if (
-				kind !== N_ImportDeclaration &&
-				kind !== N_ExportNamedDeclaration &&
-				kind !== N_ExportDefaultDeclaration &&
-				kind !== N_ExportAllDeclaration &&
-				kind !== N_TSExportAssignment &&
-				kind !== N_TSImportEqualsDeclaration &&
-				kind !== N_TSNamespaceExportDeclaration &&
-				kind !== N_TSInterfaceDeclaration &&
-				kind !== N_TSTypeAliasDeclaration &&
-				kind !== N_EmptyStatement &&
-				(reader.flags(statement) & NF_DECLARE) === 0
-			) {
-				declarationFile = false;
-			}
-		}
+		const declarationFile = this.#isDeclarationFile();
 
 		for (let node = 1; node < reader.nodeCount; node++) {
 			const kind = reader.kind(node);
