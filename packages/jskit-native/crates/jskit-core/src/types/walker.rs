@@ -1202,6 +1202,18 @@ pub struct TypesWalker<'a, 'b> {
     /// it.
     library_added: HashMap<u32, Vec<usize>>,
 
+    /// The name of each symbol the file makes, by the scope symbol of the
+    /// constant that holds it: `None` until one is asked for.
+    made_symbols: Option<HashMap<u32, Vec<u16>>>,
+
+    /// Each identifier that names a made symbol as the key of a member an
+    /// interface or a type literal declares, in the order met. The walk
+    /// types no expression there, so each is typed once all are.
+    made_keys: Vec<u32>,
+
+    /// The identifiers of `made_keys`, to tell one met before.
+    made_keys_seen: HashSet<u32>,
+
     /// Whether the file may itself declare more of each global asked about.
     added_globals: HashMap<Vec<u16>, bool>,
 
@@ -1654,6 +1666,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             part_sources: HashMap::new(),
             part_hidden: HashMap::new(),
             library_added: HashMap::new(),
+            made_symbols: None,
+            made_keys: Vec::new(),
+            made_keys_seen: HashSet::new(),
             added_globals: HashMap::new(),
             global_functions: HashMap::new(),
             joined: HashMap::new(),
@@ -1770,6 +1785,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.note_hoistable();
         self.express(self.ast.root);
         self.settle_late_calls();
+        self.record_made_keys();
         self.name_declared_parameters();
         self.write_namespaces();
         self.note_deprecated();
@@ -8177,6 +8193,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         // A primitive has the members of the interface it is boxed as.
         if let Some(boxed) = self.boxed_name(type_id) {
+            // No other file's member is under a symbol this one made.
+            if self.is_made_name(name) {
+                return TYPE_NONE;
+            }
+
             let Some(library) = self.library else {
                 return TYPE_NONE;
             };
@@ -8297,6 +8318,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             if target == 0
                 || (origin != TYO_LOCAL && !self.imported_aliases.contains_key(&(target - 1)))
             {
+                if self.is_made_name(name) {
+                    return TYPE_NONE;
+                }
+
                 let member = self.builder.string_at(name).to_vec();
 
                 return self.foreign_reference_symbol_member(type_id, symbol - 1, &member, depth);
@@ -10468,7 +10493,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             if kind == N_TS_PROPERTY_SIGNATURE {
                 if (flags & NF_COMPUTED) != 0 {
-                    let name = self.symbol_name(ast.field(member, NODE_A));
+                    let name = self.signature_symbol_name(ast.field(member, NODE_A));
 
                     shape |= TYS_INEXACT;
 
@@ -10513,7 +10538,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     } else {
                         ITERATOR_NONE
                     };
-                    let name = self.symbol_name(ast.field(member, NODE_A));
+                    let name = self.signature_symbol_name(ast.field(member, NODE_A));
 
                     // A member under a well-known symbol is read as any is.
                     if name != 0 {
@@ -10700,6 +10725,25 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     fn symbol_name(&mut self, key: u32) -> u32 {
         let ast = self.ast;
 
+        // A symbol the file made is named for the constant that holds it.
+        if ast.kind(key) == N_IDENTIFIER {
+            let symbol = self.resolved_symbol(key, RF_VALUE);
+
+            if symbol == -1 {
+                return 0;
+            }
+
+            let Some(made) = self.made_symbol_names().get(&(symbol as u32)) else {
+                return 0;
+            };
+            let mut name: Vec<u16> = vec![u16::from(b'[')];
+
+            name.extend_from_slice(made);
+            name.push(u16::from(b']'));
+
+            return self.builder.intern(&name);
+        }
+
         if ast.kind(key) != N_MEMBER_EXPRESSION || (ast.flags(key) & NF_COMPUTED) != 0 {
             return 0;
         }
@@ -10726,6 +10770,151 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         name.push(u16::from(b']'));
 
         self.builder.intern(&name)
+    }
+
+    /// Every symbol the file makes that a member can be named for: a
+    /// `const` annotated `unique symbol`, or one with no annotation whose
+    /// value is `Symbol()` or `Symbol.for()` called on the spot. A member
+    /// under it is listed as `[key]`, the name of the constant, which
+    /// tells the symbol apart only where no other made symbol in the file
+    /// has the name, in any scope, and where the name is written as it
+    /// reads. So two of one name name nothing, and neither does a name
+    /// written with an escape.
+    fn made_symbol_names(&mut self) -> &HashMap<u32, Vec<u16>> {
+        if self.made_symbols.is_none() {
+            let ast = self.ast;
+            let mut times: HashMap<Vec<u16>, u32> = HashMap::new();
+            let mut made: HashMap<u32, Vec<u16>> = HashMap::new();
+
+            for symbol in 0..self.scope_words[SCOPE_H_SYMBOL_COUNT] {
+                let defs = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
+
+                if self.canonical[symbol as usize] != symbol
+                    || scope_list_count(self.scope_words, defs) != 1
+                {
+                    continue;
+                }
+
+                let def = scope_list_item(self.scope_words, defs, 0);
+
+                if scope_definition_field(self.scope_words, def, D_TYPE) != DEF_CODE_VARIABLE {
+                    continue;
+                }
+
+                let declarator =
+                    self.node_at(scope_definition_field(self.scope_words, def, D_NODE));
+                let parent = scope_definition_field(self.scope_words, def, D_PARENT);
+
+                if parent == 0
+                    || ast.kind(declarator) != N_VARIABLE_DECLARATOR
+                    || (ast.flags(self.node_at(parent)) & DECL_MASK) >> DECL_SHIFT != DECL_CONST
+                {
+                    continue;
+                }
+
+                let id = ast.field(declarator, NODE_A);
+
+                if ast.kind(id) != N_IDENTIFIER {
+                    continue;
+                }
+
+                let annotation = ast.field(id, NODE_B);
+                let init = ast.field(declarator, NODE_B);
+                let stated = if annotation == 0 {
+                    0
+                } else {
+                    ast.field(annotation, NODE_A)
+                };
+                let skip = if stated == 0 {
+                    init == 0 || self.library.is_none() || !self.makes_symbol(init)
+                } else {
+                    ast.kind(stated) != N_TS_TYPE_OPERATOR || ast.field(stated, NODE_B) != T_UNIQUE
+                };
+
+                if skip {
+                    continue;
+                }
+
+                let name = ast.name(id).to_vec();
+
+                *times.entry(name.clone()).or_insert(0) += 1;
+
+                // The text between the name's ends is the name, or an escape.
+                let end = if annotation == 0 {
+                    ast.end(id)
+                } else {
+                    ast.start(annotation)
+                };
+                let mut written = &ast.source[ast.start(id) as usize..end as usize];
+
+                while let Some((&first, rest)) = written.split_first() {
+                    if !is_trimmed_unit(first) {
+                        break;
+                    }
+
+                    written = rest;
+                }
+
+                while let Some((&last, rest)) = written.split_last() {
+                    if !is_trimmed_unit(last) {
+                        break;
+                    }
+
+                    written = rest;
+                }
+
+                if written == name.as_slice() {
+                    made.insert(symbol, name);
+                }
+            }
+
+            made.retain(|_, name| times.get(name) == Some(&1));
+            self.made_symbols = Some(made);
+        }
+
+        self.made_symbols.as_ref().expect("just made")
+    }
+
+    /// Whether a name is one a member under a made symbol is listed by,
+    /// `[key]`, and not a well-known symbol's, `[Symbol.iterator]`. Such
+    /// a name tells a symbol apart in one file only: another file's
+    /// `[key]` is another symbol.
+    fn is_made_name(&self, name: u32) -> bool {
+        !starts_with_ascii_units(self.builder.string_at(name), "[Symbol.")
+    }
+
+    /// The name of a member an interface or a type literal declares under
+    /// a symbol, as `symbol_name()` gives it, noting a key that is a made
+    /// symbol: the walk types no expression inside a type, and a reader
+    /// of the buffer tells such a key by its type.
+    fn signature_symbol_name(&mut self, key: u32) -> u32 {
+        let name = self.symbol_name(key);
+
+        if name != 0 && self.ast.kind(key) == N_IDENTIFIER && self.made_keys_seen.insert(key) {
+            self.made_keys.push(key);
+        }
+
+        name
+    }
+
+    /// Types each made symbol written as a key in a type, as the symbol
+    /// its constant holds, once every constant has its type.
+    fn record_made_keys(&mut self) {
+        for i in 0..self.made_keys.len() {
+            let key = self.made_keys[i];
+            let symbol = self.resolved_symbol(key, RF_VALUE);
+            let type_id = if symbol == -1 {
+                TYPE_NONE
+            } else {
+                self.builder.symbol_type(symbol as u32)
+            };
+
+            if type_id >= TYPE_INTRINSIC_COUNT
+                && self.builder.type_field(type_id, TY_FLAGS) == TYF_UNIQUE_SYMBOL
+            {
+                self.record(key, type_id);
+            }
+        }
     }
 
     /// Whether a name the program declares is the global `Symbol` itself:
@@ -18586,6 +18775,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             extra[at + TM_TYPE] = self.import_type(source, extra[at + TM_TYPE], depth - 1);
             extra[at + TM_NODE] = 0;
 
+            // A member under a symbol the other file made is under no
+            // symbol of this one, whatever this file calls its own.
+            if (extra[at + TM_FLAGS] & TMF_SYMBOL) != 0 && self.is_made_name(extra[at + TM_NAME]) {
+                extra[0] = 0;
+                extra[at + TM_FLAGS] = 0;
+            }
+
             // A key with no type here is a signature this cannot list.
             if keyed && extra[at + TM_NAME] == TYPE_NONE {
                 extra[0] = 0;
@@ -22226,6 +22422,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 // A spread: whatever it adds is not in the member list.
                 self.express_children(property);
                 inexact = true;
+
+                // It may write over any member under a symbol before it,
+                // so none of those is known any longer.
+                entries.retain(|entry| (entry.flags & ENTRY_EXTRA) == 0);
                 entries.push(OPEN_ENTRY);
                 continue;
             }
@@ -25173,6 +25373,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 } else {
                     self.symbol_member(object, symbolic, MEMBER_LOOKUP_DEPTH)
                 };
+
+                // A made symbol with no member is still a key to index by.
+                if type_id == TYPE_NONE && symbolic != 0 && self.is_made_name(symbolic) {
+                    type_id = self.keyed_member(object, index);
+                }
             }
         } else if object != TYPE_NONE {
             let name = ast.name(property);
@@ -26788,4 +26993,32 @@ fn scope_string(scope_words: &[u32], id: u32) -> Vec<u16> {
     }
 
     String::from_utf8_lossy(&bytes).encode_utf16().collect()
+}
+
+/// Whether `String.prototype.trim()` takes a code unit off an end: white
+/// space or a line terminator.
+fn is_trimmed_unit(unit: u16) -> bool {
+    matches!(
+        unit,
+        0x09..=0x0d
+            | 0x20
+            | 0xa0
+            | 0x1680
+            | 0x2000..=0x200a
+            | 0x2028
+            | 0x2029
+            | 0x202f
+            | 0x205f
+            | 0x3000
+            | 0xfeff
+    )
+}
+
+/// Whether a string of code units begins with an ASCII one.
+fn starts_with_ascii_units(units: &[u16], prefix: &str) -> bool {
+    units.len() >= prefix.len()
+        && prefix
+            .bytes()
+            .zip(units)
+            .all(|(byte, &unit)| u16::from(byte) == unit)
 }

@@ -182,7 +182,7 @@ called; tagged; odd; loose; destructured;`,
 	it("is on a list of its own in the buffer, under its key's type", () => {
 		const code = `interface Keyed { readonly [key: symbol]: number; [key: string]: unknown; a: string }
 type Open = { [Symbol.iterator](): Iterator<1>; [key: \`x\${string}\`]: 1; [made]: 2 };
-declare const made: unique symbol;`;
+declare const made: symbol;`;
 		const parsed = parse(code);
 		const scope = analyze(parsed, { sourceType: "module" });
 		const types = inferTypes(parsed, scope);

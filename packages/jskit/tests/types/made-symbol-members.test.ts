@@ -1,8 +1,8 @@
 /**
  * @fileoverview A member under a symbol the file made, `{ [key]: 1 }` for
  * a `key` that is a `unique symbol`: listed under the symbol's name,
- * `[key]`, for an object literal and a class, where one name tells the
- * symbol apart.
+ * `[key]`, where one name tells the symbol apart, with a type that a
+ * read `o[key]` has too.
  */
 
 import { describe, expect, it } from "vitest";
@@ -34,6 +34,24 @@ function listed(
 							`[${queries.typeToStringById(index.keyTypeId)}]: ${queries.typeToStringById(index.typeId)}`,
 					),
 			});
+		}
+	}
+
+	return found;
+}
+
+/**
+ * The type of every expression statement of a program, in source order.
+ * @param code The source text.
+ * @returns What `typeToString()` answers for each expression.
+ */
+function statements(code: string): string[] {
+	const { queries, parsed } = typesOf(code);
+	const found: string[] = [];
+
+	for (const statement of toAST(parsed).body) {
+		if (statement.type === "ExpressionStatement") {
+			found.push(queries.typeToString(statement.expression as never));
 		}
 	}
 
@@ -131,24 +149,104 @@ o; f();`,
 		).toEqual([null]);
 	});
 
-	it("is not listed for a symbol a class declares or a type's own key", () => {
+	it("is listed for an interface and a type literal, and not for a symbol a class declares", () => {
 		expect(
 			namesOf(
 				`class K { static readonly s: unique symbol = Symbol(); }
-declare const key: unique symbol; interface I { [key]: 1 } type L = { [key]: 1 };
+declare const key: unique symbol; const made = Symbol("m"); interface I { [key]: 1; a: 2; [made](): void } type L = { [key]: 1 };
 declare const i: I; declare const l: L; const o = { [K.s]: 1 };
-o; i; l;`,
+o; i; l; o[K.s];`,
 			),
-		).toEqual([null, null, null]);
+		).toEqual([null, ["a", "[key]", "[made]"], ["[key]"], null]);
 	});
 
-	it("has no type of its own", () => {
-		const code = `declare const key: unique symbol; const o = { [key]: 1 }; o;`;
+	it("has a type of its own", () => {
+		const code = `declare const key: unique symbol; interface I { readonly [key]?: string } declare const i: I; const o = { [key]: 1 }; o; i;`;
 		const { queries } = typesOf(code);
-		const start = code.lastIndexOf("o;");
-		const node = { type: "Identifier", start, end: start + 1 } as const;
+		const at = (text: string) => {
+			const start = code.lastIndexOf(text);
 
-		expect(queries.getPropertyNames(node)).toEqual(["[key]"]);
-		expect(queries.getPropertyTypeId(node, "[key]")).toBe(0);
+			return { type: "Identifier", start, end: start + 1 } as const;
+		};
+
+		expect(queries.getPropertyNames(at("o;"))).toEqual(["[key]"]);
+		expect(
+			queries.typeToStringById(
+				queries.getPropertyTypeId(at("o;"), "[key]"),
+			),
+		).toBe("number");
+		expect(
+			queries.typeToStringById(
+				queries.getPropertyTypeId(at("i;"), "[key]"),
+			),
+		).toBe("string");
+		expect(
+			queries.getPropertyDeclaration(at("i;"), "[key]"),
+		).not.toBeNull();
+	});
+
+	it("is what a read by the symbol has", () => {
+		expect(
+			statements(
+				`declare const key: unique symbol; const made = Symbol("m"); const viaFor = Symbol.for("f");
+interface I { [key]: 1; a: 2; [made](): void } type L = { [key]: string; readonly [made]?: number }; class C { [key] = 1; [made]() { return "x"; } x = 1; static [viaFor] = 2 }
+declare const i: I; declare const l: L; declare const c: C; const o = { [key]: 1, [made]: "s", a: true, [viaFor]() { return 1; } };
+i[key]; i[made]; l[key]; l[made]; c[made]; o[key]; o[made]; o[viaFor];`,
+			),
+		).toEqual([
+			"1",
+			"() => void",
+			"string",
+			"number | undefined",
+			"() => string",
+			"number",
+			"string",
+			"() => number",
+		]);
+	});
+
+	it("is read through a base, a type argument, and an intersection", () => {
+		expect(
+			statements(
+				`declare const key: unique symbol; interface Base { [key]: 1 } interface Sub extends Base { s: 2 } interface G<T> { [key]: T }
+declare const sub: Sub; declare const g: G<boolean>; declare const n: Base & { z: 1 };
+sub[key]; g[key]; n[key];`,
+			),
+		).toEqual(["1", "boolean", "1"]);
+	});
+
+	it("is not read where the type has no member under the symbol", () => {
+		// A member nothing declares, a class's static one, a field with no
+		// annotation, and a symbol's index signature are all left alone.
+		expect(
+			statements(
+				`declare const key: unique symbol; declare const other: unique symbol; const viaFor = Symbol.for("f");
+interface I { [key]: 1 } class C { [key] = 1; static [viaFor] = 2 } interface Only { [k: symbol]: number }
+declare const i: I; declare const c: C; declare const only: Only;
+i[other]; i[viaFor]; C[viaFor]; c[key]; only[key];`,
+			),
+		).toEqual(["unknown", "unknown", "unknown", "unknown", "unknown"]);
+	});
+
+	it("is not read where one name does not tell the symbol apart", () => {
+		expect(
+			statements(
+				`declare const key: unique symbol; interface I { [key]: 1 } declare const i: I;
+function g() { const key = Symbol(); return { [key]: 2 }; }
+const copy = key;
+i[key]; i[copy];`,
+			),
+		).toEqual(["unknown", "unknown"]);
+	});
+
+	it("is not known once a spread is written after it", () => {
+		// The spread may write over the member; one written after is kept.
+		expect(
+			statements(
+				`declare const key: unique symbol; const base = { [key]: 1, a: 2, [Symbol.toStringTag]: 1 };
+const before = { ...base, [key]: "x", [Symbol.toStringTag]: "t" }; const after = { [key]: "x", [Symbol.toStringTag]: "t", ...base }; const both = { [key]: true, ...base, [key]: null };
+before[key]; before[Symbol.toStringTag]; after[key]; after[Symbol.toStringTag]; both[key];`,
+			),
+		).toEqual(["string", "string", "unknown", "unknown", "null"]);
 	});
 });

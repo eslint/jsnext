@@ -604,7 +604,11 @@ The rules are fixed and conservative. The ones worth knowing:
   class, an interface, or a type literal of this file with no list of
   its own, no index signature, and bases that are the same — since
   "not known" is not "not there". An object literal's member is read
-  off the list its record keeps. An enum, an import binding, a mapped
+  off the list its record keeps. A symbol the file made is a key the
+  same way, `o[key]`, but only for a member this file declares: a type
+  of another file or of the library has none under it, and a read that
+  finds no member goes on to be read as any other computed key is. An
+  enum, an import binding, a mapped
   type, and a static member have no type for such a read.
 - **An arrow function with an expression body** returns that expression,
   so one with no return annotation takes the body's type as its return
@@ -1665,11 +1669,12 @@ An index signature's key is the type the annotation was read as, so a
 union is one group and the queries make a signature of each constituent.
 
 An object literal keeps the same list for the properties it writes under
-a well-known symbol, typed as its other properties are: widened unless
-the literal is `as const`, a getter by what it returns. A property
-written twice is the later one, as it is to the checker, and a spread
-or a key computed from anything else leaves the list short, since what
-either adds is not in it.
+a well-known symbol or one the file made, typed as its other properties
+are: widened unless the literal is `as const`, a getter by what it
+returns. A property written twice is the later one, as it is to the
+checker, and a spread or a key computed from anything else leaves the
+list short, since what either adds is not in it. A spread also takes
+off the list everything written before it, which it may write over.
 
 A type with a list is still marked `TYS_INEXACT`: its member run alone is
 not all of it, and everything that reads a run goes on reading the bit. A
@@ -2654,17 +2659,25 @@ TNext>`, has them in the library's own type parameters, and is
   the same list of [the library's own record](#a-library-types-members),
   and one of an object literal off the list its own record keeps. A key
   that is a
-  symbol the file made is named too, `[key]`, for an object literal and
-  a class: the key's recorded type has to be a `unique symbol`, and the
+  symbol the file made is named too, `[key]`: the key's recorded type
+  has to be a `unique symbol`, and the
   name is the one variable declared with that type — found by the
   handle the type carries, which is the declarator's name for
   `const key = Symbol()` and its annotation for `unique symbol`. A name
   two such symbols share tells neither apart, and a name written with
   an escape is not the text the checker prints, so either leaves the
-  type `null`. The walk records no type for a key written in an
-  interface or a type literal, and a symbol that is imported or a
-  class's static member has no declarator here, so those stay `null`
-  as well. Such a member is a name alone, with no type.
+  type `null`. The walk types no expression inside a type, so a key
+  written in an interface or a type literal is recorded on its own, by
+  `#recordMadeKeys()`, once every constant has its type. A symbol that
+  is imported or a class's static member has no declarator here, so
+  those stay `null`. The walk names the same members itself, by
+  `#madeSymbolNames()` — every `const` annotated `unique symbol`, or
+  with no annotation and `Symbol()` or `Symbol.for()` for a value,
+  whose name no other such constant in the file has — and puts each on
+  the `TP_EXTRA` list as it does a member under a well-known symbol,
+  which is where its type, flags, and declaration are read. The name
+  tells a symbol apart in one file only, so a list copied from another
+  file's buffer drops such a member and is marked short.
 - **A union.** The names the checker finds in every constituent, and it
   finds a name in more ways than a constituent's list of members: through
   an index signature, by `string` for any name and by `number` for a

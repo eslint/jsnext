@@ -1533,6 +1533,19 @@ export class TypesWalker {
 	/** The other buffers of the module each source describes. */
 	readonly #otherPartsOf = new Map<ForeignSource, readonly ForeignTypes[]>();
 
+	/**
+	 * The name of each symbol the file makes, by the scope symbol of the
+	 * constant that holds it: `undefined` until one is asked for.
+	 */
+	#madeSymbols: Map<number, string> | undefined = undefined;
+
+	/**
+	 * Each identifier that names a made symbol as the key of a member an
+	 * interface or a type literal declares, in the order met. The walk
+	 * types no expression there, so each is typed once all are.
+	 */
+	readonly #madeKeys = new Set<number>();
+
 	/** Whether the file may itself declare more of each global asked about. */
 	readonly #addedGlobals = new Map<string, boolean>();
 
@@ -2402,6 +2415,7 @@ export class TypesWalker {
 		this.#noteHoistable();
 		this.#express(this.#reader.root);
 		this.#settleLateCalls();
+		this.#recordMadeKeys();
 		this.#nameDeclaredParameters();
 		this.#writeNamespaces();
 		this.#noteDeprecated();
@@ -9747,6 +9761,11 @@ export class TypesWalker {
 		const boxed = this.#boxedName(type);
 
 		if (boxed !== null) {
+			// No other file's member is under a symbol this one made.
+			if (this.#isMadeName(name)) {
+				return TYPE_NONE;
+			}
+
 			const library = this.#library;
 			const declared =
 				library === null
@@ -9874,6 +9893,10 @@ export class TypesWalker {
 				(builder.symbolField(symbol - 1, SY_ORIGIN) !== TYO_LOCAL &&
 					!this.#importedAliases.has(target - 1))
 			) {
+				if (this.#isMadeName(name)) {
+					return TYPE_NONE;
+				}
+
 				return this.#foreignReferenceSymbolMember(
 					type,
 					symbol - 1,
@@ -12404,7 +12427,9 @@ export class TypesWalker {
 
 			if (kind === N_TSPropertySignature) {
 				if ((flags & NF_COMPUTED) !== 0) {
-					const name = this.#symbolName(reader.field(member, NODE_A));
+					const name = this.#signatureSymbolName(
+						reader.field(member, NODE_A),
+					);
 
 					shape |= TYS_INEXACT;
 					entries.push(
@@ -12449,7 +12474,9 @@ export class TypesWalker {
 						iterators === null
 							? ITERATOR_NONE
 							: this.#iteratorKey(reader.field(member, NODE_A));
-					const name = this.#symbolName(reader.field(member, NODE_A));
+					const name = this.#signatureSymbolName(
+						reader.field(member, NODE_A),
+					);
 
 					// A member under a well-known symbol is read as any is.
 					if (name !== 0) {
@@ -12666,6 +12693,15 @@ export class TypesWalker {
 	#symbolName(key: number): number {
 		const reader = this.#reader;
 
+		// A symbol the file made is named for the constant that holds it.
+		if (reader.kind(key) === N_Identifier) {
+			const symbol = this.#resolvedSymbol(key, RF_VALUE);
+			const made =
+				symbol === -1 ? undefined : this.#madeSymbolNames().get(symbol);
+
+			return made === undefined ? 0 : this.#builder.intern(`[${made}]`);
+		}
+
 		if (
 			reader.kind(key) !== N_MemberExpression ||
 			(reader.flags(key) & NF_COMPUTED) !== 0
@@ -12689,6 +12725,159 @@ export class TypesWalker {
 		return symbol !== -1 && !this.#isSymbolConstructor(symbol)
 			? 0
 			: this.#builder.intern(`[Symbol.${this.#ast.name(property)}]`);
+	}
+
+	/**
+	 * Every symbol the file makes that a member can be named for: a
+	 * `const` annotated `unique symbol`, or one with no annotation whose
+	 * value is `Symbol()` or `Symbol.for()` called on the spot. A member
+	 * under it is listed as `[key]`, the name of the constant, which
+	 * tells the symbol apart only where no other made symbol in the file
+	 * has the name, in any scope, and where the name is written as it
+	 * reads. So two of one name name nothing, and neither does a name
+	 * written with an escape.
+	 * @returns Each such constant's scope symbol ID, to its name.
+	 */
+	#madeSymbolNames(): Map<number, string> {
+		let made = this.#madeSymbols;
+
+		if (made !== undefined) {
+			return made;
+		}
+
+		const scope = this.#scope;
+		const reader = this.#reader;
+		const times = new Map<string, number>();
+
+		made = new Map<number, string>();
+		this.#madeSymbols = made;
+
+		for (let symbol = 0; symbol < scope.symbolCount; symbol++) {
+			const defs = scope.listItems(
+				scope.symbolField(symbol, V_DEFINITIONS),
+			);
+
+			if (
+				this.#canonical[symbol] !== symbol ||
+				defs.length !== 1 ||
+				scope.definitionField(defs[0], D_TYPE) !== this.#variableCode
+			) {
+				continue;
+			}
+
+			const declarator = this.#nodeAt(
+				scope.definitionField(defs[0], D_NODE),
+			);
+			const parent = scope.definitionField(defs[0], D_PARENT);
+
+			if (
+				parent === 0 ||
+				reader.kind(declarator) !== N_VariableDeclarator ||
+				(reader.flags(this.#nodeAt(parent)) & DECL_MASK) >>>
+					DECL_SHIFT !==
+					DECL_CONST
+			) {
+				continue;
+			}
+
+			const id = reader.field(declarator, NODE_A);
+
+			if (reader.kind(id) !== N_Identifier) {
+				continue;
+			}
+
+			const annotation = reader.field(id, NODE_B);
+			const init = reader.field(declarator, NODE_B);
+			const stated =
+				annotation === 0 ? 0 : reader.field(annotation, NODE_A);
+
+			if (
+				stated === 0
+					? init === 0 ||
+						this.#library === null ||
+						!this.#makesSymbol(init)
+					: reader.kind(stated) !== N_TSTypeOperator ||
+						reader.field(stated, NODE_B) !== T_unique
+			) {
+				continue;
+			}
+
+			const name = this.#ast.name(id);
+
+			times.set(name, (times.get(name) ?? 0) + 1);
+
+			// The text between the name's ends is the name, or an escape.
+			if (
+				reader.source
+					.slice(
+						reader.start(id),
+						annotation === 0
+							? reader.end(id)
+							: reader.start(annotation),
+					)
+					.trim() === name
+			) {
+				made.set(symbol, name);
+			}
+		}
+
+		for (const [symbol, name] of made) {
+			if (times.get(name) !== 1) {
+				made.delete(symbol);
+			}
+		}
+
+		return made;
+	}
+
+	/**
+	 * The name of a member an interface or a type literal declares under
+	 * a symbol, as `#symbolName()` gives it, noting a key that is a made
+	 * symbol: the walk types no expression inside a type, and a reader
+	 * of the buffer tells such a key by its type.
+	 * @param key The key expression's node index.
+	 * @returns The string ID of the name, or `0`.
+	 */
+	#signatureSymbolName(key: number): number {
+		const name = this.#symbolName(key);
+
+		if (name !== 0 && this.#reader.kind(key) === N_Identifier) {
+			this.#madeKeys.add(key);
+		}
+
+		return name;
+	}
+
+	/**
+	 * Types each made symbol written as a key in a type, as the symbol
+	 * its constant holds, once every constant has its type.
+	 * @returns Nothing.
+	 */
+	#recordMadeKeys(): void {
+		for (const key of this.#madeKeys) {
+			const symbol = this.#resolvedSymbol(key, RF_VALUE);
+			const type =
+				symbol === -1 ? TYPE_NONE : this.#builder.symbolType(symbol);
+
+			if (
+				type >= TYPE_INTRINSIC_COUNT &&
+				this.#builder.typeField(type, TY_FLAGS) === TYF_UNIQUE_SYMBOL
+			) {
+				this.#record(key, type);
+			}
+		}
+	}
+
+	/**
+	 * Whether a name is one a member under a made symbol is listed by,
+	 * `[key]`, and not a well-known symbol's, `[Symbol.iterator]`. Such
+	 * a name tells a symbol apart in one file only: another file's
+	 * `[key]` is another symbol.
+	 * @param name The name's string ID.
+	 * @returns `true` for a made symbol's name.
+	 */
+	#isMadeName(name: number): boolean {
+		return !this.#builder.stringAt(name).startsWith("[Symbol.");
 	}
 
 	/**
@@ -22041,6 +22230,18 @@ export class TypesWalker {
 			);
 			extra[i + TM_NODE] = 0;
 
+			/*
+			 * A member under a symbol the other file made is under no
+			 * symbol of this one, whatever this file calls its own.
+			 */
+			if (
+				(extra[i + TM_FLAGS] & TMF_SYMBOL) !== 0 &&
+				this.#isMadeName(extra[i + TM_NAME])
+			) {
+				extra[0] = 0;
+				extra[i + TM_FLAGS] = 0;
+			}
+
 			// A key with no type here is a signature this cannot list.
 			if (keyed && extra[i + TM_NAME] === TYPE_NONE) {
 				extra[0] = 0;
@@ -26320,6 +26521,17 @@ export class TypesWalker {
 				// A spread: whatever it adds is not in the member list.
 				this.#eachChild(property, child => this.#express(child));
 				inexact = true;
+
+				/*
+				 * It may write over any member under a symbol before it,
+				 * so none of those is known any longer.
+				 */
+				for (let e = entries.length - 1; e >= 0; e--) {
+					if ((entries[e].flags & ENTRY_EXTRA) !== 0) {
+						entries.splice(e, 1);
+					}
+				}
+
 				entries.push(this.#openEntry());
 				continue;
 			}
@@ -29853,6 +30065,15 @@ export class TypesWalker {
 								symbolic,
 								MEMBER_LOOKUP_DEPTH,
 							);
+
+				// A made symbol with no member is still a key to index by.
+				if (
+					type === TYPE_NONE &&
+					symbolic !== 0 &&
+					this.#isMadeName(symbolic)
+				) {
+					type = this.#keyedMember(object, index);
+				}
 			}
 		} else if (object !== TYPE_NONE) {
 			// A read inside this one keeps its own marks.

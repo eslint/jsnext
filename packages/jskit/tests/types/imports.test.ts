@@ -129,6 +129,30 @@ function statements(code: string, options: InferTypesOptions = {}): string[] {
 	return found;
 }
 
+describe("a member under a symbol another file made", () => {
+	it("is under no symbol of this file, whatever this file calls its own", () => {
+		const far = `export declare const key: unique symbol; export interface I { [key]: 1; a: 2 } export const o = { [key]: "far" }; export class K { [key]: boolean = true; b = 1 }`;
+		const code = `import { I, key as theirs, o, K } from "./far"; declare const key: unique symbol; declare const i: I; declare const k: K;
+interface Mine extends I { [key]: 2 } declare const m: Mine; class Sub extends K { [key]: 3 = 3 } declare const s: Sub; const own = { [key]: 4, ...o };
+i[key]; i[theirs]; o[key]; o[theirs]; m[key]; m[theirs]; s[key]; s[theirs]; k[key]; own[key];`;
+
+		expect(
+			statements(code, { imports: { "./far": typesOf(far) } }),
+		).toEqual([
+			"i[key] => unknown",
+			"i[theirs] => unknown",
+			"o[key] => unknown",
+			"o[theirs] => unknown",
+			"m[key] => 2",
+			"m[theirs] => unknown",
+			"s[key] => 3",
+			"s[theirs] => unknown",
+			"k[key] => unknown",
+			"own[key] => unknown",
+		]);
+	});
+});
+
 describe("a name imported from a file whose buffer is given", () => {
 	it("is what the file exports under it", () => {
 		expect(
