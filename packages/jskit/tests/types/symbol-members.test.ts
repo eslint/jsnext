@@ -54,6 +54,46 @@ function memberOf(
 }
 
 describe("a member under a well-known symbol", () => {
+	it("has a type, flags, and a declaration on an object literal", () => {
+		const code = `const o = {
+	[Symbol.iterator]() { return [1][Symbol.iterator](); },
+	a: 1,
+	get [Symbol.toStringTag]() { return "x"; },
+	[Symbol.species]: 1,
+	[Symbol.species]: "later",
+};
+const fixed = { [Symbol.match]: [1] } as const;
+declare const key: string; const open = { [key]: 1, [Symbol.search]: 2 };
+o; fixed; open;`;
+		const { queries } = typesOf(code);
+
+		expect(queries.getPropertyNames(use(code, "o"))).toEqual([
+			"a",
+			"[Symbol.iterator]",
+			"[Symbol.toStringTag]",
+			"[Symbol.species]",
+		]);
+		expect(memberOf(queries, code, "o", "[Symbol.iterator]")).toBe(
+			"() => ArrayIterator<number>",
+		);
+		expect(memberOf(queries, code, "o", "[Symbol.toStringTag]")).toBe(
+			"string",
+		);
+		expect(memberOf(queries, code, "o", "[Symbol.species]")).toBe("string");
+		expect(memberOf(queries, code, "o", "[Symbol.match]")).toBeNull();
+		expect(memberOf(queries, code, "fixed", "[Symbol.match]")).toBe(
+			"readonly [1]",
+		);
+		expect(
+			queries.getPropertyDeclaration(use(code, "o"), "[Symbol.iterator]"),
+		).not.toBeNull();
+
+		// Beside a key that names nothing, the member is still read.
+		expect(memberOf(queries, code, "open", "[Symbol.search]")).toBe(
+			"number",
+		);
+	});
+
 	it("has a type, flags, and a declaration", () => {
 		const code = `interface Listed {
 	[Symbol.iterator](): Iterator<string>;

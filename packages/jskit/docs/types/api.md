@@ -712,9 +712,8 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           `[Symbol.iterator]`, for a type of this file, for one read
           from another file's buffer, and for one of the library's,
           `Map` among them. `getPropertyTypeId()` answers for it on a
-          class, an interface, a type literal, a type of the library,
-          and a primitive, and `TYPE_NONE` on an object literal, where
-          it is a name only. A member under a symbol the file made,
+          class, an interface, a type literal, an object literal, a
+          type of the library, and a primitive. A member under a symbol the file made,
           `{ [key]: 1 }` for a `key` declared `unique symbol` or
           initialized with `Symbol()`, is listed as `[key]` for an
           object literal and a class, and has no type; an interface or
