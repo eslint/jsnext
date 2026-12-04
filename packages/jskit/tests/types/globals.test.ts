@@ -529,7 +529,8 @@ over; over.m; over.p; over.q; indexed; indexed.i; indexed.j; called; called.c; s
 			null,
 			expect.any(Array),
 			expect.any(Array),
-			null,
+			// An index signature for a string and one for a number are two.
+			["i", "j"],
 			expect.any(Array),
 			expect.any(Array),
 			null,

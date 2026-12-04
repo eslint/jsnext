@@ -178,5 +178,76 @@
     "main.ts": "import { whole } from \"./helper\"; whole;",
     "helper.ts": "export * as whole from \"./other\";",
     "other.ts": "const api = { join() {}, sep: \"/\" }; export = api;"
+  },
+  {
+    "main.ts": "declare const s: Settings; s; s[Symbol.iterator]; s[Symbol.toPrimitive]; s.a; s.b;",
+    "one.d.ts": "interface Settings { a: 1; [Symbol.iterator]: 2 }",
+    "two.d.ts": "interface Settings { b: 3; [Symbol.toPrimitive]: 4 }"
+  },
+  {
+    "main.ts": "declare const s: Settings; s; s[Symbol.toPrimitive]; s.a; s.b;",
+    "one.d.ts": "interface Settings { a: 1 }",
+    "two.d.ts": "interface Settings { b: 3; [Symbol.toPrimitive]: 4 }"
+  },
+  {
+    "main.ts": "declare const s: Settings; s; s[1]; s.zzz; s.a;",
+    "one.d.ts": "interface Settings { a: 1; [key: number]: 2 }",
+    "two.d.ts": "interface Settings { b: 1; [key: symbol]: 3 }"
+  },
+  {
+    "main.ts": "declare const s: Settings; s; s[1]; s.zzz; s.a;",
+    "one.d.ts": "interface Settings { a: 1 }",
+    "two.d.ts": "interface Settings { b: 1; [key: string]: 1 }"
+  },
+  {
+    "main.ts": "declare const s: Settings; s; s[Symbol.iterator]; s[Symbol.toPrimitive]; s[Symbol.asyncIterator];",
+    "one.d.ts": "interface Settings { a: 1; [Symbol.iterator]: 2 }",
+    "two.d.ts": "interface Settings { b: 3; [Symbol.toPrimitive]: 4 }",
+    "three.d.ts": "interface Settings { [Symbol.asyncIterator]: 5; [key: `data-${string}`]: 6 }"
+  },
+  {
+    "main.ts": "declare const s: Settings; s; s[Symbol.iterator]; s[Symbol.toPrimitive];",
+    "one.d.ts": "interface Settings { a: 1; [Symbol.iterator]: 2 }",
+    "two.d.ts": "declare class Settings { b: 3; [Symbol.toPrimitive]: 4 }"
+  },
+  {
+    "main.ts": "declare const s: Settings; s; s[Symbol.iterator];",
+    "one.d.ts": "interface Settings { a: 1; [Symbol.iterator]: 2 }",
+    "two.d.ts": "interface Settings { b: 3; [Symbol.iterator]: 2 }"
+  },
+  {
+    "main.ts": "declare const s: Box<string>; s; s[Symbol.iterator]; s[Symbol.toPrimitive]; s.a; s.b; s[Symbol.asyncIterator];",
+    "one.d.ts": "interface Box<T> { a: T; [Symbol.iterator]: T }",
+    "two.d.ts": "interface Box<T> { b: T[]; [Symbol.toPrimitive]?: T; [key: symbol]: T | undefined }"
+  },
+  {
+    "main.ts": "declare const s: Settings; s; s[Symbol.iterator]; s[Symbol.toPrimitive];",
+    "one.d.ts": "interface Settings { a: 1; [Symbol.iterator](): 2 }",
+    "two.d.ts": "interface Settings { b: 3; [Symbol.iterator](x: 1): 2; [Symbol.toPrimitive]: 5 }"
+  },
+  {
+    "main.ts": "declare const s: Settings; s; s[1]; s.a; s.zz;",
+    "one.d.ts": "interface Settings { a: 1; [k: string]: 1 | 2 }",
+    "two.d.ts": "interface Settings { [k: number]: 2 }"
+  },
+  {
+    "main.ts": "declare const s: Settings; s; s[Symbol.iterator]; s[Symbol.toPrimitive]; s[Symbol.asyncIterator];",
+    "one.d.ts": "interface Base { [Symbol.asyncIterator]: 9; z: 1 } interface Settings extends Base { a: 1; [Symbol.iterator]: 2 }",
+    "two.d.ts": "interface Settings { b: 3; [Symbol.toPrimitive]: 4 }"
+  },
+  {
+    "main.ts": "declare const s: Settings; s; s[Symbol.toPrimitive];",
+    "one.d.ts": "declare const mine: unique symbol; interface Settings { a: 1; [mine]: 2 }",
+    "two.d.ts": "interface Settings { b: 3; [Symbol.toPrimitive]: 4 }"
+  },
+  {
+    "main.ts": "declare const s: Settings; s; s[Symbol.iterator]; s[Symbol.toPrimitive]; Settings; Settings[Symbol.hasInstance];",
+    "one.d.ts": "declare class Settings { a: 1; [Symbol.iterator]: 2; static [Symbol.species]: 1 }",
+    "two.d.ts": "interface Settings { b: 3; [Symbol.toPrimitive]: 4 }"
+  },
+  {
+    "main.ts": "interface Settings { c: 1; [Symbol.asyncIterator]: 7 } declare const s: Settings; s; s[Symbol.iterator]; s[Symbol.asyncIterator];",
+    "one.d.ts": "interface Settings { a: 1; [Symbol.iterator]: 2 }",
+    "two.d.ts": "interface Settings { b: 3; [Symbol.toPrimitive]: 4 }"
   }
 ]

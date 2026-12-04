@@ -108,6 +108,11 @@ package, or imported from a file — the same three-way provenance
     // with both buffers in `globals`, a `Settings` has `theme` and `locale`
     ```
 
+    The members under a symbol and the index signatures each buffer
+    declares are the type's too, `[Symbol.iterator]` from one and
+    `[key: symbol]` from another, where no two declare one under the
+    same symbol or for the same key.
+
     A **function** several buffers declare is one function with the
     signatures of each, and so is a method two declarations of an
     interface have. A call tries a later buffer's signatures before an

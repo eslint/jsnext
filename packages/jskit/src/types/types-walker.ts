@@ -10376,7 +10376,9 @@ export class TypesWalker {
 		name: string,
 		depth: number,
 	): number {
-		const source = this.#sourceOf(symbol);
+		// A global several scripts declare is asked of the first.
+		const source =
+			this.#sourceOf(symbol) ?? this.#mergedGlobal(symbol)[0] ?? null;
 		const builder = this.#builder;
 
 		if (source === null) {
@@ -10452,11 +10454,89 @@ export class TypesWalker {
 	}
 
 	/**
+	 * The type of a member under a well-known symbol of a global class
+	 * or interface several scripts declare: the member's, where one
+	 * declaration alone writes it once and every declaration lists all
+	 * it has. Two that write it write overloads, or one property twice,
+	 * and a base's is not looked for.
+	 * @param parts The buffers that declare the global between them.
+	 * @param toward The one of them whose type parameters the type is to
+	 *      mention.
+	 * @param declared The record's type ID in that buffer.
+	 * @param name The member's name, `[Symbol.iterator]`.
+	 * @returns The type ID in this buffer, `TYPE_NONE` when it is not
+	 *      known.
+	 */
+	#mergedSymbolMember(
+		parts: ForeignSource[],
+		toward: ForeignSource,
+		declared: number,
+		name: string,
+	): number {
+		const reader = toward.types.reader;
+		const global = reader.string(
+			reader.symbolField(
+				reader.typeField(declared, TY_SYMBOL) - 1,
+				SY_NAME,
+			),
+		);
+		let owner = -1;
+		let found = TYPE_NONE;
+		let optional = false;
+
+		for (let p = 0; p < parts.length; p++) {
+			const part = parts[p].types.reader;
+			const record = this.#foreignDeclared(parts[p], global);
+			const extra = part.listItems(part.extraMembers(record));
+
+			if (
+				(part.typeField(record, TY_SHAPE) & TYS_INEXACT) !== 0 &&
+				(extra.length === 0 || extra[0] === 0)
+			) {
+				return TYPE_NONE;
+			}
+
+			for (let i = 1; i < extra.length; i += MEMBER_WORDS) {
+				const flags = extra[i + TM_FLAGS];
+
+				if (
+					(flags & TMF_SYMBOL) !== 0 &&
+					part.string(extra[i + TM_NAME]) === name
+				) {
+					if (owner !== -1) {
+						return TYPE_NONE;
+					}
+
+					owner = p;
+					found = extra[i + TM_TYPE];
+					optional = (flags & TMF_OPTIONAL) !== 0;
+				}
+			}
+		}
+
+		if (owner === -1) {
+			return TYPE_NONE;
+		}
+
+		const type = this.#importType(parts[owner], found, FOREIGN_DEPTH);
+
+		return this.#reparametered(
+			parts[owner],
+			toward,
+			global,
+			type !== TYPE_NONE && optional
+				? this.#union([type, TYPE_UNDEFINED], 0)
+				: type,
+		);
+	}
+
+	/**
 	 * The type of a member under a well-known symbol of a class or
 	 * interface another buffer holds, brought into this one:
 	 * `#foreignMember()`, read off the list beside the member run. A
 	 * type another buffer or the file itself adds to is not read, since
-	 * what is added may be an overload of the member.
+	 * what is added may be an overload of the member; a global several
+	 * scripts declare is read where one of them alone has the member.
 	 * @param source The buffer.
 	 * @param declared The class's or interface's type ID in that buffer.
 	 * @param name The member's name, `[Symbol.iterator]`.
@@ -10473,7 +10553,6 @@ export class TypesWalker {
 	): number {
 		if (
 			depth === 0 ||
-			this.#mergedParts(source, declared).length !== 0 ||
 			(source === this.#library &&
 				this.#globals.length !== 0 &&
 				this.#addedTo(source, declared).length !== 0) ||
@@ -10481,6 +10560,8 @@ export class TypesWalker {
 		) {
 			return TYPE_NONE;
 		}
+
+		const parts = this.#mergedParts(source, declared);
 
 		const reader = source.types.reader;
 
@@ -10495,6 +10576,10 @@ export class TypesWalker {
 			) {
 				return TYPE_NONE;
 			}
+		}
+
+		if (parts.length !== 0) {
+			return this.#mergedSymbolMember(parts, source, declared, name);
 		}
 
 		const extra = reader.listItems(reader.extraMembers(declared));
@@ -20071,9 +20156,9 @@ export class TypesWalker {
 	/**
 	 * The declarations a copy of a class or an interface is made from.
 	 * Those of a global several scripts declare add up to one list of
-	 * members where no two declare a member of one name, at most one has
-	 * an index signature, and none but the first is called, constructed,
-	 * or itself short of a member.
+	 * members where no two declare a member of one name or under one
+	 * symbol, no two have an index signature for one key, and none but
+	 * the first is called, constructed, or itself short of a member.
 	 * @param parts The buffers that declare the global between them,
 	 *      none for a record that is the whole of its type.
 	 * @param source The buffer the copy is asked of, the first of those.
@@ -20100,34 +20185,47 @@ export class TypesWalker {
 		);
 		const pieces: [ForeignSource, number][] = [];
 		const seen = new Set<string>();
-		let indexed = false;
+		const keyed = new Set<number>();
+		let patterned = false;
 
 		for (let p = 0; p < parts.length; p++) {
 			const reader = parts[p].types.reader;
 			const declared = this.#foreignDeclared(parts[p], name);
 			const first = reader.typeField(declared, TY_MEMBER_FIRST);
 			const count = reader.typeField(declared, TY_MEMBER_COUNT);
+			const shape = reader.typeField(declared, TY_SHAPE);
+			const extra = reader.listItems(reader.extraMembers(declared));
 			const names: string[] = [];
-			let indexes = false;
+			const keys: number[] = [];
+			let patterns = false;
 
+			/*
+			 * A record with a list beside its run is marked as short of
+			 * a member, and is short of none where the list is whole.
+			 */
 			if (
 				p !== 0 &&
 				(reader.callSignature(declared) !== TYPE_NONE ||
 					reader.constructSignature(declared) !== TYPE_NONE ||
-					(reader.typeField(declared, TY_SHAPE) &
-						(TYS_INEXACT | TYS_CALLABLE)) !==
-						0)
+					(shape & TYS_CALLABLE) !== 0 ||
+					((shape & TYS_INEXACT) !== 0 &&
+						(extra.length === 0 || extra[0] === 0)))
 			) {
 				return alone;
 			}
 
 			for (let i = 0; i < count; i++) {
-				if (
-					(reader.memberField(first + i, TM_FLAGS) &
-						(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !==
-					0
-				) {
-					indexes = true;
+				const flags = reader.memberField(first + i, TM_FLAGS);
+
+				if ((flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !== 0) {
+					if ((flags & TMF_INDEX_STRING) !== 0) {
+						keys.push(TYPE_STRING);
+					}
+
+					if ((flags & TMF_INDEX_NUMBER) !== 0) {
+						keys.push(TYPE_NUMBER);
+					}
+
 					continue;
 				}
 
@@ -20142,11 +20240,42 @@ export class TypesWalker {
 				names.push(member);
 			}
 
-			if (indexes && indexed) {
+			for (let i = 1; i < extra.length; i += MEMBER_WORDS) {
+				const flags = extra[i + TM_FLAGS];
+
+				if ((flags & TMF_INDEX_KEYED) !== 0) {
+					// A key that is a pattern is compared with no other.
+					if (extra[i + TM_NAME] < TYPE_INTRINSIC_COUNT) {
+						keys.push(extra[i + TM_NAME]);
+					} else {
+						patterns = true;
+					}
+				} else if ((flags & TMF_SYMBOL) !== 0) {
+					const member = reader.string(extra[i + TM_NAME]);
+
+					if (seen.has(member)) {
+						return alone;
+					}
+
+					names.push(member);
+				}
+			}
+
+			if (patterns && patterned) {
 				return alone;
 			}
 
-			indexed ||= indexes;
+			for (let i = 0; i < keys.length; i++) {
+				if (keyed.has(keys[i])) {
+					return alone;
+				}
+			}
+
+			patterned ||= patterns;
+
+			for (let i = 0; i < keys.length; i++) {
+				keyed.add(keys[i]);
+			}
 
 			for (let i = 0; i < names.length; i++) {
 				seen.add(names[i]);
@@ -20421,7 +20550,12 @@ export class TypesWalker {
 		builder.patchType(made, TY_MEMBER_FIRST, run);
 		builder.patchType(made, TY_MEMBER_COUNT, types.length);
 		this.#importSignatures(source, id, made, FOREIGN_DEPTH);
-		this.#importExtra(source, id, made, FOREIGN_DEPTH, inexact);
+
+		if (pieces.length > 1) {
+			this.#importMergedExtra(pieces, order, swaps, made, shape, inexact);
+		} else {
+			this.#importExtra(source, id, made, FOREIGN_DEPTH, inexact);
+		}
 
 		/*
 		 * A class's static members are on its constructor, which is copied
@@ -22617,6 +22751,107 @@ export class TypesWalker {
 		if (construct !== TYPE_NONE) {
 			this.#builder.setConstructSignature(made, construct);
 		}
+	}
+
+	/**
+	 * Brings in what the member runs of a global's declarations leave
+	 * out, as one list: each declaration's in the order the declarations
+	 * are in. The list is whole where every declaration's is, and a
+	 * declaration short of a member with no list of its own leaves it
+	 * short.
+	 * @param pieces Each buffer with the record's type ID in it.
+	 * @param order The pieces' indexes, in the order they are declared.
+	 * @param swaps For each piece, its type parameters and the copy's.
+	 * @param made The copy.
+	 * @param shape The copy's shape, as the first declaration has it.
+	 * @param open Whether the copy leaves out more than the lists say.
+	 * @returns Nothing.
+	 */
+	#importMergedExtra(
+		pieces: [ForeignSource, number][],
+		order: number[],
+		swaps: number[][],
+		made: number,
+		shape: number,
+		open: boolean,
+	): void {
+		const builder = this.#builder;
+		const merged: number[] = [1];
+		let whole = !open;
+
+		for (let o = 0; o < order.length; o++) {
+			const p = order[o];
+			const piece = pieces[p][0];
+			const reader = piece.types.reader;
+			const extra = reader.listItems(reader.extraMembers(pieces[p][1]));
+
+			if (extra.length === 0) {
+				if (
+					(reader.typeField(pieces[p][1], TY_SHAPE) & TYS_INEXACT) !==
+					0
+				) {
+					whole = false;
+				}
+
+				continue;
+			}
+
+			if (extra[0] === 0) {
+				whole = false;
+			}
+
+			const saved = piece.known;
+
+			piece.known = piece.rewritten;
+
+			for (let i = 1; i < extra.length; i += MEMBER_WORDS) {
+				const at = merged.length;
+				const keyed = (extra[i + TM_FLAGS] & TMF_INDEX_KEYED) !== 0;
+
+				for (let word = 0; word < MEMBER_WORDS; word++) {
+					merged.push(extra[i + word]);
+				}
+
+				merged[at + TM_NAME] = keyed
+					? this.#importType(
+							piece,
+							extra[i + TM_NAME],
+							FOREIGN_DEPTH - 1,
+						)
+					: builder.intern(reader.string(extra[i + TM_NAME]));
+				merged[at + TM_TYPE] = this.#instantiate(
+					this.#importType(
+						piece,
+						extra[i + TM_TYPE],
+						FOREIGN_DEPTH - 1,
+					),
+					swaps[p * 2],
+					swaps[p * 2 + 1],
+					MEMBER_LOOKUP_DEPTH,
+				);
+				merged[at + TM_NODE] = 0;
+
+				// As `#importExtra()` leaves out what it cannot list.
+				if (
+					((merged[at + TM_FLAGS] & TMF_SYMBOL) !== 0 &&
+						this.#isMadeName(merged[at + TM_NAME])) ||
+					(keyed && merged[at + TM_NAME] === TYPE_NONE)
+				) {
+					whole = false;
+					merged[at + TM_FLAGS] = 0;
+				}
+			}
+
+			piece.known = saved;
+		}
+
+		if (merged.length === 1) {
+			return;
+		}
+
+		merged[0] = whole ? 1 : 0;
+		builder.setExtraMembers(made, builder.poolList(merged));
+		builder.patchType(made, TY_SHAPE, shape | TYS_INEXACT);
 	}
 
 	/**

@@ -8745,7 +8745,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         name: &[u16],
         depth: u32,
     ) -> u32 {
-        let Some(source) = self.source_of(symbol) else {
+        // A global several scripts declare is asked of the first.
+        let Some(source) = self
+            .source_of(symbol)
+            .or_else(|| self.merged_global(symbol).first().copied())
+        else {
             return TYPE_NONE;
         };
         let declared = match self.hidden_declared.get(&symbol) {
@@ -8804,11 +8808,75 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         adds
     }
 
+    /// The type of a member under a well-known symbol of a global class
+    /// or interface several scripts declare: the member's, where one
+    /// declaration alone writes it once and every declaration lists all
+    /// it has. Two that write it write overloads, or one property twice,
+    /// and a base's is not looked for.
+    fn merged_symbol_member(
+        &mut self,
+        parts: &[usize],
+        toward: usize,
+        declared: u32,
+        name: &[u16],
+    ) -> u32 {
+        let types = self.sources[toward].types;
+        let global = types
+            .string(types.symbol_field(types.type_field(declared, TY_SYMBOL) - 1, SY_NAME))
+            .to_vec();
+        let mut owner: Option<usize> = None;
+        let mut found = TYPE_NONE;
+        let mut optional = false;
+
+        for &part in parts {
+            let foreign = self.sources[part].types;
+            let record = self.foreign_declared(part, &global);
+            let extra = foreign.list_items(foreign.extra_members(record));
+
+            if (foreign.type_field(record, TY_SHAPE) & TYS_INEXACT) != 0
+                && (extra.is_empty() || extra[0] == 0)
+            {
+                return TYPE_NONE;
+            }
+
+            let mut at = 1;
+
+            while at < extra.len() {
+                let flags = extra[at + TM_FLAGS];
+
+                if (flags & TMF_SYMBOL) != 0 && foreign.string(extra[at + TM_NAME]) == name {
+                    if owner.is_some() {
+                        return TYPE_NONE;
+                    }
+
+                    owner = Some(part);
+                    found = extra[at + TM_TYPE];
+                    optional = (flags & TMF_OPTIONAL) != 0;
+                }
+
+                at += MEMBER_WORDS;
+            }
+        }
+
+        let Some(owner) = owner else {
+            return TYPE_NONE;
+        };
+        let brought = self.import_type(owner, found, FOREIGN_DEPTH);
+        let read = if brought != TYPE_NONE && optional {
+            self.union(&[brought, TYPE_UNDEFINED], 0)
+        } else {
+            brought
+        };
+
+        self.reparametered(owner, toward, &global, read)
+    }
+
     /// The type of a member under a well-known symbol of a class or
     /// interface another buffer holds, brought into this one:
     /// `foreign_member()`, read off the list beside the member run. A type
     /// another buffer or the file itself adds to is not read, since what
-    /// is added may be an overload of the member.
+    /// is added may be an overload of the member; a global several
+    /// scripts declare is read where one of them alone has the member.
     fn foreign_symbol_member(
         &mut self,
         source: usize,
@@ -8817,7 +8885,6 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         depth: u32,
     ) -> u32 {
         if depth == 0
-            || !self.merged_parts(source, declared).is_empty()
             || (self.library == Some(source)
                 && !self.globals.is_empty()
                 && !self.added_to(source, declared).is_empty())
@@ -8825,6 +8892,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         {
             return TYPE_NONE;
         }
+
+        let parts = self.merged_parts(source, declared);
 
         let types = self.sources[source].types;
         let origin = self.sources[source].origin;
@@ -8839,6 +8908,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     return TYPE_NONE;
                 }
             }
+        }
+
+        if !parts.is_empty() {
+            return self.merged_symbol_member(&parts, source, declared, name);
         }
 
         let extra = types.list_items(types.extra_members(declared));
@@ -17138,31 +17211,43 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let name = types.string(types.symbol_field(types.type_field(id, TY_SYMBOL) - 1, SY_NAME));
         let mut pieces: Vec<(usize, u32)> = Vec::new();
         let mut seen: HashSet<&[u16]> = HashSet::new();
-        let mut indexed = false;
+        let mut keyed: HashSet<u32> = HashSet::new();
+        let mut patterned = false;
 
         for (p, &part) in parts.iter().enumerate() {
             let foreign = self.sources[part].types;
             let declared = self.foreign_declared(part, name);
             let first = foreign.type_field(declared, TY_MEMBER_FIRST);
             let count = foreign.type_field(declared, TY_MEMBER_COUNT);
+            let shape = foreign.type_field(declared, TY_SHAPE);
+            let extra = foreign.list_items(foreign.extra_members(declared));
             let mut names: Vec<&[u16]> = Vec::new();
-            let mut indexes = false;
+            let mut keys: Vec<u32> = Vec::new();
+            let mut patterns = false;
 
+            // A record with a list beside its run is marked as short of a
+            // member, and is short of none where the list is whole.
             if p != 0
                 && (foreign.call_signature(declared) != TYPE_NONE
                     || foreign.construct_signature(declared) != TYPE_NONE
-                    || (foreign.type_field(declared, TY_SHAPE) & (TYS_INEXACT | TYS_CALLABLE))
-                        != 0)
+                    || (shape & TYS_CALLABLE) != 0
+                    || ((shape & TYS_INEXACT) != 0 && (extra.is_empty() || extra[0] == 0)))
             {
                 return alone;
             }
 
             for i in 0..count {
-                if (foreign.member_field(first + i, TM_FLAGS)
-                    & (TMF_INDEX_STRING | TMF_INDEX_NUMBER))
-                    != 0
-                {
-                    indexes = true;
+                let flags = foreign.member_field(first + i, TM_FLAGS);
+
+                if (flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) != 0 {
+                    if (flags & TMF_INDEX_STRING) != 0 {
+                        keys.push(TYPE_STRING);
+                    }
+
+                    if (flags & TMF_INDEX_NUMBER) != 0 {
+                        keys.push(TYPE_NUMBER);
+                    }
+
                     continue;
                 }
 
@@ -17175,11 +17260,37 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 names.push(member);
             }
 
-            if indexes && indexed {
+            let mut at = 1;
+
+            while at < extra.len() {
+                let flags = extra[at + TM_FLAGS];
+
+                if (flags & TMF_INDEX_KEYED) != 0 {
+                    // A key that is a pattern is compared with no other.
+                    if extra[at + TM_NAME] < TYPE_INTRINSIC_COUNT {
+                        keys.push(extra[at + TM_NAME]);
+                    } else {
+                        patterns = true;
+                    }
+                } else if (flags & TMF_SYMBOL) != 0 {
+                    let member = foreign.string(extra[at + TM_NAME]);
+
+                    if seen.contains(member) {
+                        return alone;
+                    }
+
+                    names.push(member);
+                }
+
+                at += MEMBER_WORDS;
+            }
+
+            if (patterns && patterned) || keys.iter().any(|key| keyed.contains(key)) {
                 return alone;
             }
 
-            indexed |= indexes;
+            patterned |= patterns;
+            keyed.extend(keys);
             seen.extend(names);
             pieces.push((part, declared));
         }
@@ -17394,7 +17505,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.builder
             .patch_type(made, TY_MEMBER_COUNT, member_types.len() as u32);
         self.import_signatures(source, id, made, FOREIGN_DEPTH);
-        self.import_extra(source, id, made, FOREIGN_DEPTH, inexact);
+
+        if pieces.len() > 1 {
+            self.import_merged_extra(&pieces, &order, &swaps, made, shape, inexact);
+        } else {
+            self.import_extra(source, id, made, FOREIGN_DEPTH, inexact);
+        }
 
         // A class's static members are on its constructor, which is copied
         // beside it, so a reader finds them for a class that extends this
@@ -19128,6 +19244,90 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         if construct != TYPE_NONE {
             self.builder.set_construct_signature(made, construct);
         }
+    }
+
+    /// Brings in what the member runs of a global's declarations leave
+    /// out, as one list: each declaration's in the order the declarations
+    /// are in. The list is whole where every declaration's is, and a
+    /// declaration short of a member with no list of its own leaves it
+    /// short. `swaps` holds each piece's type parameters and the copy's,
+    /// `shape` the copy's shape as the first declaration has it, and
+    /// `open` says the copy leaves out more than the lists say.
+    fn import_merged_extra(
+        &mut self,
+        pieces: &[(usize, u32)],
+        order: &[usize],
+        swaps: &[(Vec<u32>, Vec<u32>)],
+        made: u32,
+        shape: u32,
+        open: bool,
+    ) {
+        let mut merged: Vec<u32> = vec![1];
+        let mut whole = !open;
+
+        for &p in order {
+            let (piece, record) = pieces[p];
+            let types = self.sources[piece].types;
+            let extra = types.list_items(types.extra_members(record));
+
+            if extra.is_empty() {
+                if (types.type_field(record, TY_SHAPE) & TYS_INEXACT) != 0 {
+                    whole = false;
+                }
+
+                continue;
+            }
+
+            if extra[0] == 0 {
+                whole = false;
+            }
+
+            let entered = self.enter_copy(piece);
+            let mut i = 1;
+
+            while i < extra.len() {
+                let at = merged.len();
+                let keyed = (extra[i + TM_FLAGS] & TMF_INDEX_KEYED) != 0;
+
+                merged.extend_from_slice(&extra[i..i + MEMBER_WORDS]);
+                merged[at + TM_NAME] = if keyed {
+                    self.import_type(piece, extra[i + TM_NAME], FOREIGN_DEPTH - 1)
+                } else {
+                    self.builder.intern(types.string(extra[i + TM_NAME]))
+                };
+
+                let brought = self.import_type(piece, extra[i + TM_TYPE], FOREIGN_DEPTH - 1);
+
+                merged[at + TM_TYPE] =
+                    self.instantiate(brought, &swaps[p].0, &swaps[p].1, MEMBER_LOOKUP_DEPTH);
+                merged[at + TM_NODE] = 0;
+
+                // As `import_extra()` leaves out what it cannot list.
+                if ((merged[at + TM_FLAGS] & TMF_SYMBOL) != 0
+                    && self.is_made_name(merged[at + TM_NAME]))
+                    || (keyed && merged[at + TM_NAME] == TYPE_NONE)
+                {
+                    whole = false;
+                    merged[at + TM_FLAGS] = 0;
+                }
+
+                i += MEMBER_WORDS;
+            }
+
+            self.leave_copy(piece, entered);
+        }
+
+        if merged.len() == 1 {
+            return;
+        }
+
+        merged[0] = u32::from(whole);
+
+        let pool = self.builder.pool_list(&merged);
+
+        self.builder.set_extra_members(made, pool);
+        self.builder
+            .patch_type(made, TY_SHAPE, shape | TYS_INEXACT);
     }
 
     /// Brings in what an object type's member run leaves out. `open`

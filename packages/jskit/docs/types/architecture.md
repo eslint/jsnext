@@ -2158,11 +2158,25 @@ what, if anything, they make between them:
   enum, declarations whose type parameters differ — is read from none
   of them.
 
-The copy lists every member where the parts add up: no member name twice,
-at most one index signature, and no part after the first that is called
-or constructed. Where they do not, it is the first part alone, marked
-`TYS_INEXACT`, so the queries answer for a member it has and decline to
-list them all. The class comes first among the parts, since it is the
+The copy lists every member where the parts add up: no member name
+twice, under a name or under a symbol, no two index signatures for one
+key, and no part after the first that is called, constructed, or itself
+short of a member. A key is `string`, `number`, or `symbol`; one
+that is a pattern is compared with no other, so two parts with a pattern
+each do not add up. Where they do not, the copy is the first part alone,
+marked `TYS_INEXACT`, so the queries answer for a member it has and
+decline to list them all.
+
+What each part keeps beside its member run — its members under a symbol
+and the index signatures keyed by anything but `string` or `number`
+— is one list on the copy too, made by `#importMergedExtra()` in the
+order the member run is in. A part with such a list is marked
+`TYS_INEXACT` itself and is short of nothing where its list says it is
+whole, which is the test for a part after the first; the copy's list is
+whole where every part's is. A member under a well-known symbol is read
+by `#mergedSymbolMember()`: the member's type where one part alone
+writes it, once, and every part lists all it has. Two that write it
+write overloads or one property twice, and a base's is not looked for. The class comes first among the parts, since it is the
 declaration with a constructor to copy beside it.
 
 The members are listed in the order the checker merges declarations:
