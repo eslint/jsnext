@@ -317,6 +317,99 @@ x; b.d; N.v; L.y; L.z;`,
 		}
 	});
 
+	test("inferTypes parity: the symbols and index signatures of a merged global", () => {
+		const programs = [
+			[
+				"declare const s: Settings; s; s[Symbol.iterator]; s[Symbol.toPrimitive]; s.a; s.b;",
+				"interface Settings { a: 1; [Symbol.iterator]: 2 }",
+				"interface Settings { b: 3; [Symbol.toPrimitive]: 4 }",
+			],
+			[
+				"declare const s: Settings; s; s[Symbol.toPrimitive]; s.a; s.b;",
+				"interface Settings { a: 1 }",
+				"interface Settings { b: 3; [Symbol.toPrimitive]: 4 }",
+			],
+			[
+				"declare const s: Settings; s; s[1]; s.zzz; s.a;",
+				"interface Settings { a: 1; [key: number]: 2 }",
+				"interface Settings { b: 1; [key: symbol]: 3 }",
+			],
+			[
+				"declare const s: Settings; s; s[1]; s.zzz; s.a;",
+				"interface Settings { a: 1 }",
+				"interface Settings { b: 1; [key: string]: 1 }",
+			],
+			[
+				"declare const s: Settings; s; s[Symbol.iterator]; s[Symbol.toPrimitive]; s[Symbol.asyncIterator];",
+				"interface Settings { a: 1; [Symbol.iterator]: 2 }",
+				"interface Settings { b: 3; [Symbol.toPrimitive]: 4 }",
+			],
+			[
+				"declare const s: Settings; s; s[Symbol.iterator]; s[Symbol.toPrimitive];",
+				"interface Settings { a: 1; [Symbol.iterator]: 2 }",
+				"declare class Settings { b: 3; [Symbol.toPrimitive]: 4 }",
+			],
+			[
+				"declare const s: Settings; s; s[Symbol.iterator];",
+				"interface Settings { a: 1; [Symbol.iterator]: 2 }",
+				"interface Settings { b: 3; [Symbol.iterator]: 2 }",
+			],
+			[
+				"declare const s: Box<string>; s; s[Symbol.iterator]; s[Symbol.toPrimitive]; s.a; s.b; s[Symbol.asyncIterator];",
+				"interface Box<T> { a: T; [Symbol.iterator]: T }",
+				"interface Box<T> { b: T[]; [Symbol.toPrimitive]?: T; [key: symbol]: T | undefined }",
+			],
+			[
+				"declare const s: Settings; s; s[Symbol.iterator]; s[Symbol.toPrimitive];",
+				"interface Settings { a: 1; [Symbol.iterator](): 2 }",
+				"interface Settings { b: 3; [Symbol.iterator](x: 1): 2; [Symbol.toPrimitive]: 5 }",
+			],
+			[
+				"declare const s: Settings; s; s[1]; s.a; s.zz;",
+				"interface Settings { a: 1; [k: string]: 1 | 2 }",
+				"interface Settings { [k: number]: 2 }",
+			],
+			[
+				"declare const s: Settings; s; s[Symbol.iterator]; s[Symbol.toPrimitive]; s[Symbol.asyncIterator];",
+				"interface Base { [Symbol.asyncIterator]: 9; z: 1 } interface Settings extends Base { a: 1; [Symbol.iterator]: 2 }",
+				"interface Settings { b: 3; [Symbol.toPrimitive]: 4 }",
+			],
+			[
+				"declare const s: Settings; s; s[Symbol.toPrimitive];",
+				"declare const mine: unique symbol; interface Settings { a: 1; [mine]: 2 }",
+				"interface Settings { b: 3; [Symbol.toPrimitive]: 4 }",
+			],
+			[
+				"declare const s: Settings; s; s[Symbol.iterator]; s[Symbol.toPrimitive]; Settings; Settings[Symbol.hasInstance];",
+				"declare class Settings { a: 1; [Symbol.iterator]: 2; static [Symbol.species]: 1 }",
+				"interface Settings { b: 3; [Symbol.toPrimitive]: 4 }",
+			],
+			[
+				"interface Settings { c: 1; [Symbol.asyncIterator]: 7 } declare const s: Settings; s; s[Symbol.iterator]; s[Symbol.asyncIterator];",
+				"interface Settings { a: 1; [Symbol.iterator]: 2 }",
+				"interface Settings { b: 3; [Symbol.toPrimitive]: 4 }",
+			],
+		];
+
+		for (const [main, ...declared] of programs) {
+			const globals = declared.map(code => {
+				const parsed = jskit.parse(code);
+
+				return jskit.inferTypes(parsed, jskit.analyze(parsed));
+			});
+
+			for (const given of [globals, globals.toReversed()]) {
+				const parsed = jskit.parse(main);
+
+				assertParity(() =>
+					jskit.inferTypes(parsed, jskit.analyze(parsed), {
+						globals: given,
+					}),
+				);
+			}
+		}
+	});
+
 	test("inferTypes parity: a global another file declares", () => {
 		const ambient = jskit.parse(
 			[
