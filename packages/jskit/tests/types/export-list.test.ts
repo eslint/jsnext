@@ -78,11 +78,12 @@ export declare function g(): void;
 export const arrow = () => 1;`;
 
 		expect(meaningsOf(code)).toEqual([
+			// The functions first, as the checker binds them.
+			"f: value",
+			"g: value",
 			"a: value",
 			"b: value",
 			"c: value",
-			"f: value",
-			"g: value",
 			"arrow: value",
 		]);
 	});
@@ -279,8 +280,8 @@ export interface Shape {}
 export namespace Shape { export const unit = 1; }`;
 
 		expect(meaningsOf(code)).toEqual([
-			"Widget: both namespace",
 			"helper: value namespace",
+			"Widget: both namespace",
 			"Color: both namespace",
 			"Shape: both namespace",
 		]);
@@ -394,11 +395,11 @@ export default function main() {}`;
 		const byName = new Map(exported.map(entry => [entry.name, entry]));
 
 		expect([...byName.keys()]).toEqual([
+			"default",
 			"old",
 			"value",
 			"Shape",
 			"Widget",
-			"default",
 		]);
 		expect(byName.get("old")!.isDeprecated).toBe(true);
 		expect(byName.get("value")!.isDeprecated).toBe(false);
@@ -459,6 +460,83 @@ export { old };`;
 			"Shape: type",
 			"Widget: both",
 		]);
+	});
+
+	it("lists the names in the order the checker binds them", () => {
+		// A function declaration first, exported where it is declared;
+		// one a list names later is listed where the list is.
+		expect(
+			typeExportsOf(
+				buffersOf(`export const a = 1;
+export function f() {}
+const z = 2; function late() {}
+export { z, late };
+export default function d() {}
+export function over(x: string): void;
+export function over(x: number): void;
+export function over(x: unknown) {}
+export class C {}
+export const [p, { q, r: [s] }, ...rest] = [1, { q: 2, r: [3] }, 4];
+export declare function g(): void;`).types,
+			).map(entry => entry.name),
+		).toEqual([
+			"f",
+			"default",
+			"over",
+			"g",
+			"a",
+			"z",
+			"late",
+			"C",
+			"p",
+			"q",
+			"s",
+			"rest",
+		]);
+	});
+
+	/**
+	 * The names of the object \`export * as whole\` makes of a module.
+	 * @param module The module's source text.
+	 * @returns The names \`getPropertyNames()\` lists, or \`null\`.
+	 */
+	function wholeOf(module: string): string[] | null {
+		const code = `export * as whole from "./other.js";`;
+		const { parsed, types } = buffersOf(code, {
+			"./other.js": buffersOf(module).types,
+		});
+		const queries = new Types(types, parsed);
+
+		return queries.propertyNamesById(
+			typeExportsOf(types).find(entry => entry.name === "whole")!
+				.valueTypeId,
+		);
+	}
+
+	it("makes a module an object of every value it exports", () => {
+		// A value whose type is not known is a member all the same.
+		expect(
+			wholeOf(`declare function anyOf(): any;
+export const a = 1; export let w; export function f() {}
+export const deep = anyOf().x.y; export interface I {} export type T = 1;
+export enum E { A } export declare namespace OnlyTypes { type X = 1 }
+export const [p, q] = [1, 2];`),
+		).toEqual(["f", "a", "w", "deep", "E", "p", "q"]);
+	});
+
+	it("does not list a module whose exports are not all known", () => {
+		// What is assigned, what another file exports, and an alias.
+		expect(wholeOf(`const api = { join() {} }; export = api;`)).toBeNull();
+		expect(wholeOf(`export = { a: 1 };`)).toBeNull();
+		expect(
+			wholeOf(`export const a = 1; export * from "nowhere";`),
+		).toBeNull();
+		expect(
+			wholeOf(`export const a = 1; export { x } from "nowhere";`),
+		).toBeNull();
+		expect(
+			wholeOf(`export enum E { A } export import Alias = E;`),
+		).toBeNull();
 	});
 
 	it("refuses a buffer that is no type buffer", () => {

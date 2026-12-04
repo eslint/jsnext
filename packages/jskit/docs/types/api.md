@@ -998,9 +998,12 @@ TNext>` for a `Generator<number>`. A base that is an array is
 - **`typeExportsOf(types, module?)`** — what a file exports, from its
   type buffer alone, or with a name, what the `declare module "name"`
   of that file exports — none for a module it does not declare: for each name, `{ name, valueTypeId, typeId, isValue, isType,
-isNamespace, isDeprecated, source }`, in source order. A module lists
+isNamespace, isDeprecated, source }`. A module lists
   what its `export` declarations name, a default export under
-  `default`; a script lists the names it declares at its top level.
+  `default` and each name a destructuring pattern declares, in the
+  order the checker binds them: the function declarations it exports
+  where they are declared first, then everything else as written. A
+  script lists the names it declares at its top level, as written.
   `Types` has the same list for its own file as `getExports()`.
 
     It is how a name is followed from one file into another. A rule

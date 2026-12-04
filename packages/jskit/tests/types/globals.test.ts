@@ -1573,7 +1573,8 @@ export { x as again };`;
 				],
 			],
 			["cls", [["export=", ["value", "type"]]]],
-			["expr", []],
+			// What an expression is is not known, and that it is assigned is.
+			["expr", [["export=", []]]],
 		]);
 
 		// A file's own is listed with its exports.
@@ -1919,11 +1920,11 @@ declare const late: NS.Inner; late.v;`),
 		expect(typeExportsOf(buffer).map(found => found.name)).toEqual(["own"]);
 		expect(tree.modules).toEqual([]);
 		expect(tree.globals.map(found => [found.name, found.meaning])).toEqual([
+			["load", ["value"]],
 			["Settings", ["type"]],
 			["Once", ["type"]],
 			["Fresh", []],
 			["config", ["value"]],
-			["load", ["value"]],
 			["Point", ["value", "type"]],
 			["NS", ["value", "namespace"]],
 			["Alias", ["type"]],
