@@ -7081,6 +7081,15 @@ export class Types<TNode extends number = number> {
 			return false;
 		}
 
+		/*
+		 * Nor does the one a computed key makes: the checker lists none
+		 * for `{ [text]: 1, ...other }`, and what it makes of the key
+		 * then is not read here.
+		 */
+		if (unrecorded.computed !== 0 && unrecorded.spreads.length !== 0) {
+			return false;
+		}
+
 		if (indexed === 1 && unrecorded.size === 1) {
 			for (let i = 0; i < carried.length; i++) {
 				structure.indexes.push(carried[i]);
@@ -7405,6 +7414,94 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
+	 * The primitive an array that can be written to is an array of:
+	 * `number` for a `number[]`. Such an array is a subtype of no
+	 * primitive and of no other such array, and none is one of it, so
+	 * a union keeps it as it is.
+	 * @param type The type ID.
+	 * @returns The element's type ID, or `TYPE_NONE` for any other type:
+	 *      a tuple, a read-only array, which a `number[]` is a subtype
+	 *      of, and an array of anything but one primitive.
+	 */
+	#primitiveArray(type: number): number {
+		const buffer = this.#buffer;
+
+		if (
+			type < TYPE_INTRINSIC_COUNT ||
+			buffer.typeField(type, TY_FLAGS) !== TYF_OBJECT ||
+			(buffer.typeField(type, TY_SHAPE) &
+				(TYS_ARRAY | TYS_TUPLE | TYS_READONLY)) !==
+				TYS_ARRAY
+		) {
+			return TYPE_NONE;
+		}
+
+		const items = buffer.typeField(type, TY_DATA0);
+		const element =
+			buffer.listCount(items) === 1
+				? buffer.listItem(items, 0)
+				: TYPE_NONE;
+
+		return WIDENED_VALUES.indexOf(element) === -1 ? TYPE_NONE : element;
+	}
+
+	/**
+	 * The type of a property of an object literal that is an array of
+	 * one primitive: a name, a member, or a call typed as one, and an
+	 * array literal where nothing around the object literal gives it a
+	 * type, which the checker then reads by its elements alone. Each
+	 * element of the literal has to be one `#widenedValue()` reads as
+	 * the array's primitive: a hole adds `undefined`, and a name whose
+	 * type is a literal may keep it, `1[]`.
+	 * @param value The node index of the property's value.
+	 * @param literal The object literal's type ID.
+	 * @param property The node index of the property.
+	 * @returns The array's type ID, or `TYPE_NONE` for any other value.
+	 */
+	#arrayValue(value: number, literal: number, property: number): number {
+		const reader = this.#reader;
+		const kind = value === 0 ? 0 : reader.kind(value);
+
+		if (
+			kind === N_ArrayExpression
+				? !this.#isFreeLiteral(literal)
+				: kind !== N_Identifier &&
+					kind !== N_MemberExpression &&
+					kind !== N_CallExpression
+		) {
+			return TYPE_NONE;
+		}
+
+		const type = this.#resolved(
+			this.#buffer.typeOfNode(typeNodeHandle(reader, value)),
+		);
+
+		const element = this.#primitiveArray(type);
+
+		if (element === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		if (kind === N_ArrayExpression) {
+			const elements = reader.field(value, NODE_A);
+			const size = reader.listSize(elements);
+
+			for (let i = 0; i < size; i++) {
+				const item = reader.listItem(elements, i);
+
+				if (
+					item === 0 ||
+					this.#widenedValue(item, property) !== element
+				) {
+					return TYPE_NONE;
+				}
+			}
+		}
+
+		return type;
+	}
+
+	/**
 	 * Whether a type is the empty object type, `{}`: an object type with
 	 * no member, no signature, and nothing its record leaves out.
 	 * @param type The type ID.
@@ -7483,6 +7580,7 @@ export class Types<TNode extends number = number> {
 
 		let ordered = WIDENED_VALUES.filter(type => types.indexOf(type) !== -1);
 		let object = TYPE_NONE;
+		let array = TYPE_NONE;
 		let empty = TYPE_NONE;
 		let reduced = true;
 
@@ -7493,6 +7591,21 @@ export class Types<TNode extends number = number> {
 			}
 
 			if (types[i] < TYPE_INTRINSIC_COUNT) {
+				continue;
+			}
+
+			/*
+			 * An array of one primitive stands beside the primitives.
+			 * Two of different primitives are listed in the order the
+			 * checker made them in, which nothing here says.
+			 */
+			const element = this.#primitiveArray(types[i]);
+
+			if (element !== TYPE_NONE) {
+				reduced &&=
+					array === TYPE_NONE ||
+					this.#primitiveArray(array) === element;
+				array = types[i];
 				continue;
 			}
 
@@ -7510,10 +7623,12 @@ export class Types<TNode extends number = number> {
 
 		if (empty !== TYPE_NONE) {
 			ordered = [empty];
-		} else if (!reduced) {
+		} else if (!reduced || (array !== TYPE_NONE && object !== TYPE_NONE)) {
 			return null;
 		} else if (object !== TYPE_NONE) {
 			ordered.push(object);
+		} else if (array !== TYPE_NONE) {
+			ordered.push(array);
 		}
 
 		if (types.indexOf(TYPE_NULL) !== -1) {
@@ -7588,10 +7703,21 @@ export class Types<TNode extends number = number> {
 					continue;
 				}
 
-				const value = this.#widenedValue(
+				let value = this.#widenedValue(
 					reader.field(property, NODE_B),
 					property,
 				);
+
+				if (
+					value === TYPE_NONE &&
+					(reader.flags(property) & MKIND_MASK) >>> MKIND_SHIFT === 0
+				) {
+					value = this.#arrayValue(
+						reader.field(property, NODE_B),
+						type,
+						property,
+					);
+				}
 
 				// A member under a symbol is no part of a string's index.
 				if (!this.#isUnderSymbol(property)) {
