@@ -934,10 +934,41 @@ function gradeProperties(names, type, checker, sourceFile) {
 
 	const expected = checker.getPropertiesOfType(type).map(propertyName);
 
-	return expected.length === names.length &&
-		expected.every(name => names.includes(name))
+	if (
+		expected.length !== names.length ||
+		!expected.every(name => names.includes(name))
+	) {
+		return "disagree";
+	}
+
+	// The order several files' declarations merge in is a claim too.
+	return !mergedAcrossGlobals(type) ||
+		expected.every((name, index) => name === names[index])
 		? "agree"
 		: "disagree";
+}
+
+/**
+ * Whether a type is one global several of the files given as globals
+ * each declare part of, and no other file does. The order of such a
+ * type's members is the order the checker merges those files in, which
+ * the analysis claims to list them by; any other type's list is graded
+ * as a set.
+ * @param type The checker's type.
+ * @returns `true` for a type merged from two or more of those files.
+ */
+function mergedAcrossGlobals(type) {
+	const declarations = (type.target ?? type).symbol?.declarations;
+
+	if (declarations === undefined) {
+		return false;
+	}
+
+	const files = new Set(
+		declarations.map(declaration => declaration.getSourceFile().fileName),
+	);
+
+	return files.size >= 2 && [...files].every(file => globalFiles.has(file));
 }
 
 /**
