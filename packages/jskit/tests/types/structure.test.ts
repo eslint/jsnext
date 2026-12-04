@@ -618,17 +618,104 @@ one; same; every; method; getter; named; declared; nothing; list; symbol; negati
 			"getter",
 			"named",
 			"declared",
-			"list",
 			"negative",
 		]) {
 			expect(indexesAt(code, `${name};`)).toEqual(["[string]: unknown"]);
 		}
+
+		// An array of one primitive stands beside the primitives.
+		expect(indexesAt(code, "list;")).toEqual([
+			"[string]: number | number[]",
+		]);
 
 		// `null` is itself, and a member under a symbol is no part of it.
 		expect(indexesAt(code, "nothing;")).toEqual([
 			"[string]: number | null",
 		]);
 		expect(indexesAt(code, "symbol;")).toEqual(["[string]: number"]);
+	});
+
+	it("types an index signature by a property that is an array of one primitive", () => {
+		const code = `declare const text: string; declare const count: number;
+declare const numbers: number[]; declare const strings: string[];
+declare const frozen: readonly number[]; declare const pair: [1, 2];
+declare const one: 1; const own = 1; class K { k = 1 } declare const k: K;
+const alone = { [text]: [1] };
+const beside = { [text]: "x", a: [1], b: 2 };
+const twice = { [text]: 1, a: [1], b: [2, 3] };
+const named = { [text]: 1, a: numbers, b: [1] };
+const called = { [text]: 1, a: numbers.slice() };
+const nullish = { [text]: [true], a: null, b: undefined };
+const under = { [count]: [1], 0: "s", a: ["t"] };
+const empty = { [text]: 1, a: [1], b: {} };
+const two = { [text]: 1, a: numbers, b: strings };
+const readonly = { [text]: 1, a: frozen };
+const tuple = { [text]: 1, a: pair };
+const kept = { [text]: 1, a: [one] };
+const widened = { [text]: 1, a: [own] };
+const mixed = { [text]: 1, a: [1, "s"] };
+const hole = { [text]: 1, a: [, 1] };
+const none = { [text]: 1, a: [] };
+const nested = { [text]: 1, a: [[1]] };
+const spread = { [text]: 1, a: [...numbers] };
+const object = { [text]: k, a: [1] };
+const method = { [text]: 1, a: [1], m() {} };
+const getter = { [text]: 1, get a() { return [1]; } };
+alone; beside; twice; named; called; nullish; under; empty; two; readonly;
+tuple; kept; widened; mixed; hole; none; nested; spread; object; method; getter;`;
+
+		expect(indexesAt(code, "alone;")).toEqual(["[string]: number[]"]);
+
+		// After the primitives, and before `null` and `undefined`.
+		expect(indexesAt(code, "beside;")).toEqual([
+			"[string]: string | number | number[]",
+		]);
+		expect(indexesAt(code, "nullish;")).toEqual([
+			"[string]: boolean[] | null | undefined",
+		]);
+
+		// One type however many properties are that array.
+		expect(indexesAt(code, "twice;")).toEqual([
+			"[string]: number | number[]",
+		]);
+		expect(indexesAt(code, "named;")).toEqual([
+			"[string]: number | number[]",
+		]);
+		expect(indexesAt(code, "called;")).toEqual([
+			"[string]: number | number[]",
+		]);
+
+		// A number's is made of the properties under a number alone.
+		expect(indexesAt(code, "under;")).toEqual([
+			"[number]: string | number[]",
+		]);
+
+		// An array is a subtype of `{}` as everything else is.
+		expect(indexesAt(code, "empty;")).toEqual(["[string]: {}"]);
+
+		/*
+		 * Two arrays are listed in the order the checker made them in; a
+		 * `number[]` is a subtype of a read-only one; a tuple, a kept
+		 * literal, a hole, and a union are no array of one primitive; and
+		 * an object type beside an array is compared by structure.
+		 */
+		for (const name of [
+			"two",
+			"readonly",
+			"tuple",
+			"kept",
+			"widened",
+			"mixed",
+			"hole",
+			"none",
+			"nested",
+			"spread",
+			"object",
+			"method",
+			"getter",
+		]) {
+			expect(indexesAt(code, `${name};`)).toEqual(["[string]: unknown"]);
+		}
 	});
 
 	it("lists what an object literal spreads in of a class's instance", () => {

@@ -140,7 +140,10 @@ describe("an object literal's index signature", () => {
 		expect(indexesOf(`{ [k]: {}, get g() { return 1; } }`)).toEqual([
 			"[string]: ?",
 		]);
-		expect(indexesOf(`{ [k]: {}, z: [1] }`)).toEqual(["[string]: ?"]);
+		expect(indexesOf(`{ [k]: {}, z: [1, "s"] }`)).toEqual(["[string]: ?"]);
+
+		// An array of one primitive is a subtype of `{}` like any other.
+		expect(indexesOf(`{ [k]: {}, z: [1] }`)).toEqual(["[string]: {}"]);
 
 		// A function beside anything but `{}` is compared by the checker.
 		expect(indexesOf(`{ [k]: 1, y: () => 1 }`)).toEqual(["[string]: ?"]);

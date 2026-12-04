@@ -861,10 +861,19 @@ TNext>` for a `Generator<number>`. A base that is an array is
           that is the empty object literal needs no comparing: every
           type but `null` and `undefined` is a subtype of `{}`, so
           `{ [count]: 1, 5: {} }` answers `{}`, beside functions and
-          methods too. The `typeId` is `TYPE_NONE` for a literal with
-          any other property — an array, an object literal with
-          properties, an accessor, a function with no `{}` beside it
-          — or a name whose type is a literal. A number's is made of the properties under a
+          methods too. An array of one of those four primitives that
+          can be written to is a subtype of none of them and of no
+          other such array, so it stands beside them:
+          `number | number[]` for `{ [text]: 1, a: [1] }`. It is read
+          off a name, a member, or a call typed as one, and off an
+          array literal whose every element is a value of that
+          primitive as a property's is. Two such arrays of different
+          primitives are not answered, since the checker lists them
+          in the order it made them in, nor one beside a class or an
+          interface. The `typeId` is `TYPE_NONE` for a literal with
+          any other property — any other array, a tuple, an object
+          literal with properties, an accessor, a function with no
+          `{}` beside it — or a name whose type is a literal. A number's is made of the properties under a
           number alone — a key computed from a number, and a name a
           number reads back as, `5`, `"5"`, `0x10`, `Infinity`, and
           not `"5.0"` or `5n` — so `{ [count]: 1, a: "s", 5: true }`
@@ -879,7 +888,8 @@ TNext>` for a `Generator<number>`. A base that is an array is
           as constant. A literal that is one spread and nothing else,
           `{ ...indexed }`, has the signatures of what it spreads,
           none of them readonly, and one with anything beside the
-          spread has none. A type with a call or a construct
+          spread has none. One with a computed key beside a spread,
+          `{ [text]: 1, ...other }`, is `null`. A type with a call or a construct
           signature lists its own, `[symbol]: 1` for
           `{ (): void; [key: symbol]: 1 }`, though its members are not
           listed: a function's members add no index signature. An
