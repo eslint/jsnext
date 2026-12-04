@@ -993,6 +993,11 @@ pub struct TypesWalker<'a, 'b> {
     /// is where the class's static members are. A static member is inherited
     /// through the base *constructor*, and heritage names the base instance.
     constructors: HashMap<u32, u32>,
+
+    /// The instance type IDs of the classes whose static members are not
+    /// all known: one with a static member under a key the walk has no
+    /// name for, or one that extends something its record does not list.
+    open_statics: HashSet<u32>,
     unknown_enum_members: HashSet<u32>,
 
     /// Enum member type ID to the value it folds to, for the members whose
@@ -1611,6 +1616,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             iterators: HashMap::new(),
             async_iterators: HashMap::new(),
             constructors: HashMap::new(),
+            open_statics: HashSet::new(),
             unknown_enum_members: HashSet::new(),
             enum_member_values: HashMap::new(),
             templates: HashMap::new(),
@@ -8370,7 +8376,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         // A class's constructor inherits the static members of the classes
         // its instance extends: those of this file, since a base of
-        // another has its statics there.
+        // another has its statics there. One that extends nothing is a
+        // function like any other, and has what `Function` declares,
+        // `[Symbol.hasInstance]` say, where every static member it has
+        // is known.
         if (shape & TYS_CONSTRUCTOR) != 0 {
             let instance = self.builder.type_field(type_id, TY_DATA1);
 
@@ -8380,6 +8389,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             let pool = self.builder.type_field(instance, TY_DATA0);
             let count = self.builder.pool_count(pool);
+            let mut alone = !self.open_statics.contains(&instance);
 
             for i in 0..count {
                 let mut extended = self.builder.pool_item(pool, i);
@@ -8403,12 +8413,31 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     None => TYPE_NONE,
                 };
 
+                // A base answers for itself, `Function` and all.
+                alone = false;
+
                 if found != TYPE_NONE {
                     return found;
                 }
             }
 
-            return TYPE_NONE;
+            if !alone || self.is_made_name(name) {
+                return TYPE_NONE;
+            }
+
+            let Some(library) = self.library else {
+                return TYPE_NONE;
+            };
+            let units: Vec<u16> = "Function".encode_utf16().collect();
+            let declared = self.foreign_declared(library, &units);
+
+            if declared == TYPE_NONE {
+                return TYPE_NONE;
+            }
+
+            let member = self.builder.string_at(name).to_vec();
+
+            return self.foreign_symbol_member(library, declared, &member, depth);
         }
 
         // Heritage: `extends` bases of classes and interfaces.
@@ -13210,6 +13239,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         self.note_extra(instance);
         let (static_first, static_count) = self.write_members(&static_entries);
+
+        if open || self.written_open {
+            self.open_statics.insert(instance);
+        }
+
         let static_extra = if self.written_extra.is_empty() {
             0
         } else {

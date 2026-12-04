@@ -610,8 +610,14 @@ The rules are fixed and conservative. The ones worth knowing:
   finds no member goes on to be read as any other computed key is. A
   static member is read off the class itself, `Made[Symbol.hasInstance]`,
   from the list its constructor keeps and from those of the classes of
-  this file it extends; a class with none is not read as a `Function`,
-  whose own member the walk does not look for. Where no member is under
+  this file it extends. A class is a function too, so one with no such
+  member has `Function`'s, `Plain[Symbol.hasInstance]`, read from the
+  library's buffer once the class and every class it extends are known
+  to declare none: `#openStatics` holds the classes that are not, one
+  with a static member under a key the walk has no name for and one
+  that extends something its record does not list. A function is not
+  read so, since an assignment, `f[Symbol.hasInstance] = 1`, may give
+  it a member of its own. Where no member is under
   the symbol, `#symbolIndex()` reads it by an index signature, one
   keyed by `symbol` and a string's where there is none, as the checker
   does. A member comes before a signature, so that answers only for a

@@ -279,15 +279,62 @@ A[Symbol.species]; A[key]; A[made]; A[Symbol.hasInstance]; a[key]; SubG[key]; Su
 	});
 
 	it("is not read off a class for a member it may have unseen", () => {
-		// `Function`'s own, a base this file does not declare, and a
-		// class reached through `typeof`.
+		// A base this file does not declare, a class reached through
+		// `typeof`, and a symbol neither the class nor `Function` has.
 		expect(
 			statements(
 				`declare const key: unique symbol; class Plain { a = 1 } class A { static [key] = 1 } class ExtU extends Unknown { static [Symbol.species] = 1 }
 declare const M: typeof A;
-Plain[Symbol.hasInstance]; ExtU[key]; M[key]; A[Symbol.iterator];`,
+ExtU[key]; M[key]; A[Symbol.iterator]; Plain[key]; ExtU[Symbol.hasInstance]; M[Symbol.hasInstance];`,
 			),
-		).toEqual(["unknown", "unknown", "unknown", "unknown"]);
+		).toEqual([
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+		]);
+	});
+
+	it("is read off Function for a class that declares none", () => {
+		// A class is a function, and so are the classes that extend it.
+		expect(
+			statements(
+				`const made = Symbol("m");
+class Plain { a = 1 } class Sub extends Plain { static [Symbol.iterator]() { return 1; } } class Deep extends Sub {}
+class Gen<T> { v!: T } class GenSub extends Gen<string> {} const Expr = class {}; abstract class Abs {} declare class Decl {}
+class Made { static [made] = 1 } class Own { static [Symbol.hasInstance](v: unknown) { return true; } } class OwnSub extends Own {}
+function outer() { class Inner { static check() { return this[Symbol.hasInstance]; } } return Inner.check(); }
+Plain[Symbol.hasInstance]; Sub[Symbol.hasInstance]; Deep[Symbol.hasInstance]; Deep[Symbol.iterator]; GenSub[Symbol.hasInstance]; Expr[Symbol.hasInstance]; Abs[Symbol.hasInstance]; Decl[Symbol.hasInstance]; Made[Symbol.hasInstance]; OwnSub[Symbol.hasInstance]; outer(); Plain[Symbol.hasInstance](1);`,
+			),
+		).toEqual([
+			"(any) => boolean",
+			"(any) => boolean",
+			"(any) => boolean",
+			"() => number",
+			"(any) => boolean",
+			"(any) => boolean",
+			"(any) => boolean",
+			"(any) => boolean",
+			"(any) => boolean",
+			"(unknown) => boolean",
+			"(any) => boolean",
+			"boolean",
+		]);
+	});
+
+	it("is not read off Function where a static member may be under the symbol", () => {
+		// A key the walk has no name for, a base it has no class for,
+		// and a function, which an assignment may give a member.
+		expect(
+			statements(
+				`declare const loose: symbol; const alias = Symbol.hasInstance; declare function mixin<T>(base: T): T;
+class Open { static [loose] = 1 } class Alias { static [alias](v: unknown) { return false; } } class Base {}
+class ViaMixin extends mixin(Base) {} class Arr extends Array<number> {} function f() {}
+Open[Symbol.hasInstance]; Alias[Symbol.hasInstance]; ViaMixin[Symbol.hasInstance]; Arr[Symbol.hasInstance]; f[Symbol.hasInstance];`,
+			),
+		).toEqual(["unknown", "unknown", "unknown", "unknown", "unknown"]);
 	});
 
 	it("is read by an index signature where no member is under the symbol", () => {

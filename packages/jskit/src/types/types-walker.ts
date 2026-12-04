@@ -1862,6 +1862,13 @@ export class TypesWalker {
 	readonly #constructors = new Map<number, number>();
 
 	/**
+	 * The instance type IDs of the classes whose static members are not
+	 * all known: one with a static member under a key the walk has no
+	 * name for, or one that extends something its record does not list.
+	 */
+	readonly #openStatics = new Set<number>();
+
+	/**
 	 * The parameters written with a default and no annotation — each
 	 * `AssignmentPattern` node — whose default has yet to be typed, and
 	 * whether the parameter is a parameter property.
@@ -9948,7 +9955,10 @@ export class TypesWalker {
 		/*
 		 * A class's constructor inherits the static members of the classes
 		 * its instance extends: those of this file, since a base of
-		 * another has its statics there.
+		 * another has its statics there. One that extends nothing is a
+		 * function like any other, and has what `Function` declares,
+		 * `[Symbol.hasInstance]` say, where every static member it has
+		 * is known.
 		 */
 		if ((shape & TYS_CONSTRUCTOR) !== 0) {
 			const instance = builder.typeField(type, TY_DATA1);
@@ -9959,6 +9969,7 @@ export class TypesWalker {
 
 			const pool = builder.typeField(instance, TY_DATA0);
 			const count = builder.poolCount(pool);
+			let alone = !this.#openStatics.has(instance);
 
 			for (let i = 0; i < count; i++) {
 				let extended = builder.poolItem(pool, i);
@@ -9984,12 +9995,32 @@ export class TypesWalker {
 						? TYPE_NONE
 						: this.#symbolMember(base, name, depth - 1);
 
+				// A base answers for itself, `Function` and all.
+				alone = false;
+
 				if (found !== TYPE_NONE) {
 					return found;
 				}
 			}
 
-			return TYPE_NONE;
+			if (!alone || this.#isMadeName(name)) {
+				return TYPE_NONE;
+			}
+
+			const library = this.#library;
+			const declared =
+				library === null
+					? TYPE_NONE
+					: this.#foreignDeclared(library, "Function");
+
+			return library === null || declared === TYPE_NONE
+				? TYPE_NONE
+				: this.#foreignSymbolMember(
+						library,
+						declared,
+						builder.stringAt(name),
+						depth,
+					);
 		}
 
 		// Heritage: `extends` bases of classes and interfaces.
@@ -15498,6 +15529,10 @@ export class TypesWalker {
 		this.#noteExtra(instance);
 
 		const [staticFirst, staticCount] = this.#writeMembers(staticEntries);
+
+		if (open || this.#writtenOpen) {
+			this.#openStatics.add(instance);
+		}
 
 		return [
 			first,
