@@ -290,6 +290,35 @@ x; b.d; N.v; L.y; L.z;`,
 		);
 	});
 
+	test("inferTypes parity: typeof a class, written as a type", () => {
+		const programs = [
+			"class Plain { a = 1 }\ndeclare const M: typeof Plain; M[Symbol.hasInstance]; Plain[Symbol.hasInstance]; M; new M(); M.prototype; M.name;\nfunction take(c: typeof Plain) { c[Symbol.hasInstance]; }\nconst alias = Plain; alias[Symbol.hasInstance];\nlet held: typeof Plain = Plain; held[Symbol.hasInstance];",
+			"class S { static [Symbol.hasInstance](v: unknown): v is S { return true; } static [Symbol.species] = 1 }\ndeclare const M: typeof S; M[Symbol.hasInstance]; M[Symbol.species]; M[Symbol.iterator];",
+			"class Base { static [Symbol.species] = 1 }\nclass D extends Base {}\ndeclare const M: typeof D; M[Symbol.species]; M[Symbol.hasInstance]; D[Symbol.species];",
+			"declare const key: symbol; declare const k2: unique symbol;\nclass O { static [key] = 1 }\nclass P { static [k2] = 1 }\ndeclare const M: typeof O; declare const N: typeof P; M[Symbol.hasInstance]; N[Symbol.hasInstance]; N[k2];",
+			"class E extends Error {}\ndeclare const M: typeof E; M[Symbol.hasInstance]; E[Symbol.hasInstance]; declare const A: typeof Array; A[Symbol.species]; A[Symbol.hasInstance]; Array[Symbol.species]; Array[Symbol.hasInstance]; Promise[Symbol.species]; Map[Symbol.hasInstance];",
+			"class G<T> { v!: T }\ndeclare const M: typeof G; M[Symbol.hasInstance]; declare const I: typeof G<string>; I[Symbol.hasInstance];",
+			"abstract class Ab { a = 1 }\ndeclare const M: typeof Ab; M[Symbol.hasInstance]; Ab[Symbol.hasInstance];\ndeclare const C: new () => Ab; C[Symbol.hasInstance]; declare const AC: abstract new () => Ab; AC[Symbol.hasInstance];",
+			"function f() {}\nf[Symbol.hasInstance]; declare function g(): void; g[Symbol.hasInstance]; const arrow = () => 1; arrow[Symbol.hasInstance]; declare const fnv: () => void; fnv[Symbol.hasInstance]; declare const fty: Function; fty[Symbol.hasInstance];",
+			"declare const M: typeof Late; M; new M(); M.make(); M.count;\nclass Late { static count = 1; static make(): Late { return new Late(); } v = 1 }\nnew M().v;",
+			"class G<T> { constructor(public v: T) {} static of<U>(u: U): G<U> { return new G(u); } }\ndeclare const M: typeof G; new M(1); new M<string>('a'); new M<string>('a').v; M.of(1); M.of;",
+			"class A { a = 1 }\nnamespace A { export const x = 1; export interface I { i: 1 } }\ninterface A { extra: 2 }\ndeclare const M: typeof A; M; M.x; new M(); new M().extra; new M().a;",
+			"const K = class { k = 1; static s = 2 };\ndeclare const M: typeof K; M; new M(); new M().k; M.s;\nconst N = class Named { n = 1 }; declare const O: typeof N; new O().n; new O();",
+			"class A { a = 1 } class B extends A { b = 2 }\nlet held = A; held = B; declare const M: typeof held; M; new M();\nfunction f(c: typeof A) { c = B; let d: typeof c = c; d; new d(); return new c(); } f(A);\nvar v: typeof A | typeof B = A; declare const U: typeof v; U;",
+			"class A { a = 1 }\nfunction f() { class A { inner = 2 } const m: typeof A = A; m; return new m(); }\nf(); function g<A>(x: A) { let q: typeof x; q = x; q; }\nfunction h(A: number) { let z: typeof A = 1; z; }",
+			"enum E { X } function fn() {} const obj = { a: 1 }; let n = 1;\ndeclare const e: typeof E; e; e.X; declare const f2: typeof fn; f2; declare const o: typeof obj; o; o.a; declare const nn: typeof n; nn;\ndeclare const imp: typeof import('x'); imp; declare const q: typeof obj.a; q;",
+			"abstract class Ab { abstract m(): number; static s = 1 }\ndeclare const M: typeof Ab; M; M.s; M.prototype;\nclass Priv { private constructor() {} static make() { return new Priv(); } }\ndeclare const P: typeof Priv; P; P.make();",
+			"class A { a = 1; static s = 'x'; static m() { return 1; } }\ninterface Holder { ctor: typeof A; make(c: typeof A): typeof A }\ndeclare const h: Holder; h.ctor; new h.ctor(); h.ctor.s; h.make(A); new (h.make(A))(); type T = typeof A; declare const t: T; t; new t().a; t.m();\ntype Inst = InstanceType<typeof A>; declare const i: Inst; i;",
+			"class A { a = 1 }\ndeclare const M: typeof A; declare const u: unknown; declare const ab: A | string;\nif (u instanceof M) { u; } if (ab instanceof M) { ab; } else { ab; }\nclass Sub extends (M) { s = 1 } new Sub(); new Sub().a;",
+		];
+
+		for (const code of programs) {
+			const parsed = jskit.parse(code);
+
+			assertParity(() => jskit.inferTypes(parsed, jskit.analyze(parsed)));
+		}
+	});
+
 	test("inferTypes parity: a module's exports in the order they are bound", () => {
 		const modules = [
 			"export const a = 1; export function f() {} export class C {} export const b = 2; export function g() {} export enum E { X } export namespace Inner { export const i = 1 } export let c = 3; export interface I { x: 1 } export type T = 1; export default function d() {}",

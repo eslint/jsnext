@@ -279,8 +279,9 @@ A[Symbol.species]; A[key]; A[made]; A[Symbol.hasInstance]; a[key]; SubG[key]; Su
 	});
 
 	it("is not read off a class for a member it may have unseen", () => {
-		// A base this file does not declare, a class reached through
-		// `typeof`, and a symbol neither the class nor `Function` has.
+		// A base this file does not declare, and a symbol neither the
+		// class nor `Function` has. A class reached through `typeof` is
+		// the class.
 		expect(
 			statements(
 				`declare const key: unique symbol; class Plain { a = 1 } class A { static [key] = 1 } class ExtU extends Unknown { static [Symbol.species] = 1 }
@@ -289,11 +290,11 @@ ExtU[key]; M[key]; A[Symbol.iterator]; Plain[key]; ExtU[Symbol.hasInstance]; M[S
 			),
 		).toEqual([
 			"unknown",
+			"number",
 			"unknown",
 			"unknown",
 			"unknown",
-			"unknown",
-			"unknown",
+			"(any) => boolean",
 		]);
 	});
 
