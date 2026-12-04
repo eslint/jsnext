@@ -12,13 +12,14 @@ import { declaredNamesOf } from "./program.js";
 import type { ProgramFile, ProgramHost } from "./program.js";
 
 /**
- * A host over some files, each a script.
+ * A host over some files. A specifier `./x` means the file `/x.ts`.
  * @param sources Each file's text, by path.
  * @returns The host.
  */
 function hostOf(sources: Record<string, string>): ProgramHost<string> {
 	return {
-		resolve: () => null,
+		resolve: specifier =>
+			specifier.startsWith("./") ? `/${specifier.slice(2)}.ts` : null,
 		read(id) {
 			if (!(id in sources)) {
 				return null;
@@ -35,15 +36,17 @@ function hostOf(sources: Record<string, string>): ProgramHost<string> {
  * The plan for some files, in the order they are written.
  * @param sources Each file's text, by path.
  * @param cached The files a cache holds.
+ * @param more Files that are not of `globals`, for those to import.
  * @returns The plan.
  */
 function planOf(
 	sources: Record<string, string>,
 	cached: string[] = [],
+	more: Record<string, string> = {},
 ): GlobalsPlan | null {
 	return planGlobals(
 		Object.keys(sources),
-		hostOf(sources),
+		hostOf({ ...sources, ...more }),
 		new Map(cached.map(id => [id, {} as ProgramFile<string>])),
 	);
 }
@@ -219,14 +222,112 @@ describe("planGlobals()", () => {
 		expect(timesOf(plan)).toEqual([2, 1, 1]);
 	});
 
-	it("has no plan for a file that reads another, is cached, or cannot be read", () => {
+	it("reads what a file imports as part of the file", () => {
+		const more = {
+			"/m.ts": "import { deep } from './deep'; export const make = deep;",
+			"/deep.ts": "export function deep(): Later { return null!; }",
+		};
+
+		// The name is two imports away, and in neither file of globals.
+		expect(
+			planOf(
+				{
+					"/a.ts":
+						"import { make } from './m'; declare global { const x: ReturnType<typeof make> }",
+					"/b.ts": "interface Later { size: number }",
+				},
+				[],
+				more,
+			),
+		).toEqual({ late: [true, false], named: [false, true] });
+		expect(
+			planOf(
+				{
+					"/b.ts": "interface Later { size: number }",
+					"/a.ts":
+						"import { make } from './m'; declare global { const x: ReturnType<typeof make> }",
+				},
+				[],
+				more,
+			),
+		).toEqual({ late: [false, false], named: [true, false] });
+
+		// An import nothing uses is not followed, nor one that is not there.
+		expect(
+			planOf(
+				{
+					"/a.ts":
+						"import { make } from './m'; import { gone } from './gone'; declare global { const x: typeof gone }",
+					"/b.ts": "interface Later { size: number }",
+				},
+				[],
+				more,
+			),
+		).toEqual({ late: [false, false], named: [false, false] });
+
+		// Files that import each other are each read once.
+		expect(
+			planOf(
+				{
+					"/a.ts":
+						"import { one } from './one'; declare global { const x: typeof one }",
+					"/b.ts": "interface Later { size: number }",
+				},
+				[],
+				{
+					"/one.ts":
+						"import { two } from './two'; export const one = two;",
+					"/two.ts":
+						"import { one } from './one'; export const two: Later | typeof one = null!;",
+				},
+			),
+		).toEqual({ late: [true, false], named: [false, true] });
+	});
+
+	it("has no plan for a turn that is not known, or a file that is cached or cannot be read", () => {
+		// An import that leads to a file of globals.
 		expect(
 			planOf({
 				"/a.ts":
 					"import { b } from './b'; declare global { const x: typeof b }",
-				"/b.ts": "interface B {}",
+				"/b.ts":
+					"export const b = 1; declare global { interface B {} }",
 			}),
 		).toBeNull();
+
+		// One that leads to a file already inferred.
+		expect(
+			planOf(
+				{
+					"/a.ts":
+						"import { m } from './m'; declare global { const x: typeof m }",
+					"/b.ts": "interface B {}",
+				},
+				["/m.ts"],
+				{ "/m.ts": "export const m = 1;" },
+			),
+		).toBeNull();
+
+		// A module a file declares may be what another imports.
+		for (const order of [
+			["/a.ts", "/b.ts"],
+			["/b.ts", "/a.ts"],
+		]) {
+			const sources: Record<string, string> = {
+				"/a.ts":
+					"import { m } from './m'; declare global { const x: typeof m }",
+				"/b.ts": "declare module 'pkg' { export const v: 1; }",
+			};
+
+			expect(
+				planGlobals(
+					order,
+					hostOf({ ...sources, "/m.ts": "export const m = 1;" }),
+					new Map(),
+				),
+			).toBeNull();
+		}
+
 		expect(
 			planOf({ "/a.ts": "interface A {}", "/b.ts": "interface B {}" }, [
 				"/b.ts",

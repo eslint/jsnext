@@ -337,18 +337,40 @@ export function inferProgramTypes<Id>(
 
 	/*
 	 * Several files of `globals` are read to plan them before any is
-	 * inferred, so what the host hands over is kept for the inference
-	 * that follows. Where the plan holds it is kept throughout, and the
+	 * inferred, with the files they import, so what the host hands over
+	 * is kept for the inference that follows, and so is what it resolves
+	 * a specifier to. Where the plan holds it is kept throughout, and the
 	 * host is asked for each file once; where it does not, each is
 	 * handed back once and the rounds ask the host as they always have.
 	 */
 	const sources = new Map<Id, ProgramSource | null>();
+	const resolved = new Map<Id, Map<string, Id | null>>();
 	let keeping = true;
 	const reading: ProgramHost<Id> =
 		ids.length > 1
 			? {
-					resolve: (specifier, importer) =>
-						host.resolve(specifier, importer),
+					resolve(specifier, importer) {
+						let asked = resolved.get(importer);
+
+						if (asked === undefined) {
+							asked = new Map();
+							resolved.set(importer, asked);
+						}
+
+						let target = asked.get(specifier);
+
+						if (target === undefined) {
+							target = host.resolve(specifier, importer);
+
+							if (keeping) {
+								asked.set(specifier, target);
+							}
+						} else if (!keeping) {
+							asked.delete(specifier);
+						}
+
+						return target;
+					},
 					read(id) {
 						let source = sources.get(id);
 
@@ -372,8 +394,9 @@ export function inferProgramTypes<Id>(
 	keeping = plan !== null;
 
 	/*
-	 * Where every file of `globals` is the whole of its own turn, which
-	 * could name which is known before any is inferred. The reading the
+	 * Where the files of every turn are known ahead, a file of
+	 * `globals` and what it imports, which could name which is known
+	 * before any is inferred. The reading the
 	 * two rounds below end at gives each file the first round's buffer
 	 * of every other, and a first-round buffer is made with those of the
 	 * files before it. So a file that could name nothing after it is
