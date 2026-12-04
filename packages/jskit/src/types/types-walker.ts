@@ -9802,8 +9802,61 @@ export class TypesWalker {
 			return this.#union(parts, 0);
 		}
 
-		if (flags !== TYF_OBJECT || (shape & TYS_TUPLE) !== 0) {
+		/*
+		 * An intersection has what any constituent has, and where several
+		 * do, all of them at once. A constituent with no answer has to be
+		 * one that is known to declare no such member.
+		 */
+		if ((flags & TYF_INTERSECTION) !== 0) {
+			const pool = builder.typeField(type, TY_DATA0);
+			const count = builder.poolCount(pool);
+			const parts: number[] = [];
+
+			for (let i = 0; i < count; i++) {
+				const part = builder.poolItem(pool, i);
+				const found = this.#symbolMember(part, name, depth - 1);
+
+				if (found === TYPE_NONE) {
+					if (!this.#lacksSymbolMembers(part, depth - 1)) {
+						return TYPE_NONE;
+					}
+				} else if (parts.indexOf(found) === -1) {
+					parts.push(found);
+				}
+			}
+
+			if (parts.length < 2) {
+				return parts.length === 0 ? TYPE_NONE : parts[0];
+			}
+
+			return this.#intersection(parts, 0, false);
+		}
+
+		if (flags !== TYF_OBJECT) {
 			return TYPE_NONE;
+		}
+
+		// A tuple has the members an array of its elements has.
+		if ((shape & TYS_TUPLE) !== 0) {
+			const element = this.#tupleElementType(type);
+
+			return element === TYPE_NONE
+				? TYPE_NONE
+				: this.#symbolMember(
+						builder.internType(
+							TYF_OBJECT,
+							TYS_REFERENCE | TYS_ARRAY | (shape & TYS_READONLY),
+							this.#libSymbol(
+								(shape & TYS_READONLY) !== 0
+									? "ReadonlyArray"
+									: "Array",
+							) + 1,
+							builder.poolList([element]),
+							0,
+						),
+						name,
+						depth - 1,
+					);
 		}
 
 		if ((shape & TYS_REFERENCE) !== 0) {
@@ -9885,6 +9938,86 @@ export class TypesWalker {
 		}
 
 		return TYPE_NONE;
+	}
+
+	/**
+	 * Whether a type is known to declare no member under any symbol: a
+	 * class, an interface, or a type literal of this file whose record
+	 * leaves nothing out, with no index signature a symbol could be read
+	 * through and no base that might have one. Anything else is not
+	 * known, which is not the same as having none.
+	 * @param type The type's ID.
+	 * @param depth How many references and bases remain to follow.
+	 * @returns `true` only where no such member can be there.
+	 */
+	#lacksSymbolMembers(type: number, depth: number): boolean {
+		if (type < TYPE_INTRINSIC_COUNT || depth === 0) {
+			return false;
+		}
+
+		const builder = this.#builder;
+		const shape = builder.typeField(type, TY_SHAPE);
+
+		if (builder.typeField(type, TY_FLAGS) !== TYF_OBJECT) {
+			return false;
+		}
+
+		if ((shape & TYS_REFERENCE) !== 0) {
+			if ((shape & (TYS_FOREIGN | TYS_ARRAY)) !== 0) {
+				return false;
+			}
+
+			const symbol = builder.typeField(type, TY_SYMBOL);
+			const target = builder.symbolField(symbol - 1, SY_TARGET);
+
+			return (
+				target !== 0 &&
+				builder.symbolField(symbol - 1, SY_ORIGIN) === TYO_LOCAL &&
+				this.#lacksSymbolMembers(
+					builder.declaredType(target - 1),
+					depth - 1,
+				)
+			);
+		}
+
+		// A function has `Function`'s, and the rest are no plain object.
+		if (
+			(shape & ~(TYS_CLASS | TYS_INTERFACE | TYS_ANONYMOUS)) !== 0 ||
+			builder.extraMembers(type) !== 0
+		) {
+			return false;
+		}
+
+		const first = builder.typeField(type, TY_MEMBER_FIRST);
+		const count = builder.typeField(type, TY_MEMBER_COUNT);
+
+		for (let i = 0; i < count; i++) {
+			if (
+				(builder.memberField(first + i, TM_FLAGS) &
+					(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !==
+				0
+			) {
+				return false;
+			}
+		}
+
+		if ((shape & (TYS_CLASS | TYS_INTERFACE)) !== 0) {
+			const pool = builder.typeField(type, TY_DATA0);
+			const bases = builder.poolCount(pool);
+
+			for (let i = 0; i < bases; i++) {
+				if (
+					!this.#lacksSymbolMembers(
+						builder.poolItem(pool, i),
+						depth - 1,
+					)
+				) {
+					return false;
+				}
+			}
+		}
+
+		return true;
 	}
 
 	/**
@@ -26187,20 +26320,81 @@ export class TypesWalker {
 				// A spread: whatever it adds is not in the member list.
 				this.#eachChild(property, child => this.#express(child));
 				inexact = true;
+				entries.push(this.#openEntry());
 				continue;
 			}
 
 			const flags = reader.flags(property);
 			const value = reader.field(property, NODE_B);
+			const methodKind = (flags & MKIND_MASK) >>> MKIND_SHIFT;
 
 			if ((flags & NF_COMPUTED) !== 0) {
-				this.#express(reader.field(property, NODE_A));
-				this.#express(value);
+				const key = reader.field(property, NODE_A);
+
+				this.#express(key);
+
+				const computed = constContext
+					? this.#expressConst(value)
+					: this.#express(value);
+				const symbol = this.#symbolName(key);
+
 				inexact = true;
+
+				// Any other key names no member the record can hold.
+				if (symbol === 0) {
+					entries.push(this.#openEntry());
+					continue;
+				}
+
+				const accessor =
+					methodKind === MKIND_GET || methodKind === MKIND_SET;
+
+				/*
+				 * A member written again takes the place of the one
+				 * before it, but for a getter beside its setter.
+				 */
+				for (let e = entries.length - 1; e >= 0; e--) {
+					if (
+						entries[e].name === symbol &&
+						(entries[e].flags & (ENTRY_EXTRA | ENTRY_OPEN)) ===
+							ENTRY_EXTRA &&
+						!(
+							accessor &&
+							(entries[e].flags & (TMF_GETTER | TMF_SETTER)) !== 0
+						)
+					) {
+						entries.splice(e, 1);
+					}
+				}
+
+				entries.push(
+					accessor
+						? this.#accessorEntry(
+								symbol,
+								computed,
+								methodKind,
+								TMF_SYMBOL | ENTRY_EXTRA,
+								property,
+							)
+						: {
+								name: symbol,
+								type:
+									constContext || this.#isAssertion(value)
+										? computed
+										: this.#widen(computed),
+								flags:
+									((flags & NF_METHOD) !== 0
+										? TMF_METHOD
+										: 0) |
+									(constContext ? TMF_READONLY : 0) |
+									TMF_SYMBOL |
+									ENTRY_EXTRA,
+								node: this.#handle(property),
+							},
+				);
 				continue;
 			}
 
-			const methodKind = (flags & MKIND_MASK) >>> MKIND_SHIFT;
 			const valueKind = reader.kind(value);
 			let valueType: number;
 
@@ -26258,6 +26452,8 @@ export class TypesWalker {
 			this.#handle(node),
 		);
 
+		// The members under a symbol, which the run has no place for.
+		this.#noteExtra(type);
 		this.#record(node, type);
 
 		for (let i = 0; i < waiting.length; i++) {

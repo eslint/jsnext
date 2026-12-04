@@ -101,16 +101,88 @@ f(listed);`,
 	it("is not claimed for a type that does not declare the member", () => {
 		expect(
 			statements(
-				`${DECLARED}listed[Symbol.match]; o[Symbol.iterator]; pair[Symbol.iterator]; Made[Symbol.iterator]; made[Symbol.hasInstance]; arr[Symbol.asyncIterator];`,
+				`${DECLARED}listed[Symbol.match]; o[Symbol.iterator]; Made[Symbol.iterator]; made[Symbol.hasInstance]; arr[Symbol.asyncIterator];`,
+			),
+		).toEqual(["unknown", "unknown", "unknown", "unknown", "unknown"]);
+	});
+
+	it("is read off a tuple as off an array of its elements", () => {
+		expect(
+			statements(
+				`declare const t: [1, 2]; declare const e: readonly [string]; declare const o: [a: 1, b?: 2]; declare const r: [1, ...string[]]; declare const n: [];
+const c = [1, "a"] as const; function f<T extends [1, 2]>(x: T) { return x[Symbol.iterator]; }
+t[Symbol.iterator]; e[Symbol.iterator]; o[Symbol.iterator]; r[Symbol.iterator]; n[Symbol.iterator]; c[Symbol.iterator]; t[Symbol.iterator](); t[Symbol.asyncIterator]; f;`,
 			),
 		).toEqual([
+			"() => ArrayIterator<1 | 2>",
+			"() => ArrayIterator<string>",
+			"() => ArrayIterator<1 | 2 | undefined>",
+			"() => ArrayIterator<1 | string>",
+			"() => ArrayIterator<never>",
+			'() => ArrayIterator<1 | "a">',
+			"ArrayIterator<1 | 2>",
 			"unknown",
-			"unknown",
-			"unknown",
-			"unknown",
-			"unknown",
+			"(T) => () => ArrayIterator<1 | 2>",
+		]);
+	});
+
+	it("is what any constituent of an intersection has, and all of them at once", () => {
+		expect(
+			statements(
+				`interface A { [Symbol.iterator](): Iterator<1>; a: 1 } interface B { b: 2 } interface C { [Symbol.iterator](): Iterator<2> }
+declare const ab: A & B; declare const ac: A & C; declare const sa: string[] & B; declare const sb: string & B; declare const ma: Map<string, 1> & A;
+ab[Symbol.iterator]; ac[Symbol.iterator]; sa[Symbol.iterator]; sb[Symbol.iterator]; ma[Symbol.iterator];`,
+			),
+		).toEqual([
+			"() => Iterator<1>",
+			"(() => Iterator<1>) & (() => Iterator<2>)",
+			"() => ArrayIterator<string>",
+			"() => StringIterator<string>",
+			"(() => MapIterator<[string, 1]>) & (() => Iterator<1>)",
+		]);
+	});
+
+	it("is not claimed for an intersection with a constituent that may have the member unseen", () => {
+		// No constituent has it; an index signature, a call signature, a
+		// computed key, and a base of another file may each be where it is.
+		expect(
+			statements(
+				`interface A { [Symbol.iterator](): Iterator<1> } interface B { b: 2 } interface Ix { [key: string]: 1 } interface Fn { (): void }
+declare const k: string; const lit = { [k]: 1 }; interface Ext extends Iterable<1> {} interface Far extends Missing {}
+declare const none: B & { c: 3 }; declare const ix: A & Ix; declare const fn: A & Fn; declare const li: A & typeof lit; declare const far: A & Far;
+none[Symbol.iterator]; ix[Symbol.iterator]; fn[Symbol.iterator]; li[Symbol.iterator]; far[Symbol.iterator];`,
+			),
+		).toEqual(["unknown", "unknown", "unknown", "unknown", "unknown"]);
+	});
+
+	it("is a member an object literal writes", () => {
+		expect(
+			statements(
+				`const o = { [Symbol.iterator]() { return [1][Symbol.iterator](); }, a: 1, [Symbol.toStringTag]: "x", get [Symbol.toPrimitive]() { return 1; } };
+const q = { [Symbol.iterator]: 1 as const, [Symbol.iterator]: 2 as const }; const c = { [Symbol.toStringTag]: "x", [Symbol.match]: [1] } as const;
+const acc = { get [Symbol.toStringTag]() { return "g"; }, set [Symbol.toStringTag](value: string) {} };
+o[Symbol.iterator]; o[Symbol.toStringTag]; o[Symbol.toPrimitive]; q[Symbol.iterator]; c[Symbol.toStringTag]; c[Symbol.match]; acc[Symbol.toStringTag]; o[Symbol.asyncIterator];`,
+			),
+		).toEqual([
+			"() => ArrayIterator<number>",
+			"string",
+			"number",
+			"2",
+			'"x"',
+			"readonly [1]",
+			"string",
 			"unknown",
 		]);
+	});
+
+	it("is not claimed for an object literal's member under any other key, or for a spread", () => {
+		expect(
+			statements(
+				`declare const key: string; declare function Symbol(): { iterator: "i" };
+const o = { [key]: 1, [Symbol.iterator]: 2 }; const base = { [key]: 1 }; const p = { ...base };
+o[Symbol.iterator]; p[Symbol.iterator];`,
+			),
+		).toEqual(["unknown", "unknown"]);
 	});
 
 	it("is read off the library's record for an array, a primitive, and a library type", () => {

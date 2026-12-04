@@ -8226,8 +8226,61 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.union(&parts, 0);
         }
 
-        if flags != TYF_OBJECT || (shape & TYS_TUPLE) != 0 {
+        // An intersection has what any constituent has, and where several
+        // do, all of them at once. A constituent with no answer has to be
+        // one that is known to declare no such member.
+        if (flags & TYF_INTERSECTION) != 0 {
+            let pool = self.builder.type_field(type_id, TY_DATA0);
+            let count = self.builder.pool_count(pool);
+            let mut parts: Vec<u32> = Vec::with_capacity(count as usize);
+
+            for i in 0..count {
+                let part = self.builder.pool_item(pool, i);
+                let found = self.symbol_member(part, name, depth - 1);
+
+                if found == TYPE_NONE {
+                    if !self.lacks_symbol_members(part, depth - 1) {
+                        return TYPE_NONE;
+                    }
+                } else if !parts.contains(&found) {
+                    parts.push(found);
+                }
+            }
+
+            if parts.len() < 2 {
+                return parts.first().copied().unwrap_or(TYPE_NONE);
+            }
+
+            return self.intersection(&parts, 0, false);
+        }
+
+        if flags != TYF_OBJECT {
             return TYPE_NONE;
+        }
+
+        // A tuple has the members an array of its elements has.
+        if (shape & TYS_TUPLE) != 0 {
+            let element = self.tuple_element_type(type_id);
+
+            if element == TYPE_NONE {
+                return TYPE_NONE;
+            }
+
+            let symbol = self.lib_symbol(if (shape & TYS_READONLY) != 0 {
+                "ReadonlyArray"
+            } else {
+                "Array"
+            });
+            let pool = self.builder.pool_list(&[element]);
+            let array = self.builder.intern_type(
+                TYF_OBJECT,
+                TYS_REFERENCE | TYS_ARRAY | (shape & TYS_READONLY),
+                symbol + 1,
+                pool,
+                0,
+            );
+
+            return self.symbol_member(array, name, depth - 1);
         }
 
         if (shape & TYS_REFERENCE) != 0 {
@@ -8302,6 +8355,74 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         TYPE_NONE
+    }
+
+    /// Whether a type is known to declare no member under any symbol: a
+    /// class, an interface, or a type literal of this file whose record
+    /// leaves nothing out, with no index signature a symbol could be read
+    /// through and no base that might have one. Anything else is not
+    /// known, which is not the same as having none.
+    fn lacks_symbol_members(&mut self, type_id: u32, depth: u32) -> bool {
+        if type_id < TYPE_INTRINSIC_COUNT || depth == 0 {
+            return false;
+        }
+
+        let shape = self.builder.type_field(type_id, TY_SHAPE);
+
+        if self.builder.type_field(type_id, TY_FLAGS) != TYF_OBJECT {
+            return false;
+        }
+
+        if (shape & TYS_REFERENCE) != 0 {
+            if (shape & (TYS_FOREIGN | TYS_ARRAY)) != 0 {
+                return false;
+            }
+
+            let symbol = self.builder.type_field(type_id, TY_SYMBOL);
+            let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
+
+            if target == 0 || self.builder.symbol_field(symbol - 1, SY_ORIGIN) != TYO_LOCAL {
+                return false;
+            }
+
+            let declared = self.builder.declared_type(target - 1);
+
+            return self.lacks_symbol_members(declared, depth - 1);
+        }
+
+        // A function has `Function`'s, and the rest are no plain object.
+        if (shape & !(TYS_CLASS | TYS_INTERFACE | TYS_ANONYMOUS)) != 0
+            || self.builder.extra_members(type_id) != 0
+        {
+            return false;
+        }
+
+        let first = self.builder.type_field(type_id, TY_MEMBER_FIRST);
+        let count = self.builder.type_field(type_id, TY_MEMBER_COUNT);
+
+        for i in 0..count {
+            if (self.builder.member_field(first + i, TM_FLAGS)
+                & (TMF_INDEX_STRING | TMF_INDEX_NUMBER))
+                != 0
+            {
+                return false;
+            }
+        }
+
+        if (shape & (TYS_CLASS | TYS_INTERFACE)) != 0 {
+            let pool = self.builder.type_field(type_id, TY_DATA0);
+            let bases = self.builder.pool_count(pool);
+
+            for i in 0..bases {
+                let base = self.builder.pool_item(pool, i);
+
+                if !self.lacks_symbol_members(base, depth - 1) {
+                    return false;
+                }
+            }
+        }
+
+        true
     }
 
     /// A member under a well-known symbol read through a reference to a
@@ -22105,20 +22226,73 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 // A spread: whatever it adds is not in the member list.
                 self.express_children(property);
                 inexact = true;
+                entries.push(OPEN_ENTRY);
                 continue;
             }
 
             let flags = ast.flags(property);
             let value = ast.field(property, NODE_B);
+            let method_kind = (flags & MKIND_MASK) >> MKIND_SHIFT;
 
             if (flags & NF_COMPUTED) != 0 {
-                self.express(ast.field(property, NODE_A));
-                self.express(value);
+                let key = ast.field(property, NODE_A);
+
+                self.express(key);
+
+                let computed = if const_context {
+                    self.express_const(value)
+                } else {
+                    self.express(value)
+                };
+                let symbol = self.symbol_name(key);
+
                 inexact = true;
+
+                // Any other key names no member the record can hold.
+                if symbol == 0 {
+                    entries.push(OPEN_ENTRY);
+                    continue;
+                }
+
+                let accessor = method_kind == MKIND_GET || method_kind == MKIND_SET;
+
+                // A member written again takes the place of the one before
+                // it, but for a getter beside its setter.
+                entries.retain(|entry| {
+                    !(entry.name == symbol
+                        && (entry.flags & (ENTRY_EXTRA | ENTRY_OPEN)) == ENTRY_EXTRA
+                        && !(accessor && (entry.flags & (TMF_GETTER | TMF_SETTER)) != 0))
+                });
+
+                if accessor {
+                    entries.push(self.accessor_entry(
+                        symbol,
+                        computed,
+                        method_kind,
+                        TMF_SYMBOL | ENTRY_EXTRA,
+                        property,
+                    ));
+                } else {
+                    let member_type = if const_context || self.is_assertion(value) {
+                        computed
+                    } else {
+                        self.widen(computed)
+                    };
+
+                    entries.push(MemberEntry {
+                        name: symbol,
+                        type_id: member_type,
+                        flags: (if (flags & NF_METHOD) != 0 { TMF_METHOD } else { 0 })
+                            | (if const_context { TMF_READONLY } else { 0 })
+                            | TMF_SYMBOL
+                            | ENTRY_EXTRA,
+                        node: self.handle(property),
+                    });
+                }
+
                 continue;
             }
 
-            let method_kind = (flags & MKIND_MASK) >> MKIND_SHIFT;
             let value_kind = ast.kind(value);
             let value_type = if own_this && value_kind == N_FUNCTION_EXPRESSION {
                 // Its signature is known; its body is typed below.
@@ -22168,6 +22342,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             handle,
         );
 
+        // The members under a symbol, which the run has no place for.
+        self.note_extra(type_id);
         self.record(node, type_id);
 
         for (&function, &at) in waiting.iter().zip(&waiting_at) {

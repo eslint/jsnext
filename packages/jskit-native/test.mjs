@@ -871,6 +871,28 @@ x; b.d; N.v; L.y; L.z;`,
 		assertParity(() => typesOf(using));
 	});
 
+	test("inferTypes parity: a read under a well-known symbol", () => {
+		const sources = [
+			"declare const t: [1, 2]; declare const e: readonly [string]; declare const o: [a: 1, b?: 2]; declare const r: [1, ...string[]]; declare const n: []; declare const g: [1, [2]];\nt[Symbol.iterator]; e[Symbol.iterator]; o[Symbol.iterator]; r[Symbol.iterator]; n[Symbol.iterator]; g[Symbol.iterator]; t[Symbol.unscopables]; t[Symbol.asyncIterator]; t[Symbol.iterator]();",
+			"function f<T extends [1, 2]>(x: T) { x[Symbol.iterator]; } declare const u: [1] | string[]; u[Symbol.iterator]; type P = [x: number, y: number]; declare const p: P; p[Symbol.iterator]; const c = [1, 'a'] as const; c[Symbol.iterator];",
+			"interface A { [Symbol.iterator](): Iterator<1>; a: 1 } interface B { b: 2 } interface C { [Symbol.iterator](): Iterator<2> }\ndeclare const ab: A & B; declare const ac: A & C; declare const bb: B & { c: 3 }; declare const sa: string[] & B; declare const sb: string & B; declare const ma: Map<string, 1> & A;\nab[Symbol.iterator]; ac[Symbol.iterator]; bb[Symbol.iterator]; sa[Symbol.iterator]; sb[Symbol.iterator]; ma[Symbol.iterator];",
+			'enum E { A, B } declare const e: E; enum S { A = "a" } declare const s: S; enum M { A, B = "b" } declare const m: M; declare const ea: E.A; declare const sa: S.A;\ne[Symbol.iterator]; s[Symbol.iterator]; E[Symbol.iterator]; m[Symbol.iterator]; ea[Symbol.iterator]; sa[Symbol.iterator]; s[Symbol.toPrimitive]; e[Symbol.toPrimitive];',
+			"const o = { [Symbol.iterator]() { return [1][Symbol.iterator](); }, a: 1, [Symbol.toStringTag]: 'x', get [Symbol.toPrimitive]() { return 1; } };\no[Symbol.iterator]; o[Symbol.toStringTag]; o[Symbol.toPrimitive]; o[Symbol.asyncIterator]; const p = { ...o }; p[Symbol.iterator]; const q = { [Symbol.iterator]: 1 as const, [Symbol.iterator]: 2 as const }; q[Symbol.iterator];",
+			"class Made { static [Symbol.hasInstance](x: unknown): boolean { return true; } static readonly [Symbol.toStringTag] = 'm'; [Symbol.iterator](): Iterator<1> { return null!; } }\nMade[Symbol.hasInstance]; Made[Symbol.toStringTag]; Made[Symbol.iterator]; new Made()[Symbol.iterator]; class Sub extends Made {} Sub[Symbol.hasInstance];",
+			"type R = Record<string, 1>; declare const r: R; r[Symbol.iterator]; type Pk = Pick<Map<string, 1>, 'size'>; declare const pk: Pk; pk[Symbol.iterator]; declare const ro: Readonly<string[]>; ro[Symbol.iterator]; declare const pa: Partial<Map<string, 1>>; pa[Symbol.iterator];",
+			'const q = { [Symbol.iterator]: 1 as const, [Symbol.iterator]: 2 as const }; const c = { [Symbol.toStringTag]: "x", [Symbol.match]: [1] } as const;\nconst acc = { get [Symbol.toStringTag]() { return "g"; }, set [Symbol.toStringTag](value: string) {} }; const sg = { set [Symbol.toStringTag](value: string) {}, get [Symbol.toStringTag]() { return "g"; } }; const so = { set [Symbol.toStringTag](value: number) {} };\nc[Symbol.toStringTag]; c[Symbol.match]; acc[Symbol.toStringTag]; sg[Symbol.toStringTag]; so[Symbol.toStringTag]; c; acc; q;',
+			"const m = { [Symbol.iterator]: function* () { yield 1; }, async *[Symbol.asyncIterator]() { yield 's'; }, [Symbol.toPrimitive]: (hint: string) => 1, n: null, [Symbol.species]: null, [Symbol.match]: undefined };\nm[Symbol.iterator]; m[Symbol.asyncIterator]; m[Symbol.toPrimitive]; m[Symbol.species]; m[Symbol.match]; for (const x of m) { x; } m;",
+		];
+
+		for (const code of sources) {
+			const parsed = jskit.parse(code);
+			const scope = jskit.analyze(parsed);
+
+			assertParity(() => jskit.inferTypes(parsed, scope));
+			assertParity(() => jskit.inferTypes(parsed, scope, { lib: false }));
+		}
+	});
+
 	test("inferTypes parity: what a member run leaves out", () => {
 		const typesOf = (code, options) => {
 			const parsed = jskit.parse(code);

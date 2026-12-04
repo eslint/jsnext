@@ -596,9 +596,16 @@ The rules are fixed and conservative. The ones worth knowing:
   where that record is not all there is: a type merged from several
   declarations, a library interface a globals buffer adds to, and a
   global the file itself declares again, at its top level or in
-  `declare global`. A tuple, an intersection, an enum, an import
-  binding, an object literal, and a static member have no type for
-  such a read.
+  `declare global`. A tuple is read as the `Array`, or the
+  `ReadonlyArray`, of the union of its elements, as a member under a
+  name is. An intersection has what any constituent has, and the
+  intersection of them where several do; a constituent with no answer
+  has to be one `#lacksSymbolMembers()` knows to declare none — a
+  class, an interface, or a type literal of this file with no list of
+  its own, no index signature, and bases that are the same — since
+  "not known" is not "not there". An object literal's member is read
+  off the list its record keeps. An enum, an import binding, a mapped
+  type, and a static member have no type for such a read.
 - **An arrow function with an expression body** returns that expression,
   so one with no return annotation takes the body's type as its return
   type once the expression pass has typed the body: one literal widened as
@@ -1657,6 +1664,13 @@ A static member of a class is left out, as it is no member of an instance.
 An index signature's key is the type the annotation was read as, so a
 union is one group and the queries make a signature of each constituent.
 
+An object literal keeps the same list for the properties it writes under
+a well-known symbol, typed as its other properties are: widened unless
+the literal is `as const`, a getter by what it returns. A property
+written twice is the later one, as it is to the checker, and a spread
+or a key computed from anything else leaves the list short, since what
+either adds is not in it.
+
 A type with a list is still marked `TYS_INEXACT`: its member run alone is
 not all of it, and everything that reads a run goes on reading the bit. A
 type made from another carries the list — with type arguments standing
@@ -2638,7 +2652,8 @@ TNext>`, has them in the library's own type parameters, and is
   member under a name — and where a type of another file's buffer is
   listed from. A member of a library type or of a primitive is read off
   the same list of [the library's own record](#a-library-types-members),
-  and one of an object literal is still a name alone. A key that is a
+  and one of an object literal off the list its own record keeps. A key
+  that is a
   symbol the file made is named too, `[key]`, for an object literal and
   a class: the key's recorded type has to be a `unique symbol`, and the
   name is the one variable declared with that type — found by the
