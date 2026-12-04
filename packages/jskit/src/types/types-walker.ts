@@ -11615,7 +11615,9 @@ export class TypesWalker {
 		 * `[...string[]]` is not a fixed-length tuple — it admits any
 		 * length — and the checker normalizes it to the array type it
 		 * spreads. So does this, and `readonly [...string[]]` is that
-		 * array made readonly.
+		 * array made readonly. A type parameter's spread stays a tuple
+		 * of whatever it stands for, which is not the parameter: its
+		 * `length` is a `number` whatever the constraint's is.
 		 */
 		if (
 			size === 1 &&
@@ -11624,6 +11626,10 @@ export class TypesWalker {
 			const spread = this.#convert(
 				this.#restSpread(reader.listItem(list, 0)),
 			);
+
+			if (builder.typeField(spread, TY_FLAGS) === TYF_TYPE_PARAMETER) {
+				return this.#deferred(node);
+			}
 
 			if (!readonly) {
 				return spread;

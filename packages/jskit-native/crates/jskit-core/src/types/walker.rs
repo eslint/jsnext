@@ -9772,10 +9772,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // `[...string[]]` is not a fixed-length tuple — it admits any
         // length — and the checker normalizes it to the array type it
         // spreads. So does this, and `readonly [...string[]]` is that
-        // array made readonly.
+        // array made readonly. A type parameter's spread stays a tuple
+        // of whatever it stands for, which is not the parameter: its
+        // `length` is a `number` whatever the constraint's is.
         if size == 1 && ast.kind(ast.raw_list_item(list, 0)) == N_TS_REST_TYPE {
             let argument = self.rest_spread(ast.raw_list_item(list, 0));
             let spread = self.convert(argument);
+
+            if self.builder.type_field(spread, TY_FLAGS) == TYF_TYPE_PARAMETER {
+                return self.deferred(node);
+            }
 
             if !readonly {
                 return spread;

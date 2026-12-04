@@ -1306,6 +1306,13 @@ export class Types<TNode extends number = number> {
 	#freeLiterals: Set<number> | null = null;
 
 	/**
+	 * The handles of the array literals under an `as const` that is
+	 * itself all a variable with no annotation is initialized with,
+	 * built along with `#freeLiterals`.
+	 */
+	#heldConstants: Set<number> = new Set();
+
+	/**
 	 * Symbol ID of a name another file declares to the record the walk
 	 * copied from that file's buffer for it. Built on the first question
 	 * about a name no scope of this file declares.
@@ -5764,6 +5771,27 @@ export class Types<TNode extends number = number> {
 		if (free === null) {
 			const reader = this.#reader;
 			const found = new Set<number>();
+			const held = this.#heldConstants;
+
+			/**
+			 * Adds a literal a variable holds under `as const`, and every
+			 * literal that is an element of it.
+			 * @param node The node index, `0` for a hole.
+			 */
+			const hold = (node: number): void => {
+				if (node === 0 || reader.kind(node) !== N_ArrayExpression) {
+					return;
+				}
+
+				const elements = reader.field(node, NODE_A);
+				const size = reader.listSize(elements);
+
+				held.add(typeNodeHandle(reader, node));
+
+				for (let i = 0; i < size; i++) {
+					hold(reader.listItem(elements, i));
+				}
+			};
 
 			/**
 			 * Adds a literal, and every literal that is an element of it.
@@ -5797,6 +5825,21 @@ export class Types<TNode extends number = number> {
 						const value = reader.field(node, NODE_B);
 
 						add(value);
+
+						if (
+							value !== 0 &&
+							reader.kind(value) === N_TSAsExpression
+						) {
+							const written = reader.field(value, NODE_B);
+
+							if (
+								reader.kind(written) === N_TSTypeReference &&
+								reader.text(reader.field(written, NODE_A)) ===
+									"const"
+							) {
+								hold(reader.field(value, NODE_A));
+							}
+						}
 
 						// An object literal too, itself and no deeper.
 						if (
@@ -5835,10 +5878,9 @@ export class Types<TNode extends number = number> {
 	/**
 	 * The type of a member a tuple declares itself: the element at a
 	 * position before any rest element, with `undefined` beside an
-	 * optional one, and `length` where a rest element makes it a
-	 * `number`. The `length` of a tuple with no rest element is a
-	 * number literal for each size it can have, which nothing here
-	 * makes.
+	 * optional one, and `length`: a `number` where a rest element
+	 * makes it one, and otherwise a number literal for each size the
+	 * tuple can have, `2` for `[a, b]` and `1 | 2` for `[a, b?]`.
 	 * @param type The tuple's type ID.
 	 * @param name `length`, or a name a number is written as.
 	 * @returns The member's type ID, or `TYPE_NONE` for a position the
@@ -5857,7 +5899,26 @@ export class Types<TNode extends number = number> {
 		}
 
 		if (name === "length") {
-			return rest === size ? TYPE_NONE : TYPE_NUMBER;
+			if (rest !== size) {
+				return this.#tupleSpreads(type) ? TYPE_NONE : TYPE_NUMBER;
+			}
+
+			// The elements before the first optional one are always there.
+			let least = size;
+
+			for (let i = 0; markers !== 0 && i < size && least === size; i++) {
+				if (buffer.listItem(markers, i) === TUPLE_ELEMENT_OPTIONAL) {
+					least = i;
+				}
+			}
+
+			const sizes: number[] = [];
+
+			for (let length = least; length <= size; length++) {
+				sizes.push(buffer.numberLiteral(String(length)));
+			}
+
+			return sizes.length === 1 ? sizes[0] : buffer.union(sizes);
 		}
 
 		const at = Number(name);
@@ -5869,6 +5930,63 @@ export class Types<TNode extends number = number> {
 		const items = this.#tupleArguments(type);
 
 		return items === null ? TYPE_NONE : items[at];
+	}
+
+	/**
+	 * Whether a read-only tuple was made of an array literal that
+	 * something around may give a type to. `as const` passes on the
+	 * type its place expects, and where that is an array that can be
+	 * written to the checker makes a tuple that can be too: the
+	 * literal of `const [a, b] = [1, 2] as const` is `[1, 2]`, with a
+	 * `push`.
+	 * @param type The tuple's type ID.
+	 * @returns `true` if the tuple may not be read-only to the checker.
+	 */
+	#isTypedConstant(type: number): boolean {
+		const buffer = this.#buffer;
+		const handle = buffer.typeField(type, TY_NODE);
+
+		if (
+			(buffer.typeField(type, TY_SHAPE) & TYS_READONLY) === 0 ||
+			handle === 0 ||
+			this.#reader.kind(typeNodeAtHandle(this.#reader, handle)) !==
+				N_ArrayExpression
+		) {
+			return false;
+		}
+
+		// Builds the set.
+		this.#isFreeLiteral(type);
+
+		return !this.#heldConstants.has(handle);
+	}
+
+	/**
+	 * Whether a rest element of a tuple spreads something other than an
+	 * array. The checker flattens a tuple spread into one, so
+	 * `[1, ...[2, 3]]` has three elements and a `length` of `3`, and
+	 * what a type parameter stands for is not known here.
+	 * @param type The tuple's type ID.
+	 * @returns `true` if the tuple's own members are not the written ones.
+	 */
+	#tupleSpreads(type: number): boolean {
+		const buffer = this.#buffer;
+		const items = buffer.typeField(type, TY_DATA0);
+		const markers = buffer.typeField(type, TY_DATA1);
+		const size = buffer.listCount(items);
+
+		for (let i = 0; markers !== 0 && i < size; i++) {
+			if (
+				buffer.listItem(markers, i) === TUPLE_ELEMENT_REST &&
+				(buffer.typeField(buffer.listItem(items, i), TY_SHAPE) &
+					(TYS_ARRAY | TYS_TUPLE)) !==
+					TYS_ARRAY
+			) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -6640,6 +6758,51 @@ export class Types<TNode extends number = number> {
 
 			for (let i = 0; i < members.names.length; i++) {
 				structure.names.push(members.names[i]);
+			}
+
+			structure.libIndexes |= members.indexes;
+
+			return true;
+		}
+
+		/*
+		 * A tuple declares a member for each element before a rest
+		 * element and a `length` of its own, and then has what the
+		 * array it extends has.
+		 */
+		if ((shape & TYS_TUPLE) !== 0) {
+			const members = this.#libArrayMembers(
+				(shape & TYS_READONLY) !== 0 ? "ReadonlyArray" : "Array",
+			);
+
+			if (
+				members === null ||
+				this.#tupleSpreads(type) ||
+				this.#isTypedConstant(type)
+			) {
+				return false;
+			}
+
+			const size = buffer.listCount(buffer.typeField(type, TY_DATA0));
+			const markers = buffer.typeField(type, TY_DATA1);
+			let fixed = size;
+
+			for (let i = 0; markers !== 0 && i < size && fixed === size; i++) {
+				if (buffer.listItem(markers, i) === TUPLE_ELEMENT_REST) {
+					fixed = i;
+				}
+			}
+
+			for (let i = 0; i < fixed; i++) {
+				structure.names.push(String(i));
+			}
+
+			structure.names.push("length");
+
+			for (let i = 0; i < members.names.length; i++) {
+				if (members.names[i] !== "length") {
+					structure.names.push(members.names[i]);
+				}
 			}
 
 			structure.libIndexes |= members.indexes;

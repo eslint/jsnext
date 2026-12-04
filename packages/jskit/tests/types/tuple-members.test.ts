@@ -152,15 +152,178 @@ describe("a tuple's members by type", () => {
 			]),
 		).toEqual(["number"]);
 
-		// `2`, and `1 | 2`: a literal for each size, which nothing here makes.
+		expect(
+			membersOf(`declare const t: [1, 2?, ...string[]]; t;`, ["length"]),
+		).toEqual(["number"]);
+	});
+
+	it("reads the length of a tuple without one as each size it can have", () => {
 		expect(membersOf(`declare const t: [1, 2]; t;`, ["length"])).toEqual([
-			null,
+			"2",
 		]);
+		expect(membersOf(`declare const t: []; t;`, ["length"])).toEqual(["0"]);
+		expect(
+			membersOf(
+				`declare const t: readonly [string, number, boolean]; t;`,
+				["length"],
+			),
+		).toEqual(["3"]);
+		expect(
+			membersOf(`const c = [1, "a"] as const; const t = c; t;`, [
+				"length",
+			]),
+		).toEqual(["2"]);
+
+		// The elements before the first optional one are always there.
 		expect(
 			membersOf(`declare const t: [a: string, b?: number]; t;`, [
 				"length",
 			]),
+		).toEqual(["1 | 2"]);
+		expect(
+			membersOf(`declare const t: [a?: string, b?: number]; t;`, [
+				"length",
+			]),
+		).toEqual(["0 | 1 | 2"]);
+	});
+
+	it("reads one length however often it is asked for", () => {
+		const code = `declare const t: [1, 2]; t;`;
+		const parsed = parse(code);
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" })),
+			parsed,
+		);
+		const start = code.lastIndexOf("t;");
+		const node = { type: "Identifier", start, end: start + 1 };
+
+		expect(queries.getPropertyTypeId(node, "length")).toBe(
+			queries.getPropertyTypeId(node, "length"),
+		);
+	});
+
+	it("declines the length of a tuple that spreads another", () => {
+		// `3`: the checker flattens the spread.
+		expect(
+			membersOf(`declare const t: [1, ...[2, 3]]; t;`, ["length", "0"]),
+		).toEqual([null, null]);
+		expect(
+			membersOf(`function f<T extends unknown[]>(t: [...T, 1]) { t; }`, [
+				"length",
+			]),
 		).toEqual([null]);
+	});
+
+	it("does not read a type parameter's spread as the parameter", () => {
+		expect(
+			membersOf(`function f<T extends [1, 2]>(t: [...T]) { t; }`, [
+				"length",
+				"0",
+			]),
+		).toEqual([null, null]);
+		expect(
+			membersOf(`function f<T extends [1, 2]>(t: T) { t; }`, [
+				"length",
+				"0",
+			]),
+		).toEqual(["2", "1"]);
+	});
+});
+
+describe("a tuple's members by name", () => {
+	/**
+	 * The names of the members of the last `t;` of a program.
+	 * @param code The source text, which reads `t;` somewhere.
+	 * @returns The names, or `null` where they are not known.
+	 */
+	function namesOf(code: string): string[] | null {
+		const parsed = parse(code);
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" })),
+			parsed,
+		);
+		const start = code.lastIndexOf("t;");
+
+		return queries.getPropertyNames({
+			type: "Identifier",
+			start,
+			end: start + 1,
+		});
+	}
+
+	it("lists each element, then length, then the array's members", () => {
+		const names = namesOf(`declare const t: [1, 2]; t;`)!;
+		const array = namesOf(`declare const t: number[]; t;`)!;
+
+		expect(names.slice(0, 4)).toEqual(["0", "1", "length", "toString"]);
+		expect(names.slice(3)).toEqual(array.filter(name => name !== "length"));
+		expect(names.filter(name => name === "length")).toHaveLength(1);
+	});
+
+	it("lists the read-only array's members for a read-only tuple", () => {
+		const names = namesOf(`declare const t: readonly [1, 2]; t;`)!;
+
+		expect(names.slice(0, 3)).toEqual(["0", "1", "length"]);
+		expect(names).not.toContain("push");
+		expect(names).toContain("indexOf");
+	});
+
+	it("lists an optional element and none from a rest element on", () => {
+		expect(namesOf(`declare const t: [1, 2?]; t;`)!.slice(0, 3)).toEqual([
+			"0",
+			"1",
+			"length",
+		]);
+		expect(
+			namesOf(`declare const t: [1, ...string[], 2]; t;`)!.slice(0, 2),
+		).toEqual(["0", "length"]);
+		expect(namesOf(`declare const t: [...string[], 1]; t;`)![0]).toBe(
+			"length",
+		);
+		expect(namesOf(`declare const t: []; t;`)![0]).toBe("length");
+	});
+
+	it("lists a literal under as const only where nothing types it", () => {
+		expect(namesOf(`const t = [1, "a"] as const; t;`)!.slice(0, 3)).toEqual(
+			["0", "1", "length"],
+		);
+
+		// The checker's literal is `[1, "a"]` here, with a `push`.
+		const code = `const [a, b] = [1, "a"] as const;`;
+		const parsed = parse(code);
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" })),
+			parsed,
+		);
+		const start = code.indexOf("[1");
+
+		expect(
+			queries.getPropertyNames({
+				type: "ArrayExpression",
+				start,
+				end: code.indexOf("]", start) + 1,
+			}),
+		).toBeNull();
+	});
+
+	it("declines a tuple that spreads anything but an array", () => {
+		expect(namesOf(`declare const t: [1, ...[2, 3]]; t;`)).toBeNull();
+		expect(
+			namesOf(`function f<T extends unknown[]>(t: [...T, 1]) { t; }`),
+		).toBeNull();
+	});
+
+	it("lists what the file adds to the array's interface", () => {
+		const names = namesOf(
+			`interface Array<T> { extra: T } declare const t: [1, 2]; t;`,
+		)!;
+
+		expect(names.slice(0, 3)).toEqual(["0", "1", "length"]);
+		expect(names.slice(-3)).toEqual([
+			"extra",
+			"[Symbol.iterator]",
+			"[Symbol.unscopables]",
+		]);
 	});
 
 	it("declines a tuple whose elements make no one type here", () => {
