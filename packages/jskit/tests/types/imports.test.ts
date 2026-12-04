@@ -10,6 +10,7 @@ import {
 	analyze,
 	inferTypes,
 	parse,
+	TMF_ACCESSOR,
 	toAST,
 	Types,
 	type InferTypesOptions,
@@ -306,6 +307,33 @@ hidden(); hidden().secret; hidden().next().secret; hidden().box; hidden().box.va
 			"box",
 		]);
 		expect(queries.getPropertyNames(inner)).toEqual(["depth", "twin"]);
+	});
+
+	it("keeps what a spread leaves behind of a class of another file", () => {
+		const far = `export class Far { accessor a = 1; b = 2; [Symbol.iterator]() { return [1].values(); } get g() { return 1; } [Symbol.toStringTag] = "far" }`;
+		const code = `import { Far } from "./far"; declare const far: Far; ({ ...far, c: 1 }); far;`;
+		const parsed = parse(code, { source: true });
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" }), {
+				imports: { "./far": typesOf(far) },
+			}),
+			parsed,
+		);
+		const [spread, whole] = toAST(parsed)
+			.body.slice(2)
+			.map(
+				statement =>
+					(statement as { expression: unknown }).expression as never,
+			);
+
+		// A field written \`accessor\` is no field to a spread, there or here.
+		expect(queries.getPropertyFlags(whole, "a")).toBe(TMF_ACCESSOR);
+
+		expect(queries.getPropertyNames(spread)).toEqual([
+			"c",
+			"b",
+			"[Symbol.toStringTag]",
+		]);
 	});
 
 	it("is not the export that has its name", () => {

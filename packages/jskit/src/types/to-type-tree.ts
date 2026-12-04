@@ -41,6 +41,7 @@ import {
 	TM_TYPE,
 	MEMBER_WORDS,
 	TMF_SYMBOL,
+	TMF_ACCESSOR,
 	TMF_INDEX_KEYED,
 	TMF_ENUM_COMPUTED,
 	TMF_ENUM_UNSETTLED,
@@ -177,6 +178,7 @@ const MEMBER_FLAG_NAMES: readonly [number, string][] = [
 	[TMF_DEPRECATED, "deprecated"],
 	[TMF_SYMBOL, "symbol"],
 	[TMF_INDEX_KEYED, "index-keyed"],
+	[TMF_ACCESSOR, "accessor"],
 ];
 
 /**

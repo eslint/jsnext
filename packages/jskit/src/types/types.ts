@@ -124,6 +124,7 @@ import {
 	TM_TYPE,
 	TUPLE_ELEMENT_OPTIONAL,
 	TUPLE_ELEMENT_REST,
+	TMF_ACCESSOR,
 	TMF_GETTER,
 	TMF_INDEX_NUMBER,
 	TMF_INDEX_STRING,
@@ -479,6 +480,12 @@ interface Unrecorded {
 }
 
 /** What a record that leaves nothing out leaves out. */
+/**
+ * The flags of the members of a class that a spread leaves behind: a
+ * method, a getter, a setter, and a field written `accessor`.
+ */
+const CLASS_ACCESSORS = TMF_METHOD | TMF_GETTER | TMF_SETTER | TMF_ACCESSOR;
+
 const NOTHING_UNRECORDED: Unrecorded = {
 	names: [],
 	positions: null,
@@ -7017,9 +7024,42 @@ export class Types<TNode extends number = number> {
 			const count = buffer.typeField(record, TY_MEMBER_COUNT);
 			const isClass = (shape & TYS_CLASS) !== 0;
 
-			// A class's member under a symbol may be a method or a field.
+			/*
+			 * A class's member under a symbol may be a method or a field,
+			 * which the list the record keeps of them says where it holds
+			 * every one.
+			 */
 			if (isClass && (shape & TYS_INEXACT) !== 0) {
-				return null;
+				const extra = buffer.extraMembers(record);
+				const size = buffer.listCount(extra);
+
+				if (size === 0 || buffer.listItem(extra, 0) !== 1) {
+					return null;
+				}
+
+				for (let at = 1; at < size; at += MEMBER_WORDS) {
+					const flags = buffer.listItem(extra, at + TM_FLAGS);
+
+					if ((flags & TMF_SYMBOL) === 0) {
+						continue;
+					}
+
+					const name = buffer.string(
+						buffer.listItem(extra, at + TM_NAME),
+					);
+
+					if (decided.indexOf(name) !== -1) {
+						continue;
+					}
+
+					decided.push(name);
+
+					if ((flags & (TMF_PRIVATE | TMF_PROTECTED)) !== 0) {
+						hidden.push(name);
+					} else if ((flags & CLASS_ACCESSORS) === 0) {
+						names.push(name);
+					}
+				}
 			}
 
 			for (let member = first; member < first + count; member++) {
@@ -7040,8 +7080,7 @@ export class Types<TNode extends number = number> {
 					hidden.push(name);
 				} else if (
 					!isClass ||
-					((flags & (TMF_METHOD | TMF_GETTER | TMF_SETTER)) === 0 &&
-						!name.startsWith("#"))
+					((flags & CLASS_ACCESSORS) === 0 && !name.startsWith("#"))
 				) {
 					names.push(name);
 				}

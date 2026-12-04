@@ -13159,6 +13159,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 || kind == N_ACCESSOR_PROPERTY
                 || kind == N_TS_ABSTRACT_ACCESSOR_PROPERTY
             {
+                // A field written `accessor` is a pair of accessors.
+                let accessor = if kind == N_ACCESSOR_PROPERTY
+                    || kind == N_TS_ABSTRACT_ACCESSOR_PROPERTY
+                {
+                    TMF_ACCESSOR
+                } else {
+                    0
+                };
+
                 if (flags & NF_COMPUTED) != 0 {
                     let name = self.symbol_name(ast.field(member, NODE_A));
 
@@ -13179,6 +13188,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         flags: (if (flags & NF_OPTIONAL) != 0 { TMF_OPTIONAL } else { 0 })
                             | (if (flags & NF_READONLY) != 0 { TMF_READONLY } else { 0 })
                             | modifiers
+                            | accessor
                             | TMF_SYMBOL
                             | ENTRY_EXTRA,
                         node: self.handle(member),
@@ -13194,7 +13204,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     type_id,
                     flags: (if (flags & NF_OPTIONAL) != 0 { TMF_OPTIONAL } else { 0 })
                         | (if (flags & NF_READONLY) != 0 { TMF_READONLY } else { 0 })
-                        | modifiers,
+                        | modifiers
+                        | accessor,
                     node: self.handle(member),
                 });
                 continue;

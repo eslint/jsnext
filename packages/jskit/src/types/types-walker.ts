@@ -305,6 +305,7 @@ import {
 	TM_TYPE,
 	TMF_ENUM_COMPUTED,
 	TMF_ENUM_UNSETTLED,
+	TMF_ACCESSOR,
 	TMF_GETTER,
 	TMF_INDEX_NUMBER,
 	TMF_INDEX_STRING,
@@ -15442,6 +15443,13 @@ export class TypesWalker {
 				kind === N_AccessorProperty ||
 				kind === N_TSAbstractAccessorProperty
 			) {
+				// A field written `accessor` is a pair of accessors.
+				const accessor =
+					kind === N_AccessorProperty ||
+					kind === N_TSAbstractAccessorProperty
+						? TMF_ACCESSOR
+						: 0;
+
 				if ((flags & NF_COMPUTED) !== 0) {
 					const name = this.#symbolName(reader.field(member, NODE_A));
 
@@ -15465,6 +15473,7 @@ export class TypesWalker {
 											? TMF_READONLY
 											: 0) |
 										modifiers |
+										accessor |
 										TMF_SYMBOL |
 										ENTRY_EXTRA,
 									node: this.#handle(member),
@@ -15479,7 +15488,8 @@ export class TypesWalker {
 					flags:
 						((flags & NF_OPTIONAL) !== 0 ? TMF_OPTIONAL : 0) |
 						((flags & NF_READONLY) !== 0 ? TMF_READONLY : 0) |
-						modifiers,
+						modifiers |
+						accessor,
 					node: this.#handle(member),
 				});
 				continue;

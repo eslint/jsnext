@@ -1454,6 +1454,9 @@ a parse buffer this one does not travel with.
 A class member carries the access it is written with, `TMF_PRIVATE` or
 `TMF_PROTECTED`, and `TMF_STATIC` when it is static — on a field, a method,
 an accessor, an index signature, and a constructor's parameter property.
+A field written `accessor` carries `TMF_ACCESSOR`, under a name or a
+symbol: it is typed and read as any field, and it is a getter and a
+setter to a spread, which leaves it behind.
 `public` is no flag, since it is what a member with neither is. A member
 named `#x` is private by its name and carries no flag for it. No answer
 the walk gives turns on these: a read of a private member from outside its

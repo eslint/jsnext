@@ -653,7 +653,49 @@ point; deeper; shaped; clash; keyed;`;
 
 		// A private member takes the literal's own of its name with it.
 		expect(propertiesAt(code, "clash;")).toBeNull();
-		expect(propertiesAt(code, "keyed;")).toBeNull();
+
+		// A method under a symbol is left behind as one under a name is.
+		expect(propertiesAt(code, "keyed;")).toEqual(["a"]);
+	});
+
+	it("lists a class's fields under a symbol in a spread, and no accessor", () => {
+		const code = `declare const key: unique symbol; const made = Symbol("m");
+class K { k1 = 1; km() {} k2 = 2; [key] = 3 } declare const k: K;
+class M { a = 1; [key]() {} get [made]() { return 1; } [Symbol.iterator] = 1; static [Symbol.species] = 2 }
+declare const m: M;
+class P { private [key] = 1; protected [made] = 2; pub = 3; accessor [Symbol.toStringTag] = "x" }
+declare const p: P;
+class B { [key] = 1; b = 1 } class D extends B { [made] = 2; [key] = 3; d = 1 } declare const d: D;
+class S { set [key](v: number) {} get [key]() { return 1; } s = 1 } declare const s: S;
+class Q { accessor a = 1; b = 2; static accessor c = 3; declare d: number; e?: string }
+declare const q: Q; declare const loose: symbol; class Open { [loose] = 1; o = 2 } declare const opened: Open;
+const s7 = { q: 1, ...k, r: 2 }; const sm = { ...m }; const sp = { ...p }; const sd = { z: 1, ...d };
+const ss = { ...s }; const sq = { ...q }; const so = { ...opened };
+s7; sm; sp; sd; ss; sq; so;`;
+
+		expect(propertiesAt(code, "s7;")).toEqual([
+			"r",
+			"k1",
+			"k2",
+			"[key]",
+			"q",
+		]);
+		expect(propertiesAt(code, "sm;")).toEqual(["a", "[Symbol.iterator]"]);
+		expect(propertiesAt(code, "sp;")).toEqual(["pub"]);
+		expect(propertiesAt(code, "sd;")).toEqual([
+			"d",
+			"[made]",
+			"[key]",
+			"b",
+			"z",
+		]);
+		expect(propertiesAt(code, "ss;")).toEqual(["s"]);
+
+		// A field written \`accessor\` is a getter and a setter.
+		expect(propertiesAt(code, "sq;")).toEqual(["b", "d", "e"]);
+
+		// A key with no name may be any member.
+		expect(propertiesAt(code, "so;")).toBeNull();
 	});
 
 	it("lists what an object literal spreads in of a union", () => {
