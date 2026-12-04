@@ -2255,6 +2255,25 @@ is. The block has to write the type parameters the others write, and a
 member another declaration has too is not read from either, here or in
 the buffers.
 
+`Types` lists the two parts as one type. The pass that finds which
+declarations of the file make one type, `#declarationsIn()`, notes each
+class and interface written straight into a `declare global` block,
+and `#joinGlobals()` then looks for the copy the walk made of a global
+of that name — a record with no node whose symbol's origin is
+`TYO_GLOBAL` — and makes the copy and the block's interfaces the
+records of one type, the copy first: every script's declarations merge
+before any module's block. That holds where the queries were given the
+buffers the walk was and no module among them adds to the name, since
+which of two modules comes first is the order of the program's files,
+which nothing here knows; and where the block's interfaces are all the
+file says of the name, with no type parameters, no base, no index
+signature, no member under a symbol, and no member the copy has too.
+Anywhere else both the copy and the block's interfaces are marked as
+not the whole type, and no list is given. A script's own class or
+interface at its top level is marked the same way where a buffer given
+declares the name: the two are one type to the checker, in an order
+that is the program's.
+
 #### Ambient modules
 
 A script declares modules as well as globals: `declare module "name" { }`

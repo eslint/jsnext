@@ -189,7 +189,18 @@ package, or imported from a file — the same three-way provenance
     script's `Settings`, or `interface Array<T> { last(): T }` — is
     read through a reference to that interface, for its type arguments,
     where no other declaration has a member of the name and the block
-    writes the same type parameters. `Types` does not list it, and a
+    writes the same type parameters. `Types` lists what the block adds
+    to a class or an interface of a buffer's where it is given the same
+    buffers, `new Types(types, parsed, { globals })`: the members the
+    scripts declare and then the block's, `theirs` before `mine`, as
+    the checker merges them. It answers `null` for the list where it
+    is not given them, where another module's block adds to the name
+    too — which module comes first is the order of the program's files
+    — and where the block's part is more than names of its own: a
+    member the others have, a member under a symbol, an index signature,
+    a base, type parameters, or a declaration of the name elsewhere in
+    the file. A script's own class or interface under a name a buffer
+    in `globals` declares is `null` for the same reason of order. A
     primitive does not read what the block adds to its boxing interface.
     A value is read as it is declared, with no narrowing.
     And a name inside a namespace, or a class after `extends`, written
