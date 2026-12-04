@@ -990,9 +990,16 @@ interface Array<T> { more: T } declare const list: string[]; list;`,
 		// An enum's value is a number or a string, as its members are.
 		expect(propertiesAt(code, "color;")).toContain("toFixed");
 
+		// A tuple's elements and its length, before the array's members.
+		expect(propertiesAt(code, "pair;")!.slice(0, 4)).toEqual([
+			"0",
+			"1",
+			"length",
+			"toString",
+		]);
+
 		for (const name of [
 			"both",
-			"pair",
 			"call",
 			"anything",
 			"K",

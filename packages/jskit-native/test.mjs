@@ -319,6 +319,20 @@ x; b.d; N.v; L.y; L.z;`,
 		}
 	});
 
+	test("inferTypes parity: a tuple that only spreads", () => {
+		const programs = [
+			"function g<T extends [1, 2]>(x: [...T], y: T) { x[0]; x.length; x; y[0]; y.length; y; const [a] = x; a; }\nfunction h<T extends string[]>(x: [...T], y: readonly [...T]) { x[0]; x.length; x; y; y.length; }",
+			"declare const a: [...string[]]; a; a.length; declare const r: readonly [...string[]]; r; declare const s: [...[1, 2]]; s; s.length; s[0];\ntype A = number[]; declare const al: [...A]; al; type G<T extends unknown[]> = [...T]; declare const g: G<[1, 2]>; g; declare const ga: G<string[]>; ga;",
+			"declare const spread: [1, ...[2, 3]]; spread; spread.length; spread[0];\nfunction f<T extends unknown[]>(x: [...T, 1], y: [0, ...T]) { x.length; x; y; y[0]; }\nclass K<T extends unknown[]> { args!: [...T]; m(...rest: [...T]) { rest; this.args; } }",
+		];
+
+		for (const code of programs) {
+			const parsed = jskit.parse(code);
+
+			assertParity(() => jskit.inferTypes(parsed, jskit.analyze(parsed)));
+		}
+	});
+
 	test("inferTypes parity: a module's exports in the order they are bound", () => {
 		const modules = [
 			"export const a = 1; export function f() {} export class C {} export const b = 2; export function g() {} export enum E { X } export namespace Inner { export const i = 1 } export let c = 3; export interface I { x: 1 } export type T = 1; export default function d() {}",

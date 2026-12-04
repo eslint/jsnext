@@ -115,6 +115,9 @@ export class TypesOverlay extends TypesBufferReader {
 	/** The made references to types of the standard library, by name. */
 	readonly #libReferences = new Map<string, number>();
 
+	/** The made number literal types, by the text of the number. */
+	readonly #numberLiterals = new Map<string, number>();
+
 	/** The mounted buffers, whose strings are read where they are. */
 	readonly #mounted: TypesBufferReader[] = [];
 
@@ -715,6 +718,32 @@ export class TypesOverlay extends TypesBufferReader {
 
 		this.#records.push(TYF_OBJECT, TYS_REFERENCE, symbol, list, 0, 0, 0, 0);
 		this.#libReferences.set(key, type);
+
+		return type;
+	}
+
+	/**
+	 * The type of one number, made the first time it is asked for: what
+	 * the walk writes for the literal in a file that writes it, for a
+	 * file that may not.
+	 * @param text The number as the walk would spell it, `2`.
+	 * @returns The literal's type ID, the same for the same text.
+	 */
+	numberLiteral(text: string): number {
+		const known = this.#numberLiterals.get(text);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		const made = MADE_BASE + this.#madeStrings.length;
+		const type = this.typeCount + this.#records.length / TYPE_WORDS;
+
+		// A string with no symbol behind it, numbered as the symbols are.
+		this.#madeSymbols.push(made, 0, 0, 0, 0);
+		this.#madeStrings.push(text);
+		this.#records.push(TYF_NUMBER_LITERAL, 0, 0, made, 0, 0, 0, 0);
+		this.#numberLiterals.set(text, type);
 
 		return type;
 	}

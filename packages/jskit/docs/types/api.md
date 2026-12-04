@@ -543,10 +543,21 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       union of its elements: `push` on a `[1, 2]` answers
       `(...items: (1 | 2)[]) => number`. Its own members are read off its
       elements: the member at a position before any rest element,
-      `1` for `0` on a `[1, 2]`, and `length` where a rest element
-      makes it a `number`. The `length` of a tuple with no rest
-      element is not answered, nor any member of a tuple with an
-      element this cannot name, `[...T, 1]`.
+      `1` for `0` on a `[1, 2]`, and `length`: a `number` where a
+      rest element makes it one, and otherwise a number literal for
+      each size the tuple can have, `2` for a `[1, 2]` and `1 | 2`
+      for a `[1, 2?]`. Those literals are types the `Types` object
+      keeps beside the buffer too. `getPropertyNames()` lists a
+      tuple as the checker does: a name for each element before a
+      rest element, `length`, and then the array's other members.
+      Nothing is answered for a tuple whose rest element spreads
+      anything but an array, `[1, ...[2, 3]]` or `[...T, 1]`, since
+      the checker flattens the first into three elements and the
+      second is whatever `T` stands for, nor the names of a
+      literal under `as const` that is not all a variable is
+      initialized with: `as const` passes on the type its place
+      expects, and the checker's tuple is read-only only where that
+      type is.
       Nothing for a type the file or a
       buffer given as a global adds to. A member under a well-known
       symbol is asked for by the name it is listed under,
