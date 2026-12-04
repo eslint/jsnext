@@ -700,7 +700,8 @@ const j: string = query(s, Thing);`;
 			"((unknown) => x is T) => T",
 			"(`a${T}`) => T",
 			"(T[][][][][][][][][]) => T",
-			"(T, typeof Thing) => T",
+			// A class under typeof is its constructor, which is written out.
+			"(string, typeof Thing) => string",
 		]);
 	});
 

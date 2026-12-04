@@ -450,7 +450,7 @@ if (typeof v12 === "object") { v12; } else { v12; }`;
 			"v7 => object | string",
 			"v7 => object",
 			"v8 => typeof K",
-			"v8 => typeof K | string",
+			"v8 => string",
 			"v9 => Box<string>",
 			"v9 => string",
 			"v10 => Same<number> | string",

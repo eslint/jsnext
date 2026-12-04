@@ -183,6 +183,7 @@ import {
 	N_TSTypeParameterDeclaration,
 	N_TSTypeParameterInstantiation,
 	N_TSTypePredicate,
+	N_TSTypeQuery,
 	N_TSTypeReference,
 	N_TSUndefinedKeyword,
 	N_TSUnionType,
@@ -10902,6 +10903,9 @@ export class TypesWalker {
 			case N_TSTypeReference:
 				return this.#typeReference(node);
 
+			case N_TSTypeQuery:
+				return this.#typeQuery(node);
+
 			case N_TSThisType:
 				return this.#polymorphicThis(node);
 
@@ -15812,6 +15816,43 @@ export class TypesWalker {
 		this.#thisRecord = TYPE_NONE;
 		this.#thisOpen = true;
 		this.#closeThis(this.#interfaceRecord(node), outerThis, outerOpen);
+	}
+
+	/**
+	 * The type `typeof Name` denotes where the name is a class of the
+	 * file: the constructor's type, which is what a read of the name has.
+	 * A class's name is never narrowed and never assigned another type,
+	 * so the type is the same wherever the query is written. Any other
+	 * query is deferred: a variable's type is the one it has where the
+	 * query stands, a function may be given members by assignment, and
+	 * `typeof Name<string>` instantiates the constructor.
+	 * @param node The `TSTypeQuery` node's index.
+	 * @returns The type ID.
+	 */
+	#typeQuery(node: number): number {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const name = reader.field(node, NODE_A);
+
+		if (
+			name !== 0 &&
+			reader.kind(name) === N_Identifier &&
+			reader.field(node, NODE_B) === 0
+		) {
+			const symbol = this.#resolvedSymbol(name, RF_VALUE);
+			const type = symbol === -1 ? TYPE_NONE : builder.symbolType(symbol);
+
+			if (
+				type >= TYPE_INTRINSIC_COUNT &&
+				(builder.typeField(type, TY_SHAPE) & TYS_CONSTRUCTOR) !== 0 &&
+				this.#constructors.get(builder.typeField(type, TY_DATA1)) ===
+					type
+			) {
+				return type;
+			}
+		}
+
+		return this.#deferred(node);
 	}
 
 	/**

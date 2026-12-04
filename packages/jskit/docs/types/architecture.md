@@ -2968,7 +2968,8 @@ analysis records that is actually wrong is a bug; anything on this list is
 working as designed.
 
 1. **Unmodeled type syntax defers.** Conditional and mapped types,
-   `typeof`, `infer`, `import()` types, `this` types, and `intrinsic`
+   `typeof` of anything but a class, `infer`, `import()` types,
+   `this` types, and `intrinsic`
    become `TYS_DEFERRED` records with `unknown` flags, and so do the
    `keyof` and indexed-access types [one file does not
    settle](#expressions): they say where they came from and claim nothing. `typeToString()`
@@ -2978,6 +2979,17 @@ working as designed.
    `readonly T[]` is recorded as the `ReadonlyArray<T>` reference it
    abbreviates, with `TYS_READONLY` set beside `TYS_ARRAY`, and
    `readonly [A, B]` as the tuple with the same bit set.
+   `typeof Name` is modeled where the name's type is a class's
+   constructor when the query is converted — the class's own name, or a
+   name that holds one — and is that constructor's record, the one a read
+   of the name has: `#typeQuery()` makes no type. A class is never
+   narrowed and a name typed as one constructor is never read as another,
+   so the record is the same wherever the query stands, which is not true
+   of a variable's type in general: `typeof x` is the type `x` has
+   _there_, after whatever narrowed it. A function may be given members
+   by assignment, and an enum or an object is a type the queries do not
+   list from a query. So those defer, as does a class declared after the
+   query, a qualified name, and `typeof Name<string>`.
 2. **No inference beyond a function's own body.** A function's return type
    comes from its annotation, or from [its body](#expressions): an arrow
    function's expression, or a block's `return` statements. A call typed

@@ -9205,6 +9205,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             N_TS_TYPE_REFERENCE => self.type_reference(node),
 
+            N_TS_TYPE_QUERY => self.type_query(node),
+
             N_TS_THIS_TYPE => self.polymorphic_this(node),
 
             // A predicate signature returns a boolean — unless it asserts,
@@ -13490,6 +13492,38 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let type_id = self.interface_record(node);
 
         self.close_this(type_id, outer_this, outer_open);
+    }
+
+    /// The type `typeof Name` denotes where the name is a class of the
+    /// file: the constructor's type, which is what a read of the name has.
+    /// A class's name is never narrowed and never assigned another type,
+    /// so the type is the same wherever the query is written. Any other
+    /// query is deferred: a variable's type is the one it has where the
+    /// query stands, a function may be given members by assignment, and
+    /// `typeof Name<string>` instantiates the constructor.
+    fn type_query(&mut self, node: u32) -> u32 {
+        let name = self.ast.field(node, NODE_A);
+
+        if name != 0 && self.ast.kind(name) == N_IDENTIFIER && self.ast.field(node, NODE_B) == 0 {
+            let symbol = self.resolved_symbol(name, RF_VALUE);
+            let type_id = if symbol == -1 {
+                TYPE_NONE
+            } else {
+                self.builder.symbol_type(symbol as u32)
+            };
+
+            if type_id >= TYPE_INTRINSIC_COUNT
+                && (self.builder.type_field(type_id, TY_SHAPE) & TYS_CONSTRUCTOR) != 0
+                && self
+                    .constructors
+                    .get(&self.builder.type_field(type_id, TY_DATA1))
+                    == Some(&type_id)
+            {
+                return type_id;
+            }
+        }
+
+        self.deferred(node)
     }
 
     /// The `this` type of the declaration whose members are being
