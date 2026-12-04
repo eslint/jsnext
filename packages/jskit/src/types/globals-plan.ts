@@ -1,0 +1,246 @@
+/**
+ * @fileoverview Which files of a program's `globals` could name which,
+ * read off their text: what `inferProgramTypes()` decides by how many
+ * times each has to be inferred.
+ *
+ * A file of `globals` may name what any other declares, and a buffer is
+ * made from the buffers it is handed, so several such files are inferred
+ * in rounds. Nothing here infers anything. It reads what files write and
+ * what they declare, and answers conservatively: a file is taken to name
+ * another wherever a word of its text is a name the other declares.
+ */
+
+import { AstReader } from "../parse/index.js";
+import { libTypes } from "./lib-types.js";
+import { declaredNamesOf, moduleSpecifiersOf } from "./program.js";
+import type { DeclaredNames, ProgramFile, ProgramHost } from "./program.js";
+import { isWellKnownLibType } from "./well-known.js";
+
+/** A run of characters that could be an identifier. */
+export const WORD = /[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]*/gu;
+
+/** A name that is one identifier and nothing else. */
+export const IDENTIFIER = /^[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]*$/u;
+
+/** What the files inferred in one turn of the first round write. */
+export interface Written {
+	/** Every run of characters in them that could be an identifier. */
+	words: Set<string>;
+
+	/** The text of each. */
+	texts: string[];
+
+	/** The module specifiers they write. */
+	specifiers: Set<string>;
+
+	/**
+	 * Whether an identifier could be written in a way the text does not
+	 * show: with an escape, or in a file whose text is out of reach.
+	 */
+	opaque: boolean;
+
+	/** Whether a string could be: any of them writes a backslash. */
+	escaped: boolean;
+}
+
+/**
+ * Reads what a list of files write, to say which names they could mean.
+ * @param files The files, with their parse buffers.
+ * @returns The words, the text, and the specifiers.
+ */
+export function writtenIn(
+	files: Iterable<{ parsed: ArrayBufferLike }>,
+): Written {
+	const written: Written = {
+		words: new Set(),
+		texts: [],
+		specifiers: new Set(),
+		opaque: false,
+		escaped: false,
+	};
+
+	for (const file of files) {
+		let text: string;
+
+		try {
+			text = new AstReader(file.parsed).source;
+		} catch {
+			written.opaque = true;
+			written.escaped = true;
+			continue;
+		}
+
+		// An escape spells a name the text does not.
+		written.opaque ||= text.includes("\\u");
+		written.escaped ||= text.includes("\\");
+		written.texts.push(text);
+
+		for (const word of text.match(WORD) ?? []) {
+			written.words.add(word);
+		}
+
+		for (const specifier of moduleSpecifiersOf(file.parsed)) {
+			written.specifiers.add(specifier);
+		}
+	}
+
+	return written;
+}
+
+/**
+ * Whether what some files write could name what another declares.
+ * @param written What the files write.
+ * @param declared What the other declares.
+ * @returns `true` unless nothing written could mean any of it.
+ */
+export function couldName(written: Written, declared: DeclaredNames): boolean {
+	const library = libTypes();
+
+	if (declared.unknown) {
+		return true;
+	}
+
+	for (let i = 0; i < declared.names.length; i++) {
+		const name = declared.names[i];
+
+		// A name of the library's is read by every file that reads that.
+		if (
+			library.exportOf(name) !== -1 ||
+			isWellKnownLibType(name) ||
+			!IDENTIFIER.test(name) ||
+			written.opaque ||
+			written.words.has(name)
+		) {
+			return true;
+		}
+	}
+
+	for (let i = 0; i < declared.modules.length; i++) {
+		const name = declared.modules[i];
+
+		// A pattern fits specifiers it is no part of.
+		if (
+			name.includes("*") ||
+			written.escaped ||
+			written.texts.some(text => text.includes(name))
+		) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/**
+ * The buffers made so far, in the order their files are listed.
+ * @param drafts Each file's buffer, `null` for one not made.
+ * @param skip The index of a file to leave out, or `-1`.
+ * @returns The buffers there are.
+ */
+export function kept(
+	drafts: readonly (ArrayBuffer | null)[],
+	skip: number,
+): ArrayBuffer[] {
+	const buffers: ArrayBuffer[] = [];
+
+	for (let i = 0; i < drafts.length; i++) {
+		const draft = drafts[i];
+
+		if (i !== skip && draft !== null) {
+			buffers.push(draft);
+		}
+	}
+
+	return buffers;
+}
+
+/** Which files of `globals` a second inference is for. */
+export interface GlobalsPlan {
+	/** Whether each could name what a file listed after it declares. */
+	late: boolean[];
+
+	/** Whether any other could name what each declares. */
+	named: boolean[];
+}
+
+/**
+ * Says, before any file of `globals` is inferred, which of them could
+ * name which, so that each is inferred as few times as that allows.
+ *
+ * It answers only where every file is one that reads no other file: a
+ * turn is then the file alone, and what it could name is in its own
+ * text. A file names another where a word of it is a name the other
+ * declares, and what it names names things in turn, since a buffer
+ * brings in what its own declarations refer to.
+ * @param ids The files of `globals`, two or more.
+ * @param host The host, which is asked to read each.
+ * @param files The files inferred so far.
+ * @returns The plan, or `null` where a file is cached, listed twice,
+ *      unreadable, or writes a module specifier.
+ */
+export function planGlobals<Id>(
+	ids: readonly Id[],
+	host: ProgramHost<Id>,
+	files: ReadonlyMap<Id, ProgramFile<Id>>,
+): GlobalsPlan | null {
+	const written: Written[] = [];
+	const declared: DeclaredNames[] = [];
+
+	if (new Set(ids).size !== ids.length) {
+		return null;
+	}
+
+	for (let i = 0; i < ids.length; i++) {
+		const source = files.has(ids[i]) ? null : host.read(ids[i]);
+
+		if (
+			source === null ||
+			moduleSpecifiersOf(source.parsed, source.text).length !== 0
+		) {
+			return null;
+		}
+
+		written.push(writtenIn([source]));
+		declared.push(declaredNamesOf(source.parsed));
+	}
+
+	// Which file each names, and then through any number of others.
+	const count = ids.length;
+	const reach: boolean[][] = [];
+
+	for (let i = 0; i < count; i++) {
+		const row: boolean[] = [];
+
+		for (let j = 0; j < count; j++) {
+			row.push(i !== j && couldName(written[i], declared[j]));
+		}
+
+		reach.push(row);
+	}
+
+	for (let k = 0; k < count; k++) {
+		for (let i = 0; i < count; i++) {
+			for (let j = 0; reach[i][k] && j < count; j++) {
+				reach[i][j] ||= reach[k][j];
+			}
+		}
+	}
+
+	const late: boolean[] = [];
+	const named: boolean[] = [];
+
+	for (let i = 0; i < count; i++) {
+		let after = false;
+		let read = false;
+
+		for (let j = 0; j < count; j++) {
+			after ||= j > i && reach[i][j];
+			read ||= j !== i && reach[j][i];
+		}
+
+		late.push(after);
+		named.push(read);
+	}
+
+	return { late, named };
+}

@@ -20,8 +20,10 @@ import { AstReader, native, supplySource } from "../parse/index.js";
 import { ScopeBufferReader } from "../scope/index.js";
 import { ForeignTypes } from "./foreign-types.js";
 import { libTypes } from "./lib-types.js";
-import { inferFile, moduleSpecifiersOf } from "./program.js";
-import type { ProgramFile, ProgramHost } from "./program.js";
+import { IDENTIFIER, kept, planGlobals, writtenIn } from "./globals-plan.js";
+import type { Written } from "./globals-plan.js";
+import { inferFile } from "./program.js";
+import type { ProgramFile, ProgramHost, ProgramSource } from "./program.js";
 import { EX_NAME } from "./types-buffer.js";
 import { TypesBuilder } from "./types-builder.js";
 import { TypesWalker } from "./types-walker.js";
@@ -293,75 +295,6 @@ export function inferTypes(
 	return builder.finish();
 }
 
-/** A run of characters that could be an identifier. */
-const WORD = /[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]*/gu;
-
-/** A name that is one identifier and nothing else. */
-const IDENTIFIER = /^[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]*$/u;
-
-/** What the files inferred in one turn of the first round write. */
-interface Written {
-	/** Every run of characters in them that could be an identifier. */
-	words: Set<string>;
-
-	/** The text of each. */
-	texts: string[];
-
-	/** The module specifiers they write. */
-	specifiers: Set<string>;
-
-	/**
-	 * Whether an identifier could be written in a way the text does not
-	 * show: with an escape, or in a file whose text is out of reach.
-	 */
-	opaque: boolean;
-
-	/** Whether a string could be: any of them writes a backslash. */
-	escaped: boolean;
-}
-
-/**
- * Reads what a list of files write, to say which names they could mean.
- * @param files The files, with their parse buffers.
- * @returns The words, the text, and the specifiers.
- */
-function writtenIn<Id>(files: Iterable<ProgramFile<Id>>): Written {
-	const written: Written = {
-		words: new Set(),
-		texts: [],
-		specifiers: new Set(),
-		opaque: false,
-		escaped: false,
-	};
-
-	for (const file of files) {
-		let text: string;
-
-		try {
-			text = new AstReader(file.parsed).source;
-		} catch {
-			written.opaque = true;
-			written.escaped = true;
-			continue;
-		}
-
-		// An escape spells a name the text does not.
-		written.opaque ||= text.includes("\\u");
-		written.escaped ||= text.includes("\\");
-		written.texts.push(text);
-
-		for (const word of text.match(WORD) ?? []) {
-			written.words.add(word);
-		}
-
-		for (const specifier of moduleSpecifiersOf(file.parsed)) {
-			written.specifiers.add(specifier);
-		}
-	}
-
-	return written;
-}
-
 /**
  * Infers the types of a program's files, each after the files it imports.
  *
@@ -403,6 +336,103 @@ export function inferProgramTypes<Id>(
 	const ids = host.globals === undefined ? [] : [...host.globals];
 
 	/*
+	 * Several files of `globals` are read to plan them before any is
+	 * inferred, so what the host hands over is kept for the inference
+	 * that follows. Where the plan holds it is kept throughout, and the
+	 * host is asked for each file once; where it does not, each is
+	 * handed back once and the rounds ask the host as they always have.
+	 */
+	const sources = new Map<Id, ProgramSource | null>();
+	let keeping = true;
+	const reading: ProgramHost<Id> =
+		ids.length > 1
+			? {
+					resolve: (specifier, importer) =>
+						host.resolve(specifier, importer),
+					read(id) {
+						let source = sources.get(id);
+
+						if (source === undefined) {
+							source = host.read(id);
+
+							if (keeping) {
+								sources.set(id, source);
+							}
+						} else if (!keeping) {
+							sources.delete(id);
+						}
+
+						return source;
+					},
+					lib: host.lib,
+				}
+			: host;
+	const plan = ids.length > 1 ? planGlobals(ids, reading, files) : null;
+
+	keeping = plan !== null;
+
+	/*
+	 * Where every file of `globals` is the whole of its own turn, which
+	 * could name which is known before any is inferred. The reading the
+	 * two rounds below end at gives each file the first round's buffer
+	 * of every other, and a first-round buffer is made with those of the
+	 * files before it. So a file that could name nothing after it is
+	 * inferred once, in its place; one that could, and that no file
+	 * could name, once, after the rest, since its first-round buffer
+	 * would be read by nothing; and only a file that both names a later
+	 * one and is named is inferred twice.
+	 */
+	if (plan !== null) {
+		const drafts: (ArrayBuffer | null)[] = [];
+		const scratch = new Map<Id, ProgramFile<Id>>();
+
+		for (let i = 0; i < ids.length; i++) {
+			if (plan.late[i] && !plan.named[i]) {
+				drafts.push(null);
+				continue;
+			}
+
+			const into = plan.late[i] ? scratch : files;
+
+			inferFile(
+				ids[i],
+				reading,
+				into,
+				missing,
+				kept(drafts, -1),
+				ambient,
+				inferTypes,
+			);
+			drafts.push(into.get(ids[i])!.types);
+		}
+
+		for (let i = 0; i < ids.length; i++) {
+			if (plan.late[i]) {
+				inferFile(
+					ids[i],
+					reading,
+					files,
+					missing,
+					kept(drafts, i),
+					ambient,
+					inferTypes,
+				);
+			}
+
+			const types = files.get(ids[i])!.types;
+			const declared = globalTypes([types])[0];
+
+			globals.push(types);
+
+			if (!declared.isModule) {
+				for (const name of declared.modules.keys()) {
+					ambient.add(name);
+				}
+			}
+		}
+	}
+
+	/*
 	 * A file of `globals` may name what any other declares, one listed
 	 * after it too, and `inferTypes()` takes the others' buffers up
 	 * front. So where there are several, each is inferred first with
@@ -412,7 +442,7 @@ export function inferProgramTypes<Id>(
 	 * other is inferred again, with what the first round made of every
 	 * other.
 	 */
-	const early = ids.length > 1 ? new Map(files) : files;
+	const early = ids.length > 1 && plan === null ? new Map(files) : files;
 	const drafts: (ArrayBuffer | null)[] = [];
 
 	// What each turn of the first round read, and what its file declares.
@@ -420,10 +450,10 @@ export function inferProgramTypes<Id>(
 	const declares: { names: string[]; modules: string[] }[] = [];
 	const known = new Set(early.keys());
 
-	for (const id of ids) {
+	for (const id of plan === null ? ids : []) {
 		inferFile(
 			id,
-			host,
+			reading,
 			early,
 			missing,
 			globals.slice(),
@@ -572,7 +602,7 @@ export function inferProgramTypes<Id>(
 
 			inferFile(
 				ids[i],
-				host,
+				reading,
 				files,
 				missing,
 				others,

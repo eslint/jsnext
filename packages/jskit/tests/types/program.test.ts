@@ -554,7 +554,7 @@ describe("the globals of a program", () => {
 		}
 	});
 
-	it("are read again only where a file could name what a later one declares", () => {
+	it("are read once where none reads another file, and again only where one that does could name a later file", () => {
 		/**
 		 * The files a program's host is asked for.
 		 * @param files Each file's text, by path.
@@ -578,7 +578,7 @@ describe("the globals of a program", () => {
 			return read;
 		}
 
-		// The first names `Later`; the second names nothing after it.
+		// Files that write no specifier are planned, and each read once.
 		expect(
 			readsOf(
 				{
@@ -587,7 +587,7 @@ describe("the globals of a program", () => {
 				},
 				["/a.ts", "/b.ts"],
 			),
-		).toEqual(["/a.ts", "/b.ts", "/a.ts"]);
+		).toEqual(["/a.ts", "/b.ts"]);
 		expect(
 			readsOf(
 				{
@@ -608,7 +608,7 @@ describe("the globals of a program", () => {
 				},
 				["/k.ts", "/i.ts", "/j.ts"],
 			),
-		).toEqual(["/k.ts", "/i.ts", "/j.ts", "/k.ts", "/i.ts"]);
+		).toEqual(["/k.ts", "/i.ts", "/j.ts"]);
 		expect(
 			readsOf(
 				{
@@ -630,7 +630,7 @@ describe("the globals of a program", () => {
 				},
 				["/i.ts", "/j.ts"],
 			),
-		).toEqual(["/i.ts", "/j.ts", "/i.ts"]);
+		).toEqual(["/i.ts", "/j.ts"]);
 
 		// A module declared later, by name and by a pattern.
 		expect(
@@ -652,7 +652,7 @@ describe("the globals of a program", () => {
 				},
 				["/i.ts", "/j.ts"],
 			),
-		).toEqual(["/i.ts", "/j.ts", "/i.ts"]);
+		).toEqual(["/i.ts", "/j.ts"]);
 
 		// A module the file declares and imports is its own declaration.
 		expect(
@@ -676,7 +676,7 @@ describe("the globals of a program", () => {
 				},
 				["/i.ts", "/j.ts"],
 			),
-		).toEqual(["/i.ts", "/j.ts", "/i.ts"]);
+		).toEqual(["/i.ts", "/j.ts"]);
 	});
 
 	it("are what a second reading would make of them", () => {
@@ -690,6 +690,112 @@ describe("the globals of a program", () => {
 
 		expect(read).toEqual(["/p.ts", "/q.ts", "/main.ts"]);
 		expect(statements(files.get("/main.ts")!)).toEqual(["1", "1"]);
+	});
+
+	it("are, for files inferred once by a plan, what two whole rounds make", () => {
+		/**
+		 * Every order of a list.
+		 * @param list The list.
+		 * @returns Each order.
+		 */
+		function ordersOf(list: string[]): string[][] {
+			return list.length <= 1
+				? [list]
+				: list.flatMap((item, i) =>
+						ordersOf([
+							...list.slice(0, i),
+							...list.slice(i + 1),
+						]).map(rest => [item, ...rest]),
+					);
+		}
+
+		const programs: Record<string, string>[] = [
+			// Named by nothing, and naming a later file.
+			{
+				"/a.ts": "declare const x: Later;",
+				"/b.ts": "interface Later { size: number }",
+			},
+
+			// A chain, and two that name each other.
+			{
+				"/a.ts": "declare const a: A1; interface A1 { b: B1 }",
+				"/b.ts": "interface B1 { c: C1 }",
+				"/c.ts": "interface C1 { d: 1 }",
+			},
+			{
+				"/a.ts": "interface A2 { b: B2 } declare const a: A2;",
+				"/b.ts": "interface B2 { a: A2 } declare const b: B2;",
+			},
+
+			// One interface in three files, read by a fourth.
+			{
+				"/a.ts": "interface M { a: 1 }",
+				"/b.ts": "interface M { b: 2 }",
+				"/c.ts": "interface M { c: 3 }",
+				"/d.ts": "declare const m: M; declare const u: M['c'];",
+			},
+
+			// A class with a base elsewhere, and an interface beside it.
+			{
+				"/a.ts": "declare class K extends Base { a: 1 }",
+				"/b.ts": "interface K { b: 2 }",
+				"/c.ts": "declare class Base { base: 0 }",
+			},
+
+			// A name of the library's, a pattern, and a module by name.
+			{
+				"/a.ts":
+					"declare const p: Promise<1>; declare const v: typeof w;",
+				"/b.ts":
+					"interface Promise<T> { extra: T } declare const w: 3;",
+			},
+			{
+				"/a.ts":
+					"function f() { const inner = 1; return inner; } const { p } = { p: 1 };",
+				"/b.ts": "declare const inner: 2; declare const q: typeof p;",
+			},
+			{
+				"/a.ts": "declare const t: import('pkg').T;",
+				"/b.ts": "declare module 'pkg' { export type T = 1; }",
+			},
+
+			// One late and named, one late and named by nothing.
+			{
+				"/a.ts": "declare const w: typeof x;",
+				"/b.ts":
+					"declare const x: typeof y; declare const b0: typeof w2;",
+				"/c.ts": "declare const y: 1; declare const w2: 2;",
+				"/d.ts": "declare const z: typeof x;",
+			},
+		];
+
+		for (const sources of programs) {
+			for (const globals of ordersOf(Object.keys(sources))) {
+				const { host } = hostOf(sources, { globals });
+				const files = inferProgramTypes([], host);
+				const read = globals.map(id => host.read(id)!);
+				const first: ArrayBuffer[] = [];
+
+				// The first round: each with those before it.
+				for (const { parsed, scope } of read) {
+					first.push(
+						inferTypes(parsed, scope, { globals: first.slice() }),
+					);
+				}
+
+				// The second: each with what the first made of the rest.
+				globals.forEach((id, i) => {
+					const second = inferTypes(read[i].parsed, read[i].scope, {
+						globals: first.filter((_, j) => j !== i),
+					});
+
+					expect(
+						Array.from(new Uint8Array(files.get(id)!.types)),
+						`${id} of ${globals.join()}`,
+					).toEqual(Array.from(new Uint8Array(second)));
+				});
+			}
+		}
 	});
 
 	it("are read once where there is one, and once where they are kept", () => {

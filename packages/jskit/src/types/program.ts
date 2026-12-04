@@ -19,15 +19,24 @@ import {
 	NODE_A,
 	NODE_B,
 	NODE_C,
+	N_ClassDeclaration,
 	N_ExportAllDeclaration,
 	N_ExportNamedDeclaration,
+	N_FunctionDeclaration,
+	N_Identifier,
 	N_ImportDeclaration,
 	N_ImportSpecifier,
 	N_Literal,
+	N_TSDeclareFunction,
+	N_TSEnumDeclaration,
 	N_TSExternalModuleReference,
 	N_TSImportEqualsDeclaration,
+	N_TSInterfaceDeclaration,
 	N_TSModuleBlock,
 	N_TSModuleDeclaration,
+	N_TSNamespaceExportDeclaration,
+	N_TSTypeAliasDeclaration,
+	N_VariableDeclarator,
 	supplySource,
 } from "../parse/index.js";
 import {
@@ -114,7 +123,9 @@ export interface ProgramHost<Id> {
 	 * inferred before any other file, with the globals of every other:
 	 * one listed after it too. Where there are several, that takes two
 	 * rounds, and the host is asked to read twice each one that could name
-	 * what a file listed after it declares.
+	 * what a file listed after it declares. Where none of them writes a
+	 * module specifier the host is asked for each once, and only one
+	 * that names a later file and is named by another is inferred twice.
 	 */
 	globals?: Iterable<Id>;
 
@@ -309,6 +320,81 @@ function listSpecifiers(
 	visit(reader.field(reader.root, NODE_A), false);
 
 	return Array.from(found);
+}
+
+/**
+ * What a file could declare for other files to name, read off its syntax
+ * alone.
+ */
+export interface DeclaredNames {
+	/** Every name a declaration anywhere in the file gives. */
+	names: string[];
+
+	/** The name of every module the file declares, `declare module "x"`. */
+	modules: string[];
+
+	/** Whether a declaration's name is one this does not read. */
+	unknown: boolean;
+}
+
+/**
+ * Lists the names a file declares, at any depth, without inferring it.
+ * The globals a file gives a program are among them — what it declares
+ * at its top, or in `declare global` — so the list says which files
+ * could name the file before any buffer for it exists. It is more than
+ * the globals on purpose: a name declared inside a function is listed
+ * too, and a file that names it is only taken to name this one.
+ * @param parsed The parse buffer, with its source in reach.
+ * @returns The names, the modules, and whether some declaration binds a
+ *      pattern or a dotted name, which is not listed.
+ */
+export function declaredNamesOf(parsed: ArrayBufferLike): DeclaredNames {
+	const reader = new AstReader(parsed);
+	const ast = new BinaryAst(reader);
+	const names = new Set<string>();
+	const modules = new Set<string>();
+	let unknown = false;
+
+	for (let node = 1; node < reader.nodeCount; node++) {
+		switch (reader.kind(node)) {
+			case N_VariableDeclarator:
+			case N_FunctionDeclaration:
+			case N_TSDeclareFunction:
+			case N_ClassDeclaration:
+			case N_TSInterfaceDeclaration:
+			case N_TSTypeAliasDeclaration:
+			case N_TSEnumDeclaration:
+			case N_TSModuleDeclaration:
+			case N_TSImportEqualsDeclaration:
+			case N_TSNamespaceExportDeclaration: {
+				const id = reader.field(node, NODE_A);
+
+				if (id === 0) {
+					// `export default function () {}` names nothing.
+				} else if (reader.kind(id) === N_Identifier) {
+					names.add(ast.name(id));
+				} else if (
+					reader.kind(node) === N_TSModuleDeclaration &&
+					reader.kind(id) === N_Literal
+				) {
+					modules.add(ast.literalString(id));
+				} else {
+					unknown = true;
+				}
+
+				break;
+			}
+
+			default:
+				break;
+		}
+	}
+
+	return {
+		names: Array.from(names),
+		modules: Array.from(modules),
+		unknown,
+	};
 }
 
 /**
