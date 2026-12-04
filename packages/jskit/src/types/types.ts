@@ -74,6 +74,9 @@ import {
 	N_TSOptionalType,
 	N_TSRestType,
 	N_TSTypeAssertion,
+	N_TSNamespaceExportDeclaration,
+	N_TSTypeAliasDeclaration,
+	N_EmptyStatement,
 	N_TSTypeReference,
 	N_VariableDeclarator,
 	NF_COMPUTED,
@@ -8753,10 +8756,12 @@ export class Types<TNode extends number = number> {
 	 * declaration is written in, or none for the top of the file. A
 	 * namespace written `declare`, or inside one that is, exports what
 	 * its body declares unasked. It is not known for a declaration that
-	 * any other namespace does not export, since a declaration file's
-	 * are ambient with nothing here to say so, nor in
-	 * `declare global` or `declare module "name"`. A name with such a
-	 * declaration and any other is `null`.
+	 * any other namespace does not export where the file may be a
+	 * declaration file, whose namespaces are all ambient: one the caller
+	 * said nothing of, with no statement at its top that such a file
+	 * cannot have. Nor is it known in `declare global` or
+	 * `declare module "name"`. A name with such a declaration and any
+	 * other is `null`.
 	 * @returns The record of each declaration to its type's records.
 	 */
 	#declarationsIn(): Map<number, number[] | null> {
@@ -8784,6 +8789,40 @@ export class Types<TNode extends number = number> {
 				kind !== N_ExportAllDeclaration &&
 				kind !== N_TSExportAssignment &&
 				kind !== N_TSImportEqualsDeclaration;
+		}
+
+		/*
+		 * Whether the file is a declaration file, where the caller did
+		 * not say. Every statement at the top of one begins with
+		 * `declare` or `export`, or is an interface, a type alias, or an
+		 * import, so a file with any other is none: `namespace N { }`
+		 * with no `declare` is a namespace of a file that runs.
+		 */
+		let declarationFile = this.#declarationFile;
+
+		for (
+			let i = 0;
+			i < reader.listSize(statements) && declarationFile === undefined;
+			i++
+		) {
+			const statement = reader.listItem(statements, i);
+			const kind = reader.kind(statement);
+
+			if (
+				kind !== N_ImportDeclaration &&
+				kind !== N_ExportNamedDeclaration &&
+				kind !== N_ExportDefaultDeclaration &&
+				kind !== N_ExportAllDeclaration &&
+				kind !== N_TSExportAssignment &&
+				kind !== N_TSImportEqualsDeclaration &&
+				kind !== N_TSNamespaceExportDeclaration &&
+				kind !== N_TSInterfaceDeclaration &&
+				kind !== N_TSTypeAliasDeclaration &&
+				kind !== N_EmptyStatement &&
+				(reader.flags(statement) & NF_DECLARE) === 0
+			) {
+				declarationFile = false;
+			}
 		}
 
 		for (let node = 1; node < reader.nodeCount; node++) {
@@ -8870,7 +8909,7 @@ export class Types<TNode extends number = number> {
 					scope = keys[around] === null ? null : `${keys[around]}|`;
 				} else {
 					scope =
-						ambient[around] || this.#declarationFile === false
+						ambient[around] || declarationFile === false
 							? `#${opened[around]}`
 							: null;
 				}
@@ -8969,7 +9008,7 @@ export class Types<TNode extends number = number> {
 			 * declaration: `export {}`, `export =`.
 			 */
 			let isAmbient =
-				this.#declarationFile === true || (top >= 0 && ambient[top]);
+				declarationFile === true || (top >= 0 && ambient[top]);
 			let isImplicit = top >= 0 && implicit[top];
 
 			if (kind === N_TSModuleDeclaration) {

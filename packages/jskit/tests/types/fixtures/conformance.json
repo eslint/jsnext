@@ -468,5 +468,9 @@
   "declare namespace O { namespace N { class A { a: 1 } } }\ndeclare namespace O { namespace N { interface A { b: 2 } interface B extends A { c: 3 } } }\ndeclare const x: O.N.A; x.a; x.b; declare const y: O.N.B; y.a; y.b; y.c;",
   "export declare namespace N { class A { a: 1; static s: 5 } }\nexport declare namespace N { interface A { b: 2 } }\ndeclare const x: N.A; x.a; x.b; N.A.s; class Sub extends N.A { own = 1 } new Sub().b; new Sub().a; new Sub().own;",
   "declare namespace N { interface A { b: 2 } }\ndeclare namespace N { class A { a: 1 } }\ndeclare namespace N { interface A { c: 3 } }\ndeclare const x: N.A; x.a; x.b; x.c; x; new N.A().c; new N.A().a;",
-  "declare namespace N { interface A { b: 2 } var A: { new (): A } }\ndeclare namespace N { interface A { c: 3 } }\ndeclare const x: N.A; x.b; x.c; new N.A().b; new N.A().c;"
+  "declare namespace N { interface A { b: 2 } var A: { new (): A } }\ndeclare namespace N { interface A { c: 3 } }\ndeclare const x: N.A; x.b; x.c; new N.A().b; new N.A().c;",
+  "namespace N { interface A { a: 1 } export declare const x: A; }\nnamespace N { interface A { b: 2 } export declare const y: A; }\nN.x; N.y;",
+  "export namespace N { interface A { a: 1 } export declare const x: A; export interface B { p: 1 } }\nexport namespace N { interface A { b: 2 } export declare const y: A; export interface B { q: 2 } export declare const z: B; }\nN.x; N.y; N.z;",
+  "namespace N { class A { a = 1 } export const x = new A(); }\nnamespace N { class A { b = 2 } export const y = new A(); interface A { c: 3 } }\nN.x; N.y;",
+  "const top = 1;\nexport namespace O { namespace N { interface A { a: 1 } export declare const x: A; } export const ox = N.x; }\nexport namespace O { namespace N { interface A { b: 2 } export declare const y: A; } export const oy = N.y; }\nO.ox; O.oy; top;"
 ]
