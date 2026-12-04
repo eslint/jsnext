@@ -607,9 +607,20 @@ The rules are fixed and conservative. The ones worth knowing:
   off the list its record keeps. A symbol the file made is a key the
   same way, `o[key]`, but only for a member this file declares: a type
   of another file or of the library has none under it, and a read that
-  finds no member goes on to be read as any other computed key is. An
-  enum, an import binding, a mapped
-  type, and a static member have no type for such a read.
+  finds no member goes on to be read as any other computed key is. A
+  static member is read off the class itself, `Made[Symbol.hasInstance]`,
+  from the list its constructor keeps and from those of the classes of
+  this file it extends; a class with none is not read as a `Function`,
+  whose own member the walk does not look for. Where no member is under
+  the symbol, `#symbolIndex()` reads it by an index signature, one
+  keyed by `symbol` and a string's where there is none, as the checker
+  does. A member comes before a signature, so that answers only for a
+  class, an interface, or a type literal of this file whose list holds
+  every member under a symbol, bases and all: a base of another file, a
+  key that is a union or a pattern, a call signature, or a member with
+  no type each leave it unanswered. An enum, an import binding, and a
+  mapped type have no type for such a read, and the checker has none
+  for the first two either.
 - **An arrow function with an expression body** returns that expression,
   so one with no return annotation takes the body's type as its return
   type once the expression pass has typed the body: one literal widened as
@@ -1664,8 +1675,12 @@ interface, a class's implementation stays behind its overload signatures,
 and the member carries the access and the `readonly` it is written with.
 `Symbol` has to be the global, which the walk asks its scopes: a name the
 program declares is a key that names nothing, and leaves the list short.
-A static member of a class is left out, as it is no member of an instance.
-An index signature's key is the type the annotation was read as, so a
+A static member of a class is no member of an instance, and is on a list
+of the same layout that the class's constructor keeps. A field that
+states no type, `[key] = 1`, and a getter that states none are given the
+type of the initializer or of what the body returns once the expression
+pass has typed it, as a field under a name is: `#patchSymbolMember()`
+writes it into the list in place. An index signature's key is the type the annotation was read as, so a
 union is one group and the queries make a signature of each constituent.
 
 An object literal keeps the same list for the properties it writes under

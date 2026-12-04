@@ -550,6 +550,12 @@ const APPLIED_ALIAS_DEPTH = 4;
 const MEMBER_LOOKUP_DEPTH = 8;
 
 /**
+ * What `#symbolIndex()` answers for a type that surely has no member
+ * under a symbol and no index signature to read one by: no type ID.
+ */
+const SYMBOL_INDEX_ABSENT = 0xffff_ffff;
+
+/**
  * How many namespaces inside one another are read to say whether one holds
  * a value.
  */
@@ -9939,11 +9945,55 @@ export class TypesWalker {
 			}
 		}
 
+		/*
+		 * A class's constructor inherits the static members of the classes
+		 * its instance extends: those of this file, since a base of
+		 * another has its statics there.
+		 */
+		if ((shape & TYS_CONSTRUCTOR) !== 0) {
+			const instance = builder.typeField(type, TY_DATA1);
+
+			if (this.#constructors.get(instance) !== type) {
+				return TYPE_NONE;
+			}
+
+			const pool = builder.typeField(instance, TY_DATA0);
+			const count = builder.poolCount(pool);
+
+			for (let i = 0; i < count; i++) {
+				let extended = builder.poolItem(pool, i);
+
+				// A base written with type arguments is a reference.
+				if (
+					(builder.typeField(extended, TY_SHAPE) & TYS_REFERENCE) !==
+					0
+				) {
+					const named = builder.typeField(extended, TY_SYMBOL) - 1;
+					const target = builder.symbolField(named, SY_TARGET);
+
+					extended =
+						target === 0 ||
+						builder.symbolField(named, SY_ORIGIN) !== TYO_LOCAL
+							? TYPE_NONE
+							: builder.declaredType(target - 1);
+				}
+
+				const base = this.#constructors.get(extended);
+				const found =
+					base === undefined
+						? TYPE_NONE
+						: this.#symbolMember(base, name, depth - 1);
+
+				if (found !== TYPE_NONE) {
+					return found;
+				}
+			}
+
+			return TYPE_NONE;
+		}
+
 		// Heritage: `extends` bases of classes and interfaces.
-		if (
-			(shape & (TYS_CLASS | TYS_INTERFACE)) !== 0 &&
-			(shape & TYS_CONSTRUCTOR) === 0
-		) {
+		if ((shape & (TYS_CLASS | TYS_INTERFACE)) !== 0) {
 			const pool = builder.typeField(type, TY_DATA0);
 			const count = builder.poolCount(pool);
 
@@ -9961,6 +10011,151 @@ export class TypesWalker {
 		}
 
 		return TYPE_NONE;
+	}
+
+	/**
+	 * What a type's index signature says a symbol holds, `only[key]` for
+	 * an `interface Only { [k: symbol]: number }`: a signature keyed by
+	 * `symbol`, and a string signature where there is none, which is
+	 * what the checker reads a symbol by too. A member under the symbol
+	 * comes before either, so the answer is given only for a class, an
+	 * interface, or a type literal of this file whose record is known to
+	 * hold every such member, bases and all, and to hold none under this
+	 * symbol.
+	 * @param type The object's type ID.
+	 * @param name The string ID of the symbol's name, `[Symbol.iterator]`.
+	 * @param depth How many references and bases remain to follow.
+	 * @returns The type ID; `SYMBOL_INDEX_ABSENT` where the type surely
+	 *      has neither a member nor a signature, and `TYPE_NONE` where
+	 *      that is not known.
+	 */
+	#symbolIndex(type: number, name: number, depth: number): number {
+		if (type < TYPE_INTRINSIC_COUNT || depth === 0) {
+			return TYPE_NONE;
+		}
+
+		const builder = this.#builder;
+		const shape = builder.typeField(type, TY_SHAPE);
+
+		if (builder.typeField(type, TY_FLAGS) !== TYF_OBJECT) {
+			return TYPE_NONE;
+		}
+
+		if ((shape & TYS_REFERENCE) !== 0) {
+			if ((shape & (TYS_FOREIGN | TYS_ARRAY)) !== 0) {
+				return TYPE_NONE;
+			}
+
+			const symbol = builder.typeField(type, TY_SYMBOL);
+			const target = builder.symbolField(symbol - 1, SY_TARGET);
+
+			if (
+				target === 0 ||
+				builder.symbolField(symbol - 1, SY_ORIGIN) !== TYO_LOCAL
+			) {
+				return TYPE_NONE;
+			}
+
+			const found = this.#symbolIndex(
+				builder.declaredType(target - 1),
+				name,
+				depth - 1,
+			);
+
+			return found === TYPE_NONE || found === SYMBOL_INDEX_ABSENT
+				? found
+				: this.#applied(type, target - 1, found);
+		}
+
+		const extra = builder.extraMembers(type);
+		const length = extra === 0 ? 0 : builder.poolCount(extra);
+
+		/*
+		 * A record marked inexact for anything but its list leaves out
+		 * members no list says, and a list that is short leaves out more.
+		 */
+		if (
+			(shape &
+				~(TYS_CLASS | TYS_INTERFACE | TYS_ANONYMOUS | TYS_INEXACT)) !==
+				0 ||
+			(extra === 0
+				? (shape & TYS_INEXACT) !== 0
+				: builder.poolItem(extra, 0) === 0)
+		) {
+			return TYPE_NONE;
+		}
+
+		let found = SYMBOL_INDEX_ABSENT;
+
+		for (let i = 1; i < length; i += MEMBER_WORDS) {
+			const flags = builder.poolItem(extra, i + TM_FLAGS);
+
+			if ((flags & TMF_INDEX_KEYED) !== 0) {
+				// A key that is a union or a pattern may cover the symbol.
+				if (builder.poolItem(extra, i + TM_NAME) !== TYPE_SYMBOL) {
+					return TYPE_NONE;
+				}
+
+				if (found === SYMBOL_INDEX_ABSENT) {
+					found = builder.poolItem(extra, i + TM_TYPE);
+				}
+			} else if (
+				(flags & TMF_SYMBOL) === 0 ||
+				builder.poolItem(extra, i + TM_NAME) === name
+			) {
+				// The member itself, which had no type to read.
+				return TYPE_NONE;
+			}
+		}
+
+		if (found === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		if (found === SYMBOL_INDEX_ABSENT) {
+			const first = builder.typeField(type, TY_MEMBER_FIRST);
+			const count = builder.typeField(type, TY_MEMBER_COUNT);
+
+			for (let i = 0; i < count; i++) {
+				if (
+					(builder.memberField(first + i, TM_FLAGS) &
+						TMF_INDEX_STRING) !==
+					0
+				) {
+					found = builder.memberField(first + i, TM_TYPE);
+
+					if (found === TYPE_NONE) {
+						return TYPE_NONE;
+					}
+
+					break;
+				}
+			}
+		}
+
+		// A base's member comes before this type's signature.
+		if ((shape & (TYS_CLASS | TYS_INTERFACE)) !== 0) {
+			const pool = builder.typeField(type, TY_DATA0);
+			const bases = builder.poolCount(pool);
+
+			for (let i = 0; i < bases; i++) {
+				const inherited = this.#symbolIndex(
+					builder.poolItem(pool, i),
+					name,
+					depth - 1,
+				);
+
+				if (inherited === TYPE_NONE) {
+					return TYPE_NONE;
+				}
+
+				if (found === SYMBOL_INDEX_ABSENT) {
+					found = inherited;
+				}
+			}
+		}
+
+		return found;
 	}
 
 	/**
@@ -15019,7 +15214,7 @@ export class TypesWalker {
 		this.#thisRecord = TYPE_NONE;
 		this.#thisOpen = true;
 
-		const [first, count, inexact, staticFirst, staticCount] =
+		const [first, count, inexact, staticFirst, staticCount, staticExtra] =
 			this.#classMembers(
 				reader.field(node, NODE_C),
 				instance,
@@ -15053,6 +15248,11 @@ export class TypesWalker {
 
 		this.#constructors.set(instance, constructor);
 
+		// What the class itself has under a symbol, `static [key] = 1`.
+		if (staticExtra !== 0) {
+			builder.setExtraMembers(constructor, staticExtra);
+		}
+
 		if (scopeSymbol !== -1) {
 			builder.setSymbolType(scopeSymbol, constructor);
 			builder.setDeclaredType(scopeSymbol, instance);
@@ -15073,13 +15273,15 @@ export class TypesWalker {
 	 * @param open Whether an instance has members no part of the body
 	 *      says, as one that extends something its record does not list.
 	 * @returns The instance run's first member ID, its count, and
-	 *      inexactness, then the static run's first member ID and count.
+	 *      inexactness, then the static run's first member ID and count,
+	 *      and the pooled list of what the static run leaves out, `0`
+	 *      for nothing.
 	 */
 	#classMembers(
 		body: number,
 		instance: number,
 		open: boolean,
-	): [number, number, boolean, number, number] {
+	): [number, number, boolean, number, number, number] {
 		const reader = this.#reader;
 		const list = reader.field(body, NODE_A);
 		const size = reader.listSize(list);
@@ -15131,15 +15333,9 @@ export class TypesWalker {
 
 				if ((flags & NF_COMPUTED) !== 0) {
 					const signature = this.#functionType(value);
-
-					// A computed key has no member record on either side.
-					if (isStatic) {
-						continue;
-					}
-
-					const iterator = this.#iteratorKey(
-						reader.field(member, NODE_A),
-					);
+					const iterator = isStatic
+						? ITERATOR_NONE
+						: this.#iteratorKey(reader.field(member, NODE_A));
 
 					if (
 						iterator !== ITERATOR_NONE &&
@@ -15153,7 +15349,10 @@ export class TypesWalker {
 
 					const name = this.#symbolName(reader.field(member, NODE_A));
 
-					inexact = true;
+					// A static member is no part of what an instance has.
+					if (!isStatic) {
+						inexact = true;
+					}
 
 					if (name === 0) {
 						entries.push(this.#openEntry());
@@ -15213,13 +15412,12 @@ export class TypesWalker {
 				kind === N_TSAbstractAccessorProperty
 			) {
 				if ((flags & NF_COMPUTED) !== 0) {
-					if (isStatic) {
-						continue;
-					}
-
 					const name = this.#symbolName(reader.field(member, NODE_A));
 
-					inexact = true;
+					if (!isStatic) {
+						inexact = true;
+					}
+
 					entries.push(
 						name === 0
 							? this.#openEntry()
@@ -15301,7 +15499,19 @@ export class TypesWalker {
 
 		const [staticFirst, staticCount] = this.#writeMembers(staticEntries);
 
-		return [first, count, inexact, staticFirst, staticCount];
+		return [
+			first,
+			count,
+			inexact,
+			staticFirst,
+			staticCount,
+			this.#writtenExtra.length === 0
+				? 0
+				: this.#builder.poolList([
+						this.#writtenOpen ? 0 : 1,
+						...this.#writtenExtra,
+					]),
+		];
 	}
 
 	/**
@@ -17507,14 +17717,23 @@ export class TypesWalker {
 
 						// A getter with no annotation is what its body returns.
 						if (
-							!computed &&
-							(flags & MKIND_MASK) >>> MKIND_SHIFT === MKIND_GET
+							(flags & MKIND_MASK) >>> MKIND_SHIFT ===
+							MKIND_GET
 						) {
-							this.#patchGetter(
-								own,
-								this.#keyName(key),
-								this.#builder.typeField(method, TY_DATA1),
-							);
+							if (computed) {
+								this.#patchSymbolMember(
+									own,
+									this.#symbolName(key),
+									this.#builder.typeField(method, TY_DATA1),
+									true,
+								);
+							} else {
+								this.#patchGetter(
+									own,
+									this.#keyName(key),
+									this.#builder.typeField(method, TY_DATA1),
+								);
+							}
 						}
 					} else {
 						const outer = this.#thisType;
@@ -17534,17 +17753,28 @@ export class TypesWalker {
 						 */
 						if (
 							type !== TYPE_NONE &&
-							!computed &&
 							reader.field(node, NODE_D) === 0
 						) {
-							this.#patchField(
-								own,
-								this.#keyName(key),
+							const stated =
 								(flags & NF_READONLY) !== 0 ||
-									this.#isAssertion(child)
+								this.#isAssertion(child)
 									? type
-									: this.#widen(type),
-							);
+									: this.#widen(type);
+
+							if (computed) {
+								this.#patchSymbolMember(
+									own,
+									this.#symbolName(key),
+									stated,
+									false,
+								);
+							} else {
+								this.#patchField(
+									own,
+									this.#keyName(key),
+									stated,
+								);
+							}
 						}
 					}
 				});
@@ -17593,6 +17823,49 @@ export class TypesWalker {
 					0
 			) {
 				builder.patchMember(first + i, TM_TYPE, type);
+				return;
+			}
+		}
+	}
+
+	/**
+	 * Gives a type to a member under a symbol that was declared with
+	 * none, `[key] = 1` and `get [key]() { return 1; }`, on the list its
+	 * owner keeps beside the member run: `#patchField()` and
+	 * `#patchGetter()`, for a member that is in no run.
+	 * @param owner The type ID the member belongs to.
+	 * @param name The string ID of the member's name, `0` for a key that
+	 *      names no symbol.
+	 * @param type The type ID to record, or `TYPE_NONE`.
+	 * @param getter Whether the member is a getter, and not a field.
+	 * @returns Nothing.
+	 */
+	#patchSymbolMember(
+		owner: number,
+		name: number,
+		type: number,
+		getter: boolean,
+	): void {
+		const builder = this.#builder;
+
+		if (owner === TYPE_NONE || type === TYPE_NONE || name === 0) {
+			return;
+		}
+
+		const extra = builder.extraMembers(owner);
+		const length = extra === 0 ? 0 : builder.poolCount(extra);
+
+		for (let i = 1; i < length; i += MEMBER_WORDS) {
+			const flags = builder.poolItem(extra, i + TM_FLAGS);
+
+			if (
+				(flags & TMF_SYMBOL) !== 0 &&
+				builder.poolItem(extra, i + TM_NAME) === name &&
+				builder.poolItem(extra, i + TM_TYPE) === TYPE_NONE &&
+				(flags & (TMF_METHOD | TMF_GETTER | TMF_SETTER)) ===
+					(getter ? TMF_GETTER : 0)
+			) {
+				builder.patchPool(extra, i + TM_TYPE, type);
 				return;
 			}
 		}
@@ -30065,6 +30338,19 @@ export class TypesWalker {
 								symbolic,
 								MEMBER_LOOKUP_DEPTH,
 							);
+
+				// With no member under it, a symbol is read by a signature.
+				if (type === TYPE_NONE && symbolic !== 0) {
+					const indexed = this.#symbolIndex(
+						object,
+						symbolic,
+						MEMBER_LOOKUP_DEPTH,
+					);
+
+					if (indexed !== SYMBOL_INDEX_ABSENT) {
+						type = indexed;
+					}
+				}
 
 				// A made symbol with no member is still a key to index by.
 				if (

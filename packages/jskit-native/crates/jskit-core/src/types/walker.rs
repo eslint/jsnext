@@ -61,6 +61,10 @@ const APPLIED_ALIAS_DEPTH: u32 = 4;
 /// How deep a member lookup follows references and heritage before giving up.
 const MEMBER_LOOKUP_DEPTH: u32 = 8;
 
+/// What `symbol_index()` answers for a type that surely has no member
+/// under a symbol and no index signature to read one by: no type ID.
+const SYMBOL_INDEX_ABSENT: u32 = 0xffff_ffff;
+
 /// How many namespaces inside one another are read to say whether one holds
 /// a value.
 const MODULE_STATE_DEPTH: u32 = 16;
@@ -8364,8 +8368,51 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             at += MEMBER_WORDS as u32;
         }
 
+        // A class's constructor inherits the static members of the classes
+        // its instance extends: those of this file, since a base of
+        // another has its statics there.
+        if (shape & TYS_CONSTRUCTOR) != 0 {
+            let instance = self.builder.type_field(type_id, TY_DATA1);
+
+            if self.constructors.get(&instance) != Some(&type_id) {
+                return TYPE_NONE;
+            }
+
+            let pool = self.builder.type_field(instance, TY_DATA0);
+            let count = self.builder.pool_count(pool);
+
+            for i in 0..count {
+                let mut extended = self.builder.pool_item(pool, i);
+
+                // A base written with type arguments is a reference.
+                if (self.builder.type_field(extended, TY_SHAPE) & TYS_REFERENCE) != 0 {
+                    let named = self.builder.type_field(extended, TY_SYMBOL) - 1;
+                    let target = self.builder.symbol_field(named, SY_TARGET);
+
+                    extended = if target == 0
+                        || self.builder.symbol_field(named, SY_ORIGIN) != TYO_LOCAL
+                    {
+                        TYPE_NONE
+                    } else {
+                        self.builder.declared_type(target - 1)
+                    };
+                }
+
+                let found = match self.constructors.get(&extended).copied() {
+                    Some(base) => self.symbol_member(base, name, depth - 1),
+                    None => TYPE_NONE,
+                };
+
+                if found != TYPE_NONE {
+                    return found;
+                }
+            }
+
+            return TYPE_NONE;
+        }
+
         // Heritage: `extends` bases of classes and interfaces.
-        if (shape & (TYS_CLASS | TYS_INTERFACE)) != 0 && (shape & TYS_CONSTRUCTOR) == 0 {
+        if (shape & (TYS_CLASS | TYS_INTERFACE)) != 0 {
             let pool = self.builder.type_field(type_id, TY_DATA0);
             let count = self.builder.pool_count(pool);
 
@@ -8380,6 +8427,135 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         TYPE_NONE
+    }
+
+    /// What a type's index signature says a symbol holds, `only[key]` for
+    /// an `interface Only { [k: symbol]: number }`: a signature keyed by
+    /// `symbol`, and a string signature where there is none, which is
+    /// what the checker reads a symbol by too. A member under the symbol
+    /// comes before either, so the answer is given only for a class, an
+    /// interface, or a type literal of this file whose record is known to
+    /// hold every such member, bases and all, and to hold none under this
+    /// symbol. `SYMBOL_INDEX_ABSENT` where the type surely has neither a
+    /// member nor a signature, and `TYPE_NONE` where that is not known.
+    fn symbol_index(&mut self, type_id: u32, name: u32, depth: u32) -> u32 {
+        if type_id < TYPE_INTRINSIC_COUNT || depth == 0 {
+            return TYPE_NONE;
+        }
+
+        let shape = self.builder.type_field(type_id, TY_SHAPE);
+
+        if self.builder.type_field(type_id, TY_FLAGS) != TYF_OBJECT {
+            return TYPE_NONE;
+        }
+
+        if (shape & TYS_REFERENCE) != 0 {
+            if (shape & (TYS_FOREIGN | TYS_ARRAY)) != 0 {
+                return TYPE_NONE;
+            }
+
+            let symbol = self.builder.type_field(type_id, TY_SYMBOL);
+            let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
+
+            if target == 0 || self.builder.symbol_field(symbol - 1, SY_ORIGIN) != TYO_LOCAL {
+                return TYPE_NONE;
+            }
+
+            let declared = self.builder.declared_type(target - 1);
+            let found = self.symbol_index(declared, name, depth - 1);
+
+            return if found == TYPE_NONE || found == SYMBOL_INDEX_ABSENT {
+                found
+            } else {
+                self.applied(type_id, target - 1, found)
+            };
+        }
+
+        let extra = self.builder.extra_members(type_id);
+        let length = if extra == 0 {
+            0
+        } else {
+            self.builder.pool_count(extra)
+        };
+
+        // A record marked inexact for anything but its list leaves out
+        // members no list says, and a list that is short leaves out more.
+        if (shape & !(TYS_CLASS | TYS_INTERFACE | TYS_ANONYMOUS | TYS_INEXACT)) != 0
+            || (if extra == 0 {
+                (shape & TYS_INEXACT) != 0
+            } else {
+                self.builder.pool_item(extra, 0) == 0
+            })
+        {
+            return TYPE_NONE;
+        }
+
+        let mut found = SYMBOL_INDEX_ABSENT;
+        let mut at = 1;
+
+        while at < length {
+            let flags = self.builder.pool_item(extra, at + TM_FLAGS as u32);
+
+            if (flags & TMF_INDEX_KEYED) != 0 {
+                // A key that is a union or a pattern may cover the symbol.
+                if self.builder.pool_item(extra, at + TM_NAME as u32) != TYPE_SYMBOL {
+                    return TYPE_NONE;
+                }
+
+                if found == SYMBOL_INDEX_ABSENT {
+                    found = self.builder.pool_item(extra, at + TM_TYPE as u32);
+                }
+            } else if (flags & TMF_SYMBOL) == 0
+                || self.builder.pool_item(extra, at + TM_NAME as u32) == name
+            {
+                // The member itself, which had no type to read.
+                return TYPE_NONE;
+            }
+
+            at += MEMBER_WORDS as u32;
+        }
+
+        if found == TYPE_NONE {
+            return TYPE_NONE;
+        }
+
+        if found == SYMBOL_INDEX_ABSENT {
+            let first = self.builder.type_field(type_id, TY_MEMBER_FIRST);
+            let count = self.builder.type_field(type_id, TY_MEMBER_COUNT);
+
+            for i in 0..count {
+                if (self.builder.member_field(first + i, TM_FLAGS) & TMF_INDEX_STRING) != 0 {
+                    found = self.builder.member_field(first + i, TM_TYPE);
+
+                    if found == TYPE_NONE {
+                        return TYPE_NONE;
+                    }
+
+                    break;
+                }
+            }
+        }
+
+        // A base's member comes before this type's signature.
+        if (shape & (TYS_CLASS | TYS_INTERFACE)) != 0 {
+            let pool = self.builder.type_field(type_id, TY_DATA0);
+            let bases = self.builder.pool_count(pool);
+
+            for i in 0..bases {
+                let base = self.builder.pool_item(pool, i);
+                let inherited = self.symbol_index(base, name, depth - 1);
+
+                if inherited == TYPE_NONE {
+                    return TYPE_NONE;
+                }
+
+                if found == SYMBOL_INDEX_ABSENT {
+                    found = inherited;
+                }
+            }
+        }
+
+        found
     }
 
     /// Whether a type is known to declare no member under any symbol: a
@@ -12763,7 +12939,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.this_record = TYPE_NONE;
         self.this_open = true;
 
-        let (first, count, inexact, static_first, static_count) =
+        let (first, count, inexact, static_first, static_count, static_extra) =
             self.class_members(
                 ast.field(node, NODE_C),
                 instance,
@@ -12796,6 +12972,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         self.constructors.insert(instance, constructor);
 
+        // What the class itself has under a symbol, `static [key] = 1`.
+        if static_extra != 0 {
+            self.builder.set_extra_members(constructor, static_extra);
+        }
+
         if scope_symbol != -1 {
             self.builder.set_symbol_type(scope_symbol as u32, constructor);
             self.builder.set_declared_type(scope_symbol as u32, instance);
@@ -12811,15 +12992,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// static ones, which belong to the constructor. The class's own
     /// iterator methods are noted against `instance`. Returns the instance
     /// run's first member ID, its count, and inexactness, then the static
-    /// run's first member ID and count. `open` says an instance has
-    /// members no part of the body says, as one that extends something its
-    /// record does not list.
+    /// run's first member ID and count, and the pooled list of what the
+    /// static run leaves out, `0` for nothing. `open` says an instance
+    /// has members no part of the body says, as one that extends something
+    /// its record does not list.
     fn class_members(
         &mut self,
         body: u32,
         instance: u32,
         open: bool,
-    ) -> (u32, u32, bool, u32, u32) {
+    ) -> (u32, u32, bool, u32, u32, u32) {
         let ast = self.ast;
         let list = ast.field(body, NODE_A);
         let size = ast.raw_list_size(list);
@@ -12871,13 +13053,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 if (flags & NF_COMPUTED) != 0 {
                     let signature = self.function_type(value);
-
-                    // A computed key has no member record on either side.
-                    if is_static {
-                        continue;
-                    }
-
-                    let iterator = self.iterator_key(ast.field(member, NODE_A));
+                    let iterator = if is_static {
+                        ITERATOR_NONE
+                    } else {
+                        self.iterator_key(ast.field(member, NODE_A))
+                    };
 
                     if iterator != ITERATOR_NONE && iterators[iterator - 1] == TYPE_NONE {
                         iterators[iterator - 1] = self.iterator_element(
@@ -12888,7 +13068,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                     let name = self.symbol_name(ast.field(member, NODE_A));
 
-                    inexact = true;
+                    // A static member is no part of what an instance has.
+                    if !is_static {
+                        inexact = true;
+                    }
 
                     if name == 0 {
                         entries.push(OPEN_ENTRY);
@@ -12948,13 +13131,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 || kind == N_TS_ABSTRACT_ACCESSOR_PROPERTY
             {
                 if (flags & NF_COMPUTED) != 0 {
-                    if is_static {
-                        continue;
-                    }
-
                     let name = self.symbol_name(ast.field(member, NODE_A));
 
-                    inexact = true;
+                    if !is_static {
+                        inexact = true;
+                    }
 
                     if name == 0 {
                         entries.push(OPEN_ENTRY);
@@ -13029,8 +13210,23 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         self.note_extra(instance);
         let (static_first, static_count) = self.write_members(&static_entries);
+        let static_extra = if self.written_extra.is_empty() {
+            0
+        } else {
+            let mut extra = vec![if self.written_open { 0 } else { 1 }];
 
-        (first, count, inexact, static_first, static_count)
+            extra.extend_from_slice(&self.written_extra);
+            self.builder.pool_list(&extra)
+        };
+
+        (
+            first,
+            count,
+            inexact,
+            static_first,
+            static_count,
+            static_extra,
+        )
     }
 
     /// Adds a constructor's parameter properties to the instance members:
@@ -14925,13 +15121,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         let method = self.express_function(value, own);
 
                         // A getter with no annotation is what its body returns.
-                        if (flags & NF_COMPUTED) == 0
-                            && (flags & MKIND_MASK) >> MKIND_SHIFT == MKIND_GET
-                        {
-                            let name = self.key_name(key);
-                            let returns = self.builder.type_field(method, TY_DATA1);
+                        if (flags & MKIND_MASK) >> MKIND_SHIFT == MKIND_GET {
+                            if (flags & NF_COMPUTED) != 0 {
+                                let name = self.symbol_name(key);
+                                let returns = self.builder.type_field(method, TY_DATA1);
 
-                            self.patch_getter(own, &name, returns);
+                                self.patch_symbol_member(own, name, returns, true);
+                            } else {
+                                let name = self.key_name(key);
+                                let returns = self.builder.type_field(method, TY_DATA1);
+
+                                self.patch_getter(own, &name, returns);
+                            }
                         }
                     } else {
                         let outer = self.this_type;
@@ -14950,11 +15151,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         // A field with no annotation has its initializer's
                         // type: widened, unless the field is `readonly` or
                         // an assertion stated the type.
-                        if type_id != TYPE_NONE
-                            && (flags & NF_COMPUTED) == 0
-                            && ast.field(node, NODE_D) == 0
-                        {
-                            let name = self.key_name(key);
+                        if type_id != TYPE_NONE && ast.field(node, NODE_D) == 0 {
                             let bound = if (flags & NF_READONLY) != 0 || self.is_assertion(value)
                             {
                                 type_id
@@ -14962,7 +15159,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                                 self.widen(type_id)
                             };
 
-                            self.patch_field(own, &name, bound);
+                            if (flags & NF_COMPUTED) != 0 {
+                                let name = self.symbol_name(key);
+
+                                self.patch_symbol_member(own, name, bound, false);
+                            } else {
+                                let name = self.key_name(key);
+
+                                self.patch_field(own, &name, bound);
+                            }
                         }
                     }
                 }
@@ -15009,6 +15214,41 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 self.builder.patch_member(first + i, TM_TYPE, type_id);
                 return;
             }
+        }
+    }
+
+    /// Gives a type to a member under a symbol that was declared with
+    /// none, `[key] = 1` and `get [key]() { return 1; }`, on the list its
+    /// owner keeps beside the member run: `patch_field()` and
+    /// `patch_getter()`, for a member that is in no run. `name` is `0`
+    /// for a key that names no symbol.
+    fn patch_symbol_member(&mut self, owner: u32, name: u32, type_id: u32, getter: bool) {
+        if owner == TYPE_NONE || type_id == TYPE_NONE || name == 0 {
+            return;
+        }
+
+        let extra = self.builder.extra_members(owner);
+        let length = if extra == 0 {
+            0
+        } else {
+            self.builder.pool_count(extra)
+        };
+        let mut at = 1;
+
+        while at < length {
+            let flags = self.builder.pool_item(extra, at + TM_FLAGS as u32);
+
+            if (flags & TMF_SYMBOL) != 0
+                && self.builder.pool_item(extra, at + TM_NAME as u32) == name
+                && self.builder.pool_item(extra, at + TM_TYPE as u32) == TYPE_NONE
+                && (flags & (TMF_METHOD | TMF_GETTER | TMF_SETTER))
+                    == (if getter { TMF_GETTER } else { 0 })
+            {
+                self.builder.patch_pool(extra, at + TM_TYPE as u32, type_id);
+                return;
+            }
+
+            at += MEMBER_WORDS as u32;
         }
     }
 
@@ -25373,6 +25613,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 } else {
                     self.symbol_member(object, symbolic, MEMBER_LOOKUP_DEPTH)
                 };
+
+                // With no member under it, a symbol is read by a signature.
+                if type_id == TYPE_NONE && symbolic != 0 {
+                    let indexed = self.symbol_index(object, symbolic, MEMBER_LOOKUP_DEPTH);
+
+                    if indexed != SYMBOL_INDEX_ABSENT {
+                        type_id = indexed;
+                    }
+                }
 
                 // A made symbol with no member is still a key to index by.
                 if type_id == TYPE_NONE && symbolic != 0 && self.is_made_name(symbolic) {
