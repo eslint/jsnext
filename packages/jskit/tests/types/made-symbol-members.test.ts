@@ -114,7 +114,7 @@ o; p;`,
 			),
 		).toEqual([
 			{ names: ["[key]"], indexes: ["[symbol]: string | number"] },
-			{ names: ["a", "[key]"], indexes: ["[string]: boolean | null"] },
+			{ names: ["[key]", "a"], indexes: ["[string]: boolean | null"] },
 		]);
 	});
 
@@ -345,6 +345,26 @@ far[key]; ext[key]; call[key]; l[key]; wide[key]; pat[key]; num[key]; bare[key];
 			"unknown",
 			"unknown",
 			"unknown",
+		]);
+	});
+
+	it("is listed where it is written in an object literal", () => {
+		// Source order, a name written twice where it is first written.
+		expect(
+			namesOf(
+				`declare const key: unique symbol; const made = Symbol("m"); declare const text: string;
+const a = { [key]: 1, a: 2, [Symbol.iterator]: 3, b: 4, [made]: 5 }; const b = { ["x"]: 1, y: 2, [1]: 3, z: 4 }; const c = { a: 1, b: 2, [key]: 0, a: 3 }; const d = { [key]: 1, a: 2, [key]: 3 };
+const e = { m() {}, [key]() {}, get g() { return 1; }, [made]: 1, set g(v: number) {} }; const f = { [key]: 1, [text]: 2, a: 3 }; const j = { get [key]() { return 1; }, a: 2, set [key](v: number) {} };
+a; b; c; d; e; f; j;`,
+			),
+		).toEqual([
+			["[key]", "a", "[Symbol.iterator]", "b", "[made]"],
+			["x", "y", "1", "z"],
+			["a", "b", "[key]"],
+			["[key]", "a"],
+			["m", "[key]", "g", "[made]"],
+			["[key]", "a"],
+			["[key]", "a"],
 		]);
 	});
 

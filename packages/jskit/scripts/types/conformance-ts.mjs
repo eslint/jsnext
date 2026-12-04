@@ -941,8 +941,9 @@ function gradeProperties(names, type, checker, sourceFile) {
 		return "disagree";
 	}
 
-	// The order several files' declarations merge in is a claim too.
-	return !mergedAcrossGlobals(type) ||
+	// The order several files' declarations merge in is a claim too,
+	// and so is the order an object literal writes its members in.
+	return !(mergedAcrossGlobals(type) || writtenInOneLiteral(type)) ||
 		expected.every((name, index) => name === names[index])
 		? "agree"
 		: "disagree";
@@ -969,6 +970,25 @@ function mergedAcrossGlobals(type) {
 	);
 
 	return files.size >= 2 && [...files].every(file => globalFiles.has(file));
+}
+
+/**
+ * Whether a type is that of one object literal that spreads nothing
+ * in. The checker lists such a type's members in the order written,
+ * those under a computed key among the rest, and the analysis claims
+ * the same.
+ * @param type The checker's type.
+ * @returns `true` for the type of an object literal with no spread.
+ */
+function writtenInOneLiteral(type) {
+	const declarations = type.symbol?.declarations;
+
+	return (
+		declarations !== undefined &&
+		declarations.length === 1 &&
+		ts.isObjectLiteralExpression(declarations[0]) &&
+		!declarations[0].properties.some(ts.isSpreadAssignment)
+	);
 }
 
 /**

@@ -68,8 +68,8 @@ o; fixed; open;`;
 		const { queries } = typesOf(code);
 
 		expect(queries.getPropertyNames(use(code, "o"))).toEqual([
-			"a",
 			"[Symbol.iterator]",
+			"a",
 			"[Symbol.toStringTag]",
 			"[Symbol.species]",
 		]);

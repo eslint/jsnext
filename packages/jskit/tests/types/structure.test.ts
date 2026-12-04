@@ -47,7 +47,7 @@ const made = Symbol("made");`;
 			"[Symbol.toStringTag]",
 			"[Symbol.asyncIterator]",
 		]);
-		expect(propertiesAt(code, "o;")).toEqual(["a", "[Symbol.iterator]"]);
+		expect(propertiesAt(code, "o;")).toEqual(["[Symbol.iterator]", "a"]);
 	});
 
 	it("lists the symbol members of a library type and of a primitive", () => {
@@ -475,10 +475,10 @@ spread; twice; computed; again;`;
 			"method",
 		]);
 		expect(propertiesAt(code, "computed;")).toEqual([
-			"plain",
 			"named",
 			"quoted",
 			"7",
+			"plain",
 		]);
 		expect(propertiesAt(code, "again;")).toEqual([
 			"more",

@@ -339,6 +339,14 @@ interface Structure {
 	/** The names of the members no record of the buffer holds. */
 	names: string[];
 
+	/**
+	 * Where each of `names` is written, for a structure that is one
+	 * object literal's: its record, and the offset of the property each
+	 * name is under. An object literal's members are listed in the
+	 * order written, those under a computed key among the rest.
+	 */
+	written?: { record: number; positions: number[] };
+
 	/** The index signatures no record of the buffer holds. */
 	indexes: IndexSignature[];
 
@@ -435,6 +443,12 @@ const TMF_INDEX_SYMBOL = 1 << 30;
 interface Unrecorded {
 	/** The names of the members written under a computed key. */
 	names: string[];
+
+	/**
+	 * The offset of the property each of `names` is under, for an
+	 * object literal that spreads nothing in; `null` for anything else.
+	 */
+	positions: number[] | null;
 
 	/** The index signatures keyed by a symbol or a pattern. */
 	indexes: IndexSignature[];
@@ -4328,6 +4342,75 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
+	 * The names of an object literal's members in the order written,
+	 * those under a computed key where they stand: `{ [key]: 1, a: 2 }`
+	 * lists `[key]` first, as the checker does.
+	 * @param structure The structure.
+	 * @param hidden The `TMF_*` flags of the members to leave out.
+	 * @returns The names, or `null` for a structure that is not one
+	 *      object literal's alone, or where a member has no declaration
+	 *      to place it by.
+	 */
+	#writtenOrder(structure: Structure, hidden: number): string[] | null {
+		const buffer = this.#buffer;
+		const reader = this.#reader;
+		const written = structure.written;
+
+		if (
+			written === undefined ||
+			reader === null ||
+			structure.records.length !== 1 ||
+			structure.records[0] !== written.record ||
+			structure.names.length !== written.positions.length
+		) {
+			return null;
+		}
+
+		const first = buffer.typeField(written.record, TY_MEMBER_FIRST);
+		const count = buffer.typeField(written.record, TY_MEMBER_COUNT);
+		const placed: { name: string; at: number }[] = [];
+
+		for (let member = first; member < first + count; member++) {
+			const flags = buffer.memberField(member, TM_FLAGS);
+			const handle = buffer.memberField(member, TM_NODE);
+
+			if ((flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !== 0) {
+				return null;
+			}
+
+			if ((flags & hidden) !== 0) {
+				continue;
+			}
+
+			if (handle === 0) {
+				return null;
+			}
+
+			placed.push({
+				name: buffer.string(buffer.memberField(member, TM_NAME)),
+				at: reader.start(typeNodeAtHandle(reader, handle)),
+			});
+		}
+
+		for (let i = 0; i < structure.names.length; i++) {
+			placed.push({ name: structure.names[i], at: written.positions[i] });
+		}
+
+		placed.sort((a, b) => a.at - b.at);
+
+		const names: string[] = [];
+
+		for (let i = 0; i < placed.length; i++) {
+			// A name written twice is listed where it is first written.
+			if (names.indexOf(placed[i].name) === -1) {
+				names.push(placed[i].name);
+			}
+		}
+
+		return names;
+	}
+
+	/**
 	 * The names of the members a structure holds, a name once.
 	 * @param structure The structure.
 	 * @param hidden The `TMF_*` flags of the members to leave out.
@@ -4337,6 +4420,11 @@ export class Types<TNode extends number = number> {
 		const buffer = this.#buffer;
 		const records = structure.records;
 		const names: string[] = [];
+		const written = this.#writtenOrder(structure, hidden);
+
+		if (written !== null) {
+			return written;
+		}
 
 		for (let i = 0; i < records.length; i++) {
 			const first = buffer.typeField(records[i], TY_MEMBER_FIRST);
@@ -6407,6 +6495,19 @@ export class Types<TNode extends number = number> {
 			return false;
 		}
 
+		// The first names a structure is given, and so far its only ones.
+		if (
+			unrecorded.positions !== null &&
+			unrecorded.names.length !== 0 &&
+			structure.names.length === 0 &&
+			structure.written === undefined
+		) {
+			structure.written = {
+				record: type,
+				positions: unrecorded.positions,
+			};
+		}
+
 		for (let i = 0; i < unrecorded.names.length; i++) {
 			structure.names.push(unrecorded.names[i]);
 		}
@@ -6976,6 +7077,7 @@ export class Types<TNode extends number = number> {
 		const handle = buffer.typeField(type, TY_NODE);
 		const unrecorded: Unrecorded = {
 			names: [],
+			positions: null,
 			indexes: [],
 			spreads: [],
 			computed: 0,
@@ -6999,6 +7101,7 @@ export class Types<TNode extends number = number> {
 			let values: number[] | null = [];
 			let numeric: number[] | null = [];
 			let symbolic: number[] | null = [];
+			let positions: number[] | null = [];
 
 			for (let i = 0; i < size; i++) {
 				const property = reader.listItem(properties, i);
@@ -7008,6 +7111,7 @@ export class Types<TNode extends number = number> {
 					values = null;
 					numeric = null;
 					symbolic = null;
+					positions = null;
 					unrecorded.spreads.push(
 						this.#resolved(
 							buffer.typeOfNode(typeNodeHandle(reader, first)),
@@ -7077,6 +7181,11 @@ export class Types<TNode extends number = number> {
 						}
 
 						unrecorded.names.push(name);
+
+						if (positions !== null) {
+							positions.push(reader.start(property));
+						}
+
 						continue;
 					}
 
@@ -7119,6 +7228,7 @@ export class Types<TNode extends number = number> {
 			}
 
 			unrecorded.size = size;
+			unrecorded.positions = positions;
 			unrecorded.values = this.#ordered(values);
 			unrecorded.numeric = this.#ordered(numeric);
 			unrecorded.symbolic = this.#ordered(symbolic);
