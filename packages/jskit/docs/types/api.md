@@ -204,8 +204,10 @@ package, or imported from a file — the same three-way provenance
     too — which module comes first is the order of the program's files
     — and where the block's part is more than names of its own: a
     member the others have, a member under a symbol, an index signature,
-    a base, type parameters, or a declaration of the name elsewhere in
-    the file. A script's own class or interface under a name a buffer
+    a base, type parameters written under other names than the
+    scripts write, or a declaration of the name elsewhere in the file:
+    `interface Settings<T> { mine: T }` beside a script's
+    `Settings<T>` is listed. A script's own class or interface under a name a buffer
     in `globals` declares is `null` for the same reason of order. A
     primitive does not read what the block adds to its boxing interface.
     A value is read as it is declared, with no narrowing.

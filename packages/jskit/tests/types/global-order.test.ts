@@ -226,8 +226,6 @@ describe("what a file itself adds to a global other files declare", () => {
 				"m(a: number): number",
 				"interface Settings { m(a: string): string }",
 			],
-			// A type parameter of each is a record of its own.
-			["mine: 1", "interface Settings<T> { theirs: T }"],
 			[
 				"mine: 1; [k: string]: number",
 				"interface Settings { theirs: 2 }",
@@ -241,8 +239,51 @@ describe("what a file itself adds to a global other files declare", () => {
 		for (const [members, script] of cases) {
 			expect(
 				listed(
-					`export {};\ndeclare global { interface Settings${script.includes("<T>") ? "<T>" : ""} { ${members} } }\ndeclare const s: Settings${script.includes("<T>") ? "<1>" : ""}; s;`,
+					`export {};\ndeclare global { interface Settings { ${members} } }\ndeclare const s: Settings; s;`,
 					[script],
+				),
+			).toBeNull();
+		}
+	});
+
+	it("lists an interface both sides give the same type parameters", () => {
+		const found = answers(
+			`export {};
+declare global { interface Settings<T, U extends string> { mine: T; more: U[] } }
+declare const s: Settings<1, "a">; s; s.mine; s.theirs; s.more;
+function f<Q>(q: Settings<Q, "b">) { return q; }`,
+			[
+				"interface Settings<T, U extends string> { theirs: [T, U] }",
+				"interface Settings<T, U extends string> { last: T }",
+			],
+		);
+
+		expect(found[0]).toEqual({
+			type: 'Settings<1, "a">',
+			names: ["theirs", "last", "mine", "more"],
+		});
+		expect(found.slice(1).map(answer => answer.type)).toEqual([
+			"1",
+			'[1, "a"]',
+			'"a"[]',
+		]);
+	});
+
+	it("does not list where the two sides' type parameters differ", () => {
+		const cases: [string, string, string][] = [
+			// Under other names they are no declaration of one interface.
+			["<U>", "<T>", "<1>"],
+			["<B, A>", "<A, B>", "<1, 2>"],
+			["<T, U>", "<T>", "<1, 2>"],
+			["", "<T>", "<1>"],
+			["<T>", "", ""],
+		];
+
+		for (const [mine, theirs, written] of cases) {
+			expect(
+				listed(
+					`export {};\ndeclare global { interface Settings${mine} { mine: 1 } }\ndeclare const s: Settings${written}; s;`,
+					[`interface Settings${theirs} { theirs: 2 }`],
 				),
 			).toBeNull();
 		}

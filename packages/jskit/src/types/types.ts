@@ -9581,7 +9581,8 @@ export class Types<TNode extends number = number> {
 	 * A module's `declare global` block adds to the global after every
 	 * script, so the copy the walk made from the scripts and then the
 	 * block's interfaces are the type, in that order — where the block's
-	 * are all the file says of the name, none has type parameters or a
+	 * are all the file says of the name, each writes the type
+	 * parameters the copy has under the same names and none has a
 	 * base, no member is written on both sides, and no other module's
 	 * block adds to the name, since which module comes first is again
 	 * the program's order. The queries have to be given the globals the
@@ -9669,8 +9670,8 @@ export class Types<TNode extends number = number> {
 				!this.#globalDeclares(name, this.#scriptGlobals) &&
 				scopes !== undefined &&
 				scopes.size === 1 &&
-				scopes.get("?")?.length === nodes.length &&
-				buffer.typeParameters(copy) === 0;
+				scopes.get("?")?.length === nodes.length;
+			const parameters = this.#parameterNames(copy);
 
 			for (let i = 0; i < records.length && known; i++) {
 				// The copy's members, then those of each block's interface.
@@ -9683,7 +9684,7 @@ export class Types<TNode extends number = number> {
 							(buffer.typeField(record, TY_SHAPE) &
 								~TYS_INEXACT) !==
 								TYS_INTERFACE ||
-							buffer.typeParameters(record) !== 0 ||
+							this.#parameterNames(record) !== parameters ||
 							buffer.listCount(
 								buffer.typeField(record, TY_DATA0),
 							) !== 0
@@ -9732,6 +9733,29 @@ export class Types<TNode extends number = number> {
 
 			found.set(copy, known ? records : null);
 		}
+	}
+
+	/**
+	 * The names of a type's type parameters, which every declaration
+	 * of one interface has to write alike.
+	 * @param type The type ID.
+	 * @returns The names in order, each followed by a comma.
+	 */
+	#parameterNames(type: number): string {
+		const buffer = this.#buffer;
+		const list = buffer.listItems(buffer.typeParameters(type));
+		let names = "";
+
+		for (let i = 0; i < list.length; i++) {
+			const symbol = buffer.typeField(list[i], TY_SYMBOL);
+
+			names +=
+				symbol === 0
+					? "?,"
+					: `${buffer.string(buffer.symbolField(symbol - 1, SY_NAME))},`;
+		}
+
+		return names;
 	}
 
 	/**

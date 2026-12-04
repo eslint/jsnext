@@ -394,5 +394,65 @@
   {
     "main.ts": "import { theirs, T } from './other';\ndeclare const t: T; const copy = theirs; copy; t[copy]; t[theirs];",
     "other.ts": "export const theirs: unique symbol = Symbol();\nexport interface T { [theirs]: 1; a: 2 }"
+  },
+  {
+    "main.ts": "interface A<T> { a: T }\ninterface A<U> { b: U }\ndeclare const x: A<string>;\nx;\nx.a;\nx.b;"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings<T> { mine: T } }\ndeclare const s: Settings<string>;\ns;\ns.mine;\ns.theirs;",
+    "other.ts": "interface Settings<T> { theirs: T }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings<U> { mine: U } }\ndeclare const s: Settings<string>;\ns;\ns.mine;\ns.theirs;",
+    "other.ts": "interface Settings<T> { theirs: T }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Plain { mine: 1 } }\ndeclare const s: Plain;\ns;\ns.mine;\ns.theirs;",
+    "other.ts": "interface Plain { theirs: 2 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface D<T = number> { mine: T } }\ndeclare const s: D;\ns;\ns.mine;\ns.theirs;",
+    "other.ts": "interface D<T = number> { theirs: T }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Pair<A, B> { mine: [A, B]; get(): B } interface Pair<A, B> { more: A[] } }\ndeclare const s: Pair<string, number>;\ns;\ns.mine;\ns.more;\ns.get();\ns.first;\ns.second;",
+    "other.ts": "interface Pair<A, B> { first: A; second: B }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Pair<B, A> { mine: A } }\ndeclare const s: Pair<string, number>;\ns;",
+    "other.ts": "interface Pair<A, B> { first: A; second: B }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface One<T, U> { mine: U } }\ndeclare const s: One<string, number>;\ns;",
+    "other.ts": "interface One<T> { first: T }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface C<T extends string> { mine: T } }\ndeclare const s: C<\"a\">;\ns;\ns.mine;\ns.theirs;",
+    "other.ts": "interface C<T extends string> { theirs: T[] }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface G<T> { mine: T } }\ndeclare const s: G<G<1>>;\ns;\ns.mine;\ns.mine.mine;\ns.theirs;\nfunction f<Q>(q: G<Q>) { q; q.mine; }",
+    "other.ts": "interface G<T> { theirs: T }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface H { mine: 1 } }\ndeclare const s: H<string>;\ns;",
+    "other.ts": "interface H<T> { theirs: T }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface K<T> { mine: T } }\ndeclare const s: K<string>;\ns;\ns.b;",
+    "other.ts": "interface K<T> { a: T }",
+    "third.ts": "interface K<T> { b: T }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Pair { mine: 1; get(): 2 } interface Pair { more: 3 } }\ndeclare const s: Pair;\ns;",
+    "other.ts": "interface Pair { first: 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Pair<A> { mine: 1 } interface Pair<A> { more: A } }\ndeclare const s: Pair<1>;\ns;",
+    "other.ts": "interface Pair<A> { first: 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Pair<A, B> { mine: 1 } }\ndeclare const s: Pair<1, 2>;\ns;",
+    "other.ts": "interface Pair<A, B> { first: 1 }"
   }
 ]

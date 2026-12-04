@@ -2307,8 +2307,11 @@ before any module's block. That holds where the queries were given the
 buffers the walk was and no module among them adds to the name, since
 which of two modules comes first is the order of the program's files,
 which nothing here knows; and where the block's interfaces are all the
-file says of the name, with no type parameters, no base, no index
-signature, no member under a symbol, and no member the copy has too.
+file says of the name, with the copy's type parameters under the same
+names — every declaration of one interface has to write them alike, and
+a member is read through whichever record declares it — and with no
+base, no index signature, no member under a symbol, and no member the
+copy has too.
 Anywhere else both the copy and the block's interfaces are marked as
 not the whole type, and no list is given. A script's own class or
 interface at its top level is marked the same way where a buffer given
