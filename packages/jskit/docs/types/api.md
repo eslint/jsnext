@@ -718,7 +718,10 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           initialized with `Symbol()`, is listed as `[key]` for an
           object literal, a class, an interface, and a type literal,
           and `getPropertyTypeId()` answers for it as for a member
-          under a well-known symbol. A type is `null` where two
+          under a well-known symbol. An object literal lists its members in
+          the order written, those under a computed key where they
+          stand, and a name written twice where it is first written.
+          A type is `null` where two
           symbols share the name, or the key is a symbol imported or
           declared by a class, and one read from another file's buffer
           is `null` where it has such a member, since that file's
