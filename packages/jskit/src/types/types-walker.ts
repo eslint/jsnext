@@ -3670,7 +3670,11 @@ export class TypesWalker {
 			if (reader.kind(statement) === N_TSImportEqualsDeclaration) {
 				const id = reader.field(statement, NODE_A);
 
-				if (id !== 0 && reader.kind(id) === N_Identifier) {
+				if (
+					id !== 0 &&
+					reader.kind(id) === N_Identifier &&
+					!this.#importsWholeModule(statement)
+				) {
 					typed.add(this.#ast.name(id));
 				}
 
@@ -3805,6 +3809,42 @@ export class TypesWalker {
 		}
 
 		return false;
+	}
+
+	/**
+	 * Whether an `import x = require("m")` binds a module as a whole,
+	 * which is a value whatever the module holds: the buffer given for
+	 * it is a module's and assigns nothing with `export =`, and the
+	 * import is not written `import type`.
+	 * @param statement The `TSImportEqualsDeclaration` node.
+	 * @returns `true` where it is known to.
+	 */
+	#importsWholeModule(statement: number): boolean {
+		const reader = this.#reader;
+		const reference = reader.field(statement, NODE_B);
+
+		if (
+			reader.kind(reference) !== N_TSExternalModuleReference ||
+			(reader.flags(statement) & NF_TYPE_ONLY) !== 0
+		) {
+			return false;
+		}
+
+		const module = this.#partsOf(
+			this.#ast.literalString(reader.field(reference, NODE_A)),
+		);
+
+		if (module.whole === undefined || !module.whole.isModule) {
+			return false;
+		}
+
+		for (let i = 0; i < module.parts.length; i++) {
+			if (module.parts[i].exportOf(EXPORT_ASSIGN) !== -1) {
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	/**

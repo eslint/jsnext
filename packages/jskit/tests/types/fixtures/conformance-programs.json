@@ -1598,5 +1598,41 @@
     "two.ts": "import { pub } from \"./a\";\nimport { pub as q } from \"./b\";\nexport { q as third };\nexport interface L { [pub]: 1; x: 2 }\n",
     "a.ts": "export const pub = Symbol();\n",
     "b.ts": "export const pub = Symbol();\n"
+  },
+  {
+    "far.ts": "export const f = 1;\n",
+    "other.ts": "import far = require(\"./far\");\nexport { far };\nexport const own = 2;\n",
+    "main.ts": "import * as ns from \"./other\";\nns;\nns.far;\nns.own;\n"
+  },
+  {
+    "far.ts": "export const f = 1;\n",
+    "other.ts": "export const own = 2;\nimport far = require(\"./far\");\nexport function fn() {}\nexport { far as again };\n",
+    "main.ts": "import * as ns from \"./other\";\nns;\n"
+  },
+  {
+    "far.ts": "export interface F { a: 1 }\n",
+    "other.ts": "import far = require(\"./far\");\nexport { far };\nexport const own = 2;\n",
+    "main.ts": "import * as ns from \"./other\";\nns;\n"
+  },
+  {
+    "far.ts": "export const f = 1;\n",
+    "other.ts": "import far = require(\"./far\");\nexport type { far };\nexport const own = 2;\n",
+    "main.ts": "import * as ns from \"./other\";\nns;\n"
+  },
+  {
+    "far.ts": "export const f = 1;\n",
+    "other.ts": "import far = require(\"./far\");\nexport default far;\nexport const own = 2;\n",
+    "main.ts": "import * as ns from \"./other\";\nns;\n"
+  },
+  {
+    "far.ts": "export const f = 1;\n",
+    "other.ts": "import far = require(\"./far\");\nexport { far };\nexport const own = 2;\n",
+    "third.ts": "export * from \"./other\";\nexport const mine = 3;\n",
+    "main.ts": "import * as ns from \"./third\";\nns;\n"
+  },
+  {
+    "far.ts": "interface V { a: 1 }\nexport = V;\n",
+    "other.ts": "import far = require(\"./far\");\nexport { far };\nexport const own = 2;\n",
+    "main.ts": "import * as ns from \"./other\";\nns;\n"
   }
 ]

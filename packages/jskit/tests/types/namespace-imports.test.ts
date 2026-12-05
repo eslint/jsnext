@@ -262,12 +262,85 @@ export function late() {}`,
 		).toEqual([["own"]]);
 	});
 
+	it("lists a module a file imports whole by import = and exports", () => {
+		const far = "export const f = 1;\nexport interface T { a: 1 }";
+
+		// Where the list writes it, and under the name it is given.
+		expect(
+			names(MAIN, {
+				"./far": far,
+				"./other":
+					'import far = require("./far");\nexport { far };\nexport const own = 2;',
+			}),
+		).toEqual([["far", "own"]]);
+		expect(
+			names(MAIN, {
+				"./far": far,
+				"./other":
+					'export const own = 2;\nimport far = require("./far");\nexport function fn() {}\nexport { far as again };',
+			}),
+		).toEqual([["fn", "own", "again"]]);
+		expect(
+			names(MAIN, {
+				"./far": far,
+				"./other":
+					'import far = require("./far");\nexport default far;\nexport const own = 2;',
+			}),
+		).toEqual([["default", "own"]]);
+
+		// A module of types alone is an object all the same.
+		expect(
+			names(MAIN, {
+				"./far": "export interface T { a: 1 }",
+				"./other":
+					'import far = require("./far");\nexport { far };\nexport const own = 2;',
+			}),
+		).toEqual([["far", "own"]]);
+
+		// Exported as a type alone, it is left out as any name is.
+		expect(
+			names(MAIN, {
+				"./far": far,
+				"./other":
+					'import far = require("./far");\nexport type { far };\nexport const own = 2;',
+			}),
+		).toEqual([["own"]]);
+
+		// Through files that export it again.
+		expect(
+			names(MAIN, {
+				"./far": far,
+				"./base":
+					'import far = require("./far");\nexport { far };\nexport const own = 2;',
+				"./other": 'export * from "./base";\nexport const mine = 3;',
+			}),
+		).toEqual([["mine", "far", "own"]]);
+
+		// What a module assigns may be a type, and a script is no module.
+		for (const assigned of [
+			"interface V { a: 1 }\nexport = V;",
+			"const v = { a: 1 };\nexport = v;",
+			"declare const f: 1;",
+		]) {
+			expect(
+				names(MAIN, {
+					"./far": assigned,
+					"./other":
+						'import far = require("./far");\nexport { far };\nexport const own = 2;',
+				}),
+				assigned,
+			).toEqual([null]);
+		}
+	});
+
 	it("is null where a name may be exported as a type alone and no record says", () => {
 		for (const other of [
 			'export type * as all from "./base";\nexport const own = 1;',
 			'export type * from "./base";\nimport type D from "./base";\nexport default D;',
 			'import type D from "./base";\nexport default D;',
-			'import r = require("./base");\nexport { r };',
+			'import r = require("./gone");\nexport { r };',
+			'import type r = require("./base");\nexport { r };',
+			"namespace N { export interface I { a: 1 } }\nimport r = N;\nexport { r };",
 		]) {
 			expect(
 				names(MAIN, {
@@ -456,7 +529,7 @@ export function late() {}`,
 		]) {
 			expect(
 				names(MAIN, {
-					"./far": "export class K {}",
+					"./far": "interface K { a: 1 }\nexport = K;",
 					"./base": unsaid,
 					"./other": other,
 				}),

@@ -1279,6 +1279,56 @@ x; b.d; N.v; L.y; L.z;`,
 		}
 	});
 
+	test("inferTypes parity: a module imported whole by import = and exported", () => {
+		const typesOf = (code, options) => {
+			const parsed = jskit.parse(code);
+
+			return jskit.inferTypes(
+				parsed,
+				jskit.analyze(parsed, { sourceType: "module" }),
+				options,
+			);
+		};
+		const fars = [
+			"export const f = 1;\nexport interface T { a: 1 }",
+			"export interface T { a: 1 }",
+			"interface V { a: 1 }\nexport = V;",
+			"const v = { a: 1 };\nexport = v;",
+		];
+		const script = jskit.parse("declare const f: 1;");
+		const others = [
+			'import far = require("./far");\nexport { far };\nexport const own = 2;',
+			'import far = require("./far");\nexport default far;\nexport { far as again };',
+			'import type far = require("./far");\nexport { far };',
+			'import far = require("./far");\nexport type { far };\nexport const own = 2;',
+			'import far = require("./gone");\nimport near = require("./far");\nexport { far, near };',
+			'namespace N { export const a = 1; }\nimport al = N;\nimport far = require("./far");\nexport { al, far };',
+		];
+		const code =
+			'import * as ns from "./other";\nimport d, { far } from "./other";\nns; ns.far; far; d;';
+
+		for (const text of [...fars, null]) {
+			const far =
+				text === null
+					? jskit.inferTypes(script, jskit.analyze(script))
+					: typesOf(text);
+
+			for (const other of others) {
+				const inner = { imports: { "./far": far } };
+
+				assertParity(() => typesOf(other, inner));
+				assertParity(() =>
+					typesOf(other, { imports: { "./far": null } }),
+				);
+				assertParity(() =>
+					typesOf(code, {
+						imports: { "./other": typesOf(other, inner) },
+					}),
+				);
+			}
+		}
+	});
+
 	test("inferTypes parity: what another file adds to an interface of a module", () => {
 		const typesOf = (code, options) => {
 			const parsed = jskit.parse(code);

@@ -1647,7 +1647,10 @@ definition. Both readers leave such a name out. Where no record can
 say, the header says it for the whole file, `TYPES_F_TYPE_EXPORTS`:
 the module writes `export type *`; it exports, in a list or by
 default, a name it imported by `import =` or from a file whose
-buffer has the bit; it exports as its default a name it imported with
+buffer has the bit, but for an `import x = require("m")` that binds a
+module whole, which is a value whatever the module holds: the buffer
+given for `m` is a module's and assigns nothing with `export =`, and
+the import is not `import type`; it exports as its default a name it imported with
 `import type`; it exports again, by name or with `export *`, from
 such a file; or it writes `export type` of a name already listed, which
 has no record of its own. With the bit the object is inexact. The list

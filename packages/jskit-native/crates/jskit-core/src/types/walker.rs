@@ -19197,7 +19197,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             if ast.kind(statement) == N_TS_IMPORT_EQUALS_DECLARATION {
                 let id = ast.field(statement, NODE_A);
 
-                if id != 0 && ast.kind(id) == N_IDENTIFIER {
+                if id != 0 && ast.kind(id) == N_IDENTIFIER && !self.imports_whole_module(statement)
+                {
                     typed.insert(ast.name(id).to_vec());
                 }
 
@@ -19312,6 +19313,31 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// Whether the buffer given for a module, named by its `Literal`
     /// node, says it may export a name as a type alone.
+    fn imports_whole_module(&self, statement: u32) -> bool {
+        let ast = self.ast;
+        let reference = ast.field(statement, NODE_B);
+
+        if ast.kind(reference) != N_TS_EXTERNAL_MODULE_REFERENCE
+            || (ast.flags(statement) & NF_TYPE_ONLY) != 0
+        {
+            return false;
+        }
+
+        let text = ast.literal_string(ast.field(reference, NODE_A));
+        let module = self.parts_of(&text[..]);
+
+        if !module.whole.is_some_and(ForeignTypes::is_module) {
+            return false;
+        }
+
+        let assign: Vec<u16> = EXPORT_ASSIGN.encode_utf16().collect();
+
+        module
+            .parts
+            .iter()
+            .all(|types| types.export_of(&assign).is_none())
+    }
+
     fn source_exports_types(&self, node: u32, stars: bool) -> bool {
         let text = self.ast.literal_string(node);
 
