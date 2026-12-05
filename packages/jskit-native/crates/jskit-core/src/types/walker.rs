@@ -8189,6 +8189,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         TYPE_NONE
     }
 
+    /// Whether a namespace merges with what a type is the value of, and
+    /// so may export a member of any name.
+    fn merges_namespace(&self, type_id: u32) -> bool {
+        self.merged_namespaces
+            .iter()
+            .any(|symbol| self.builder.symbol_type(*symbol) == type_id)
+    }
+
     /// The type of a member a type declares by name, itself or through its
     /// heritage. The type is no union and no intersection.
     fn named_member(&mut self, type_id: u32, name: &[u16], depth: u32) -> u32 {
@@ -8401,6 +8409,38 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             if self.constructors.get(&instance) == Some(&type_id) {
                 let pool = self.builder.type_field(instance, TY_DATA0);
                 let count = self.builder.pool_count(pool);
+
+                // And it is a function, with a `prototype` of its own:
+                // the class's instances, where the class has no type
+                // parameters to stand `any` in for. Its `name` and
+                // `length` are `Function`'s where it extends nothing,
+                // and a base's answer where it extends. Not where a
+                // static member under a key with no name, or a namespace
+                // of the class's name, may be the one read.
+                let prototype = is_ascii_name(name, "prototype");
+
+                if prototype || is_ascii_name(name, "name") || is_ascii_name(name, "length") {
+                    if self.open_statics.contains(&instance) || self.merges_namespace(type_id) {
+                        return TYPE_NONE;
+                    }
+
+                    if prototype {
+                        let handle = self.builder.type_field(instance, TY_NODE);
+
+                        // The parameters are named when the walk is done.
+                        return if handle != 0
+                            && self.type_parameters(self.ast.node_at_handle(handle)) == 0
+                        {
+                            instance
+                        } else {
+                            TYPE_NONE
+                        };
+                    }
+
+                    if count == 0 {
+                        return self.library_member("Function", name, depth);
+                    }
+                }
 
                 for i in 0..count {
                     let mut base = self.builder.pool_item(pool, i);

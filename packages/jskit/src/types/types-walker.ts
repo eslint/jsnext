@@ -9733,6 +9733,24 @@ export class TypesWalker {
 	}
 
 	/**
+	 * Whether a namespace merges with what a type is the value of, and
+	 * so may export a member of any name.
+	 * @param type The type ID of a function, a class, or an enum.
+	 * @returns `true` when one does.
+	 */
+	#mergesNamespace(type: number): boolean {
+		const merged = this.#mergedNamespaces;
+
+		for (let i = 0; i < merged.length; i++) {
+			if (this.#builder.symbolType(merged[i]) === type) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
 	 * The type of a member a type declares by name, itself or through its
 	 * heritage.
 	 * @param type The object's type ID, no union and no intersection.
@@ -9966,6 +9984,44 @@ export class TypesWalker {
 			if (this.#constructors.get(instance) === type) {
 				const pool = builder.typeField(instance, TY_DATA0);
 				const count = builder.poolCount(pool);
+
+				/*
+				 * And it is a function, with a `prototype` of its own:
+				 * the class's instances, where the class has no type
+				 * parameters to stand `any` in for. Its `name` and
+				 * `length` are `Function`'s where it extends nothing,
+				 * and a base's answer where it extends. Not where a
+				 * static member under a key with no name, or a namespace
+				 * of the class's name, may be the one read.
+				 */
+				if (
+					name === "prototype" ||
+					name === "name" ||
+					name === "length"
+				) {
+					if (
+						this.#openStatics.has(instance) ||
+						this.#mergesNamespace(type)
+					) {
+						return TYPE_NONE;
+					}
+
+					if (name === "prototype") {
+						const handle = builder.typeField(instance, TY_NODE);
+
+						// The parameters are named when the walk is done.
+						return handle !== 0 &&
+							this.#typeParameters(
+								typeNodeAtHandle(this.#reader, handle),
+							) === 0
+							? instance
+							: TYPE_NONE;
+					}
+
+					if (count === 0) {
+						return this.#libraryMember("Function", name, depth);
+					}
+				}
 
 				for (let i = 0; i < count; i++) {
 					let extended = builder.poolItem(pool, i);
