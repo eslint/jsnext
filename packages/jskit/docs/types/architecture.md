@@ -1039,8 +1039,15 @@ x: string)` adds `x` to the class's member run where the constructor
   read exactly as an instance member is: `A.make()` is the return type
   `make` is annotated with. A static member is inherited through the base
   class's _constructor_, which the walk finds from the base instance type
-  heritage records. A computed static key has no record, and nothing the
-  class does not declare is claimed — not `name`, not `prototype`.
+  heritage records. A class that extends one of the standard library's,
+  `class Arr extends Array<number>`, has for a base constructor the
+  value the library declares under that name, so a static member no
+  class of the file declares is read off that value as it is read off
+  the library's class itself: `Arr.from` is `Array.from`, with
+  whatever a script given adds to `ArrayConstructor`. A computed
+  static key has no record, and nothing else the class does not
+  declare is claimed — not `name`, and not `prototype`, which is the
+  extending class's own and not the library's.
 - **`this`** is the instance type of the class around it — the record
   itself, where the checker has a `this` type constrained to it — inside
   the value of an instance member: a method, an accessor, the constructor,

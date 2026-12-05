@@ -8347,6 +8347,27 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                             }
                         }
 
+                        // A class of the standard library is a value typed
+                        // by the interface of its constructor, and what
+                        // extends it has that interface's members:
+                        // `Arr.from`, for `class Arr extends Array<number>`,
+                        // is what `Array.from` is. Its `prototype` is the
+                        // extending class's own.
+                        if self.builder.symbol_field(named, SY_ORIGIN) == TYO_LIB
+                            && !is_ascii_name(name, "prototype")
+                        {
+                            let global = self
+                                .builder
+                                .string_at(self.builder.symbol_field(named, SY_NAME))
+                                .to_vec();
+                            let value = self.global_value(&global);
+                            let found = self.named_member(value, name, depth - 1);
+
+                            if found != TYPE_NONE {
+                                return found;
+                            }
+                        }
+
                         base = if target == 0 {
                             TYPE_NONE
                         } else {

@@ -9915,6 +9915,33 @@ export class TypesWalker {
 							}
 						}
 
+						/*
+						 * A class of the standard library is a value typed
+						 * by the interface of its constructor, and what
+						 * extends it has that interface's members:
+						 * `Arr.from`, for `class Arr extends Array<number>`,
+						 * is what `Array.from` is. Its `prototype` is the
+						 * extending class's own.
+						 */
+						if (
+							builder.symbolField(named, SY_ORIGIN) === TYO_LIB &&
+							name !== "prototype"
+						) {
+							const found = this.#namedMember(
+								this.#globalValue(
+									builder.stringAt(
+										builder.symbolField(named, SY_NAME),
+									),
+								),
+								name,
+								depth - 1,
+							);
+
+							if (found !== TYPE_NONE) {
+								return found;
+							}
+						}
+
 						extended =
 							target === 0
 								? TYPE_NONE
