@@ -184,7 +184,11 @@ describe("planGlobals()", () => {
 			"/a.ts": "declare const x: Later;",
 		});
 
-		expect(plan).toEqual({ late: [false, false], named: [true, false] });
+		expect(plan).toEqual({
+			order: [0, 1],
+			late: [false, false],
+			named: [true, false],
+		});
 		expect(timesOf(plan)).toEqual([1, 1]);
 	});
 
@@ -194,7 +198,11 @@ describe("planGlobals()", () => {
 			"/b.ts": "interface Later { size: number }",
 		});
 
-		expect(plan).toEqual({ late: [true, false], named: [false, true] });
+		expect(plan).toEqual({
+			order: [0, 1],
+			late: [true, false],
+			named: [false, true],
+		});
 		expect(timesOf(plan)).toEqual([1, 1]);
 	});
 
@@ -239,7 +247,11 @@ describe("planGlobals()", () => {
 				[],
 				more,
 			),
-		).toEqual({ late: [true, false], named: [false, true] });
+		).toEqual({
+			order: [0, 1],
+			late: [true, false],
+			named: [false, true],
+		});
 		expect(
 			planOf(
 				{
@@ -250,7 +262,11 @@ describe("planGlobals()", () => {
 				[],
 				more,
 			),
-		).toEqual({ late: [false, false], named: [true, false] });
+		).toEqual({
+			order: [0, 1],
+			late: [false, false],
+			named: [true, false],
+		});
 
 		// An import nothing uses is not followed, nor one that is not there.
 		expect(
@@ -263,7 +279,11 @@ describe("planGlobals()", () => {
 				[],
 				more,
 			),
-		).toEqual({ late: [false, false], named: [false, false] });
+		).toEqual({
+			order: [0, 1],
+			late: [false, false],
+			named: [false, false],
+		});
 
 		// Files that import each other are each read once.
 		expect(
@@ -281,10 +301,14 @@ describe("planGlobals()", () => {
 						"import { one } from './one'; export const two: Later | typeof one = null!;",
 				},
 			),
-		).toEqual({ late: [true, false], named: [false, true] });
+		).toEqual({
+			order: [0, 1],
+			late: [true, false],
+			named: [false, true],
+		});
 	});
 
-	it("reads a file of globals listed first as any file an import leads to", () => {
+	it("reads a file of globals as any file an import leads to", () => {
 		const first =
 			"export const b = 1; declare global { interface B { n: 1 } }";
 
@@ -294,7 +318,11 @@ describe("planGlobals()", () => {
 				"/a.ts":
 					"import { b } from './b'; declare global { const x: typeof b; const y: B }",
 			}),
-		).toEqual({ late: [false, false], named: [true, false] });
+		).toEqual({
+			order: [0, 1],
+			late: [false, false],
+			named: [true, false],
+		});
 
 		// The imported file writes a name a later one declares.
 		expect(
@@ -318,7 +346,11 @@ describe("planGlobals()", () => {
 				[],
 				{ "/m.ts": "import { b } from './b'; export const m = b;" },
 			),
-		).toEqual({ late: [false, true, false], named: [true, false, true] });
+		).toEqual({
+			order: [0, 1, 2],
+			late: [false, true, false],
+			named: [true, false, true],
+		});
 
 		// Inferred again, its buffer when read is not the one it keeps.
 		expect(
@@ -332,17 +364,94 @@ describe("planGlobals()", () => {
 		).toBeNull();
 	});
 
-	it("has no plan for a turn that is not known, or a file that is cached or cannot be read", () => {
-		// An import that leads to a file of globals listed after.
+	it("takes first a file of globals another imports, wherever it is listed", () => {
+		const last = "export const b = 1; declare global { interface B {} }";
+
 		expect(
 			planOf({
 				"/a.ts":
 					"import { b } from './b'; declare global { const x: typeof b }",
-				"/b.ts":
-					"export const b = 1; declare global { interface B {} }",
+				"/b.ts": last,
+			}),
+		).toEqual({
+			order: [1, 0],
+			late: [false, false],
+			named: [false, true],
+		});
+
+		// A chain, listed from its far end, and a file apart between.
+		expect(
+			planOf({
+				"/a.ts":
+					"import { m } from './m'; declare global { const x: typeof m }",
+				"/lone.ts": "declare const lone: 1;",
+				"/m.ts":
+					"import { b } from './b'; export const m = b; declare global { const y: B }",
+				"/b.ts": last,
+			}),
+		).toEqual({
+			order: [3, 2, 0, 1],
+			late: [false, false, false, false],
+			named: [false, false, true, true],
+		});
+
+		// Late is by the turn taken: the first names what is made by then.
+		expect(
+			planOf({
+				"/a.ts":
+					"import { b } from './b'; declare global { const x: typeof b; const y: B }",
+				"/b.ts": last,
+				"/c.ts": "interface Later { s: B }",
+			}),
+		).toEqual({
+			order: [1, 0, 2],
+			late: [false, false, false],
+			named: [false, true, false],
+		});
+		expect(
+			planOf({
+				"/a.ts":
+					"import { b } from './b'; declare global { const x: typeof b; const y: Later }",
+				"/b.ts": last,
+				"/c.ts": "interface Later { s: 1 }",
+			}),
+		).toEqual({
+			order: [1, 0, 2],
+			late: [true, false, false],
+			named: [false, true, true],
+		});
+
+		// The imported file could name what the importing one declares.
+		expect(
+			planOf({
+				"/a.ts":
+					"import { b } from './b'; declare global { const x: typeof b; interface A {} }",
+				"/b.ts": "export const b = 1; declare global { const a: A }",
 			}),
 		).toBeNull();
 
+		// Two that import each other, and one that leads to them.
+		expect(
+			planOf({
+				"/a.ts":
+					"import { b } from './b'; export const a = 1; declare global { const x: typeof b }",
+				"/b.ts":
+					"import { a } from './a'; export const b = 1; declare global { const y: typeof a }",
+			}),
+		).toBeNull();
+		expect(
+			planOf({
+				"/lead.ts":
+					"import { a } from './a'; declare global { const l: typeof a }",
+				"/a.ts":
+					"import { b } from './b'; export const a = 1; declare global { const x: typeof b }",
+				"/b.ts":
+					"import { a } from './a'; export const b = 1; declare global { const y: typeof a }",
+			}),
+		).toBeNull();
+	});
+
+	it("has no plan for a turn that is not known, or a file that is cached or cannot be read", () => {
 		// One that leads to a file already inferred.
 		expect(
 			planOf(

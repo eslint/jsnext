@@ -406,27 +406,33 @@ export function inferProgramTypes<Id>(
 	 * one and is named is inferred twice.
 	 */
 	if (plan !== null) {
-		const drafts: (ArrayBuffer | null)[] = [];
+		const drafts: (ArrayBuffer | null)[] = ids.map(() => null);
 		const scratch = new Map<Id, ProgramFile<Id>>();
 
-		for (let i = 0; i < ids.length; i++) {
+		/*
+		 * In the plan's order, which takes a file another imports
+		 * first, wherever it is listed. The buffers each is given are
+		 * in the order the files are listed all the same.
+		 */
+		for (let at = 0; at < plan.order.length; at++) {
+			const i = plan.order[at];
+
 			if (plan.late[i] && !plan.named[i]) {
-				drafts.push(null);
 				continue;
 			}
 
 			const into = plan.late[i] ? scratch : files;
 
 			/*
-			 * A file of `globals` listed before, where an import leads
+			 * A file of `globals` inferred before, where an import leads
 			 * to it, is read and not inferred again: the plan holds only
 			 * where such a file's buffer is already the one it keeps.
 			 */
-			for (let j = 0; plan.late[i] && j < i; j++) {
-				const done = files.get(ids[j]);
+			for (let j = 0; plan.late[i] && j < at; j++) {
+				const done = files.get(ids[plan.order[j]]);
 
 				if (done !== undefined) {
-					scratch.set(ids[j], done);
+					scratch.set(ids[plan.order[j]], done);
 				}
 			}
 
@@ -439,7 +445,7 @@ export function inferProgramTypes<Id>(
 				ambient,
 				inferTypes,
 			);
-			drafts.push(into.get(ids[i])!.types);
+			drafts[i] = into.get(ids[i])!.types;
 		}
 
 		for (let i = 0; i < ids.length; i++) {

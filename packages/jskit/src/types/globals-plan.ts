@@ -165,7 +165,14 @@ export function kept(
 
 /** Which files of `globals` a second inference is for. */
 export interface GlobalsPlan {
-	/** Whether each could name what a file listed after it declares. */
+	/**
+	 * Where each file to infer is listed, in the order to infer them
+	 * in: a file of `globals` that another imports comes before it,
+	 * and the rest are in the order listed.
+	 */
+	order: number[];
+
+	/** Whether each could name what a file inferred after it declares. */
 	late: boolean[];
 
 	/** Whether any other could name what each declares. */
@@ -182,14 +189,12 @@ export interface GlobalsPlan {
  * @param host The host, which is asked to resolve and to read.
  * @param files The files inferred so far.
  * @param order Every file of `globals`, to where it is listed.
- * @param before Where to list each file of `globals` listed before
- *      this one that an import leads to. Its turn has made its buffer
- *      by then, so it is no part of this one.
+ * @param before Where to list each file of `globals` that an import
+ *      leads to. Its turn comes first and has made its buffer by then,
+ *      so it is no part of this one.
  * @returns The buffers of each, the file's own first, or `null` where
- *      an import leads to a file of `globals` listed after this one,
- *      which this turn would infer ahead of its own, or to a file
- *      already inferred, whose buffer was made with globals not known
- *      here.
+ *      an import leads to a file already inferred, whose buffer was
+ *      made with globals not known here.
  */
 function turnOf<Id>(
 	root: Id,
@@ -199,7 +204,6 @@ function turnOf<Id>(
 	order: ReadonlyMap<Id, number>,
 	before: number[],
 ): ProgramSource[] | null {
-	const own = order.get(root)!;
 	const turn = [source];
 	const seen = new Set<Id>([root]);
 	const ids = [root];
@@ -220,13 +224,13 @@ function turnOf<Id>(
 
 			const listed = order.get(target);
 
-			if (listed !== undefined && listed < own) {
+			if (listed !== undefined) {
 				seen.add(target);
 				before.push(listed);
 				continue;
 			}
 
-			if (listed !== undefined || files.has(target)) {
+			if (files.has(target)) {
 				return null;
 			}
 
@@ -262,24 +266,26 @@ function turnOf<Id>(
  * would mean once its buffer is made.
  *
  * An import that leads to another file of `globals` is known where
- * that file is listed first and is inferred once, in its place: its
- * buffer is made by then and is the one it keeps, so the importing
- * turn reads it as it reads any file's, and names what that file's
- * turn names. Listed after, the importing turn would infer it ahead
- * of its own turn, and listed before but inferred again, the import
- * would read a buffer that is not the last.
+ * that file is inferred once: its turn is taken first, wherever the
+ * file is listed, so its buffer is made by then and is the one it
+ * keeps, and the importing turn reads it as it reads any file's, and
+ * names what that file's turn names. Inferred again, the import would
+ * read a buffer that is not the last, and two that import each other
+ * cannot both go first.
  * @param ids The files of `globals`, two or more.
  * @param host The host, which is asked to read each, and to resolve
  *      and read what each imports.
  * @param files The files inferred so far.
  * @returns The plan, or `null` where a file is cached, listed twice,
- *      or unreadable, or a turn is not known.
+ *      or unreadable, a turn is not known, or two files of `globals`
+ *      import each other.
  */
 export function planGlobals<Id>(
 	ids: readonly Id[],
 	host: ProgramHost<Id>,
 	files: ReadonlyMap<Id, ProgramFile<Id>>,
 ): GlobalsPlan | null {
+	const turns: ProgramSource[][] = [];
 	const written: Written[] = [];
 	const declared: DeclaredNames[] = [];
 	const order = new Map<Id, number>();
@@ -319,7 +325,68 @@ export function planGlobals<Id>(
 			return null;
 		}
 
-		const own = writtenIn(turn);
+		turns.push(turn);
+		declared.push(names);
+		imported.push(before);
+	}
+
+	const count = ids.length;
+
+	// A file another imports first, and the rest as they are listed.
+	const sequence: number[] = [];
+	const rank: number[] = [];
+	const state: number[] = [];
+
+	for (let i = 0; i < count; i++) {
+		state.push(0);
+		rank.push(-1);
+	}
+
+	for (let start = 0; start < count; start++) {
+		const path = [start];
+		const next = [0];
+
+		if (state[start] !== 0) {
+			continue;
+		}
+
+		state[start] = 1;
+
+		while (path.length !== 0) {
+			const at = path[path.length - 1];
+			const leads = imported[at];
+
+			if (next[next.length - 1] === leads.length) {
+				state[at] = 2;
+				rank[at] = sequence.length;
+				sequence.push(at);
+				path.pop();
+				next.pop();
+				continue;
+			}
+
+			const target = leads[next[next.length - 1]++];
+
+			// Two that import each other cannot both go first.
+			if (state[target] === 1) {
+				return null;
+			}
+
+			if (state[target] === 0) {
+				state[target] = 1;
+				path.push(target);
+				next.push(0);
+			}
+		}
+	}
+
+	for (let i = 0; i < count; i++) {
+		written.push(writtenIn([]));
+	}
+
+	for (let s = 0; s < count; s++) {
+		const own = writtenIn(turns[sequence[s]]);
+		const before = imported[sequence[s]];
 
 		// What an imported file of `globals` names, this one may through it.
 		for (let b = 0; b < before.length; b++) {
@@ -338,13 +405,10 @@ export function planGlobals<Id>(
 			own.escaped ||= theirs.escaped;
 		}
 
-		written.push(own);
-		declared.push(names);
-		imported.push(before);
+		written[sequence[s]] = own;
 	}
 
 	// Which file each names, and then through any number of others.
-	const count = ids.length;
 	const reach: boolean[][] = [];
 
 	for (let i = 0; i < count; i++) {
@@ -373,7 +437,7 @@ export function planGlobals<Id>(
 		let read = false;
 
 		for (let j = 0; j < count; j++) {
-			after ||= j > i && reach[i][j];
+			after ||= rank[j] > rank[i] && reach[i][j];
 			read ||= j !== i && reach[j][i];
 		}
 
@@ -390,5 +454,5 @@ export function planGlobals<Id>(
 		}
 	}
 
-	return { late, named };
+	return { order: sequence, late, named };
 }

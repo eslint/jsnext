@@ -353,7 +353,13 @@ options, and where a file lives out of the toolkit:
   specifier, which of them names which is settled before any is
   inferred: `read()` is called once for each, and only a file that
   both names a later one and is named by another is inferred twice.
-  What is written is what inferring each twice would write.
+  What is written is what inferring each twice would write. So it is
+  where one file of `globals` imports another, in whatever order the
+  two are listed: the imported one is inferred first, and each is read
+  once, as long as the imported one names nothing a file inferred after
+  it declares and no two import each other. The buffers every file is
+  given stay in the order listed, which is the order declarations of
+  one name merge in.
   A specifier that names an ambient module one of them declares is
   never handed to `resolve()`, and is in no file's `imports`: it means
   the declaration, whatever file there may be.
