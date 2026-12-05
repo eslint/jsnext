@@ -8538,7 +8538,8 @@ export class Types<TNode extends number = number> {
 	 * Whether a type is an object literal's whose record is all of it
 	 * and holds nothing but plain values: every member a property, not
 	 * a method or an accessor, whose type is a primitive, a literal,
-	 * `null`, `undefined`, or another such object's.
+	 * `null`, `undefined`, another such object's, or `{}`, an object
+	 * literal with no property.
 	 * @param type The type ID.
 	 * @param depth How many objects deep to look.
 	 * @returns `true` when it is.
@@ -8593,7 +8594,8 @@ export class Types<TNode extends number = number> {
 						TYF_NUMBER_LITERAL |
 						TYF_BIGINT_LITERAL)) ===
 					0 &&
-					!this.#isPlainRecord(held, depth - 1))
+					!this.#isPlainRecord(held, depth - 1) &&
+					!this.#isEmptyObject(held))
 			) {
 				return false;
 			}
@@ -8605,8 +8607,8 @@ export class Types<TNode extends number = number> {
 	/**
 	 * Whether a type is an object literal's whose every member is a
 	 * property typed as a string, a number, a bigint, a boolean,
-	 * `null`, or another such object: what `#widenedRecords()` lists
-	 * as it is written.
+	 * `null`, another such object, or `{}`: what `#widenedRecords()`
+	 * lists as it is written.
 	 * @param type The type ID.
 	 * @param depth How many objects deep to look.
 	 * @returns `true` when it is.
@@ -8627,6 +8629,7 @@ export class Types<TNode extends number = number> {
 			if (
 				held !== TYPE_NULL &&
 				WIDENED_VALUES.indexOf(held) === -1 &&
+				!this.#isEmptyObject(held) &&
 				!this.#isWidenedRecord(held, depth - 1)
 			) {
 				return false;
@@ -8667,6 +8670,9 @@ export class Types<TNode extends number = number> {
 				buffer.string(buffer.memberField(ours + i, TM_NAME)) !==
 					buffer.string(buffer.memberField(theirs + i, TM_NAME)) ||
 				(mine !== other &&
+					!(
+						this.#isEmptyObject(mine) && this.#isEmptyObject(other)
+					) &&
 					(!this.#isPlainRecord(mine, depth) ||
 						!this.#isPlainRecord(other, depth) ||
 						!this.#isSameRecord(mine, other, depth - 1)))
@@ -8920,7 +8926,9 @@ export class Types<TNode extends number = number> {
 	 * checker reads it together with the object literals under its name
 	 * in the others, the same way and at any depth:
 	 * `{ a: { x: number; y?: undefined } }` for the `{ a: { x: 1 } }`
-	 * beside `{ a: { y: 2 } }`.
+	 * beside `{ a: { y: 2 } }`. A `{}` under the name is one of them,
+	 * with every member to lack: `{ a: { x?: undefined } }` for an
+	 * `{ a: {} }` beside the same.
 	 * @param records The type ID of each, in the order written, no two
 	 *      written alike.
 	 * @returns The type ID of each as it is listed, or `null` where a
@@ -8985,6 +8993,7 @@ export class Types<TNode extends number = number> {
 					buffer.memberField(member, TM_FLAGS) !== 0 ||
 					(type !== TYPE_NULL &&
 						WIDENED_VALUES.indexOf(type) === -1 &&
+						!this.#isEmptyObject(type) &&
 						!this.#isWidenedRecord(type, depth))
 				) {
 					return null;
