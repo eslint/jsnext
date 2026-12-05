@@ -606,9 +606,13 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       elements the checker flattens it into, with a `length` of `3`.
       So is a tuple spread by its name, `[1, ...Rest]` for a
       `type Rest = [2, 3]`, wherever in the file the alias is
-      written.
+      written. A tuple that spreads a union of tuples,
+      `[1, ...U]` for a `type U = [2] | [3, 4]`, is a tuple for
+      each of them, `[1, 2] | [1, 3, 4]`, with a `length` of
+      `2 | 3`, listed in the order they are written in.
       Nothing is answered for a tuple whose rest element spreads
-      anything else but an array — a name for a union of tuples, an
+      anything else but an array — a union that holds anything but
+      tuples, an
       interface that extends an array, an alias that spreads itself,
       or `[...T, 1]`, which is whatever `T`
       stands for — nor for one
