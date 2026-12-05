@@ -1380,5 +1380,76 @@
     "main.ts": "import { K } from \"./mod\";\nlet x: K | undefined; x; x!.m;\nfunction f(k: K) { return k.m; } f;",
     "mod.ts": "import type { K } from \"./t\";\nexport { K };",
     "t.ts": "export class K { m = 3 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare const s: Settings;\ns.m; s.m(1); s.m(\"a\"); s.p; s.only(2); s.own(); s;",
+    "g.d.ts": "interface Settings { m(a: number): 1; p: 5; only(a: number): 7 }",
+    "block.ts": "export {};\ndeclare global { interface Settings { m(a: string): 2; own(): 9 } }"
+  },
+  {
+    "main.ts": "export {};\ndeclare const s: Settings;\ns.m; s.m(1); s.m(\"a\");",
+    "g.d.ts": "interface Settings { m(a: number): 1 }",
+    "h.d.ts": "interface Settings { m(a: string): 2 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { m(a: string): 2 } }\ndeclare const s: Settings;\ns.m; s.m(1); s.m(\"a\");",
+    "g.d.ts": "interface Settings { m(a: number): 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { m(a: string): 2; own: 9; ownm(): 8 } }\ndeclare const s: Settings;\ns.m; s.m(1); s.m(\"a\"); s.p; s.own; s.ownm(); s.only(1); s;",
+    "g.d.ts": "interface Settings { m(a: number): 1; p: 5; only(a: number): 7 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { m(a: string): 2; own: 9; ownm(): 8 } }\ndeclare const s: Settings;\ns.m; s.m(1); s.m(\"a\"); s.p; s.own; s.ownm(); s.only(1);",
+    "g.d.ts": "interface Settings { m(a: number): 1; p: 5; only(a: number): 7 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { m(a: number | string): 2 } }\ndeclare const s: Settings;\ns.m; s.m(1); s.m(\"a\");",
+    "g.d.ts": "interface Settings { m(a: number): 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { m(a: number): 2 } }\ndeclare const s: Settings;\ns.m; s.m(1);",
+    "g.d.ts": "interface Settings { m(a: number | string): 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { m(a: string): 2; n?(a: string): 2 } }\ndeclare const s: Settings;\ns.m; s.n;",
+    "g.d.ts": "interface Settings { m?(a: number): 1; n(a: number): 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { m: (a: string) => 2; n(a: string): 2; p: 1 } }\ndeclare const s: Settings;\ns.m; s.n; s.p;",
+    "g.d.ts": "interface Settings { m(a: number): 1; n: (a: number) => 1; p: 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { m(a: string): 2 } }\ndeclare const s: Settings;\ns.m; s.m(1);",
+    "g.d.ts": "interface Settings { m(a: number): 1 }",
+    "h.d.ts": "interface Settings { m(a: boolean): 3 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { m(a: string): 2 } }\ndeclare global { interface Settings { m(a: boolean): 3 } }\ndeclare const s: Settings;\ns.m; s.m(1); s.m(true);",
+    "g.d.ts": "interface Settings { m(a: number): 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { m(a: string): 2 } }\ndeclare const s: Settings;\ns.m; s.m(1);",
+    "g.d.ts": "interface Base { m(a: number): 1 }\ninterface Settings extends Base { q: 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Box<T> { m(a: string): T } }\ndeclare const s: Box<5>;\ns.m; s.m(1);",
+    "g.d.ts": "interface Box<T> { m(a: number): T[] }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { m(a: string): 2; m(a: boolean): 3 } }\ndeclare const s: Settings;\ns.m; s.m(1); s.m(true);",
+    "g.d.ts": "interface Settings { m(a: number): 1; m(a: symbol): 4 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Array<T> { at(a: string): 2 } }\ndeclare const s: number[];\ns.at; s.at(\"x\");"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { m(a: string): 2 } }\ndeclare const s: Settings;\ns.m; s.m(1);",
+    "g.d.ts": "declare class Settings { m(a: number): 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { m(a: string): 2 } }\ndeclare const s: Settings;\ns.m; s.m(1);",
+    "g.d.ts": "interface Settings { m(a: number): 1 }",
+    "b.ts": "export {};\ndeclare global { interface Settings { m(a: boolean): 3 } }"
   }
 ]

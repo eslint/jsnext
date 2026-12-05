@@ -1057,6 +1057,42 @@ x; b.d; N.v; L.y; L.z;`,
 		}
 	});
 
+	test("inferTypes parity: a method a block and a script both write", () => {
+		const typesOf = (code, options) => {
+			const parsed = jskit.parse(code);
+
+			return jskit.inferTypes(parsed, jskit.analyze(parsed), options);
+		};
+		const scripts = [
+			"interface Settings { m(a: number): 1; p: 5; only(a: number): 7 }",
+			"interface Settings { m(a: number | string): 1; m(a: symbol): 4 }",
+			"interface Settings { m?(a: number): 1; n: (a: number) => 1 }",
+			"declare class Settings { m(a: number): 1 }",
+			"interface Base { m(a: number): 1 }\ninterface Settings extends Base { q: 1 }\ninterface Box<T> { m(a: number): T[] }",
+		].map(code => typesOf(code));
+		const other = typesOf(
+			"export {};\ndeclare global { interface Settings { m(a: boolean): 3 } }",
+		);
+		const sources = [
+			'export {};\ndeclare global { interface Settings { m(a: string): 2; own: 9; n(a: string): 2 } }\ndeclare const s: Settings; s.m; s.m(1); s.m("a"); s.p; s.own; s.n; s.only(1); s;',
+			"export {};\ndeclare global { interface Settings { m(a: string): 2 } }\ndeclare global { interface Settings { m(a: boolean): 3; m(a: number): 6 } }\ndeclare const s: Settings; s.m; s.m(1); s.m(true);",
+			'export {};\ndeclare global { interface Settings { m(a: "x"): 2; m?(b: 1): 1 } interface Box<T> { m(a: string): T } interface Array<T> { at(a: string): 2 } }\ndeclare const s: Settings; declare const b: Box<5>; declare const a: number[]; s.m; b.m; b.m(1); a.at; a.at("x");',
+		];
+
+		for (const code of sources) {
+			for (const globals of [
+				...scripts.map(script => [script]),
+				[scripts[0], scripts[1]],
+				[scripts[0], other],
+				[other],
+				[],
+			]) {
+				assertParity(() => typesOf(code, { globals }));
+				assertParity(() => typesOf(code, { globals, lib: false }));
+			}
+		}
+	});
+
 	test("inferTypes parity: every import of a module that ends in export =", () => {
 		const typesOf = (code, options) => {
 			const parsed = jskit.parse(code);

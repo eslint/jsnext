@@ -328,6 +328,135 @@ describe("what a file itself adds to a global other files declare", () => {
 		);
 	});
 
+	it("types a read and a call of a method the file's block and a script both write", () => {
+		/**
+		 * The type of each expression statement of a module.
+		 * @param code The module's text.
+		 * @param scripts The text of each script of globals.
+		 * @returns The types, in order.
+		 */
+		const types = (code: string, scripts: string[]): string[] =>
+			answers(code, scripts).map(answer => answer.type);
+		const block = (members: string, uses: string): string =>
+			`export {};\ndeclare global { interface Settings { ${members} } }\ndeclare const s: Settings; ${uses}`;
+
+		// The script's signatures first, and the one a call selects.
+		expect(
+			types(block("m(a: string): 2", 's.m; s.m(1); s.m("a");'), [
+				"interface Settings { m(a: number): 1; p: 5 }",
+			]),
+		).toEqual(["{ (number): 1; (string): 2; }", "1", "2"]);
+
+		// A later declaration's signature is tried before an earlier one's.
+		expect(
+			types(block("m(a: number | string): 2", "s.m(1);"), [
+				"interface Settings { m(a: number): 1 }",
+			]),
+		).toEqual(["2"]);
+		expect(
+			types(block("m(a: number): 2", "s.m(1);"), [
+				"interface Settings { m(a: number | string): 1 }",
+			]),
+		).toEqual(["2"]);
+
+		// Each side's overloads, and two blocks of the file.
+		expect(
+			types(
+				block(
+					"m(a: string): 2; m(a: boolean): 3",
+					"s.m; s.m(1); s.m(true);",
+				),
+				["interface Settings { m(a: number): 1; m(a: symbol): 4 }"],
+			),
+		).toEqual([
+			"{ (number): 1; (symbol): 4; (string): 2; (boolean): 3; }",
+			"1",
+			"3",
+		]);
+		expect(
+			types(
+				"export {};\ndeclare global { interface Settings { m(a: string): 2 } }\ndeclare global { interface Settings { m(a: boolean): 3 } }\ndeclare const s: Settings; s.m(true); s.m(1);",
+				["interface Settings { m(a: number): 1 }"],
+			),
+		).toEqual(["3", "1"]);
+
+		// A class the script declares, with the block's interface.
+		expect(
+			types(block("m(a: string): 2", 's.m(1); s.m("a");'), [
+				"declare class Settings { m(a: number): 1 }",
+			]),
+		).toEqual(["1", "2"]);
+	});
+
+	it("does not type a read of a member the two sides write another way", () => {
+		const types = (code: string, scripts: string[]): string[] =>
+			answers(code, scripts).map(answer => answer.type);
+		const block = (members: string, uses: string): string =>
+			`export {};\ndeclare global { interface Settings { ${members} } }\ndeclare const s: Settings; ${uses}`;
+
+		// An optional method, on either side.
+		expect(
+			types(block("m(a: string): 2; n?(a: string): 2", "s.m; s.n;"), [
+				"interface Settings { m?(a: number): 1; n(a: number): 1 }",
+			]),
+		).toEqual(["unknown", "unknown"]);
+
+		// A property beside a method, and one written twice.
+		expect(
+			types(
+				block(
+					"m: (a: string) => 2; n(a: string): 2; p: 1",
+					"s.m; s.n; s.p;",
+				),
+				[
+					"interface Settings { m(a: number): 1; n: (a: number) => 1; p: 1 }",
+				],
+			),
+		).toEqual(["unknown", "unknown", "unknown"]);
+
+		// A parameter typed as a literal, which is tried first.
+		expect(
+			types(block('m(a: "x"): 2', "s.m;"), [
+				"interface Settings { m(a: string): 1 }",
+			]),
+		).toEqual(["unknown"]);
+
+		// Two scripts, or another module's block, that write it too.
+		expect(
+			types(block("m(a: string): 2", "s.m; s.m(1);"), [
+				"interface Settings { m(a: number): 1 }",
+				"interface Settings { m(a: boolean): 3 }",
+			]),
+		).toEqual(["unknown", "unknown"]);
+		expect(
+			types(block("m(a: string): 2", "s.m;"), [
+				"interface Settings { m(a: number): 1 }",
+				"export {};\ndeclare global { interface Settings { m(a: boolean): 3 } }",
+			]),
+		).toEqual(["unknown"]);
+
+		// One the script's interface inherits, and a generic interface.
+		expect(
+			types(block("m(a: string): 2", "s.m;"), [
+				"interface Base { m(a: number): 1 }\ninterface Settings extends Base { q: 1 }",
+			]),
+		).toEqual(["unknown"]);
+		expect(
+			types(
+				"export {};\ndeclare global { interface Box<T> { m(a: string): T } }\ndeclare const s: Box<5>; s.m;",
+				["interface Box<T> { m(a: number): T[] }"],
+			),
+		).toEqual(["unknown"]);
+
+		// The library's interface.
+		expect(
+			types(
+				'export {};\ndeclare global { interface Array<T> { at(a: string): 2 } }\ndeclare const s: number[]; s.at; s.at("x");',
+				[],
+			),
+		).toEqual(["unknown", "unknown"]);
+	});
+
 	it("does not read a method whose overloads are not all known", () => {
 		const read = (code: string, scripts: string[]): string => {
 			const globals = scripts.map(text => typesOf(text));
