@@ -166,14 +166,14 @@ declare const k: N.K; k.a; export {};`),
 		).toEqual(["1 / 1", "number", "string / string"]);
 	});
 
-	it("types no read of a property the two do not both write plainly", () => {
+	it("types no read of a property the first does not write plainly", () => {
 		expect(
 			typed(`interface Mid { a: number } class Mid { a = 1 } interface Mid { a: number }
 declare const mid: Mid; mid.a;
 class Acc { get a() { return 1; } } interface Acc { a: number }
 declare const acc: Acc; acc.a;
-class Opt { a?: number } interface Opt { a: number }
-declare const opt: Opt; opt.a;
+class Got { a = 1 } interface Got { get a(): number }
+declare const got: Got; got.a;
 class Mix { a() { return 1; } } interface Mix { a: number }
 declare const mix: Mix; mix.a; export {};`),
 		).toEqual([
@@ -181,6 +181,44 @@ declare const mix: Mix; mix.a; export {};`),
 			"unknown / unknown",
 			"unknown / unknown",
 			"unknown / unknown",
+		]);
+	});
+
+	it("reads the first declaration's property, optional or not", () => {
+		expect(
+			typed(`class X { a?: number; b: string = ""; p = 1; o?: string }
+interface X { a: number; b?: string; p(): 5; o?: number }
+declare const x: X; x.a; x.b; x.p; x.o;
+interface Y { a: number; b?: string }
+class Y { a?: number; b: string = "" }
+declare const y: Y; y.a; y.b; export {};`),
+		).toEqual([
+			"number | undefined / number",
+			"string / string",
+			"number / number",
+			"string | undefined / string",
+			"number / number",
+			"string | undefined / string",
+		]);
+	});
+
+	it("reads the first's property with type parameters and off the class", () => {
+		expect(
+			types(`class G<T> { v?: T; w!: T } interface G<T> { v: T[]; w?: T[] }
+declare const g: G<string>; g.v; g.w;
+abstract class Ab { abstract a?: number; static s?: number }
+interface Ab { a: number; s: string }
+declare const ab: Ab; ab.a; ab.s; Ab.s;
+declare class P { m: () => void } interface P { m(x: string): string }
+declare const p: P; p.m; p.m(); export {};`),
+		).toEqual([
+			"string | undefined",
+			"string",
+			"number | undefined",
+			"string",
+			"number | undefined",
+			"() => void",
+			"void",
 		]);
 	});
 
@@ -238,13 +276,13 @@ interface T2<T> { m(x: T, y: T): T }
 declare const t: T2<string>; t.m;
 declare class L { m(x: number): 1 } interface L { m(x: 1 | 2): 2 }
 declare const l: L; l.m;
-declare class Q { q: 1 } interface Q { q(): 1 }
+declare class Q { q(): 1 } interface Q { q: 1 }
 declare const q: Q; q.q;
 declare class R { get v(): number } interface R { v: string }
 declare const r: R; r.v;
-declare class O { a?: number } interface O { a: number }
+declare class O { a?(): number } interface O { a(): number }
 declare const o: O; o.a;
-declare class P { m: () => void } interface P { m(x: string): string }
+declare class P { m(x: string): string } interface P { m: () => void }
 declare const p: P; p.m; export {};`).map(text => text.split(" / ")[1]),
 		).toEqual([
 			"unknown",
@@ -314,9 +352,9 @@ declare const l: L; l.m; l.m(1); export {};`),
 		).toEqual(["unknown", "unknown"]);
 	});
 
-	it("declines a method beside a property, an accessor, or an optional method", () => {
+	it("declines a method before a property, an accessor, or an optional method", () => {
 		expect(
-			types(`declare class Q { q: 1 } interface Q { q(): 1 }
+			types(`declare class Q { q(): 1 } interface Q { q: 1 }
 declare const q: Q; q.q;
 declare class R { get v(): number } interface R { v(): string }
 declare const r: R; r.v;

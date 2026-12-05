@@ -2991,12 +2991,12 @@ export class Types<TNode extends number = number> {
 	 * declare: a class and an interface of one name. Methods are
 	 * overloads of one method, the signatures of each in the order the
 	 * declarations are written, and a call tries a later declaration's
-	 * first. Properties are the first declaration's, as the checker
-	 * reads them, which reports the others.
+	 * first. A member the first declaration writes as a property is
+	 * that property, as the checker reads it, which reports the others.
 	 * @param parts The records of the type's declarations.
 	 * @param name The member's name.
-	 * @returns The member's type ID, or `TYPE_NONE`: for a method beside
-	 *      a property, an optional member, which may be absent, an
+	 * @returns The member's type ID, or `TYPE_NONE`: for a method before
+	 *      a property, an optional method, which may be absent, an
 	 *      accessor, a signature with a parameter typed as a literal,
 	 *      which a call tries before the others, and declarations whose
 	 *      order is not the records'.
@@ -3053,8 +3053,11 @@ export class Types<TNode extends number = number> {
 			any |= flags & special;
 		}
 
-		// Properties all: the first is the one read.
-		if (any === 0) {
+		// The first is the one read, where it is a property.
+		if (
+			(any & (TMF_GETTER | TMF_SETTER)) === 0 &&
+			(buffer.memberField(found[0].member, TM_FLAGS) & TMF_METHOD) === 0
+		) {
 			return buffer.memberField(found[0].member, TM_TYPE);
 		}
 
