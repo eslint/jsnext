@@ -1954,6 +1954,13 @@ export class TypesWalker {
 	readonly #openStatics = new Set<number>();
 
 	/**
+	 * Every name the file assigns to as a member, `f.extra = 1`, which
+	 * on a function declares a property of it. `null` where one is
+	 * assigned under a key that is not a plain name, which may be any.
+	 */
+	#assignedMembers: Set<string> | null | undefined = undefined;
+
+	/**
 	 * The parameters written with a default and no annotation — each
 	 * `AssignmentPattern` node — whose default has yet to be typed, and
 	 * whether the parameter is a parameter property.
@@ -10354,17 +10361,28 @@ export class TypesWalker {
 				 * `bind`, or `apply`, which are typed by whether the
 				 * checker is asked to be strict about them.
 				 */
-				if (
-					name !== "call" &&
-					name !== "bind" &&
-					name !== "apply" &&
-					this.#closedStatics(type, depth)
-				) {
-					return this.#libraryMember("Function", name, depth);
+				if (this.#closedStatics(type, depth)) {
+					return this.#functionMember(name, depth);
 				}
 			}
 
 			return TYPE_NONE;
+		}
+
+		/*
+		 * A function the file writes has what `Function` declares and
+		 * no more: not one a namespace merges with, nor where the file
+		 * assigns to a member of the name, which declares a property of
+		 * a function. One read from another file has no node here, and
+		 * what that file adds to it is not known.
+		 */
+		if (
+			(shape & ~TYS_OVERLOADED) === TYS_FUNCTION &&
+			builder.typeField(type, TY_NODE) !== 0 &&
+			!this.#mergesNamespace(type) &&
+			!this.#assignsMember(name)
+		) {
+			return this.#functionMember(name, depth);
 		}
 
 		// Heritage: `extends` bases of classes and interfaces.
@@ -10388,6 +10406,92 @@ export class TypesWalker {
 		}
 
 		return TYPE_NONE;
+	}
+
+	/**
+	 * A member every function has: what the library's `Function`
+	 * declares, and for a name it does not, what `Object` does, which
+	 * is where the checker looks next. Not `call`, `bind`, or `apply`,
+	 * which are typed by whether the checker is asked to be strict
+	 * about them, and nothing where a script or the file itself adds
+	 * to either interface.
+	 * @param name The member's name.
+	 * @param depth How many bases remain to follow.
+	 * @returns The member's type ID, `TYPE_NONE` when unknown.
+	 */
+	#functionMember(name: string, depth: number): number {
+		const library = this.#library;
+
+		if (
+			library === null ||
+			name === "call" ||
+			name === "bind" ||
+			name === "apply" ||
+			this.#globalNamed("Function") !== null ||
+			this.#globalNamed("Object") !== null ||
+			this.#addsToGlobal("Function")
+		) {
+			return TYPE_NONE;
+		}
+
+		const declared = this.#foreignDeclared(library, "Function");
+
+		if (declared === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		// A name `Function` writes is its own, read or not.
+		if (library.types.memberOf(declared, name) !== -1) {
+			return this.#libraryMember("Function", name, depth);
+		}
+
+		return OBJECT_MEMBER_NAMES.includes(name)
+			? this.#libraryMember("Object", name, depth)
+			: TYPE_NONE;
+	}
+
+	/**
+	 * Whether the file assigns to a member of a name anywhere:
+	 * `f.extra = 1`, which declares `extra` on a function `f`.
+	 * @param name The member's name.
+	 * @returns `true` when it does, or assigns under a computed key.
+	 */
+	#assignsMember(name: string): boolean {
+		let names = this.#assignedMembers;
+
+		if (names === undefined) {
+			const reader = this.#reader;
+
+			names = new Set<string>();
+
+			for (let node = 1; node < reader.nodeCount; node++) {
+				if (reader.kind(node) !== N_AssignmentExpression) {
+					continue;
+				}
+
+				const target = reader.field(node, NODE_A);
+
+				if (reader.kind(target) !== N_MemberExpression) {
+					continue;
+				}
+
+				const property = reader.field(target, NODE_B);
+
+				if (
+					(reader.flags(target) & NF_COMPUTED) !== 0 ||
+					reader.kind(property) !== N_Identifier
+				) {
+					names = null;
+					break;
+				}
+
+				names.add(this.#ast.name(property));
+			}
+
+			this.#assignedMembers = names;
+		}
+
+		return names === null || names.has(name);
 	}
 
 	/**

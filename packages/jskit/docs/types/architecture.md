@@ -1092,10 +1092,23 @@ x: string)` adds `x` to the class's member run where the constructor
   `arguments` — is read from the library's buffer too, where the
   class and every class it extends is the file's own with every
   static member named, so that no class on the way can have the name.
+  A name `Function` does not declare is asked of `Object` next, as
+  the checker asks it: `Plain.hasOwnProperty`, `Plain.valueOf()`,
+  `Plain.constructor`. `#functionMember()` reads both, and reads
+  neither where a script given declares `Function` or `Object`.
   Not `bind`, `call`, or `apply`, which the checker types by
-  whether it was asked to be strict about them, not what `Function`
-  inherits from `Object`, and nothing off a function, which an
-  assignment may give a member of its own. No member of a library
+  whether it was asked to be strict about them. A function is read
+  the same way, `f.name`, `f.length`, `f.toString()`,
+  `f.hasOwnProperty("a")`: a function type with a node in this file,
+  which is a declaration, an expression, an arrow, a method, or a
+  function type written out, so one read from another file, whose
+  additions are not known here, is not answered. Nor is a function a
+  namespace merges with, nor any function for a name the file assigns
+  to as a member anywhere, `f.extra = 1`, since an assignment declares
+  a property of a function: `#assignsMember()` scans the node records
+  once for the names so assigned, and answers for every name where one
+  is assigned under a computed key. An object type with a call
+  signature and a constructor type are not read. No member of a library
   interface is read this way in a file that itself declares the
   interface's name, at its top level or in a `declare global` block:
   what it adds there is overloads the read would have to order.
@@ -3384,9 +3397,10 @@ working as designed.
     - `new` of a library class whose construct signatures the arguments
       do not settle — `new Uint8Array(names)`, `new WeakSet(null)` —
       which is the bare reference, `Uint8Array`, with no type arguments;
-    - a member of a function — `f.bind`, `f.name` — or of an object type
-      that it has from `Function` or `Object` and not from its own
-      declaration, and a character read from a string by index;
+    - `bind`, `call`, and `apply` of a function, any member a
+      function read from another file has from `Function`, a member
+      an object type has from `Function` or `Object` and not from its
+      own declaration, and a character read from a string by index;
     - anything the DOM library declares, which is not part of the
       buffer;
     - a member the program itself adds to a library interface, which the

@@ -1027,6 +1027,12 @@ pub struct TypesWalker<'a, 'b> {
     /// all known: one with a static member under a key the walk has no
     /// name for, or one that extends something its record does not list.
     open_statics: HashSet<u32>,
+
+    /// Every name the file assigns to as a member, `f.extra = 1`, which
+    /// on a function declares a property of it; the flag is set where one
+    /// is assigned under a key that is not a plain name. `None` until
+    /// first asked.
+    assigned_members: Option<(HashSet<Vec<u16>>, bool)>,
     unknown_enum_members: HashSet<u32>,
 
     /// Enum member type ID to the value it folds to, for the members whose
@@ -1687,6 +1693,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             async_iterators: HashMap::new(),
             constructors: HashMap::new(),
             open_statics: HashSet::new(),
+            assigned_members: None,
             unknown_enum_members: HashSet::new(),
             enum_member_values: HashMap::new(),
             templates: HashMap::new(),
@@ -8766,16 +8773,25 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 // `toString`, and what every object has. Not `call`,
                 // `bind`, or `apply`, which are typed by whether the
                 // checker is asked to be strict about them.
-                if !is_ascii_name(name, "call")
-                    && !is_ascii_name(name, "bind")
-                    && !is_ascii_name(name, "apply")
-                    && self.closed_statics(type_id, depth)
-                {
-                    return self.library_member("Function", name, depth);
+                if self.closed_statics(type_id, depth) {
+                    return self.function_member(name, depth);
                 }
             }
 
             return TYPE_NONE;
+        }
+
+        // A function the file writes has what `Function` declares and no
+        // more: not one a namespace merges with, nor where the file
+        // assigns to a member of the name, which declares a property of a
+        // function. One read from another file has no node here, and what
+        // that file adds to it is not known.
+        if (shape & !TYS_OVERLOADED) == TYS_FUNCTION
+            && self.builder.type_field(type_id, TY_NODE) != 0
+            && !self.merges_namespace(type_id)
+            && !self.assigns_member(name)
+        {
+            return self.function_member(name, depth);
         }
 
         // Heritage: `extends` bases of classes and interfaces.
@@ -18205,6 +18221,89 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             TYF_NUMBER_LITERAL => Some("Number"),
             TYF_BIGINT_LITERAL => Some("BigInt"),
             _ => None,
+        }
+    }
+
+    /// A member every function has: what the library's `Function`
+    /// declares, and for a name it does not, what `Object` does, which is
+    /// where the checker looks next. Not `call`, `bind`, or `apply`, which
+    /// are typed by whether the checker is asked to be strict about them,
+    /// and nothing where a script or the file itself adds to either
+    /// interface.
+    fn function_member(&mut self, name: &[u16], depth: u32) -> u32 {
+        let Some(library) = self.library else {
+            return TYPE_NONE;
+        };
+        let function: Vec<u16> = "Function".encode_utf16().collect();
+        let object: Vec<u16> = "Object".encode_utf16().collect();
+
+        if is_ascii_name(name, "call")
+            || is_ascii_name(name, "bind")
+            || is_ascii_name(name, "apply")
+            || self.global_named(&function).is_some()
+            || self.global_named(&object).is_some()
+            || self.adds_to_global(&function)
+        {
+            return TYPE_NONE;
+        }
+
+        let declared = self.foreign_declared(library, &function);
+
+        if declared == TYPE_NONE {
+            return TYPE_NONE;
+        }
+
+        // A name `Function` writes is its own, read or not.
+        if self.sources[library].types.member_of(declared, name).is_some() {
+            return self.library_member("Function", name, depth);
+        }
+
+        if OBJECT_MEMBER_NAMES
+            .iter()
+            .any(|known| is_ascii_name(name, known))
+        {
+            self.library_member("Object", name, depth)
+        } else {
+            TYPE_NONE
+        }
+    }
+
+    /// Whether the file assigns to a member of a name anywhere:
+    /// `f.extra = 1`, which declares `extra` on a function `f`. Also
+    /// `true` where it assigns under a computed key.
+    fn assigns_member(&mut self, name: &[u16]) -> bool {
+        if self.assigned_members.is_none() {
+            let ast = self.ast;
+            let mut names: HashSet<Vec<u16>> = HashSet::new();
+            let mut open = false;
+
+            for node in 1..ast.node_count() {
+                if ast.kind(node) != N_ASSIGNMENT_EXPRESSION {
+                    continue;
+                }
+
+                let target = ast.field(node, NODE_A);
+
+                if ast.kind(target) != N_MEMBER_EXPRESSION {
+                    continue;
+                }
+
+                let property = ast.field(target, NODE_B);
+
+                if (ast.flags(target) & NF_COMPUTED) != 0 || ast.kind(property) != N_IDENTIFIER {
+                    open = true;
+                    break;
+                }
+
+                names.insert(ast.name(property));
+            }
+
+            self.assigned_members = Some((names, open));
+        }
+
+        match &self.assigned_members {
+            Some((names, open)) => *open || names.contains(name),
+            None => true,
         }
     }
 

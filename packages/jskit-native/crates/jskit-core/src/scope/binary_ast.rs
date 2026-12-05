@@ -7,7 +7,7 @@
 
 use crate::parse::binary::{
     PARSE_HEADER_LIST_OFFSET, PARSE_HEADER_NODES_OFFSET, PARSE_HEADER_NODE_BYTES,
-    PARSE_HEADER_ROOT,
+    PARSE_HEADER_NODE_COUNT, PARSE_HEADER_ROOT,
 };
 use crate::parse::node_kinds::{
     DECL_SHIFT, MKIND_SHIFT, MODULE_GLOBAL, NF_COMPUTED, NF_TYPE_ONLY, NODE_A, NODE_B, NODE_C,
@@ -97,6 +97,12 @@ impl<'a> BinaryAst<'a> {
     #[inline]
     fn word(&self, node: u32, field: usize) -> u32 {
         self.words[self.nodes_base + node as usize * self.node_words + field]
+    }
+
+    /// The number of nodes, including the sentinel at index 0.
+    #[inline]
+    pub fn node_count(&self) -> u32 {
+        self.words[PARSE_HEADER_NODE_COUNT]
     }
 
     /// The node kind constant for a node.
