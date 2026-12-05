@@ -1288,5 +1288,97 @@
     "main.ts": "import { theirs as t } from \"./mid\";\nimport { theirs, I } from \"./other\";\nconst o = { [t]: 1 as const, x: 3 }; o[theirs]; o;\ninterface M { [t]: 4 }\ndeclare const m: M; m[theirs]; m; export { o, t };",
     "mid.ts": "export { theirs } from \"./other\";",
     "other.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1; plain: 2 }"
+  },
+  {
+    "main.ts": "import * as ns from \"./mod\";\nns; ns.v;",
+    "mod.ts": "import type { T } from \"./t\";\nexport { T };\nexport const v = 1;\nexport function f() {}",
+    "t.ts": "export interface T { a: 1 }\nexport const tv = 2;"
+  },
+  {
+    "main.ts": "import * as ns from \"./mod\";\nns;",
+    "mod.ts": "import type { tv } from \"./t\";\nexport { tv };\nexport const v = 1;",
+    "t.ts": "export interface T { a: 1 }\nexport const tv = 2;"
+  },
+  {
+    "main.ts": "import * as ns from \"./mod\";\nns;",
+    "mod.ts": "export type * from \"./t\";\nexport const v = 1;",
+    "t.ts": "export interface T { a: 1 }\nexport const tv = 2;"
+  },
+  {
+    "main.ts": "import * as ns from \"./mod\";\nns;",
+    "mod.ts": "export type { tv, T } from \"./t\";\nexport const v = 1;",
+    "t.ts": "export interface T { a: 1 }\nexport const tv = 2;"
+  },
+  {
+    "main.ts": "import * as ns from \"./mod\";\nns;",
+    "mod.ts": "import t = require(\"./t\");\nexport { t };\nexport const v = 1;",
+    "t.ts": "export interface T { a: 1 }\nexport const tv = 2;"
+  },
+  {
+    "main.ts": "import * as ns from \"./mod\";\nns;",
+    "mod.ts": "import { tv, T } from \"./t\";\nexport { tv, T };\nexport const v = 1;",
+    "t.ts": "export interface T { a: 1 }\nexport const tv = 2;"
+  },
+  {
+    "main.ts": "import * as ns from \"./mod\";\nns;",
+    "mod.ts": "import { type tv, type T, u } from \"./t\";\nexport { tv, T, u };\nexport const v = 1;",
+    "t.ts": "export interface T { a: 1 }\nexport const tv = 2; export const u = 3;"
+  },
+  {
+    "main.ts": "import * as ns from \"./mod\";\nns;",
+    "mod.ts": "import { tv, T, u } from \"./t\";\nexport { type tv, T, u };\nexport const v = 1;",
+    "t.ts": "export interface T { a: 1 }\nexport const tv = 2; export const u = 3;"
+  },
+  {
+    "main.ts": "import * as ns from \"./top\";\nns;",
+    "top.ts": "export * from \"./mod\"; export const w = 0;",
+    "mod.ts": "import type { tv } from \"./t\";\nexport { tv };\nexport const v = 1;",
+    "t.ts": "export const tv = 2;"
+  },
+  {
+    "main.ts": "import { tv, T, K } from \"./mod\";\nimport * as ns from \"./mod\";\ndeclare const t: T; t.a; t;\ntype Q = typeof tv; declare const q: Q; q;\ndeclare const k: K; k.m; k;\nns; ns.v;",
+    "mod.ts": "import type { tv, T, K } from \"./t\";\nexport { tv, T, K };\nexport const v = 1;",
+    "t.ts": "export interface T { a: 1 }\nexport const tv = 2;\nexport class K { m = 3 }"
+  },
+  {
+    "main.ts": "import * as ns from \"./mod\";\nimport { D, N } from \"./mod\";\nns; declare const d: D; d; declare const n: N.T; n.a;",
+    "mod.ts": "import type D from \"./t\";\nimport type * as N from \"./t\";\nexport { D, N };\nexport const v = 1;",
+    "t.ts": "export interface T { a: 1 }\nexport default class D { d = 1 }"
+  },
+  {
+    "main.ts": "import * as ns from \"./mod\";\nns;",
+    "mod.ts": "import type { K } from \"./t\";\nexport { K as default };\nexport const v = 1;",
+    "t.ts": "export class K { m = 3 }"
+  },
+  {
+    "main.ts": "import * as ns from \"./mod\";\nns;",
+    "mod.ts": "import type { K } from \"./t\";\nexport default K;\nexport const v = 1;",
+    "t.ts": "export class K { m = 3 }"
+  },
+  {
+    "main.ts": "import * as ns from \"./top\";\nimport { K } from \"./top\";\nns; declare const k: K; k.m;",
+    "top.ts": "export { K, v } from \"./mod\";\nexport const w = 0;",
+    "mod.ts": "import type { K } from \"./t\";\nexport { K };\nexport const v = 1;",
+    "t.ts": "export class K { m = 3 }"
+  },
+  {
+    "main.ts": "import * as ns from \"./top\";\nns;",
+    "top.ts": "import { K, v } from \"./mod\";\nexport { K, v };\nexport const w = 0;",
+    "mod.ts": "import type { K } from \"./t\";\nexport { K };\nexport const v = 1;",
+    "t.ts": "export class K { m = 3 }"
+  },
+  {
+    "main.ts": "import * as ns from \"./mod\";\nns;",
+    "mod.ts": "import type { K } from \"./t\";\nimport { K as R } from \"./t\";\nexport { R as K };\nexport { K as L };\nexport const v = 1;",
+    "t.ts": "export class K { m = 3 }"
+  },
+  {
+    "main.ts": "import * as ns from \"./mod\";\nns;",
+    "mod.ts": "import type { K } from \"gone\";\nexport { K };\nexport const v = 1;"
+  },
+  {
+    "main.ts": "import { K } from \"./mod\";\nlet x: K | undefined; x; x!.m;\nfunction f(k: K) { return k.m; } f;",
+    "mod.ts": "import type { K } from \"./t\";\nexport { K };",
+    "t.ts": "export class K { m = 3 }"
   }
 ]

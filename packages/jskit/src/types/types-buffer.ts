@@ -142,10 +142,10 @@ export const TYPES_F_DECLARATION = 2;
  * type alone that its export record calls a value. An export record
  * says what the name means where it is declared, and `export type { C }`
  * of a class exports no value all the same. Set for a module that
- * writes `export type`, that exports a name it imported with
- * `import type` or by `import =`, or that exports again from a file
- * whose buffer has the bit. Without it, a record that says value
- * exports one.
+ * writes `export type *`, that exports a name it imported by
+ * `import =`, that exports as its default a name it imported with
+ * `import type`, or that exports again from a file whose buffer has
+ * the bit. Without it, a record that says value exports one.
  */
 export const TYPES_F_TYPE_EXPORTS = 4;
 
@@ -402,8 +402,9 @@ export const EXF_GLOBAL = 32;
 export const EXF_SYMBOL = 64;
 
 /**
- * The name is exported as a type alone, `export type { C }` or
- * `export { type C }`, whatever the bits beside this one say the name
+ * The name is exported as a type alone, `export type { C }`,
+ * `export { type C }`, or `export { C }` of a binding imported with
+ * `import type`, whatever the bits beside this one say the name
  * is: a class exported so is still a value and a type, and can be
  * named in a type query, but is no value an importing file can use and
  * no member of the module as an object.

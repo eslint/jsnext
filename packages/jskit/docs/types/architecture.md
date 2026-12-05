@@ -1585,11 +1585,16 @@ makes of a module. A name written so in a list, `export type { C }` or
 record: `EXF_TYPE_ONLY`, beside the bits that say what the name is. A
 record copied from another file's buffer keeps the bit, so it passes
 through `export { C } from`, `export *`, and an import exported again.
-Both readers leave such a name out. Where no record can say, the
-header says it for the whole file, `TYPES_F_TYPE_EXPORTS`: the module
-writes `export type *`; it exports, in a list or by default, a name it
-imported with `import type`, by `import =`, or from a file whose
-buffer has the bit; it exports again, by name or with `export *`, from
+A binding the file imported as a type alone, `import type { K }`,
+`import type D`, `import type * as N`, or `import { type K }`, is
+exported as one however the list is written, so `export { K }` of it
+sets the bit on that record too: `#isTypeImport()` reads the binding's
+definition. Both readers leave such a name out. Where no record can
+say, the header says it for the whole file, `TYPES_F_TYPE_EXPORTS`:
+the module writes `export type *`; it exports, in a list or by
+default, a name it imported by `import =` or from a file whose
+buffer has the bit; it exports as its default a name it imported with
+`import type`; it exports again, by name or with `export *`, from
 such a file; or it writes `export type` of a name already listed, which
 has no record of its own. With the bit, the list of names is `null` and
 the object is inexact. The names are matched as written,

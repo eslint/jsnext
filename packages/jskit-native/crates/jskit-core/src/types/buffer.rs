@@ -30,8 +30,8 @@ pub const TYPES_F_DECLARATION: u32 = 2;
 /// type alone that its export record calls a value. An export record
 /// says what the name means where it is declared, and
 /// `export type { C }` of a class exports no value all the same. Set
-/// for a module that writes `export type`, that exports a name it
-/// imported with `import type` or by `import =`, or that exports again
+/// for a module that writes `export type *`, that exports a name it
+/// imported by `import =`, or that exports again
 /// from a file whose buffer has the bit. Without it, a record that says
 /// value exports one.
 pub const TYPES_F_TYPE_EXPORTS: u32 = 4;

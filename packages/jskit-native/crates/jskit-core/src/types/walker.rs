@@ -2454,7 +2454,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         ast.literal_string(exported).to_vec()
                     };
 
-                    self.mark_type_only(statement, specifier, &name);
+                    self.mark_type_only(statement, specifier, &name, symbol);
                     self.export(name, symbol as u32, PART_WHOLE);
                     self.type_only = 0;
                 }
@@ -2486,7 +2486,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 };
                 let name = self.builder.intern(&there) + 1;
 
-                self.mark_type_only(statement, specifier, &here);
+                self.mark_type_only(statement, specifier, &here, -1);
 
                 match (source, found) {
                     (Some(source), Some(entry)) => {
@@ -2642,13 +2642,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     }
 
     /// Notes, for the export about to be listed, whether it is written
-    /// `export type`: on the statement, or on the one name. A name
-    /// already listed gets no record to say so on, and the file as a
-    /// whole says it instead.
-    fn mark_type_only(&mut self, statement: u32, specifier: u32, name: &[u16]) {
+    /// `export type`: on the statement, or on the one name. A binding
+    /// the file imported with `import type` is exported so however the
+    /// export is written; `symbol` is its scope symbol, `-1` for a name
+    /// of another file's. A name already listed gets no record to say so
+    /// on, and the file as a whole says it instead.
+    fn mark_type_only(&mut self, statement: u32, specifier: u32, name: &[u16], symbol: i64) {
         let ast = self.ast;
 
-        if (ast.flags(statement) | ast.flags(specifier)) & NF_TYPE_ONLY == 0 {
+        if (ast.flags(statement) | ast.flags(specifier)) & NF_TYPE_ONLY == 0
+            && (symbol == -1 || !self.is_type_import(symbol as u32))
+        {
             return;
         }
 
@@ -2657,6 +2661,31 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         } else {
             self.type_only = EXF_TYPE_ONLY;
         }
+    }
+
+    /// Whether a binding is one the file imported as a type alone:
+    /// `import type { T }`, `import type D`, `import type * as N`, or
+    /// `import { type T }`.
+    fn is_type_import(&self, symbol: u32) -> bool {
+        let ast = self.ast;
+        let defs = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
+
+        if scope_list_count(self.scope_words, defs) == 0 {
+            return false;
+        }
+
+        let def = scope_list_item(self.scope_words, defs, 0);
+
+        if scope_definition_field(self.scope_words, def, D_TYPE) != DEF_CODE_IMPORT {
+            return false;
+        }
+
+        let parent = scope_definition_field(self.scope_words, def, D_PARENT);
+        let written =
+            ast.flags(self.node_at(scope_definition_field(self.scope_words, def, D_NODE)));
+
+        (written | if parent == 0 { 0 } else { ast.flags(self.node_at(parent)) }) & NF_TYPE_ONLY
+            != 0
     }
 
     /// Lists a name another file exports and no buffer here describes: the
@@ -15761,7 +15790,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             self.builder.set_symbol_type(symbol, value);
             self.builder.set_declared_type(symbol, declared);
-            self.record(local, value);
+
+            // A name imported as a type alone is written as a type
+            // there: the `K` of `import type { K }` means the class's
+            // instances, not its constructor, and the name is given no
+            // value's type.
+            if !self.is_type_import(symbol) {
+                self.record(local, value);
+            }
         }
     }
 
@@ -18176,6 +18212,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let ast = self.ast;
         let mut typed: HashSet<Vec<u16>> = HashSet::new();
 
+        // Imported as a type alone: a list says so on the name's record.
+        let mut only: HashSet<Vec<u16>> = HashSet::new();
+
         for i in 0..size {
             let statement = ast.raw_list_item(list, i);
 
@@ -18193,21 +18232,26 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 continue;
             }
 
-            let every = (ast.flags(statement) & NF_TYPE_ONLY) != 0
-                || self.source_exports_types(ast.field(statement, NODE_B));
+            let every = self.source_exports_types(ast.field(statement, NODE_B));
+            let all = (ast.flags(statement) & NF_TYPE_ONLY) != 0;
             let specifiers = ast.field(statement, NODE_A);
 
             for j in 0..ast.raw_list_size(specifiers) {
                 let specifier = ast.raw_list_item(specifiers, j);
 
-                if every || (ast.flags(specifier) & NF_TYPE_ONLY) != 0 {
+                if every || all || (ast.flags(specifier) & NF_TYPE_ONLY) != 0 {
                     let local = if ast.kind(specifier) == N_IMPORT_SPECIFIER {
                         NODE_B
                     } else {
                         NODE_A
                     };
+                    let name = ast.name(ast.field(specifier, local)).to_vec();
 
-                    typed.insert(ast.name(ast.field(specifier, local)).to_vec());
+                    if every {
+                        typed.insert(name);
+                    } else {
+                        only.insert(name);
+                    }
                 }
             }
         }
@@ -18228,7 +18272,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 N_EXPORT_DEFAULT_DECLARATION => {
                     if ast.kind(declaration) == N_IDENTIFIER
-                        && typed.contains(&ast.name(declaration).to_vec())
+                        && (typed.contains(&ast.name(declaration).to_vec())
+                            || only.contains(&ast.name(declaration).to_vec()))
                     {
                         return true;
                     }
