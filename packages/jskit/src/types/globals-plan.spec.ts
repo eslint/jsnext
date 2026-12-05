@@ -141,6 +141,48 @@ describe("couldName()", () => {
 		expect(names("// Later", "interface Later {}")).toBe(true);
 	});
 
+	it("does not count the name an interface is declared with", () => {
+		expect(names("interface Later { a: 1 }", "interface Later {}")).toBe(
+			false,
+		);
+		expect(
+			names(
+				"export {}; declare global { interface Later<T> { a: T } }",
+				"interface Later<T> {}",
+			),
+		).toBe(false);
+
+		// Declared twice, and written no more than that.
+		expect(
+			names(
+				"interface Later { a: 1 } interface Later { b: 2 }",
+				"interface Later {}",
+			),
+		).toBe(false);
+
+		// Written again, it is read.
+		expect(
+			names(
+				"interface Later { a: 1 } declare const l: Later;",
+				"interface Later {}",
+			),
+		).toBe(true);
+		expect(
+			names("interface Later { next: Later }", "interface Later {}"),
+		).toBe(true);
+
+		// `this` inside it is all of it.
+		expect(
+			names("interface Later { m(): this }", "interface Later {}"),
+		).toBe(true);
+
+		// Any other declaration of the name counts as before.
+		expect(names("declare class Later {}", "interface Later {}")).toBe(
+			true,
+		);
+		expect(names("type Later = 1;", "interface Later {}")).toBe(true);
+	});
+
 	it("takes a name of the library's to be named by every file", () => {
 		expect(names("declare const n: 1;", "interface Array<T> {}")).toBe(
 			true,
@@ -215,6 +257,51 @@ describe("planGlobals()", () => {
 				}),
 			),
 		).toEqual([2, 1]);
+	});
+
+	it("infers once two files that add to one interface", () => {
+		expect(
+			planOf({
+				"/a.ts": "interface Settings { a: 1 }",
+				"/b.ts": "interface Settings { b: 2 }",
+			}),
+		).toEqual({
+			order: [0, 1],
+			late: [false, false],
+			named: [false, false],
+		});
+
+		// One imports the other, which goes first.
+		expect(
+			planOf({
+				"/b.ts":
+					"import { a } from './a'; declare global { interface Settings { b: typeof a } }",
+				"/a.ts":
+					"export const a = 1; declare global { interface Settings { a: 1 } }",
+			}),
+		).toEqual({
+			order: [1, 0],
+			late: [false, false],
+			named: [false, true],
+		});
+
+		// One that reads the interface names the other's part of it.
+		expect(
+			timesOf(
+				planOf({
+					"/a.ts":
+						"interface Settings { a: 1 } declare const s: Settings;",
+					"/b.ts": "interface Settings { b: 2 }",
+				}),
+			),
+		).toEqual([1, 1]);
+		expect(
+			planOf({
+				"/a.ts":
+					"interface Settings { a: 1 } declare const s: Settings;",
+				"/b.ts": "interface Settings { b: 2 }",
+			})!.late,
+		).toEqual([true, false]);
 	});
 
 	it("follows a name through the files that lead to it", () => {

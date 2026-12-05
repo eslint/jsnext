@@ -2248,7 +2248,15 @@ globals and is more than them on purpose, and every `declare module`
 by name. `declare global` is a block and names nothing, or every two
 modules that add globals would each name the other. A file names another where a word in the text of its turn is
 one of those names, and names whatever that file names in turn, since a
-buffer brings in what its own declarations refer to. Three cases follow from
+buffer brings in what its own declarations refer to. The name an
+interface is declared with is not such a word: `writtenIn()` leaves
+out one occurrence of a name for each `interface` the file declares
+under it. Declaring an interface reads nothing, since its record is the
+same whatever another file's declaration of the name holds, and the two
+are joined by whoever reads the name. So two files that add to one
+interface name nothing of each other's unless one writes the name
+again, or writes `this`, which inside an interface means all of it
+and so counts every word. Three cases follow from
 what the two rounds would do. A file that names nothing listed after it
 is inferred once, in its place, with the buffers before it. A file that
 names a later one, and that no file names, is inferred once after the
