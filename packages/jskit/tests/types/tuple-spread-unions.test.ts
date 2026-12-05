@@ -1,7 +1,9 @@
 /**
  * @fileoverview A tuple that spreads a union of tuples: `[1, ...U]`, for
  * a `type U = [2] | [3, 4]`, is `[1, 2] | [1, 3, 4]`, a tuple for each
- * the union holds, and the tuples it is left as written for.
+ * the union holds, and the tuples it is left as written for. And a
+ * tuple that spreads `typeof` a constant written as a tuple of
+ * literals, `[0, ...typeof t]` for a `const t = [1, 2] as const`.
  */
 
 import { describe, expect, it } from "vitest";
@@ -26,6 +28,101 @@ function statements(code: string): string[] {
 
 	return found;
 }
+
+describe("a tuple that spreads typeof a constant", () => {
+	it("is the constant's elements, for a tuple of literals", () => {
+		expect(
+			statements(`const t = [1, 2] as const;
+const s = ["a", true, null, 0] as const;
+declare const a: [0, ...typeof t];
+declare const b: [...typeof t, 0];
+declare const c: [...typeof t, ...typeof t];
+declare const d: [...typeof t];
+declare const e: readonly [...typeof t];
+declare const f: [0, ...typeof s];
+a; a[0]; a[1]; a[2]; a.length; b; b[2]; c; c.length; d; d[0]; e;
+f; f[1]; f[3];`),
+		).toEqual([
+			"[0, 1, 2]",
+			"0",
+			"1",
+			"2",
+			"3",
+			"[1, 2, 0]",
+			"0",
+			"[1, 2, 1, 2]",
+			"4",
+			"[1, 2]",
+			"1",
+			"readonly [1, 2]",
+			'[0, "a", true, null, 0]',
+			'"a"',
+			"null",
+		]);
+	});
+
+	it("is read for a constant declared later, or in the scope around", () => {
+		expect(
+			statements(`type U = [...typeof t, ...typeof later];
+const t = [1, 2] as const;
+const later = ["z"] as const;
+function g() { const t = ["in"] as const; let x!: [0, ...typeof t]; return x; }
+declare const u: U;
+u[2]; u.length; g(); t.length; t[0]; [...t];`),
+		).toEqual(['"z"', "3", '[0, "in"]', "2", "1", "(1 | 2)[]"]);
+	});
+
+	it("is left as written where the constant may be narrowed", () => {
+		// A query has the type the name is narrowed to where it stands.
+		expect(
+			statements(`const t = [1, 2] as const;
+class X { x = 1 }
+declare function isX(v: unknown): v is X;
+declare function inside(): [0, ...typeof t];
+if (isX(t)) { inside(); }
+const u = [3, 4] as const;
+const w = u;
+declare const b: [0, ...typeof u];
+const y = [6] as const;
+for (const item of y) { item; }
+declare const d: [0, ...typeof y];
+b; d;`),
+		).toEqual(["[0, ...typeof u]", "[0, ...typeof y]"]);
+	});
+
+	it("is left as written for any other constant", () => {
+		expect(
+			statements(`const big = [1.5, 0x10, 1n, -1] as const;
+const nested = [[1], 2] as const;
+const plain = [1, 2];
+let mut = [1, 2] as const;
+const annotated: readonly [1, 2] = [1, 2] as const;
+const empty = [] as const;
+const obj = { t: [1, 2] } as const;
+const spread = [...plain, 1] as const;
+declare const a: [0, ...typeof big];
+declare const b: [0, ...typeof nested];
+declare const c: [0, ...typeof plain];
+declare const d: [0, ...typeof mut];
+declare const e: [0, ...typeof annotated];
+declare const f: [0, ...typeof empty];
+declare const g: [0, ...typeof obj.t];
+declare const h: [0, ...typeof spread];
+function p(t: string[]) { let x!: [0, ...typeof t]; return x; }
+a; b; c; d; e; f; g; h; p([]);`),
+		).toEqual([
+			"[0, ...typeof big]",
+			"[0, ...typeof nested]",
+			"[0, ...typeof plain]",
+			"[0, ...typeof mut]",
+			"[0, ...typeof annotated]",
+			"[0, ...typeof empty]",
+			"[0, ...typeof obj.t]",
+			"[0, ...typeof spread]",
+			"[0, ...typeof t]",
+		]);
+	});
+});
 
 describe("a tuple that spreads a union of tuples", () => {
 	it("is a tuple for each tuple of the union", () => {
