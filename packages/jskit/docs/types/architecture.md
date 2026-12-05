@@ -2488,16 +2488,22 @@ other declaration has or inherits, is the block's, read with
 `#applied()` for the reference's type arguments as a local interface's
 is. The block has to write the type parameters the others write. A
 member another declaration has too is a repeat or an overload. It is
-read as an overload where one script alone declares the global, with
-no type parameters, and the script and the block each write the name
-as a method that is neither optional nor an accessor:
-`#joinedOverloads()` makes one method of the two, the script's
-signatures first, since every script is bound before any block, and a
-call selects among them as it does among a function's overloads. Any
-other member the two sides both have is not read from either, here or
-in the buffers: a property, a method beside one, a method the script's
-interface inherits, a member of the library's interface, and a global
-that two scripts or another module's block declare as well.
+read where one script alone declares the global and the script and the
+block each write the name the same way, neither optional nor an
+accessor. A method of both is an overload: `#joinedOverloads()` makes
+one method of the two, the script's signatures first, since every
+script is bound before any block, and a call selects among them as it
+does among a function's overloads. A property of both is a repeat, and
+is the script's, since the checker reads the first declaration of a
+property and reports the others; `readonly` on either side changes
+nothing of the type. Both are read for the reference's type arguments,
+each side's member rewritten before the two are joined, so a parameter
+a type argument makes a literal declines as one written as a literal
+does. Any other member the two sides both have is not read from
+either, here or in the buffers: a method beside a property, an
+optional member, a member the script's interface inherits, a member of
+the library's interface, and a global that two scripts or another
+module's block declare as well.
 
 `Types` lists the two parts as one type. The pass that finds which
 declarations of the file make one type, `#declarationsIn()`, notes each

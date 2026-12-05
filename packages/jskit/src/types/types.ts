@@ -10635,8 +10635,8 @@ export class Types<TNode extends number = number> {
 			const scopes = scoped.get(name);
 			const records: number[] = [copy];
 
-			// Each name written, to whether it is a method and no more.
-			const taken = new Map<string, boolean>();
+			// Each name written, to what kind of member it is; -1 for none.
+			const taken = new Map<string, number>();
 			const plain = TMF_METHOD | TMF_OPTIONAL | TMF_GETTER | TMF_SETTER;
 			let known =
 				this.#globals.length !== 0 &&
@@ -10687,20 +10687,20 @@ export class Types<TNode extends number = number> {
 					const written = buffer.string(
 						buffer.memberField(member, TM_NAME),
 					);
-					const overload =
-						(buffer.memberField(member, TM_FLAGS) & plain) ===
-						TMF_METHOD;
+					const kind = buffer.memberField(member, TM_FLAGS) & plain;
+					const before = taken.get(written);
 
 					/*
-					 * A member two write is written twice, or an overload:
-					 * a method of both is one method, listed where it is
-					 * first written.
+					 * A member two write is an overload or written twice.
+					 * A method of both is one method, and a property of
+					 * both is the first of them, as the checker reads it:
+					 * either is listed where it is first written.
 					 */
 					known &&=
-						(taken.get(written) ?? true) && overload
-							? true
-							: !taken.has(written);
-					taken.set(written, overload);
+						before === undefined ||
+						(before === kind &&
+							(kind === TMF_METHOD || kind === 0));
+					taken.set(written, kind);
 				}
 
 				indexed |= keys;
@@ -10727,7 +10727,7 @@ export class Types<TNode extends number = number> {
 					);
 
 					known &&= !taken.has(written);
-					taken.set(written, false);
+					taken.set(written, -1);
 				}
 			}
 

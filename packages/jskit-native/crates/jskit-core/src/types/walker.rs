@@ -2241,6 +2241,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mine = self.applied(reference, part, found);
 
         if others == TYPE_NONE {
+            // No answer is no member only where no script writes one: a
+            // property two scripts write is the first's, and is not read
+            // from them.
+            for at in 0..self.globals.len() {
+                let script = self.globals[at];
+                let written = self.foreign_declared(script, &global);
+
+                if written != TYPE_NONE
+                    && self.sources[script].types.member_of(written, name).is_some()
+                {
+                    return Some(TYPE_NONE);
+                }
+            }
+
             return Some(mine);
         }
 
@@ -2248,25 +2262,33 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // A method of the one script that declares the name, written
         // there and not inherited, is overloaded by a method here: one
         // method with the signatures of both, the script's first, since
-        // every script is bound before any block.
+        // every script is bound before any block. A property written
+        // there is the one a property here repeats.
         let methods = TMF_METHOD | TMF_OPTIONAL | TMF_GETTER | TMF_SETTER;
         let single = self
             .global_named(&global)
             .is_some_and(|named| named.types.len() == 1);
-        let theirs_method = self.sources[source]
+        let theirs_flags = self.sources[source]
             .types
             .member_of(theirs, name)
-            .is_some_and(|member| {
-                (self.sources[source].types.member_field(member, TM_FLAGS) & methods)
-                    == TMF_METHOD
-            });
+            .map(|member| self.sources[source].types.member_field(member, TM_FLAGS) & methods);
 
-        if origin == TYO_GLOBAL
-            && parameters.is_empty()
-            && single
-            && theirs_method
-            && self.declared_flags(declared, name) == i64::from(TMF_METHOD)
+        let Some(flags) = theirs_flags else {
+            return Some(TYPE_NONE);
+        };
+
+        if origin != TYO_GLOBAL
+            || !single
+            || i64::from(flags) != self.declared_flags(declared, name)
         {
+            return Some(TYPE_NONE);
+        }
+
+        if flags == 0 {
+            return Some(others);
+        }
+
+        if flags == TMF_METHOD {
             return Some(self.joined_overloads(&[others, mine]));
         }
 

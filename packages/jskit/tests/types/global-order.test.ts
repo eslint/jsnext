@@ -219,10 +219,29 @@ describe("what a file itself adds to a global other files declare", () => {
 		).toBeNull();
 	});
 
+	it("lists a property both sides write where the script writes it", () => {
+		expect(
+			listed(
+				"export {};\ndeclare global { interface Settings { mine: 1; p: number; q: string } }\ndeclare const s: Settings; s;",
+				[
+					"interface Settings { q: boolean; theirs: 2; readonly p: number }",
+				],
+			),
+		).toEqual(["q", "theirs", "p", "mine"]);
+		expect(
+			listed(
+				"export {};\ndeclare global { interface Box<T> { p: T; m(a: string): T } }\ndeclare const s: Box<1>; s;",
+				["interface Box<T> { m(a: number): T[]; p: T }"],
+			),
+		).toEqual(["m", "p"]);
+	});
+
 	it("does not list where the two sides may say one thing twice", () => {
 		const cases: [string, string][] = [
-			// A property both write, and a method beside a property.
-			["p: number", "interface Settings { p: number }"],
+			// A property optional on a side, and a method beside a property.
+			["p?: number", "interface Settings { p: number }"],
+			["p: number", "interface Settings { p?: number }"],
+			["p: number", "interface Settings { get p(): number }"],
 			[
 				"m: (a: number) => number",
 				"interface Settings { m(a: string): string }",
@@ -388,6 +407,106 @@ describe("what a file itself adds to a global other files declare", () => {
 		).toEqual(["1", "2"]);
 	});
 
+	it("types a method both sides write for a generic global's type arguments", () => {
+		const types = (code: string, scripts: string[]): string[] =>
+			answers(code, scripts).map(answer => answer.type);
+		const box = (members: string, uses: string): string =>
+			`export {};\ndeclare global { interface Box<T> { ${members} } }\n${uses}`;
+
+		expect(
+			types(
+				box(
+					"m(a: number): T[]; w: T",
+					'declare const b: Box<boolean>; b.m; b.m(1); b.m("s"); b.v; b.w;',
+				),
+				["interface Box<T> { m(a: string): T; v: T }"],
+			),
+		).toEqual([
+			"{ (string): boolean; (number): boolean[]; }",
+			"boolean[]",
+			"boolean",
+			"boolean",
+			"boolean",
+		]);
+
+		// A parameter of the interface's type, and the block's tried first.
+		expect(
+			types(
+				box(
+					"m(a: number): 2",
+					'declare const b: Box<string>; declare const n: Box<number>; b.m("s"); b.m(1); n.m(1);',
+				),
+				["interface Box<T> { m(a: T): 1 }"],
+			),
+		).toEqual(["1", "2", "2"]);
+
+		// A method with type parameters of its own, a default, and `this`.
+		expect(
+			types(
+				box(
+					"m<V>(a: V, b: number): T | V",
+					'declare const b: Box<boolean>; b.m(1, 2); b.m(1, "s");',
+				),
+				["interface Box<T> { m<U>(a: U, b: string): [T, U] }"],
+			),
+		).toEqual(["boolean | 1", "[boolean, number]"]);
+		expect(
+			types(
+				'export {};\ndeclare global { interface Box<T = string> { m(a: number): T[] } }\ndeclare const b: Box; b.m(1); b.m("s");',
+				["interface Box<T = string> { m(a: string): T }"],
+			),
+		).toEqual(["string[]", "string"]);
+		expect(
+			types(
+				box(
+					"m(a: number): T",
+					'declare const b: Box<boolean>; b.m(1); b.m("s");',
+				),
+				["interface Box<T> { m(a: string): this }"],
+			),
+		).toEqual(["boolean", "Box<boolean>"]);
+
+		// A class the script declares.
+		expect(
+			types(
+				box(
+					"a: T; m(a: number): T[]",
+					'declare const b: Box<boolean>; b.a; b.m(1); b.m("s");',
+				),
+				["declare class Box<T> { a: T; m(a: string): T }"],
+			),
+		).toEqual(["boolean", "boolean[]", "boolean"]);
+	});
+
+	it("reads a property both sides write as the script's", () => {
+		const types = (code: string, scripts: string[]): string[] =>
+			answers(code, scripts).map(answer => answer.type);
+
+		// The first declaration is the one the checker reads.
+		expect(
+			types(
+				"export {};\ndeclare global { interface Settings { a: number; b: { y: 2 }; c: () => 2; p: 1 } }\ndeclare const s: Settings; s.a; s.b; s.b.x; s.c(); s.p;",
+				[
+					"interface Settings { a: string; readonly b: { x: 1 }; c: () => 1; p: 1 }",
+				],
+			),
+		).toEqual(["string", "{ x: 1 }", "1", "1", "1"]);
+
+		// For the type arguments, and through a pattern.
+		expect(
+			types(
+				"export {};\ndeclare global { interface Box<T> { a: T; b: T } }\ndeclare const s: Box<boolean>; s.a; s.b; const { a } = s; a;",
+				["interface Box<T> { a: T; b: T[] }"],
+			),
+		).toEqual(["boolean", "boolean[]", "boolean"]);
+		expect(
+			types(
+				"export {};\ndeclare global { interface Box { a: number } }\ndeclare const s: Box; s.a;",
+				["declare class Box { a: string }"],
+			),
+		).toEqual(["string"]);
+	});
+
 	it("does not type a read of a member the two sides write another way", () => {
 		const types = (code: string, scripts: string[]): string[] =>
 			answers(code, scripts).map(answer => answer.type);
@@ -401,18 +520,40 @@ describe("what a file itself adds to a global other files declare", () => {
 			]),
 		).toEqual(["unknown", "unknown"]);
 
-		// A property beside a method, and one written twice.
+		// A property beside a method, an accessor, an optional property.
 		expect(
 			types(
 				block(
-					"m: (a: string) => 2; n(a: string): 2; p: 1",
-					"s.m; s.n; s.p;",
+					"m: (a: string) => 2; n(a: string): 2; p: 1; q?: 1; r: 1",
+					"s.m; s.n; s.p; s.q; s.r;",
 				),
 				[
-					"interface Settings { m(a: number): 1; n: (a: number) => 1; p: 1 }",
+					"interface Settings { m(a: number): 1; n: (a: number) => 1; get p(): 1; q?: 1; r?: 1 }",
 				],
 			),
-		).toEqual(["unknown", "unknown", "unknown"]);
+		).toEqual(["unknown", "unknown", "unknown", "unknown", "unknown"]);
+
+		// A property the script's interface inherits.
+		expect(
+			types(block('a: "x"', "s.a;"), [
+				"interface Base { a: string }\ninterface Settings extends Base { q: 1 }",
+			]),
+		).toEqual(["unknown"]);
+
+		// A property two scripts write, which is the first's, and one
+		// a script and another module's block write.
+		expect(
+			types(block("p: 3; q: 4", "s.p; s.q;"), [
+				"interface Settings { p: 1 }",
+				"interface Settings { p: 2 }",
+			]),
+		).toEqual(["unknown", "4"]);
+		expect(
+			types(block("p: 3", "s.p;"), [
+				"interface Settings { p: 1 }",
+				"export {};\ndeclare global { interface Settings { p: 2 } }",
+			]),
+		).toEqual(["unknown"]);
 
 		// A parameter typed as a literal, which is tried first.
 		expect(
@@ -435,16 +576,25 @@ describe("what a file itself adds to a global other files declare", () => {
 			]),
 		).toEqual(["unknown"]);
 
-		// One the script's interface inherits, and a generic interface.
+		// One the script's interface inherits.
 		expect(
 			types(block("m(a: string): 2", "s.m;"), [
 				"interface Base { m(a: number): 1 }\ninterface Settings extends Base { q: 1 }",
 			]),
 		).toEqual(["unknown"]);
+
+		// A generic interface whose type parameters are named otherwise,
+		// and a parameter a type argument makes a literal.
 		expect(
 			types(
-				"export {};\ndeclare global { interface Box<T> { m(a: string): T } }\ndeclare const s: Box<5>; s.m;",
-				["interface Box<T> { m(a: number): T[] }"],
+				"export {};\ndeclare global { interface Box<U> { m(a: string): U; p: U } }\ndeclare const s: Box<5>; s.m; s.p;",
+				["interface Box<T> { m(a: number): T[]; p: T }"],
+			),
+		).toEqual(["unknown", "unknown"]);
+		expect(
+			types(
+				"export {};\ndeclare global { interface Box<T> { m(a: number): 2 } }\ndeclare const s: Box<1>; s.m(1);",
+				["interface Box<T> { m(a: T): 1 }"],
 			),
 		).toEqual(["unknown"]);
 

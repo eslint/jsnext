@@ -763,8 +763,8 @@ describe("what a module adds to a global another file declares", () => {
 		expect(statements(code, { globals: [script, second] })).toEqual([
 			"settings.mine => 1",
 			"settings.theirs => 2",
-			// A member both declare is a repeat, or an overload.
-			"settings.both => unknown",
+			// A property both declare is the script's, the first written.
+			"settings.both => 1",
 			"settings.gone => 3",
 			"box.extra => string[]",
 			"box.pair() => [string, string]",

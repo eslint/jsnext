@@ -2864,10 +2864,12 @@ export class TypesWalker {
 	 * The type of a member the file's own `declare global` block adds to
 	 * an interface the standard library or a script given declares. The
 	 * declarations merge, so a member the block alone declares is the
-	 * block's. One the others have too is a repeat, and not read, or an
-	 * overload: a method one script and the block both write, neither
-	 * optional, is one method with the signatures of both, the script's
-	 * first, since every script is bound before any block.
+	 * block's. One the others have too is a repeat or an overload. A
+	 * method one script and the block both write, neither optional, is
+	 * one method with the signatures of both, the script's first, since
+	 * every script is bound before any block. A property both write is
+	 * the script's for the same reason: the checker reads the first
+	 * declaration of a property and reports the others.
 	 * @param reference The type ID of the reference the member is read
 	 *      through.
 	 * @param symbol Our symbol ID for the name it references.
@@ -2977,24 +2979,56 @@ export class TypesWalker {
 		);
 
 		if (others === TYPE_NONE) {
+			/*
+			 * No answer is no member only where no script writes one:
+			 * a property two scripts write is the first's, and is not
+			 * read from them.
+			 */
+			const globals = this.#globals;
+
+			for (let i = 0; i < globals.length; i++) {
+				const written = this.#foreignDeclared(globals[i], global);
+
+				if (
+					written !== TYPE_NONE &&
+					globals[i].types.memberOf(written, name) !== -1
+				) {
+					return TYPE_NONE;
+				}
+			}
+
 			return mine;
 		}
 
 		/*
 		 * One the others have as well is not this declaration's alone.
 		 * A method of the one script that declares the name, written
-		 * there and not inherited, is overloaded by a method here.
+		 * there and not inherited, is overloaded by a method here, and
+		 * a property written there is the one a property here repeats.
 		 */
 		const member = source.types.memberOf(theirs, name);
 		const methods = TMF_METHOD | TMF_OPTIONAL | TMF_GETTER | TMF_SETTER;
 
-		return origin === TYO_GLOBAL &&
-			parameters.length === 0 &&
-			this.#globalNamed(global)?.types.length === 1 &&
-			member !== -1 &&
-			(source.types.reader.memberField(member, TM_FLAGS) & methods) ===
-				TMF_METHOD &&
-			this.#declaredFlags(declared, name) === TMF_METHOD
+		if (
+			origin !== TYO_GLOBAL ||
+			this.#globalNamed(global)?.types.length !== 1 ||
+			member === -1
+		) {
+			return TYPE_NONE;
+		}
+
+		const flags =
+			source.types.reader.memberField(member, TM_FLAGS) & methods;
+
+		if (flags !== this.#declaredFlags(declared, name)) {
+			return TYPE_NONE;
+		}
+
+		if (flags === 0) {
+			return others;
+		}
+
+		return flags === TMF_METHOD
 			? this.#joinedOverloads([others, mine])
 			: TYPE_NONE;
 	}
