@@ -1684,5 +1684,12 @@
   },
   {
     "main.ts": "declare const text: string;\nlet u: undefined;\nconst a = { [text]: { a: {} }, c: { a: undefined } };\nconst b = { [text]: {}, c: { a: 1 } };\nconst c = { [text]: { a: undefined }, c: { a: 1 } };\nconst d = { [text]: { a: undefined }, c: { b: 1 } };\nconst f = { [text]: {}, c: { a: 1 }, d: { b: \"x\" } };\nconst h = { [text]: { a: { b: undefined } }, c: { a: { b: 1 } } };\nconst i = { [text]: { a: 1 }, c: {}, d: { b: 2 } };\nconst j = { [text]: {}, c: { a: { b: 1 } } };\nconst k = { [text]: {}, c: { a: {} } };\nconst l = { [text]: { a: undefined }, c: { a: null } };\nconst m = { [text]: { a: undefined }, c: { a: {} }, d: { a: { b: 1 } } };\nconst n = { [text]: { a: 1 }, c: { a: undefined }, d: {} };\nconst o = { [text]: { a: undefined }, c: { a: undefined, b: undefined } };\nconst p = { [text]: { a: undefined, b: 1 }, c: { b: 1 } };\nconst q = { [text]: {}, c: { a: 1 }, d: null, e: undefined };\nconst r = { [text]: { a: 1 }, c: {}, d: {} };\nconst s = { [text]: { a: u }, c: { a: 1 } };\nconst t = { [text]: { a: { x: 1 } }, c: { a: { y: undefined } } };\nconst v = { [text]: { b: { n: undefined } }, c: { d: 2 } };\nconst w = { [text]: {}, c: { a: 1 }, d: 1 };\nconst x = { [text]: {}, c: { a: 1 }, d: [1] };\na;\nb;\nc;\nd;\nf;\nh;\ni;\nj;\nk;\nl;\nm;\nn;\no;\np;\nq;\nr;\ns;\nt;\nv;\nw;\nx;\n"
+  },
+  {
+    "main.ts": "declare class O { m?(x: number): number }\ninterface O { m(x: string): string }\ndeclare const o: O;\nclass N { m(): 1 { return 1; } }\ninterface N { m?(): 3 }\ndeclare const n: N;\ndeclare class B { m?(): 1 }\ninterface B { m?(): 3 }\ndeclare const b: B;\ninterface W { m(): 3 }\ndeclare class W { m?(): 1 }\ndeclare const w: W;\ndeclare class V { m?(a: string): 1; m?(a: number): 2 }\ninterface V { m(): 3 }\ndeclare const v: V;\no;\no.m;\nn;\nn.m;\nb;\nb.m;\nw;\nw.m;\nv;\nv.m;\nexport {};\n"
+  },
+  {
+    "lib.ts": "interface Shared { m?(a: number): number; n(a: number): number }\n",
+    "main.ts": "declare global { interface Shared { m(a: string): string; n?(a: string): string } }\ndeclare const s: Shared;\ns;\ns.m;\ns.n;\nexport {};\n"
   }
 ]

@@ -994,8 +994,9 @@ mixin(Base)`, answers with the instance type of the class
           the name, is optional: `{ (): 1; (): 3; } | undefined` with
           `class X { m?(): 1 }` before `interface X { m(): 3 }`. One
           declaration's own methods end at a property the same way.
-          `getPropertyTypeId()` is `TYPE_NONE` for a method both
-          declare where one is optional or a property follows. Neither
+          `getPropertyTypeId()` answers the same for an optional
+          method both declare, and is `TYPE_NONE` for a method both
+          declare where a property follows. Neither
           answers for an accessor beside another, one a declaration writes and another
           inherits, overloads with a parameter typed as a literal, or
           anything across declarations whose type parameters differ.
