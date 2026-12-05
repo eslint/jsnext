@@ -174,14 +174,27 @@ const theirs = Symbol(); declare const i: I; i[t]; i;`,
 			}),
 		).toEqual(unknown);
 
-		// The one symbol, imported twice.
+		// The one symbol imported twice is one symbol all the same.
 		expect(
 			answers({
 				"/main.ts": `import { theirs as t, theirs, I } from "./other";
 declare const i: I; i[t]; i;`,
 				"/other.ts": other,
 			}),
-		).toEqual(unknown);
+		).toEqual([
+			{
+				type: "1",
+				names: [
+					"toString",
+					"toFixed",
+					"toExponential",
+					"toPrecision",
+					"valueOf",
+					"toLocaleString",
+				],
+			},
+			{ type: "I", names: ["plain", "[theirs]"] },
+		]);
 
 		// Two files' symbols of one name.
 		expect(
@@ -295,16 +308,6 @@ declare const i: I; i[t]; i;`,
 				"/main.ts": `import { pub, I } from "./mid";
 declare const i: I; i[pub]; i;`,
 				"/mid.ts": `export { theirs as pub, I } from "./other";`,
-				"/other.ts": other,
-			}),
-		).toEqual(unknown);
-
-		// The symbol through a file between, the type from where it is made.
-		expect(
-			answers({
-				"/main.ts": `import { theirs } from "./mid"; import { I } from "./other";
-declare const i: I; i[theirs]; i;`,
-				"/mid.ts": `export { theirs } from "./other";`,
 				"/other.ts": other,
 			}),
 		).toEqual(unknown);

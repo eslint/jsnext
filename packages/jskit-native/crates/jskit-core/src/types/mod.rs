@@ -25,7 +25,9 @@ use walker::TypesWalker;
 /// without, and `imports` holds the type buffers of the files the program
 /// imports, each with the module specifier the program writes for it.
 /// `globals` holds the type buffers of the files whose globals the program
-/// can name; a module's declares none and is passed over. The result is
+/// can name; a module's declares none and is passed over. `same_files`
+/// holds, for a specifier of `imports`, a specifier that file writes for
+/// a file the program names too and the program's specifier for it. The result is
 /// the type buffer, byte-identical to the TypeScript `inferTypes()`.
 pub fn infer_types(
     parse_words: &[u32],
@@ -36,6 +38,7 @@ pub fn infer_types(
     globals: &[ForeignTypes],
     files: &[Vec<u16>],
     declaration: bool,
+    same_files: &[(Vec<u16>, Vec<u16>, Vec<u16>)],
 ) -> Vec<u8> {
     let ast = BinaryAst::new(parse_words, source);
     let mut builder = TypesBuilder::new(scope_words[SCOPE_H_SYMBOL_COUNT] as usize);
@@ -50,6 +53,7 @@ pub fn infer_types(
         globals,
         files,
         declaration,
+        same_files,
     )
     .build();
 

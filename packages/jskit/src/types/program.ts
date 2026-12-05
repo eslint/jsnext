@@ -474,6 +474,62 @@ interface Frame<Id> {
 }
 
 /**
+ * Which specifiers of a file's imports mean a file the file names too:
+ * the `sameFiles` option of `inferTypes()`. Each file resolved its own
+ * specifiers, so two that came to one file are the same file.
+ * @param frame The file, every specifier of it followed.
+ * @param files The files inferred so far.
+ * @returns For a specifier of the file's, each specifier that file
+ *      writes for a file this one has the buffer of, to this one's
+ *      specifier for it; `undefined` for none.
+ */
+function sameFiles<Id>(
+	frame: Frame<Id>,
+	files: ReadonlyMap<Id, ProgramFile<Id>>,
+): Record<string, Record<string, string>> | undefined {
+	// The first specifier this file writes for each file it has.
+	const ours = new Map<Id, string>();
+
+	for (const [specifier, id] of frame.resolved) {
+		if (
+			!ours.has(id) &&
+			frame.buffers[specifier] !== null &&
+			frame.buffers[specifier] !== undefined
+		) {
+			ours.set(id, specifier);
+		}
+	}
+
+	let same: Record<string, Record<string, string>> | undefined;
+
+	for (const [specifier, id] of frame.resolved) {
+		const file = ours.has(id) ? files.get(id) : undefined;
+
+		if (file === undefined) {
+			continue;
+		}
+
+		for (const [theirs, to] of file.imports) {
+			const here = ours.get(to);
+
+			if (here !== undefined) {
+				same ??= Object.create(null) as Record<
+					string,
+					Record<string, string>
+				>;
+				same[specifier] ??= Object.create(null) as Record<
+					string,
+					string
+				>;
+				same[specifier][theirs] = here;
+			}
+		}
+	}
+
+	return same;
+}
+
+/**
  * Infers a file and, first, every file it imports. The files are
  * followed with a list in place of the call stack, which a long chain of
  * imports would otherwise exhaust.
@@ -503,6 +559,7 @@ export function inferFile<Id>(
 			declaration?: boolean;
 			imports: Record<string, ArrayBufferLike | null>;
 			globals: readonly ArrayBufferLike[];
+			sameFiles?: Record<string, Record<string, string>>;
 		},
 	) => ArrayBuffer,
 ): void {
@@ -604,6 +661,7 @@ export function inferFile<Id>(
 				declaration: frame.source.declaration,
 				imports: frame.buffers,
 				globals,
+				sameFiles: sameFiles(frame, files),
 			}),
 			imports: frame.resolved,
 		});
