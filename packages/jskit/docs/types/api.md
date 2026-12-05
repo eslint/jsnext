@@ -426,6 +426,11 @@ What to know before reaching for it:
 - **Two files that import each other cannot both go second.** The one
   reached first is inferred without the other's buffer; which that is
   turns on the order of the entries.
+- **A function several scripts declare in one module**, each in a
+  `declare module "name"` of its own, is read through an import as
+  one function with the signatures of each, in the scripts' order. Two
+  blocks of one script that both declare it are not joined, and
+  neither is a variable or a class two declare.
 - **A package that declares itself with `declare module "name"`** has no
   file a specifier resolves to, and is not read. `@types/node` is the
   common case.

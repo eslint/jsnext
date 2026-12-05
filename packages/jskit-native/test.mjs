@@ -1148,6 +1148,41 @@ x; b.d; N.v; L.y; L.z;`,
 		assertParity(() => typesOf(code));
 	});
 
+	test("inferTypes parity: a function several buffers of a module declare", () => {
+		const typesOf = (code, options) => {
+			const parsed = jskit.parse(code);
+
+			return jskit.inferTypes(parsed, jskit.analyze(parsed), options);
+		};
+		const scripts = [
+			'declare module "pkg" { function f(a: string): string; function k(a: number): 1; function k(a: string): 2; function h(): 1; const v: 1; function n(): 1; function lit(a: 1): 1; function c(): 1; export default function d(a: string): 1; }',
+			'declare module "pkg" { function f(a: number): number; function k(a: boolean): 3; const v: 2; namespace n { const x: 1 } function lit(a: 2): 2; interface c { a: 1 } }',
+			'declare module "pkg" { function f(a: boolean): boolean; export default function d(a: number): 2; }',
+		].map(code => typesOf(code));
+		const augment = typesOf(
+			'export {};\ndeclare module "pkg" { function f(a: symbol): symbol; function h(a: 1): 2; }',
+		);
+		const file = typesOf(
+			"export declare function f(a: bigint): bigint;\nexport declare function h(): 1;",
+		);
+		const code =
+			'import d, { f, k, h, v, n, lit, c } from "pkg";\nimport * as ns from "pkg";\nf; f(1); f("s"); f(true); k; k(1); k(true); h; h(); v; n; lit; lit(1); c; d; d(1); ns.f; ns.f(1);\nexport { f as again } from "pkg";';
+
+		for (const options of [
+			{ globals: [scripts[0], scripts[1]] },
+			{ globals: [scripts[1], scripts[0]] },
+			{ globals: scripts },
+			{ globals: [scripts[0]] },
+			{ globals: [scripts[0], augment] },
+			{ globals: [scripts[0], scripts[2], augment] },
+			{ globals: [augment], imports: { pkg: file } },
+			{ globals: [augment] },
+		]) {
+			assertParity(() => typesOf(code, options));
+			assertParity(() => typesOf(code, { ...options, lib: false }));
+		}
+	});
+
 	test("inferTypes parity: what another file adds to an interface of a module", () => {
 		const typesOf = (code, options) => {
 			const parsed = jskit.parse(code);

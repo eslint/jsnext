@@ -1451,5 +1451,21 @@
     "main.ts": "export {};\ndeclare global { interface Settings { m(a: string): 2 } }\ndeclare const s: Settings;\ns.m; s.m(1);",
     "g.d.ts": "interface Settings { m(a: number): 1 }",
     "b.ts": "export {};\ndeclare global { interface Settings { m(a: boolean): 3 } }"
+  },
+  {
+    "main.ts": "import { f, h, k, v, n, lit } from \"pkg\";\nimport * as ns from \"pkg\";\nf;\nf(1);\nf(\"s\");\nh;\nk;\nk(1);\nk(true);\nv;\nn;\nlit;\nns.f;\nns.f(1);\n",
+    "a.d.ts": "declare module \"pkg\" {\n\texport function f(a: string): string;\n\texport function h(): 1;\n\texport function k(a: number): 1;\n\texport function k(a: string): 2;\n\texport const v: 1;\n\texport function n(): 1;\n\texport function lit(a: 1): 1;\n}\n",
+    "b.d.ts": "declare module \"pkg\" {\n\texport function f(a: number): number;\n\texport function k(a: boolean): 3;\n\texport const v: 2;\n\texport namespace n { const x: 1; }\n\texport function lit(a: 2): 2;\n}\n"
+  },
+  {
+    "main.ts": "import { f } from \"pkg\";\nf;\nf(1);\nf(\"s\");\n",
+    "a.d.ts": "declare module \"pkg\" { export function f(a: string): string; }\n",
+    "aug.ts": "export {};\ndeclare module \"pkg\" { export function f(a: number): number; }\n"
+  },
+  {
+    "main.ts": "import { f } from \"pkg\";\nimport g from \"pkg\";\nf;\nf(true);\nf(1);\ng;\nexport { f as again } from \"pkg\";\n",
+    "a.d.ts": "declare module \"pkg\" { export function f(a: string): string; export default function d(a: 1): void; }\n",
+    "b.d.ts": "declare module \"pkg\" { export function f(a: number): number; }\n",
+    "c.d.ts": "declare module \"pkg\" { export function f(a: boolean): boolean; }\n"
   }
 ]
