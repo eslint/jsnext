@@ -512,6 +512,17 @@ const WIDENED_VALUES: readonly number[] = [
 	TYPE_BOOLEAN,
 ];
 
+/** The members every object has, a primitive among them. */
+const OBJECT_MEMBERS: readonly string[] = [
+	"constructor",
+	"toString",
+	"toLocaleString",
+	"valueOf",
+	"hasOwnProperty",
+	"isPrototypeOf",
+	"propertyIsEnumerable",
+];
+
 /**
  * What `#widenedValue()` answers for a function: an object type that is
  * not compared with any other, and is no type ID.
@@ -7859,7 +7870,10 @@ export class Types<TNode extends number = number> {
 	 * and so is a name, a member, or a call typed by a reference to a
 	 * class or an interface of the file, which is answered as the
 	 * reference. An object literal with no property, `{}`, is its own
-	 * type, and a function or a method is `VALUE_FUNCTION`.
+	 * type, and so is one `#isPlainRecord()` reads whole,
+	 * `{ b: 1 }`, where each property written in it is read here as
+	 * the type its record has. A function or a method is
+	 * `VALUE_FUNCTION`.
 	 * @param value The node index of the property's value.
 	 * @param property The node index of the property.
 	 * @returns The type's ID, or `TYPE_NONE` for any other value.
@@ -7872,10 +7886,48 @@ export class Types<TNode extends number = number> {
 		if (kind === N_ObjectExpression) {
 			const stated = buffer.typeOfNode(typeNodeHandle(reader, value));
 
-			return reader.listSize(reader.field(value, NODE_A)) === 0 &&
-				this.#isEmptyObject(stated)
-				? stated
-				: TYPE_NONE;
+			if (reader.listSize(reader.field(value, NODE_A)) === 0) {
+				return this.#isEmptyObject(stated) ? stated : TYPE_NONE;
+			}
+
+			const properties = reader.field(value, NODE_A);
+			const size = reader.listSize(properties);
+
+			if (
+				!this.#isPlainRecord(stated, LOOKUP_DEPTH) ||
+				buffer.typeField(stated, TY_MEMBER_COUNT) !== size
+			) {
+				return TYPE_NONE;
+			}
+
+			const members = buffer.typeField(stated, TY_MEMBER_FIRST);
+
+			// What the record says of each is what the checker widens to.
+			for (let i = 0; i < size; i++) {
+				const inner = reader.listItem(properties, i);
+
+				if (
+					reader.kind(inner) === N_SpreadElement ||
+					(reader.flags(inner) & NF_COMPUTED) !== 0
+				) {
+					return TYPE_NONE;
+				}
+
+				const held = this.#widenedValue(
+					reader.field(inner, NODE_B),
+					inner,
+				);
+
+				if (
+					held === TYPE_NONE ||
+					held === VALUE_FUNCTION ||
+					held !== buffer.memberField(members + i, TM_TYPE)
+				) {
+					return TYPE_NONE;
+				}
+			}
+
+			return stated;
 		}
 
 		// An accessor's value is what it returns, and not the function.
@@ -8019,6 +8071,150 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
+	 * Whether a type is an object literal's whose record is all of it
+	 * and holds nothing but plain values: every member a property, not
+	 * a method or an accessor, whose type is a primitive, a literal,
+	 * `null`, `undefined`, or another such object's.
+	 * @param type The type ID.
+	 * @param depth How many objects deep to look.
+	 * @returns `true` when it is.
+	 */
+	#isPlainRecord(type: number, depth: number): boolean {
+		const buffer = this.#buffer;
+
+		if (
+			depth === 0 ||
+			type < TYPE_INTRINSIC_COUNT ||
+			buffer.typeField(type, TY_FLAGS) !== TYF_OBJECT ||
+			buffer.typeField(type, TY_SHAPE) !== TYS_ANONYMOUS ||
+			buffer.typeField(type, TY_MEMBER_COUNT) === 0
+		) {
+			return false;
+		}
+
+		const first = buffer.typeField(type, TY_MEMBER_FIRST);
+		const count = buffer.typeField(type, TY_MEMBER_COUNT);
+
+		for (let member = first; member < first + count; member++) {
+			const held = buffer.memberField(member, TM_TYPE);
+
+			// A name written twice is one member, and an error.
+			for (let before = first; before < member; before++) {
+				if (
+					buffer.memberField(before, TM_NAME) ===
+					buffer.memberField(member, TM_NAME)
+				) {
+					return false;
+				}
+			}
+
+			if (buffer.memberField(member, TM_FLAGS) !== 0) {
+				return false;
+			}
+
+			if (
+				WIDENED_VALUES.indexOf(held) !== -1 ||
+				held === TYPE_NULL ||
+				held === TYPE_UNDEFINED ||
+				held === TYPE_TRUE ||
+				held === TYPE_FALSE
+			) {
+				continue;
+			}
+
+			if (
+				held < TYPE_INTRINSIC_COUNT ||
+				((buffer.typeField(held, TY_FLAGS) &
+					(TYF_STRING_LITERAL |
+						TYF_NUMBER_LITERAL |
+						TYF_BIGINT_LITERAL)) ===
+					0 &&
+					!this.#isPlainRecord(held, depth - 1))
+			) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Whether two objects `#isPlainRecord()` reads are written alike:
+	 * the same names in the same order, each with the same type. A
+	 * union lists two such once.
+	 * @param first One type ID.
+	 * @param second The other.
+	 * @param depth How many objects deep to compare.
+	 * @returns `true` when they are.
+	 */
+	#isSameRecord(first: number, second: number, depth: number): boolean {
+		const buffer = this.#buffer;
+		const count = buffer.typeField(first, TY_MEMBER_COUNT);
+
+		if (
+			depth === 0 ||
+			count !== buffer.typeField(second, TY_MEMBER_COUNT)
+		) {
+			return false;
+		}
+
+		const ours = buffer.typeField(first, TY_MEMBER_FIRST);
+		const theirs = buffer.typeField(second, TY_MEMBER_FIRST);
+
+		for (let i = 0; i < count; i++) {
+			const mine = buffer.memberField(ours + i, TM_TYPE);
+			const other = buffer.memberField(theirs + i, TM_TYPE);
+
+			if (
+				buffer.string(buffer.memberField(ours + i, TM_NAME)) !==
+					buffer.string(buffer.memberField(theirs + i, TM_NAME)) ||
+				(mine !== other &&
+					(!this.#isPlainRecord(mine, depth) ||
+						!this.#isPlainRecord(other, depth) ||
+						!this.#isSameRecord(mine, other, depth - 1)))
+			) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Whether a primitive is no subtype of an object
+	 * `#isPlainRecord()` reads: the object has a member the primitive
+	 * has none of the name of, among those of the interface it is boxed
+	 * as and those every object has.
+	 * @param record The object's type ID.
+	 * @param primitive The primitive's type ID.
+	 * @returns `true` when a union keeps both.
+	 */
+	#standsApart(record: number, primitive: number): boolean {
+		const buffer = this.#buffer;
+		const names = this.propertyNamesById(primitive);
+
+		if (names === null) {
+			return false;
+		}
+
+		const first = buffer.typeField(record, TY_MEMBER_FIRST);
+		const count = buffer.typeField(record, TY_MEMBER_COUNT);
+
+		for (let member = first; member < first + count; member++) {
+			const name = buffer.string(buffer.memberField(member, TM_NAME));
+
+			if (
+				names.indexOf(name) === -1 &&
+				OBJECT_MEMBERS.indexOf(name) === -1
+			) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
 	 * Whether a type is the empty object type, `{}`: an object type with
 	 * no member, no signature, and nothing its record leaves out.
 	 * @param type The type ID.
@@ -8081,7 +8277,10 @@ export class Types<TNode extends number = number> {
 	 * subtype of an object type with no member it lacks, `{}`, as one
 	 * object type may be of another. Neither is compared here, so an
 	 * object type is listed only where it is the one type there is
-	 * besides `null` and `undefined`.
+	 * besides `null` and `undefined` — but for an object literal of
+	 * plain values, `{ b: 1 }`, which stands beside a primitive that
+	 * lacks one of its members, and beside another written alike,
+	 * which is the same type.
 	 *
 	 * The one comparison that needs no structure is with `{}`: every
 	 * type here but `null` and `undefined` is a subtype of it, so where
@@ -8100,6 +8299,7 @@ export class Types<TNode extends number = number> {
 		let array = TYPE_NONE;
 		let empty = TYPE_NONE;
 		let reduced = true;
+		let plain = false;
 
 		for (let i = 0; i < types.length; i++) {
 			if (types[i] === VALUE_FUNCTION) {
@@ -8131,11 +8331,37 @@ export class Types<TNode extends number = number> {
 				continue;
 			}
 
+			const record = types[i];
+
+			if (this.#isPlainRecord(record, LOOKUP_DEPTH)) {
+				reduced &&=
+					ordered.every(primitive =>
+						this.#standsApart(record, primitive),
+					) &&
+					(object === TYPE_NONE ||
+						(this.#isPlainRecord(object, LOOKUP_DEPTH) &&
+							this.#isSameRecord(object, record, LOOKUP_DEPTH)));
+
+				plain = true;
+
+				// The first of two written alike is the one listed.
+				if (object === TYPE_NONE) {
+					object = record;
+				}
+
+				continue;
+			}
+
 			reduced &&=
 				ordered.length === 0 &&
 				(object === TYPE_NONE ||
-					this.#isSameType(object, types[i], LOOKUP_DEPTH));
-			object = types[i];
+					this.#isSameType(object, record, LOOKUP_DEPTH));
+			object = record;
+		}
+
+		// An object literal beside `{}` is read with it, member by member.
+		if (empty !== TYPE_NONE && plain) {
+			return null;
 		}
 
 		if (empty !== TYPE_NONE) {
