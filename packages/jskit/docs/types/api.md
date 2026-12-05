@@ -894,13 +894,13 @@ mixin(Base)`, answers with the instance type of the class
           tried first, and a member of a name with type parameters is
           read for the arguments given, `string[]` for `x.b` with
           `class A<T> {}` beside `interface A<T> { b: T[] }` and
-          an `A<string>`. `getPropertyTypeId()` answers the same
+          an `A<string>`. A property both declare is an error the checker
+          reads as the first declaration's, and so is it read:
+          `1` for `x.a` with `class A { a: 1 = 1 }` before
+          `interface A { a: number }`. `getPropertyTypeId()` answers the same
           for each, but for a method both declare under a name with
-          type parameters, which is `TYPE_NONE`; and it answers for
-          a property both declare, which is an error the checker
-          reads as the first declaration's, where an expression is
-          not typed. Neither answers for a method beside a property or
-          an optional method, one a declaration writes and another
+          type parameters, which is `TYPE_NONE`. Neither answers for a method beside a property, an
+          optional member or an accessor beside another, one a declaration writes and another
           inherits, overloads with a parameter typed as a literal, or
           anything across declarations whose type parameters differ.
           A method both declare is not answered, and the names are

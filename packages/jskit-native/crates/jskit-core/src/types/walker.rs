@@ -8053,7 +8053,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let flags = self.declared_flags(type_id, name);
         let own = flags != -1;
         let mut parts: Vec<u32> = if own { vec![found] } else { Vec::new() };
+        let mut writers: Vec<u32> = if own { vec![type_id] } else { Vec::new() };
         let mut every = if own { flags } else { i64::from(TMF_METHOD) };
+        let mut any = if own { flags } else { 0 };
         let mut found = found;
 
         for companion in companions {
@@ -8063,6 +8065,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             if theirs != -1 {
                 every = (every & theirs & i64::from(TMF_METHOD))
                     | ((every | theirs) & i64::from(TMF_OPTIONAL));
+                any |= theirs;
+                writers.push(companion);
                 parts.push(if generic {
                     self.recast(companion, type_id, other)
                 } else {
@@ -8090,8 +8094,32 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return parts[0];
         }
 
+        if self.interleaved_companions.contains(&type_id) {
+            return TYPE_NONE;
+        }
+
+        // Properties all: the first written is the one read.
+        if any == 0 {
+            let mut first = TYPE_NONE;
+            let mut start: Option<u32> = None;
+
+            for (i, part) in parts.iter().enumerate() {
+                let Some(&node) = self.companion_nodes.get(&writers[i]) else {
+                    return TYPE_NONE;
+                };
+                let at = self.ast.start(node);
+
+                if start.is_none_or(|known| at < known) {
+                    start = Some(at);
+                    first = *part;
+                }
+            }
+
+            return first;
+        }
+
         // Methods all, none of them optional, in the order they are read.
-        if every == i64::from(TMF_METHOD) && !self.interleaved_companions.contains(&type_id) {
+        if every == i64::from(TMF_METHOD) && any == i64::from(TMF_METHOD) {
             self.joined_overloads(&parts)
         } else {
             TYPE_NONE
@@ -8119,7 +8147,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     == 0
             {
                 return i64::from(
-                    self.builder.member_field(first + i, TM_FLAGS) & (TMF_METHOD | TMF_OPTIONAL),
+                    self.builder.member_field(first + i, TM_FLAGS)
+                        & (TMF_METHOD | TMF_OPTIONAL | TMF_GETTER | TMF_SETTER),
                 );
             }
         }

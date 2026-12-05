@@ -144,19 +144,44 @@ class A { top = 1 } declare const y: A; y.top; y.b; export {};`),
 		).toEqual(["2 / 2", "number / number", "unknown / unknown"]);
 	});
 
-	it("answers a property both declare by the first, and no expression", () => {
+	it("answers a property both declare by the first, as an expression too", () => {
 		// An error, which the checker reads as the first declaration.
 		expect(
 			typed(`class A { a = 1; f = () => 1 }
 interface A { a: number; f: () => 2; z: 1 }
 declare const x: A; x.a; x.f; x.z; export {};`),
-		).toEqual(["unknown / number", "unknown / () => number", "1 / 1"]);
+		).toEqual(["number / number", "() => number / () => number", "1 / 1"]);
 		expect(
 			typed(`interface B { a: string } class B { readonly a: number = 1 }
 declare const b: B; b.a;
 interface C { a: number } interface C { a: number; b: string }
 declare const c: C; c.a; c.b; export {};`),
-		).toEqual(["unknown / string", "number / number", "string / string"]);
+		).toEqual(["string / string", "number / number", "string / string"]);
+		expect(
+			typed(`class W { a: 1 = 1; f() { return this.a; } }
+interface W { a: number }
+new W().a; new W().f();
+namespace N { export class K { a = "s" } export interface K { a: string } }
+declare const k: N.K; k.a; export {};`),
+		).toEqual(["1 / 1", "number", "string / string"]);
+	});
+
+	it("types no read of a property the two do not both write plainly", () => {
+		expect(
+			typed(`interface Mid { a: number } class Mid { a = 1 } interface Mid { a: number }
+declare const mid: Mid; mid.a;
+class Acc { get a() { return 1; } } interface Acc { a: number }
+declare const acc: Acc; acc.a;
+class Opt { a?: number } interface Opt { a: number }
+declare const opt: Opt; opt.a;
+class Mix { a() { return 1; } } interface Mix { a: number }
+declare const mix: Mix; mix.a; export {};`),
+		).toEqual([
+			"unknown / unknown",
+			"unknown / unknown",
+			"unknown / unknown",
+			"unknown / unknown",
+		]);
 	});
 
 	it("answers a method both declare by name as it types the expression", () => {

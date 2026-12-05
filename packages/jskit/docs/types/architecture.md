@@ -3395,13 +3395,15 @@ together, outermost first.
   `#memberType()` reads a member the record lacks off the others'
   records, `#companions`, for the record itself and for one a class or
   an interface extends. A member two of them declare is an error for a
-  property, which is not answered, and a set of overloads for a method:
+  property, which the checker reads as the first declaration's — so
+  `#withCompanions()` answers the one whose declaration,
+  `#companionNodes`, starts first — and a set of overloads for a method:
   `#joinedOverloads()` makes one function of each record's signatures
   in the declarations' order, a later declaration's tried first, and
   declines where a parameter is typed as a literal. Only what the
   records themselves list counts — a member one writes and another
-  inherits is not answered — and neither is a method beside a property
-  or beside an optional method, which may be absent, nor a method of
+  inherits is not answered — and neither is a method beside a property,
+  an optional member or an accessor beside another, nor any member of
   an interface declared on both sides of the class, whose one record
   does not keep the order the checker lists the signatures in. The
   queries make the same function for `getPropertyTypeId()`, beside
