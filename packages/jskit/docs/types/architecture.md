@@ -2364,24 +2364,42 @@ which is more than the two rounds make of them as listed: there the
 first round has not made a buffer by the time a later-listed file's
 draft is read, and a name two files away is left unfollowed.
 
-Two files of `globals` that import each other cannot each go before
-the other, and take one turn between them: the turn of the one listed
-first, which is one `inferFile()` call. That call infers the other
-first, without the first's buffer, as it does for any two files that
-import each other, and from there on the files of the turn are given
-the other's buffer among their globals, in its listed place. The plan
-names the two in `pair` and lists only the first in `order`. The two
-count as one file for what the turn could name and for what could name
-it, and what they write is what the two rounds write, where the first
-is given the other's draft and the other is never given the first's.
+Files of `globals` that import each other in a ring, two or more,
+cannot each go before the rest, and take one turn between them: the
+turn of the one listed first, which is one `inferFile()` call. That
+call infers the others first, the one that imports the first listed
+before any and without its buffer, as it does for any files that
+import each other, and as each is made the files of the turn that
+follow are given its buffer among their globals, in its listed place.
+The plan names the ring each file is in by its first listed file, in
+`ring`, and lists only that file in `order`. The ring counts as one
+file for what the turn could name and for what could name it.
+
+A round gives the files of that turn other globals: the first round's
+buffer of every file of the ring but the first listed, each made
+without any of the others', and given to all of them, the file it was
+made from among them. So the turn is taken only where that is known to
+make no difference, which `ringStands()` says by following the files
+in the order `inferFile()` makes them. No file made before the last of
+those could name what another of them gives as globals — then each is
+made as the first round made it, and none reads another's before it is
+there — and none of them writes a name it gives itself but to declare
+it, counted against the declarations `globalNamesOf()` finds in its
+`declare global` blocks. A file made after them all, the first listed
+and whatever it imports after the ring, reads the one buffer of each
+there is. What a file of the ring gives is what its `declare global`
+blocks declare and not every name in it, since the file that imports
+it writes the names it exports.
 
 There is no plan, and the two rounds run as described above, where a
 turn is not known ahead: an import leads to a file of `globals` that
 is itself inferred again, since it could name what a file inferred after
-it declares, the importing file among them, or three or more files of
-`globals` import each other in a ring, or two do and either could name
-what a file inferred after them declares, or a third file of `globals`
-imports either of the two, or an import leads to a cached file, whose
+it declares, the importing file among them, or files of `globals`
+import each other in a ring and one could name what a file inferred
+after them declares, or a file of `globals` outside the ring imports
+one of them, or one of them imports two of them, or a file is in two
+rings, or the ring's one turn is not known to write what two rounds
+would, or an import leads to a cached file, whose
 buffer was made with globals nothing here knows; or one file of
 `globals` declares a module while any of them imports, since a
 declared module stands in for the file a specifier means once its

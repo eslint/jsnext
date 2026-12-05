@@ -8,7 +8,7 @@ import { parse } from "../parse/index.js";
 import { analyze } from "../scope/index.js";
 import { couldName, kept, planGlobals, writtenIn } from "./globals-plan.js";
 import type { GlobalsPlan } from "./globals-plan.js";
-import { declaredNamesOf } from "./program.js";
+import { declaredNamesOf, globalNamesOf } from "./program.js";
 import type { ProgramFile, ProgramHost } from "./program.js";
 
 /**
@@ -37,7 +37,7 @@ function hostOf(sources: Record<string, string>): ProgramHost<string> {
  * @param sources Each file's text, by path.
  * @param cached The files a cache holds.
  * @param more Files that are not of `globals`, for those to import.
- * @returns The plan, without its pairs where no two import each other.
+ * @returns The plan, without its rings where no files import each other.
  */
 function planOf(
 	sources: Record<string, string>,
@@ -50,7 +50,7 @@ function planOf(
 		new Map(cached.map(id => [id, {} as ProgramFile<string>])),
 	);
 
-	if (plan === null || plan.pair.some(other => other !== -1)) {
+	if (plan === null || plan.ring.some(first => first !== -1)) {
 		return plan;
 	}
 
@@ -533,7 +533,7 @@ describe("planGlobals()", () => {
 		// The turn is the first listed one's, whichever that is.
 		expect(planOf({ "/a.ts": a, "/b.ts": b })).toEqual({
 			order: [0],
-			pair: [1, 0],
+			ring: [0, 0],
 			late: [false, false],
 			named: [false, false],
 		});
@@ -552,7 +552,7 @@ describe("planGlobals()", () => {
 			}),
 		).toEqual({
 			order: [0, 4, 1, 2],
-			pair: [-1, 3, -1, 1, -1],
+			ring: [-1, 1, -1, 1, -1],
 			late: [true, false, false, false, false],
 			named: [false, true, false, true, true],
 		});
@@ -570,7 +570,7 @@ describe("planGlobals()", () => {
 			),
 		).toEqual({
 			order: [0],
-			pair: [1, 0],
+			ring: [0, 0],
 			late: [false, false],
 			named: [false, false],
 		});
@@ -595,16 +595,7 @@ describe("planGlobals()", () => {
 			}),
 		).toBeNull();
 
-		// A ring of three, and a file in two pairs.
-		expect(
-			planOf({
-				"/a.ts": a,
-				"/b.ts":
-					"import { c } from './c'; export const b = c; declare global { const y: 1 }",
-				"/c.ts":
-					"import { a } from './a'; export const c = a; declare global { const z: 1 }",
-			}),
-		).toBeNull();
+		// A file in two pairs.
 		expect(
 			planOf({
 				"/a.ts":
@@ -623,6 +614,195 @@ describe("planGlobals()", () => {
 					"import { b } from './b'; export const c = 1; declare global { const z: typeof b }",
 			}),
 		).toBeNull();
+	});
+
+	it("gives files of globals that import each other in a ring one turn", () => {
+		const a =
+			"import { b } from './b'; export const a = 1; declare global { const x: typeof b; interface A { n: 1 } }";
+		const b =
+			"import { c } from './c'; export const b = c; declare global { const y: 1; interface B { n: 2 } }";
+		const c =
+			"import { a } from './a'; export const c = a; declare global { const z: 1; interface C { n: 3 } }";
+
+		// The turn is the first listed one's, whichever that is.
+		expect(planOf({ "/a.ts": a, "/b.ts": b, "/c.ts": c })).toEqual({
+			order: [0],
+			ring: [0, 0, 0],
+			late: [false, false, false],
+			named: [false, false, false],
+		});
+		expect(planOf({ "/c.ts": c, "/a.ts": a, "/b.ts": b })).toEqual({
+			order: [0],
+			ring: [0, 0, 0],
+			late: [false, false, false],
+			named: [false, false, false],
+		});
+
+		// Four of them, among others: one imported, one that names them.
+		expect(
+			planOf({
+				"/user.ts": "declare const u: [typeof y, C];",
+				"/a.ts":
+					"import { b } from './b'; export const a = 1; declare global { const x: typeof b }",
+				"/b.ts": b,
+				"/c.ts":
+					"import { d } from './d'; import { base } from './base'; export const c = [d, base]; declare global { const z: 1; interface C { n: 3 } }",
+				"/d.ts":
+					"import { a } from './a'; export const d = a; declare global { const w: 1 }",
+				"/base.ts":
+					"export const base = 1; declare global { interface Base { n: 1 } }",
+			}),
+		).toEqual({
+			order: [0, 5, 1],
+			ring: [-1, 1, 1, 1, 1, -1],
+			late: [true, false, false, false, false, false],
+			named: [false, true, true, true, true, true],
+		});
+
+		// The first listed is made last, and may name what the rest give.
+		expect(
+			planOf({
+				"/a.ts":
+					"import { b } from './b'; export const a: [B, C] = null!; declare global { const x: [typeof b, typeof y, typeof z] }",
+				"/b.ts": b,
+				"/c.ts": c,
+			}),
+		).not.toBeNull();
+
+		// And the rest may name what it gives, which none of them is given.
+		expect(
+			planOf({
+				"/a.ts": a,
+				"/b.ts":
+					"import { c } from './c'; export const b: A = c; declare global { const y: typeof x }",
+				"/c.ts": c,
+			}),
+		).not.toBeNull();
+
+		// One of the rest names what another of them gives.
+		for (const [early, late] of [
+			[
+				"import { c } from './c'; export const b = c; declare global { const y: C }",
+				c,
+			],
+			[
+				b,
+				"import { a } from './a'; export const c = a; declare global { const z: typeof y }",
+			],
+		]) {
+			expect(
+				planOf({ "/a.ts": a, "/b.ts": early, "/c.ts": late }),
+			).toBeNull();
+		}
+
+		// Listed first, the one that names is the one made last.
+		expect(
+			planOf({
+				"/b.ts":
+					"import { c } from './c'; export const b = c; declare global { const y: C }",
+				"/a.ts": a,
+				"/c.ts": c,
+			}),
+		).not.toBeNull();
+
+		// One of the rest writes a name it gives, or what could be one.
+		for (const text of [
+			"import { c } from './c'; export const b = c; export const own: B = null!; declare global { interface B { n: 2 } }",
+			"import { c } from './c'; export const b = c; declare global { const y: 1; const again: typeof y }",
+			"import { c } from './c'; export const b = c; declare global { interface B { self: this } }",
+			"import { c } from './c'; export const b = c; declare global { interface Array<T> { more: 1 } }",
+			"import { c } from './c'; export const b = c; declare global { const \\u0079: 1 }",
+		]) {
+			expect(
+				planOf({ "/a.ts": a, "/b.ts": text, "/c.ts": c }),
+			).toBeNull();
+		}
+
+		// One whose globals are not all read.
+		expect(
+			planOf({
+				"/a.ts": a,
+				"/b.ts":
+					"import { c } from './c'; export const b = c; declare global { const { p }: { p: 1 } }",
+				"/c.ts": c,
+			}),
+		).toBeNull();
+
+		// A file made before one of the rest names what that one gives.
+		expect(
+			planOf(
+				{
+					"/a.ts":
+						"import { f } from './f'; import { b } from './b'; export const a = [f, b]; declare global { const x: 1 }",
+					"/b.ts":
+						"import { a } from './a'; export const b = a; declare global { interface B { n: 2 } }",
+				},
+				[],
+				{ "/f.ts": "export const f: B = null!;" },
+			),
+		).toBeNull();
+
+		// Made after it, the file reads the one buffer there is.
+		expect(
+			planOf(
+				{
+					"/a.ts":
+						"import { b } from './b'; import { f } from './f'; export const a = [f, b]; declare global { const x: 1 }",
+					"/b.ts":
+						"import { a } from './a'; export const b = a; declare global { interface B { n: 2 } }",
+				},
+				[],
+				{ "/f.ts": "export const f: B = null!;" },
+			),
+		).not.toBeNull();
+
+		// A file that cannot be read is made by nothing.
+		expect(
+			planOf({
+				"/a.ts":
+					"import { b } from './b'; import { gone } from './gone'; export const a = [b, gone]; declare global { const x: 1 }",
+				"/b.ts":
+					"import { a } from './a'; export const b = a; declare global { interface B { n: 2 } }",
+			}),
+		).not.toBeNull();
+
+		// One of the ring imports two of it, or a file outside imports one.
+		expect(
+			planOf({
+				"/a.ts":
+					"import { b } from './b'; import { c } from './c'; export const a = [b, c]; declare global { const x: 1 }",
+				"/b.ts": b,
+				"/c.ts": c,
+			}),
+		).toBeNull();
+		expect(
+			planOf({
+				"/lead.ts":
+					"import { c } from './c'; declare global { const l: typeof c }",
+				"/a.ts": a,
+				"/b.ts": b,
+				"/c.ts": c,
+			}),
+		).toBeNull();
+
+		// Two rings apart take a turn each.
+		expect(
+			planOf({
+				"/a.ts":
+					"import { b } from './b'; export const a = b; declare global { const x: 1 }",
+				"/p.ts":
+					"import { q } from './q'; export const p = q; declare global { const v: 1 }",
+				"/b.ts":
+					"import { a } from './a'; export const b = a; declare global { const y: 1 }",
+				"/q.ts":
+					"import { p } from './p'; export const q = p; declare global { const w: 1 }",
+			}),
+		).toEqual({
+			order: [0, 1],
+			ring: [0, 1, 0, 1],
+			late: [false, false, false, false],
+			named: [false, false, false, false],
+		});
 	});
 
 	it("has no plan for a turn that is not known, or a file that is cached or cannot be read", () => {
@@ -673,6 +853,64 @@ describe("planGlobals()", () => {
 		).toBeNull();
 		expect(
 			planGlobals(["/a.ts", "/a.ts"], hostOf({ "/a.ts": "" }), new Map()),
+		).toBeNull();
+	});
+});
+
+describe("globalNamesOf()", () => {
+	it("lists what a module declares in its global blocks", () => {
+		const names = globalNamesOf(
+			parse(
+				`export const top = 1; function local() {} interface Local {}
+declare global {
+	var a: 1; let b: 1, c: 2; function f(): void; function f(x: 1): void;
+	class K {} interface I {} interface I {} type T = 1; enum E {}
+	namespace N { const deep = 1; }
+}
+declare global { interface I { more: 1 } }
+export as namespace U;`,
+				{ source: true },
+			),
+		);
+
+		expect(Array.from(names!)).toEqual([
+			["a", 1],
+			["b", 1],
+			["c", 1],
+			["f", 2],
+			["K", 1],
+			["I", 3],
+			["T", 1],
+			["E", 1],
+			["N", 1],
+			["deep", 1],
+			["U", 1],
+		]);
+	});
+
+	it("has no answer for a script, or a name it does not read", () => {
+		expect(
+			globalNamesOf(parse("var a = 1; interface I {}", { source: true })),
+		).toBeNull();
+
+		// Each of these is what makes a file a module.
+		for (const text of [
+			"import './x';",
+			"export {};",
+			"export default 1;",
+			"export * from './x';",
+			"export = 1;",
+			"import x = require('./x');",
+		]) {
+			expect(globalNamesOf(parse(text, { source: true }))?.size).toBe(0);
+		}
+
+		expect(
+			globalNamesOf(
+				parse("export {}; declare global { const { a }: { a: 1 } }", {
+					source: true,
+				}),
+			),
 		).toBeNull();
 	});
 });

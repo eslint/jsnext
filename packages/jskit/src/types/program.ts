@@ -24,6 +24,7 @@ import {
 	NODE_C,
 	N_ClassDeclaration,
 	N_ExportAllDeclaration,
+	N_ExportDefaultDeclaration,
 	N_ExportNamedDeclaration,
 	N_FunctionDeclaration,
 	N_Identifier,
@@ -32,6 +33,7 @@ import {
 	N_Literal,
 	N_TSDeclareFunction,
 	N_TSEnumDeclaration,
+	N_TSExportAssignment,
 	N_TSExternalModuleReference,
 	N_TSImportEqualsDeclaration,
 	N_TSInterfaceDeclaration,
@@ -412,6 +414,106 @@ export function declaredNamesOf(parsed: ArrayBufferLike): DeclaredNames {
 		modules: Array.from(modules),
 		unknown,
 	};
+}
+
+/**
+ * Lists the names a module declares as globals, without inferring it:
+ * what its `declare global` blocks declare, at any depth, and the name
+ * of `export as namespace`. Nothing else a module declares is a global,
+ * so the list says what another file could read of this one's buffer
+ * where that is given to it as globals and not as an import.
+ * @param parsed The parse buffer, with its source in reach.
+ * @returns Each name, to the number of declarations that give it, or
+ *      `null` for a script, whose every top-level declaration is a
+ *      global, and where a declaration in such a block binds something
+ *      other than one name.
+ */
+export function globalNamesOf(
+	parsed: ArrayBufferLike,
+): Map<string, number> | null {
+	const reader = new AstReader(parsed);
+	const ast = new BinaryAst(reader);
+	const names = new Map<string, number>();
+	const list = reader.field(reader.root, NODE_A);
+	const size = reader.listSize(list);
+	let isModule = false;
+
+	// As the walk decides it.
+	for (let i = 0; i < size && !isModule; i++) {
+		switch (reader.kind(reader.listItem(list, i))) {
+			case N_ImportDeclaration:
+			case N_ExportNamedDeclaration:
+			case N_ExportDefaultDeclaration:
+			case N_ExportAllDeclaration:
+			case N_TSExportAssignment:
+			case N_TSImportEqualsDeclaration:
+				isModule = true;
+				break;
+			default:
+				break;
+		}
+	}
+
+	if (!isModule) {
+		return null;
+	}
+
+	// Where each `declare global` block starts and ends.
+	const blocks: number[] = [];
+
+	for (let node = 1; node < reader.nodeCount; node++) {
+		if (
+			reader.kind(node) === N_TSModuleDeclaration &&
+			(reader.flags(node) & MODULE_KIND_MASK) >>> MODULE_KIND_SHIFT ===
+				MODULE_GLOBAL
+		) {
+			blocks.push(reader.start(node), reader.end(node));
+		}
+	}
+
+	for (let node = 1; node < reader.nodeCount; node++) {
+		let inside = false;
+
+		switch (reader.kind(node)) {
+			case N_TSNamespaceExportDeclaration:
+				inside = true;
+				break;
+			case N_VariableDeclarator:
+			case N_FunctionDeclaration:
+			case N_TSDeclareFunction:
+			case N_ClassDeclaration:
+			case N_TSInterfaceDeclaration:
+			case N_TSTypeAliasDeclaration:
+			case N_TSEnumDeclaration:
+			case N_TSModuleDeclaration:
+			case N_TSImportEqualsDeclaration: {
+				const start = reader.start(node);
+
+				for (let b = 0; b < blocks.length && !inside; b += 2) {
+					inside = start > blocks[b] && start < blocks[b + 1];
+				}
+
+				break;
+			}
+
+			default:
+				break;
+		}
+
+		if (inside) {
+			const id = reader.field(node, NODE_A);
+
+			if (id === 0 || reader.kind(id) !== N_Identifier) {
+				return null;
+			}
+
+			const name = ast.name(id);
+
+			names.set(name, (names.get(name) ?? 0) + 1);
+		}
+	}
+
+	return names;
 }
 
 /**

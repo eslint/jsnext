@@ -26,6 +26,7 @@ import {
 import { libTypes } from "./lib-types.js";
 import {
 	declaredNamesOf,
+	globalNamesOf,
 	moduleSpecifiersOf,
 	neededModuleSpecifiersOf,
 } from "./program.js";
@@ -200,6 +201,26 @@ export function couldName(written: Written, declared: DeclaredNames): boolean {
 }
 
 /**
+ * Adds what some files write to what others do.
+ * @param own What the others write, which is added to.
+ * @param theirs What the files write.
+ * @returns Nothing.
+ */
+function addWritten(own: Written, theirs: Written): void {
+	for (const word of theirs.words) {
+		own.words.add(word);
+	}
+
+	for (const specifier of theirs.specifiers) {
+		own.specifiers.add(specifier);
+	}
+
+	own.texts.push(...theirs.texts);
+	own.opaque ||= theirs.opaque;
+	own.escaped ||= theirs.escaped;
+}
+
+/**
  * The buffers made so far, in the order their files are listed.
  * @param drafts Each file's buffer, `null` for one not made.
  * @param skip The index of a file to leave out, or `-1`.
@@ -227,17 +248,17 @@ export interface GlobalsPlan {
 	/**
 	 * Where each file to infer is listed, in the order to infer them
 	 * in: a file of `globals` that another imports comes before it,
-	 * and the rest are in the order listed. Of two that import each
-	 * other only the one listed first is here, and inferring it infers
-	 * the other.
+	 * and the rest are in the order listed. Of those that import each
+	 * other in a ring only the one listed first is here, and inferring
+	 * it infers the others.
 	 */
 	order: number[];
 
 	/**
-	 * Where the file each imports and is imported by is listed, `-1`
-	 * for a file with none.
+	 * Where the first listed file of the ring each is in is listed,
+	 * `-1` for a file in none. Two that import each other are a ring.
 	 */
-	pair: number[];
+	ring: number[];
 
 	/** Whether each could name what a file inferred after it declares. */
 	late: boolean[];
@@ -317,6 +338,167 @@ function turnOf<Id>(
 }
 
 /**
+ * Whether the one turn a ring takes makes the buffers two rounds would.
+ *
+ * In the turn, each file is given the globals of the ring's files made
+ * before it, but for the first listed, which is made last. A round gives
+ * every file of the turn the first round's buffer of each of those,
+ * which was made without any of them. The two agree where no file made
+ * before the last of those could name what one of them gives as
+ * globals: then each is made as the first round made it, and no file
+ * reads another's before it is made. A file's own are another matter:
+ * a round gives it its own first buffer too, and the turn does not, so
+ * none of them may write a name it gives but to declare it.
+ *
+ * The files are followed as `inferFile()` follows them, since the order
+ * they are made in is what decides it.
+ * @param first Where the ring's first listed file is listed.
+ * @param ids The files of `globals`.
+ * @param host The host, which is asked to resolve and to read.
+ * @param order Every file of `globals`, to where it is listed.
+ * @param ring The ring each file of `globals` is in.
+ * @returns `false` unless the turn is known to make the same buffers.
+ */
+function ringStands<Id>(
+	first: number,
+	ids: readonly Id[],
+	host: ProgramHost<Id>,
+	order: ReadonlyMap<Id, number>,
+	ring: readonly number[],
+): boolean {
+	const made: { listed: number; source: ProgramSource }[] = [];
+	const stack: {
+		id: Id;
+		listed: number;
+		source: ProgramSource;
+		specifiers: string[];
+		at: number;
+	}[] = [];
+	const seen = new Set<Id>();
+
+	/**
+	 * Starts on a file, unless it was made before this turn.
+	 * @param id The file.
+	 * @returns `true` when the file is now the one being followed.
+	 */
+	function begin(id: Id): boolean {
+		const listed = order.get(id) ?? -1;
+
+		if (seen.has(id) || (listed !== -1 && ring[listed] !== first)) {
+			return false;
+		}
+
+		seen.add(id);
+
+		const source = host.read(id);
+
+		if (source === null) {
+			return false;
+		}
+
+		stack.push({
+			id,
+			listed,
+			source,
+			specifiers: neededModuleSpecifiersOf(
+				source.parsed,
+				source.scope,
+				source.text,
+			),
+			at: 0,
+		});
+
+		return true;
+	}
+
+	begin(ids[first]);
+
+	while (stack.length !== 0) {
+		const frame = stack[stack.length - 1];
+
+		if (frame.at < frame.specifiers.length) {
+			const target = host.resolve(frame.specifiers[frame.at++], frame.id);
+
+			if (target !== null) {
+				begin(target);
+			}
+
+			continue;
+		}
+
+		stack.pop();
+		made.push({ listed: frame.listed, source: frame.source });
+	}
+
+	// What each of the ring but the first listed gives as globals.
+	const given = new Map<number, DeclaredNames>();
+	const none = writtenIn([]);
+	let last = -1;
+
+	for (let at = 0; at < made.length; at++) {
+		const { listed, source } = made[at];
+
+		if (listed === -1 || listed === first) {
+			continue;
+		}
+
+		const names = globalNamesOf(source.parsed);
+		let text: string;
+
+		try {
+			text = new AstReader(source.parsed).source;
+		} catch {
+			return false;
+		}
+
+		if (names === null || text.includes("\\u")) {
+			return false;
+		}
+
+		const theirs = {
+			names: Array.from(names.keys()),
+			modules: [],
+			unknown: false,
+		};
+
+		// A name of the library's is read by every file that reads that.
+		if (couldName(none, theirs)) {
+			return false;
+		}
+
+		// Written more times than it is declared, or as `this`.
+		const words: string[] = text.match(WORD) ?? [];
+
+		for (let i = 0; i < words.length; i++) {
+			const left = names.get(words[i]);
+
+			if (left === 0 || (words[i] === "this" && names.size !== 0)) {
+				return false;
+			}
+
+			if (left !== undefined) {
+				names.set(words[i], left - 1);
+			}
+		}
+
+		given.set(listed, theirs);
+		last = at;
+	}
+
+	for (let at = 0; at <= last; at++) {
+		const written = writtenIn([made[at].source]);
+
+		for (const [listed, theirs] of given) {
+			if (listed !== made[at].listed && couldName(written, theirs)) {
+				return false;
+			}
+		}
+	}
+
+	return true;
+}
+
+/**
  * Says, before any file of `globals` is inferred, which of them could
  * name which, so that each is inferred as few times as that allows.
  *
@@ -339,20 +521,27 @@ function turnOf<Id>(
  * names what that file's turn names. Inferred again, the import would
  * read a buffer that is not the last.
  *
- * Two that import each other cannot both go first, and need not: they
- * take one turn between them, the turn of the one listed first, in
- * which the other is inferred before it without its buffer, as any two
- * files that import each other are. That is known where the two name
- * nothing a file inferred after them declares, so that each keeps the
- * one buffer made, and where no third file of `globals` imports
- * either, which would enter the two by another file.
+ * Files that import each other in a ring cannot all go first, and
+ * need not: they take one turn between them, the turn of the one listed
+ * first, in which the others are inferred before it, the one that
+ * imports it first of all and without its buffer, as any files that
+ * import each other are. That is known where the ring names nothing a
+ * file inferred after it declares, so that each keeps the one buffer
+ * made, where no other file of `globals` imports any of them, which
+ * would enter the ring by another file, and where each imports one
+ * other of the ring and no more, so the order they are inferred in is
+ * the ring's own. And the files of the turn are made with different
+ * globals than a round would give them, those of the ring's files made
+ * before each, so the turn is taken only where that is known to make no
+ * difference: `ringStands()`.
  * @param ids The files of `globals`, two or more.
  * @param host The host, which is asked to read each, and to resolve
  *      and read what each imports.
  * @param files The files inferred so far.
  * @returns The plan, or `null` where a file is cached, listed twice,
- *      or unreadable, a turn is not known, or three or more files of
- *      `globals` import each other in a ring.
+ *      or unreadable, a turn is not known, files of `globals` import
+ *      each other in more ways than one ring each, or a ring's one turn
+ *      could make other buffers than two rounds.
  */
 export function planGlobals<Id>(
 	ids: readonly Id[],
@@ -410,12 +599,12 @@ export function planGlobals<Id>(
 	const sequence: number[] = [];
 	const rank: number[] = [];
 	const state: number[] = [];
-	const pair: number[] = [];
+	const ring: number[] = [];
 
 	for (let i = 0; i < count; i++) {
 		state.push(0);
 		rank.push(-1);
-		pair.push(-1);
+		ring.push(-1);
 	}
 
 	for (let start = 0; start < count; start++) {
@@ -444,22 +633,23 @@ export function planGlobals<Id>(
 			const target = leads[next[next.length - 1]++];
 
 			/*
-			 * A file on the way here imports this one back. Two that
-			 * import each other take one turn; a ring of more has no
-			 * plan, and every ring of more shows here as a file that is
-			 * not the one before, or as a file in two such pairs.
+			 * A file on the way here imports this one back: the files
+			 * from it to here are a ring, and take one turn. A file in
+			 * two rings has no plan.
 			 */
 			if (state[target] === 1) {
-				if (
-					path[path.length - 2] !== target ||
-					pair[at] !== -1 ||
-					pair[target] !== -1
-				) {
-					return null;
+				for (let p = path.length - 1; ; p--) {
+					if (ring[path[p]] !== -1) {
+						return null;
+					}
+
+					ring[path[p]] = target;
+
+					if (path[p] === target) {
+						break;
+					}
 				}
 
-				pair[at] = target;
-				pair[target] = at;
 				continue;
 			}
 
@@ -471,14 +661,28 @@ export function planGlobals<Id>(
 		}
 	}
 
-	// A third file would enter two that import each other by another way.
+	/*
+	 * A file outside a ring would enter it by another way, and so
+	 * would a file of the ring that imports two of it. The ring is
+	 * entered at the file listed first, which the search came to first.
+	 */
 	for (let i = 0; i < count; i++) {
-		for (let b = 0; b < imported[i].length; b++) {
-			const other = pair[imported[i][b]];
+		let inside = 0;
 
-			if (other !== -1 && other !== i) {
-				return null;
+		for (let b = 0; b < imported[i].length; b++) {
+			const theirs = ring[imported[i][b]];
+
+			if (theirs !== -1) {
+				if (theirs !== ring[i]) {
+					return null;
+				}
+
+				inside++;
 			}
+		}
+
+		if (ring[i] !== -1 && (inside !== 1 || ring[i] > i)) {
+			return null;
 		}
 	}
 
@@ -492,40 +696,38 @@ export function planGlobals<Id>(
 
 		// What an imported file of `globals` names, this one may through it.
 		for (let b = 0; b < before.length; b++) {
-			const theirs = written[before[b]];
-
-			for (const word of theirs.words) {
-				own.words.add(word);
-			}
-
-			for (const specifier of theirs.specifiers) {
-				own.specifiers.add(specifier);
-			}
-
-			own.texts.push(...theirs.texts);
-			own.opaque ||= theirs.opaque;
-			own.escaped ||= theirs.escaped;
+			addWritten(own, written[before[b]]);
 		}
 
 		written[sequence[s]] = own;
 	}
 
+	for (let i = 0; i < count; i++) {
+		if (ring[i] === i && !ringStands(i, ids, host, order, ring)) {
+			return null;
+		}
+	}
+
 	/*
-	 * Two that import each other are one turn, at the place of the one
-	 * that came second, which read what the first wrote.
+	 * A ring is one turn, at the place of the file listed first, which
+	 * came last of it and read what the rest wrote.
 	 */
 	const turnsIn: number[] = [];
 
 	for (let s = 0; s < count; s++) {
 		const at = sequence[s];
-		const other = pair[at];
 
-		if (other === -1) {
+		if (ring[at] === -1) {
 			turnsIn.push(at);
-		} else if (rank[other] < rank[at]) {
-			written[other] = written[at];
-			rank[other] = rank[at];
-			turnsIn.push(Math.min(at, other));
+		} else if (ring[at] === at) {
+			for (let j = 0; j < count; j++) {
+				if (ring[j] === at) {
+					written[j] = written[at];
+					rank[j] = rank[at];
+				}
+			}
+
+			turnsIn.push(at);
 		}
 	}
 
@@ -537,7 +739,9 @@ export function planGlobals<Id>(
 
 		for (let j = 0; j < count; j++) {
 			row.push(
-				i !== j && pair[i] !== j && couldName(written[i], declared[j]),
+				i !== j &&
+					(ring[i] === -1 || ring[i] !== ring[j]) &&
+					couldName(written[i], declared[j]),
 			);
 		}
 
@@ -561,7 +765,10 @@ export function planGlobals<Id>(
 
 		for (let j = 0; j < count; j++) {
 			after ||= rank[j] > rank[i] && reach[i][j];
-			read ||= j !== i && j !== pair[i] && reach[j][i];
+			read ||=
+				j !== i &&
+				(ring[i] === -1 || ring[i] !== ring[j]) &&
+				reach[j][i];
 		}
 
 		late.push(after);
@@ -569,16 +776,21 @@ export function planGlobals<Id>(
 	}
 
 	for (let i = 0; i < count; i++) {
-		const other = pair[i];
+		const first = ring[i];
 
-		if (other > i) {
-			// Each of the two would be read before it is the one it keeps.
-			if (late[i] || late[other]) {
+		if (first !== -1) {
+			// Each of a ring would be read before it is the one it keeps.
+			if (late[i]) {
 				return null;
 			}
 
-			named[i] ||= named[other];
-			named[other] = named[i];
+			named[first] ||= named[i];
+		}
+	}
+
+	for (let i = 0; i < count; i++) {
+		if (ring[i] !== -1) {
+			named[i] = named[ring[i]];
 		}
 	}
 
@@ -591,5 +803,5 @@ export function planGlobals<Id>(
 		}
 	}
 
-	return { order: turnsIn, pair, late, named };
+	return { order: turnsIn, ring, late, named };
 }

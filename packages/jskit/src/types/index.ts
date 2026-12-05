@@ -446,9 +446,10 @@ export function inferProgramTypes<Id>(
 	 * would be read by nothing; and only a file that both names a later
 	 * one and is named is inferred twice.
 	 *
-	 * Two that import each other take one turn, the turn of the one
-	 * listed first: the other is inferred in it, before it and without
-	 * its buffer, and its globals are the first's from there on.
+	 * Those that import each other in a ring take one turn, the turn
+	 * of the one listed first: the others are inferred in it, before
+	 * it, and the globals of each are given to the files inferred from
+	 * there on.
 	 */
 	if (plan !== null) {
 		const drafts: (ArrayBuffer | null)[] = ids.map(() => null);
@@ -481,7 +482,14 @@ export function inferProgramTypes<Id>(
 				}
 			}
 
-			const other = plan.pair[i];
+			// The rest of the ring this one is listed first of.
+			const others = new Map<Id, number>();
+
+			for (let j = i + 1; plan.ring[i] === i && j < ids.length; j++) {
+				if (plan.ring[j] === i) {
+					others.set(ids[j], j);
+				}
+			}
 
 			inferFile(
 				ids[i],
@@ -491,10 +499,12 @@ export function inferProgramTypes<Id>(
 				kept(drafts, -1),
 				ambient,
 				inferTypes,
-				other === -1
+				others.size === 0
 					? undefined
 					: (id, types) => {
-							if (id !== ids[other]) {
+							const other = others.get(id);
+
+							if (other === undefined) {
 								return undefined;
 							}
 

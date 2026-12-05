@@ -402,10 +402,15 @@ options, and where a file lives out of the toolkit:
   where one file of `globals` imports another, in whatever order the
   two are listed: the imported one is inferred first,
   as long as the imported one names nothing a file inferred after
-  it declares. Two that import each other are inferred once each too,
-  in one turn, the one listed first after the other, as long as
-  neither names what a file inferred after them declares and no third
-  file of `globals` imports either. The buffers every file is
+  it declares. Those that import each other in a ring, two or more,
+  are inferred once each too, in one turn, the one listed first after
+  the rest, as long as none names what a file inferred after them
+  declares, no other file of `globals` imports any of them, each
+  imports one other of the ring and no more, and one turn is known to
+  write what two rounds would: none of them but the one listed first
+  reads a global it declares itself, and no file inferred before the
+  last of those names a global another of them declares. The buffers
+  every file is
   given stay in the order listed, which is the order declarations of
   one name merge in.
   A specifier that names an ambient module one of them declares is
