@@ -2327,19 +2327,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         let kinds = self.declared_kinds(declared, name);
-        let expected = if (flags & TMF_METHOD) == 0 {
-            DECLARED_PROPERTY
-        } else {
-            TMF_METHOD
-        };
+        let written = kinds & (TMF_METHOD | DECLARED_PROPERTY);
 
-        // An accessor on either side, or a method beside a property.
+        // An accessor on either side, or a method and a property here.
         if ((flags | kinds) & (TMF_GETTER | TMF_SETTER)) != 0
-            || (kinds & (TMF_METHOD | DECLARED_PROPERTY)) != expected
+            || (written != TMF_METHOD && written != DECLARED_PROPERTY)
         {
             return Some(TYPE_NONE);
         }
 
+        // A property there is the one read, whatever is written here: the
+        // checker reads the first declaration and reports the rest.
         if (flags & TMF_METHOD) == 0 {
             return Some(others);
         }
@@ -2350,6 +2348,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         } else {
             (here as u32) & TMF_OPTIONAL
         };
+
+        // A property here adds no signature to the method there, but
+        // written as optional it makes the method one that may be absent:
+        // the name is optional where any declaration says so.
+        if written == DECLARED_PROPERTY {
+            return Some(if (flags & TMF_OPTIONAL) != 0 || here == 0 {
+                others
+            } else {
+                self.union(&[others, TYPE_UNDEFINED], 0)
+            });
+        }
         let first = if (flags & TMF_OPTIONAL) == 0 {
             others
         } else {

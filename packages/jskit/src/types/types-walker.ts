@@ -3073,20 +3073,36 @@ export class TypesWalker {
 			source.types.reader.memberField(member, TM_FLAGS) & methods;
 		const kinds = this.#declaredKinds(declared, name);
 
-		// An accessor on either side, or a method beside a property.
+		const written = kinds & (TMF_METHOD | DECLARED_PROPERTY);
+
+		// An accessor on either side, or a method and a property here.
 		if (
 			((flags | kinds) & (TMF_GETTER | TMF_SETTER)) !== 0 ||
-			(kinds & (TMF_METHOD | DECLARED_PROPERTY)) !==
-				((flags & TMF_METHOD) === 0 ? DECLARED_PROPERTY : TMF_METHOD)
+			(written !== TMF_METHOD && written !== DECLARED_PROPERTY)
 		) {
 			return TYPE_NONE;
 		}
 
+		/*
+		 * A property there is the one read, whatever is written here:
+		 * the checker reads the first declaration and reports the rest.
+		 */
 		if ((flags & TMF_METHOD) === 0) {
 			return others;
 		}
 
 		const here = this.#declaredFlags(declared, name) & TMF_OPTIONAL;
+
+		/*
+		 * A property here adds no signature to the method there, but
+		 * written as optional it makes the method one that may be
+		 * absent: the name is optional where any declaration says so.
+		 */
+		if (written === DECLARED_PROPERTY) {
+			return (flags & TMF_OPTIONAL) !== 0 || here === 0
+				? others
+				: this.#union([others, TYPE_UNDEFINED], 0);
+		}
 		const joined = this.#joinedOverloads([
 			(flags & TMF_OPTIONAL) === 0
 				? others

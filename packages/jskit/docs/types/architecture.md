@@ -2593,9 +2593,8 @@ other declaration has or inherits, is the block's, read with
 `#applied()` for the reference's type arguments as a local interface's
 is. The block has to write the type parameters the others write. A
 member another declaration has too is a repeat or an overload. It is
-read where one script alone declares the global and the script and the
-block each write the name the same way, a method or a property, and
-neither an accessor. A method of both is an overload: `#joinedOverloads()` makes
+read where one script alone declares the global and neither side
+writes the name as an accessor. A method of both is an overload: `#joinedOverloads()` makes
 one method of the two, the script's signatures first, since every
 script is bound before any block, and a call selects among them as it
 does among a function's overloads. Written as optional by either side,
@@ -2605,12 +2604,17 @@ A property of both is a repeat, and
 is the script's, since the checker reads the first declaration of a
 property and reports the others; `readonly` on either side changes
 nothing of the type, and neither does `?` in the block: the property
-is optional exactly where the script writes it so. Both are read for the reference's type arguments,
+is optional exactly where the script writes it so. A property of the
+script's beside a method here is the script's in the same way. A method
+of the script's beside a property here is the script's method, to
+which the property adds no signature; but written as optional the
+property makes the method one that may be absent, since the name is
+optional where any declaration of it says so. Both are read for the reference's type arguments,
 each side's member rewritten before the two are joined, so a parameter
 a type argument makes a literal declines as one written as a literal
 does. Any other member the two sides both have is not read from
-either, here or in the buffers: a method beside a property,
-an accessor, a member the script's interface inherits, a member of
+either, here or in the buffers: a name the block writes as both a
+method and a property, an accessor, a member the script's interface inherits, a member of
 the library's interface, and a global that two scripts or another
 module's block declare as well.
 
