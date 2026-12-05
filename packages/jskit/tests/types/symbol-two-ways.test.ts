@@ -1,0 +1,313 @@
+/**
+ * @fileoverview A symbol another file made, reached by two imports: the
+ * symbol through a file that exports it again, under any name, and a
+ * type with a member under it from the file that made it. The two are
+ * the one symbol where the program is told which specifiers mean one
+ * file, which `inferProgramTypes()` works out and `inferTypes()` takes
+ * as `sameFiles`.
+ */
+
+import { describe, expect, it } from "vitest";
+import {
+	analyze,
+	inferProgramTypes,
+	inferTypes,
+	parse,
+	toAST,
+	Types,
+} from "../../src/index.js";
+
+/**
+ * What the queries say of every expression statement of a file.
+ * @param types The file's type buffer.
+ * @param parsed Its parse buffer.
+ * @returns For each statement, its type and its property names.
+ */
+function statements(
+	types: ArrayBuffer,
+	parsed: ArrayBuffer,
+): { type: string; names: string[] | null }[] {
+	const queries = new Types(types, parsed);
+	const found: { type: string; names: string[] | null }[] = [];
+
+	for (const statement of toAST(parsed).body) {
+		if (statement.type === "ExpressionStatement") {
+			found.push({
+				type: queries.typeToString(statement.expression as never),
+				names: queries.getPropertyNames(statement.expression),
+			});
+		}
+	}
+
+	return found;
+}
+
+/**
+ * What the queries say of every expression statement of a program's
+ * `/main.ts`.
+ * @param sources Each file's text, by path. A specifier `./x` means the
+ *      file `/x.ts`.
+ * @returns For each statement, its type and its property names.
+ */
+function answers(
+	sources: Record<string, string>,
+): { type: string; names: string[] | null }[] {
+	const files = inferProgramTypes(["/main.ts"], {
+		resolve(specifier) {
+			return specifier.startsWith("./")
+				? `/${specifier.slice(2)}.ts`
+				: null;
+		},
+		read(id) {
+			if (!(id in sources)) {
+				return null;
+			}
+
+			const parsed = parse(sources[id], { source: true });
+
+			return { parsed, scope: analyze(parsed, { sourceType: "module" }) };
+		},
+	});
+	const main = files.get("/main.ts")!;
+
+	return statements(main.types, main.parsed as ArrayBuffer);
+}
+
+/**
+ * The type of every expression statement of a program's `/main.ts`.
+ * @param sources Each file's text, by path.
+ * @returns The types, in order.
+ */
+function typesOf(sources: Record<string, string>): string[] {
+	return answers(sources).map(answer => answer.type);
+}
+
+const MADE = `export const key = Symbol("k");
+export interface I { [key]: 1; plain: 2 }`;
+
+describe("a symbol reached through a file that exports it again", () => {
+	it("is the symbol of a type from the file that made it", () => {
+		expect(
+			answers({
+				"/main.ts": `import { key } from "./between"; import { I } from "./made";
+declare const i: I; i[key]; i;`,
+				"/between.ts": `export { key } from "./made";`,
+				"/made.ts": MADE,
+			}),
+		).toEqual([
+			{
+				type: "1",
+				names: [
+					"toString",
+					"toFixed",
+					"toExponential",
+					"toPrecision",
+					"valueOf",
+					"toLocaleString",
+				],
+			},
+			{ type: "I", names: ["plain", "[key]"] },
+		]);
+
+		// Every name of the file, exported again.
+		expect(
+			typesOf({
+				"/main.ts": `import { key } from "./between"; import { I } from "./made";
+declare const i: I; i[key];`,
+				"/between.ts": `export * from "./made";`,
+				"/made.ts": MADE,
+			}),
+		).toEqual(["1"]);
+	});
+
+	it("is that symbol under another name", () => {
+		const found = answers({
+			"/main.ts": `import { theirs } from "./between"; import { I, key } from "./made";
+declare const i: I; i[theirs]; i[key]; i;`,
+			"/between.ts": `export { key as theirs } from "./made";`,
+			"/made.ts": MADE,
+		});
+
+		expect(found.map(answer => answer.type)).toEqual(["1", "1", "I"]);
+		expect(found[2].names).toEqual(["plain", "[key]"]);
+	});
+
+	it("is followed through every file between that the program imports", () => {
+		expect(
+			typesOf({
+				"/main.ts": `import { c } from "./second"; import { b } from "./first";
+import { I } from "./made";
+declare const i: I; i[c]; i[b];`,
+				"/second.ts": `export { b as c } from "./first";`,
+				"/first.ts": `export { key as b } from "./made";`,
+				"/made.ts": MADE,
+			}),
+		).toEqual(["1", "1"]);
+	});
+
+	it("is the symbol the name leads to, whatever else has the name", () => {
+		const made = `export const a = Symbol("a"); export const b = Symbol("b");
+export interface I { [a]: 1; [b]: 2 }`;
+
+		// The other symbol's name.
+		expect(
+			typesOf({
+				"/main.ts": `import { a } from "./between"; import { I, b } from "./made";
+declare const i: I; i[a]; i[b];`,
+				"/between.ts": `export { b as a } from "./made";`,
+				"/made.ts": made,
+			}),
+		).toEqual(["2", "2"]);
+
+		// Each under the other's.
+		expect(
+			typesOf({
+				"/main.ts": `import { a, b } from "./between"; import { I } from "./made";
+declare const i: I; i[a]; i[b];`,
+				"/between.ts": `export { b as a, a as b } from "./made";`,
+				"/made.ts": made,
+			}),
+		).toEqual(["2", "1"]);
+	});
+
+	it("names the members of this file's own types", () => {
+		expect(
+			typesOf({
+				"/main.ts": `import { theirs } from "./between"; import { key } from "./made";
+interface M { [theirs]: 4 } declare const m: M; m[key];
+const o = { [theirs]: 1 as const, x: 3 }; o[key];`,
+				"/between.ts": `export { key as theirs } from "./made";`,
+				"/made.ts": MADE,
+			}),
+		).toEqual(["4", "1"]);
+	});
+
+	it("is read off a class and an object of the file that made it", () => {
+		expect(
+			typesOf({
+				"/main.ts": `import { theirs } from "./between"; import { C, o } from "./made";
+new C()[theirs]; o[theirs];`,
+				"/between.ts": `export { key as theirs } from "./made";`,
+				"/made.ts": `export const key = Symbol("k");
+export class C { [key] = 1 as const }
+export const o = { [key]: 2 as const };`,
+			}),
+		).toEqual(["1", "2"]);
+	});
+
+	it("is not known where no import of the program leads to the file that made it", () => {
+		// The file between the two is none the program imports.
+		expect(
+			typesOf({
+				"/main.ts": `import { c } from "./second"; import { I } from "./made";
+declare const i: I; i[c];`,
+				"/second.ts": `export { b as c } from "./first";`,
+				"/first.ts": `export { key as b } from "./made";`,
+				"/made.ts": MADE,
+			}),
+		).toEqual(["unknown"]);
+
+		// Nor is the file that made it.
+		expect(
+			typesOf({
+				"/main.ts": `import { theirs, I } from "./between";
+declare const i: I; i[theirs];`,
+				"/between.ts": `export { key as theirs, I } from "./made";`,
+				"/made.ts": MADE,
+			}),
+		).toEqual(["unknown"]);
+	});
+
+	it("is not another file's symbol of the name", () => {
+		expect(
+			typesOf({
+				"/main.ts": `import { key as mine } from "./other"; import { I, key } from "./made";
+declare const i: I; i[mine]; i[key];`,
+				"/other.ts": `export const key = Symbol("o");`,
+				"/made.ts": MADE,
+			}),
+		).toEqual(["unknown", "unknown"]);
+
+		// A constant of this file with the name it has where it was made.
+		expect(
+			typesOf({
+				"/main.ts": `import { theirs } from "./between"; import { I } from "./made";
+const key = Symbol(); declare const i: I; i[theirs];`,
+				"/between.ts": `export { key as theirs } from "./made";`,
+				"/made.ts": MADE,
+			}),
+		).toEqual(["unknown"]);
+	});
+
+	it("is no symbol where the name leads to something else", () => {
+		expect(
+			typesOf({
+				"/main.ts": `import { theirs } from "./between"; import { I } from "./made";
+declare const i: I; i[theirs];`,
+				"/between.ts": `export { other as theirs } from "./made";`,
+				"/made.ts": `export const key = Symbol("k"); export const other = "x";
+export interface I { [key]: 1; x: 3 }`,
+			}),
+		).toEqual(["3"]);
+	});
+});
+
+describe("the sameFiles option of inferTypes()", () => {
+	/**
+	 * Infers a file.
+	 * @param code Its text.
+	 * @param options The options.
+	 * @returns Its parse buffer and its type buffer.
+	 */
+	function infer(
+		code: string,
+		options: Parameters<typeof inferTypes>[2] = {},
+	): { parsed: ArrayBuffer; types: ArrayBuffer } {
+		const parsed = parse(code, { source: true });
+
+		return {
+			parsed,
+			types: inferTypes(
+				parsed,
+				analyze(parsed, { sourceType: "module" }),
+				options,
+			),
+		};
+	}
+
+	const made = infer(MADE).types;
+	const between = infer(`export { key as theirs } from "../lib/made";`, {
+		imports: { "../lib/made": made },
+	}).types;
+	const code = `import { theirs } from "./between"; import { I } from "./made";
+declare const i: I; i[theirs];`;
+	const imports = { "./between": between, "./made": made };
+
+	it("joins a specifier an imported file writes to one of the program's", () => {
+		const main = infer(code, {
+			imports,
+			sameFiles: { "./between": { "../lib/made": "./made" } },
+		});
+
+		expect(
+			statements(main.types, main.parsed).map(answer => answer.type),
+		).toEqual(["1"]);
+	});
+
+	it("leaves the two apart where nothing joins them", () => {
+		for (const sameFiles of [
+			undefined,
+			{},
+			{ "./between": {} },
+			{ "./between": { "./made": "./made" } },
+			{ "./between": { "../lib/made": "./gone" } },
+			{ "./made": { "../lib/made": "./made" } },
+		]) {
+			const main = infer(code, { imports, sameFiles });
+
+			expect(
+				statements(main.types, main.parsed).map(answer => answer.type),
+			).toEqual(["unknown"]);
+		}
+	});
+});

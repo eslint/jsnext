@@ -1235,6 +1235,63 @@ x; b.d; N.v; L.y; L.z;`,
 		}
 	});
 
+	test("inferTypes parity: a symbol reached by two imports", () => {
+		const typesOf = (code, options) => {
+			const parsed = jskit.parse(code);
+
+			return jskit.inferTypes(parsed, jskit.analyze(parsed), options);
+		};
+		const made = typesOf(
+			'export const key = Symbol("k"); export const a = Symbol("a"); export const b = Symbol("b"); export const other = "x";\nexport interface I { [key]: 1; plain: 2; [a]: 3; [b]: 4; x: 5 } export class C { [key] = 1 as const } export const o = { [key]: 2 as const };',
+		);
+		const first = typesOf(
+			'export { key as theirs, b as a, a as b, other as not } from "../lib/made"; export { key } from "../lib/made";',
+			{ imports: { "../lib/made": made } },
+		);
+		const second = typesOf(
+			'export { theirs as far, I } from "./first"; export * from "./first";',
+			{ imports: { "./first": first } },
+		);
+		const twin = typesOf('export const key = Symbol("t");');
+		const sources = [
+			'import { theirs, key as again, a, b, not } from "./first"; import { I, C, o, key } from "./made";\ndeclare const i: I; i[theirs]; i[again]; i[key]; i[a]; i[b]; i[not]; new C()[theirs]; o[theirs]; i; interface M { [theirs]: 4 } declare const m: M; m[key]; m; export { theirs, M };',
+			'import { far, theirs } from "./second"; import { I } from "./made"; import "./first";\ndeclare const i: I; i[far]; i[theirs]; i;',
+			'import { far } from "./second"; import { theirs } from "./first"; import { I } from "./made";\ndeclare const i: I; i[far]; i[theirs]; i;',
+			'import { far, I as J } from "./second"; import { I } from "./made";\ndeclare const i: I; declare const j: J; i[far]; j[far]; j;',
+			'import { theirs } from "./first"; import { key as mine } from "./twin"; import { I } from "./made";\ndeclare const i: I; i[theirs]; i[mine]; const key = Symbol(); i[key];',
+			'import { theirs } from "./first"; import { I } from "./made";\nconst key = Symbol(); declare const i: I; i[theirs]; i;',
+			'export { theirs, key } from "./first"; export { I } from "./made"; import { theirs as t } from "./first"; import { I } from "./made"; declare const i: I; i[t];',
+		];
+		const imports = {
+			"./first": first,
+			"./second": second,
+			"./made": made,
+			"./twin": twin,
+		};
+
+		for (const code of sources) {
+			for (const sameFiles of [
+				undefined,
+				{},
+				{ "./first": { "../lib/made": "./made" } },
+				{
+					"./first": { "../lib/made": "./made" },
+					"./second": { "./first": "./first" },
+				},
+				{ "./second": { "./first": "./first" } },
+				{ "./first": { "../lib/made": "./twin" } },
+				{ "./first": { "../lib/made": "./gone" }, "./gone": {} },
+				{ "./second": { "./first": "./second" } },
+			]) {
+				for (const lib of [undefined, false]) {
+					assertParity(() =>
+						typesOf(code, { lib, imports, sameFiles }),
+					);
+				}
+			}
+		}
+	});
+
 	test("inferTypes parity: a member under a symbol another file made", () => {
 		const typesOf = (code, options) => {
 			const parsed = jskit.parse(code);

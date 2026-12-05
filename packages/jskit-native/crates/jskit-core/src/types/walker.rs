@@ -1217,6 +1217,11 @@ pub struct TypesWalker<'a, 'b> {
     /// The specifiers that mean a file whose buffer is not to hand.
     files: HashSet<&'b [u16]>,
 
+    /// For a specifier of the program's, what the specifiers that file
+    /// writes mean here: the program's specifier, one the file writes
+    /// for a file the program names too, and the program's for that.
+    same_files: &'b [(Vec<u16>, Vec<u16>, Vec<u16>)],
+
     /// A specifier's string ID plus one to the buffer it names, `None` for
     /// a specifier no buffer was given for.
     import_sources: HashMap<u32, Option<usize>>,
@@ -1256,6 +1261,11 @@ pub struct TypesWalker<'a, 'b> {
     /// Scope symbol ID of an import binding, to the buffer of the file
     /// that made the symbol it binds, `None` for any other binding.
     symbol_sources: HashMap<u32, Option<usize>>,
+
+    /// Scope symbol ID of an import binding `symbol_sources` has a
+    /// buffer for, to the symbol itself: the buffer that says it is one,
+    /// as far back as the files given lead, and its name there.
+    symbol_origins: HashMap<u32, (&'b ForeignTypes, Vec<u16>)>,
 
     /// Each identifier that names a made symbol as the key of a member an
     /// interface or a type literal declares, in the order met. The walk
@@ -1546,6 +1556,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         globals: &'b [ForeignTypes],
         files: &'b [Vec<u16>],
         declaration: bool,
+        same_files: &'b [(Vec<u16>, Vec<u16>, Vec<u16>)],
     ) -> Self {
         let symbol_count = scope_words[SCOPE_H_SYMBOL_COUNT] as usize;
         let mut sources: Vec<ForeignSource<'b>> = library
@@ -1722,6 +1733,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 .map(|(specifier, types)| (specifier.as_slice(), types))
                 .collect(),
             files: files.iter().map(Vec::as_slice).collect(),
+            same_files,
             import_sources: HashMap::new(),
             module_parts: HashMap::new(),
             part_sources: HashMap::new(),
@@ -1732,6 +1744,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             made_names: HashSet::new(),
             carried: None,
             symbol_sources: HashMap::new(),
+            symbol_origins: HashMap::new(),
             made_keys: Vec::new(),
             made_keys_seen: HashSet::new(),
             added_globals: HashMap::new(),
@@ -11949,6 +11962,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let mut times: HashMap<Vec<u16>, u32> = HashMap::new();
             let mut made: HashMap<u32, Vec<u16>> = HashMap::new();
 
+            // The buffer of the first symbol imported under each name.
+            let mut imported: HashMap<Vec<u16>, &'b ForeignTypes> = HashMap::new();
+
             for symbol in 0..self.scope_words[SCOPE_H_SYMBOL_COUNT] {
                 let defs = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
 
@@ -11962,16 +11978,24 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 // A symbol another file made, imported under its own name.
                 if scope_definition_field(self.scope_words, def, D_TYPE) == DEF_CODE_IMPORT {
-                    // Under the name that file exports it by, whatever
-                    // the import calls it here.
-                    if self.shared_symbol_source(symbol).is_some() {
-                        let named = self.symbol_for(symbol);
-                        let name = self
-                            .builder
-                            .string_at(self.builder.symbol_field(named, SY_NAME))
-                            .to_vec();
+                    // By the name it has in the file that made it,
+                    // whatever the import calls it here. The one symbol
+                    // imported twice, by two routes, is one symbol.
+                    let origin = if self.shared_symbol_source(symbol).is_some() {
+                        self.symbol_origins.get(&symbol).cloned()
+                    } else {
+                        None
+                    };
 
-                        *times.entry(name.clone()).or_insert(0) += 1;
+                    if let Some((types, name)) = origin {
+                        if !imported
+                            .get(&name)
+                            .is_some_and(|first| std::ptr::eq(*first, types))
+                        {
+                            *times.entry(name.clone()).or_insert(0) += 1;
+                            imported.insert(name.clone(), types);
+                        }
+
                         made.insert(symbol, name);
                     }
 
@@ -12100,12 +12124,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         == exported[..]
                 {
                     if let Some(from) = self.source_of(named) {
-                        let types = self.sources[from].types;
-
-                        if let Some(entry) = types.export_of(&exported) {
-                            if (types.export_field(entry, EX_FLAGS) & EXF_SYMBOL) != 0 {
-                                source = Some(from);
-                            }
+                        if let Some(origin) = self.exported_symbol(from, &exported, false) {
+                            source = Some(from);
+                            self.symbol_origins.insert(symbol, origin);
                         }
                     }
                 }
@@ -12230,12 +12251,83 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.carries_symbol(source, &key);
         };
 
-        match self.symbol_sources.get(&symbol) {
-            Some(&Some(from)) => {
-                std::ptr::eq(self.sources[from].types, self.sources[source].types)
-            }
-            _ => false,
+        let Some(ours) = self.symbol_origins.get(&symbol).cloned() else {
+            return false;
+        };
+
+        if !matches!(self.symbol_sources.get(&symbol), Some(&Some(_))) {
+            return false;
         }
+
+        // The buffer lists the member by the name it exports the symbol
+        // under, where its record says so; the symbol is the same one
+        // where both lead back to one record.
+        if std::ptr::eq(ours.0, self.sources[source].types) && ours.1 == key {
+            return true;
+        }
+
+        match self.exported_symbol(source, &key, true) {
+            Some(theirs) => std::ptr::eq(theirs.0, ours.0) && theirs.1 == ours.1,
+            None => false,
+        }
+    }
+
+    /// The symbol a buffer exports under a name: the buffer whose record
+    /// says the name is a made symbol, and the name there. A record that
+    /// exports the name again from a file the program names too,
+    /// `same_files`, is followed to that file's buffer, so a symbol is
+    /// the one symbol by whichever of the program's imports it is
+    /// reached. One that leads to no buffer given is the symbol where its
+    /// own record carries `EXF_SYMBOL`. `flagged` says that the first
+    /// record has to carry it: the buffer then lists a member under the
+    /// symbol by the name.
+    fn exported_symbol(
+        &self,
+        source: usize,
+        name: &[u16],
+        flagged: bool,
+    ) -> Option<(&'b ForeignTypes, Vec<u16>)> {
+        let mut types = self.sources[source].types;
+        let mut name = name.to_vec();
+        let mut specifier = match self.sources[source].specifier {
+            0 => None,
+            id => Some(self.builder.string_at(id - 1).to_vec()),
+        };
+
+        for hop in 0..FOREIGN_DEPTH {
+            let entry = types.export_of(&name)?;
+            let marked = (types.export_field(entry, EX_FLAGS) & EXF_SYMBOL) != 0;
+
+            if flagged && hop == 0 && !marked {
+                return None;
+            }
+
+            let from = types.export_field(entry, EX_SOURCE);
+            let there = types.export_field(entry, EX_SOURCE_NAME);
+            let same = match &specifier {
+                Some(ours) if from != 0 && there != 0 => {
+                    let written = types.string(from - 1);
+
+                    self.same_files
+                        .iter()
+                        .find(|(here, theirs, _)| here == ours && theirs[..] == written[..])
+                        .map(|(_, _, to)| to.clone())
+                }
+                _ => None,
+            };
+            let next = same.as_ref().and_then(|to| self.module_types(to));
+
+            match (same, next) {
+                (Some(to), Some(next)) => {
+                    name = types.string(there - 1).to_vec();
+                    types = next;
+                    specifier = Some(to);
+                }
+                _ => return if marked { Some((types, name)) } else { None },
+            }
+        }
+
+        None
     }
 
     /// Whether a name is one a member under a made symbol is listed by,

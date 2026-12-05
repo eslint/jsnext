@@ -112,6 +112,23 @@ export interface InferTypesOptions {
 	imports?: Readonly<Record<string, ArrayBufferLike | null>>;
 
 	/**
+	 * Which specifiers of two files mean one file. A file names another
+	 * by a specifier of its own, and so does each file it imports, so
+	 * nothing in the buffers says that `"./made.js"` here and
+	 * `"../made.js"` in an imported file are the same file. Keyed by a
+	 * specifier of `imports`, each value maps a specifier that file
+	 * writes to the specifier of `imports` that means the same file.
+	 *
+	 * It is what lets a symbol be the one symbol however it is reached:
+	 * `key` imported from the file that makes it and an interface
+	 * imported from a file that exports `key` again, under any name. A
+	 * symbol reached two ways with nothing here to join them is read as
+	 * two, and a member under it is not found. `inferProgramTypes()`
+	 * fills this in.
+	 */
+	sameFiles?: Readonly<Record<string, Readonly<Record<string, string>>>>;
+
+	/**
 	 * The type buffers of the files whose globals the program can name: a
 	 * project's ambient declarations, a package's `declare const $`. A
 	 * name no scope of the program declares, and the standard library
@@ -142,6 +159,28 @@ const indexed = /* @__PURE__ */ new WeakMap<ArrayBufferLike, ForeignTypes>();
  * @param imports The buffers, by module specifier.
  * @returns The same buffers, indexed, or `null` when there are none.
  */
+/**
+ * The `sameFiles` option as the walk reads it.
+ * @param same The option.
+ * @returns A map of maps, or `null` for nothing given.
+ */
+function sameFiles(
+	same:
+		Readonly<Record<string, Readonly<Record<string, string>>>> | undefined,
+): Map<string, Map<string, string>> | null {
+	if (same === undefined) {
+		return null;
+	}
+
+	const files = new Map<string, Map<string, string>>();
+
+	for (const specifier of Object.keys(same)) {
+		files.set(specifier, new Map(Object.entries(same[specifier])));
+	}
+
+	return files;
+}
+
 function importedTypes(
 	imports: Readonly<Record<string, ArrayBufferLike | null>> | undefined,
 ): Map<string, ForeignTypes | null> | null {
@@ -252,6 +291,19 @@ export function inferTypes(
 		// The files known to be files, with no buffer to hand.
 		const files: string[] = [];
 
+		// Three at a time: a specifier, one that file writes, and ours.
+		const same: string[] = [];
+
+		if (options.sameFiles !== undefined) {
+			for (const specifier of Object.keys(options.sameFiles)) {
+				const written = options.sameFiles[specifier];
+
+				for (const theirs of Object.keys(written)) {
+					same.push(specifier, theirs, written[theirs]);
+				}
+			}
+		}
+
 		if (options.imports !== undefined) {
 			for (const specifier of Object.keys(options.imports)) {
 				const buffer = options.imports[specifier];
@@ -277,6 +329,7 @@ export function inferTypes(
 				: (options.globals as ArrayBuffer[]),
 			files,
 			options.declaration === true,
+			same,
 		);
 	}
 
@@ -290,6 +343,7 @@ export function inferTypes(
 		importedTypes(options.imports),
 		globalTypes(options.globals),
 		options.declaration === true,
+		sameFiles(options.sameFiles),
 	).build();
 
 	return builder.finish();

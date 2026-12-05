@@ -68,6 +68,27 @@ package, or imported from a file — the same three-way provenance
     followed. Infer files in dependency order and each buffer carries
     what the next one needs.
 
+- **`sameFiles`** — which specifiers of two files mean one file. Each
+  file names another by a specifier of its own, so nothing in the buffers
+  says that `"./keys.js"` here and `"../keys.js"` in an imported file
+  are the same file. Keyed by a specifier of `imports`, each value maps a
+  specifier that file writes to the specifier of `imports` that means the
+  same file:
+
+    ```js
+    inferTypes(parsed, scope, {
+    	imports: { "./keys.js": keys, "./between.js": between },
+    	sameFiles: { "./between.js": { "../keys.js": "./keys.js" } },
+    });
+    ```
+
+    It is what makes a symbol one symbol however it is reached. With it,
+    `theirs` imported from a file that writes
+    `export { key as theirs } from "../keys.js"` is the `key` of an
+    interface imported from `./keys.js`, and `i[theirs]` reads the member
+    `[key]`. Without it the two are read as two symbols and the member is
+    not found — never the wrong one. `inferProgramTypes()` fills it in.
+
 - **`globals`** — the type buffers of the files whose globals the program
   can name: a project's ambient declarations, a package's
   `declare const $`. A name that no scope of the program declares, and

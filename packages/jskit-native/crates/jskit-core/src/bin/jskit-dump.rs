@@ -126,7 +126,7 @@ fn main() -> ExitCode {
                 let scope_buffer = analyze(&words, &units, scope_options);
                 let scope_words = words_of(&scope_buffer);
                 let types_buffer =
-                    jskit_core::types::infer_types(&words, &units, &scope_words, true, &[], &[], &[], false);
+                    jskit_core::types::infer_types(&words, &units, &scope_words, true, &[], &[], &[], false, &[]);
 
                 std::io::stdout().write_all(&types_buffer).unwrap();
             } else {

@@ -288,6 +288,8 @@ import {
 	EXF_TYPE,
 	EXF_VALUE,
 	EX_FLAGS,
+	EX_SOURCE,
+	EX_SOURCE_NAME,
 	EX_TYPE,
 	EX_VALUE,
 	PARAMETER_OPTIONAL,
@@ -1572,6 +1574,23 @@ export class TypesWalker {
 	readonly #symbolSources = new Map<number, ForeignSource | null>();
 
 	/**
+	 * Scope symbol ID of an import binding `#symbolSources` has a
+	 * buffer for, to the symbol itself: the buffer that says it is one,
+	 * as far back as the files given lead, and its name there.
+	 */
+	readonly #symbolOrigins = new Map<number, [ForeignTypes, string]>();
+
+	/**
+	 * For a specifier of the program's, what the specifiers that file
+	 * writes mean here: each one that names a file the program names
+	 * too, to the specifier the program writes for it. `null` for none.
+	 */
+	readonly #sameFiles: ReadonlyMap<
+		string,
+		ReadonlyMap<string, string>
+	> | null;
+
+	/**
 	 * Each identifier that names a made symbol as the key of a member an
 	 * interface or a type literal declares, in the order met. The walk
 	 * types no expression there, so each is typed once all are.
@@ -2342,6 +2361,10 @@ export class TypesWalker {
 	 *      module specifier, `null` for none.
 	 * @param globals The type buffers of the files whose globals the
 	 *      program can name. A module's declares none and is passed over.
+	 * @param declaration Whether the program is a declaration file.
+	 * @param sameFiles For a specifier of `imports`, the specifiers
+	 *      that file writes for files the program names too, each to
+	 *      the program's specifier for it; `null` for none.
 	 */
 	constructor(
 		reader: AstReader,
@@ -2351,9 +2374,14 @@ export class TypesWalker {
 		imports: ReadonlyMap<string, ForeignTypes | null> | null,
 		globals: readonly ForeignTypes[] = [],
 		declaration = false,
+		sameFiles: ReadonlyMap<
+			string,
+			ReadonlyMap<string, string>
+		> | null = null,
 	) {
 		this.#imports = imports;
 		this.#declarationFile = declaration;
+		this.#sameFiles = sameFiles;
 
 		for (let i = 0; i < globals.length; i++) {
 			if (globals[i].modules.size !== 0) {
@@ -14191,6 +14219,9 @@ export class TypesWalker {
 		const reader = this.#reader;
 		const times = new Map<string, number>();
 
+		// The buffer of the first symbol imported under each name.
+		const imported = new Map<string, ForeignTypes>();
+
 		made = new Map<number, string>();
 		this.#madeSymbols = made;
 
@@ -14208,15 +14239,23 @@ export class TypesWalker {
 			 * exports it by, whatever the import calls it here.
 			 */
 			if (scope.definitionField(defs[0], D_TYPE) === this.#importCode) {
-				if (this.#sharedSymbolSource(symbol) !== null) {
-					const name = this.#builder.stringAt(
-						this.#builder.symbolField(
-							this.#symbolFor(symbol),
-							SY_NAME,
-						),
-					);
+				const origin =
+					this.#sharedSymbolSource(symbol) === null
+						? undefined
+						: this.#symbolOrigins.get(symbol);
 
-					times.set(name, (times.get(name) ?? 0) + 1);
+				/*
+				 * By the name it has in the file that made it. The one
+				 * symbol imported twice, by two routes, is one symbol.
+				 */
+				if (origin !== undefined) {
+					const name = origin[1];
+
+					if (imported.get(name) !== origin[0]) {
+						times.set(name, (times.get(name) ?? 0) + 1);
+						imported.set(name, origin[0]);
+					}
+
 					made.set(symbol, name);
 				}
 
@@ -14456,17 +14495,14 @@ export class TypesWalker {
 				) === exported
 			) {
 				const from = this.#sourceOf(named);
-				const entry =
-					from === null ? -1 : from.types.exportOf(exported);
+				const origin =
+					from === null
+						? null
+						: this.#exportedSymbol(from, exported, false);
 
-				if (
-					from !== null &&
-					entry !== -1 &&
-					(from.types.reader.exportField(entry, EX_FLAGS) &
-						EXF_SYMBOL) !==
-						0
-				) {
+				if (origin !== null) {
 					source = from;
+					this.#symbolOrigins.set(symbol, origin);
 				}
 			}
 		}
@@ -14492,9 +14528,93 @@ export class TypesWalker {
 		const symbol = this.#madeByName.get(key);
 
 		// One the file exports again without binding is the same symbol.
-		return symbol === undefined
-			? this.#carriesSymbol(source, key)
-			: this.#symbolSources.get(symbol)?.types === source.types;
+		if (symbol === undefined) {
+			return this.#carriesSymbol(source, key);
+		}
+
+		const ours = this.#symbolOrigins.get(symbol);
+		const origin = this.#symbolSources.get(symbol);
+
+		if (ours === undefined || origin === null || origin === undefined) {
+			return false;
+		}
+
+		/*
+		 * The buffer lists the member by the name it exports the symbol
+		 * under, where its record says so; the symbol is the same one
+		 * where both lead back to one record.
+		 */
+		const theirs =
+			ours[0] === source.types && ours[1] === key
+				? ours
+				: this.#exportedSymbol(source, key, true);
+
+		return (
+			theirs !== null && theirs[0] === ours[0] && theirs[1] === ours[1]
+		);
+	}
+
+	/**
+	 * The symbol a buffer exports under a name: the buffer whose record
+	 * says the name is a made symbol, and the name there. A record that
+	 * exports the name again from a file the program names too,
+	 * `#sameFiles`, is followed to that file's buffer, so a symbol is
+	 * the one symbol by whichever of the program's imports it is
+	 * reached. One that leads to no buffer given is the symbol where its
+	 * own record carries `EXF_SYMBOL`.
+	 * @param source The buffer.
+	 * @param name The name it exports.
+	 * @param flagged Whether that record has to carry `EXF_SYMBOL`: the
+	 *      buffer then lists a member under the symbol by the name.
+	 * @returns The buffer and the name, or `null` for no made symbol.
+	 */
+	#exportedSymbol(
+		source: ForeignSource,
+		name: string,
+		flagged: boolean,
+	): [ForeignTypes, string] | null {
+		let types = source.types;
+		let specifier =
+			source.specifier === 0
+				? null
+				: this.#builder.stringAt(source.specifier - 1);
+
+		for (let hop = 0; hop < FOREIGN_DEPTH; hop++) {
+			const entry = types.exportOf(name);
+
+			if (entry === -1) {
+				return null;
+			}
+
+			const foreign = types.reader;
+			const marked =
+				(foreign.exportField(entry, EX_FLAGS) & EXF_SYMBOL) !== 0;
+
+			if (flagged && hop === 0 && !marked) {
+				return null;
+			}
+
+			const from = foreign.exportField(entry, EX_SOURCE);
+			const there = foreign.exportField(entry, EX_SOURCE_NAME);
+			const same =
+				from === 0 || there === 0 || specifier === null
+					? undefined
+					: this.#sameFiles
+							?.get(specifier)
+							?.get(foreign.string(from - 1));
+			const next =
+				same === undefined ? undefined : this.#moduleTypes(same);
+
+			if (same === undefined || next === undefined) {
+				return marked ? [types, name] : null;
+			}
+
+			name = foreign.string(there - 1);
+			types = next;
+			specifier = same;
+		}
+
+		return null;
 	}
 
 	/**

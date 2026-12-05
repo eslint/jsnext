@@ -1172,5 +1172,121 @@
   {
     "main.ts": "import { N, H } from \"./lib\";\ndeclare const g: N.G<string>; g; g.v; g.w; declare const h: H<string>; h.v; h.w;",
     "lib.ts": "export declare namespace N { interface G<T> { v: T } }\nexport declare namespace N { interface G<T> { w: T[] } }\nexport interface H<T> { v: T }\nexport interface H<T> { w: T[] }"
+  },
+  {
+    "main.ts": "import { theirs } from \"./between\";\nimport { I, key } from \"./made\";\ndeclare const i: I;\ni[theirs]; i[key];",
+    "between.ts": "export { key as theirs } from \"./made\";",
+    "made.ts": "export const key = Symbol(\"k\");\nexport interface I { [key]: 1 }"
+  },
+  {
+    "main.ts": "import { key } from \"./between\";\nimport { I } from \"./made\";\ndeclare const i: I;\ni[key];",
+    "between.ts": "export { key } from \"./made\";",
+    "made.ts": "export const key = Symbol(\"k\");\nexport interface I { [key]: 1 }"
+  },
+  {
+    "main.ts": "import { key, I } from \"./between\";\ndeclare const i: I;\ni[key];",
+    "between.ts": "export { key, I } from \"./made\";",
+    "made.ts": "export const key = Symbol(\"k\");\nexport interface I { [key]: 1 }"
+  },
+  {
+    "main.ts": "import { key } from \"./between\";\nimport { I } from \"./made\";\ndeclare const i: I;\ni[key];",
+    "between.ts": "export * from \"./made\";",
+    "made.ts": "export const key = Symbol(\"k\");\nexport interface I { [key]: 1 }"
+  },
+  {
+    "main.ts": "import { pub, I } from \"./made\";\ndeclare const i: I;\ni[pub];",
+    "made.ts": "const key = Symbol(\"k\");\nexport { key as pub };\nexport interface I { [key]: 1 }"
+  },
+  {
+    "main.ts": "import { key as k2 } from \"./other\";\nimport { I, key } from \"./made\";\ndeclare const i: I;\ni[k2]; i[key];",
+    "other.ts": "export const key = Symbol(\"o\");",
+    "made.ts": "export const key = Symbol(\"k\");\nexport interface I { [key]: 1 }"
+  },
+  {
+    "main.ts": "import { key as k2 } from \"./other\";\nimport { I } from \"./made\";\ndeclare const i: I;\ni[k2];",
+    "other.ts": "export const key = Symbol(\"o\");",
+    "made.ts": "export const key = Symbol(\"k\");\nexport interface I { [key]: 1 }"
+  },
+  {
+    "main.ts": "import { c } from \"./b2\";\nimport { I } from \"./made\";\nimport \"./b1\";\ndeclare const i: I;\ni[c];",
+    "b2.ts": "export { b as c } from \"./b1\";",
+    "b1.ts": "export { key as b } from \"./made\";",
+    "made.ts": "export const key = Symbol(\"k\");\nexport interface I { [key]: 1 }"
+  },
+  {
+    "main.ts": "import { c } from \"./b2\";\nimport { I } from \"./made\";\ndeclare const i: I;\ni[c];",
+    "b2.ts": "export { b as c } from \"./b1\";",
+    "b1.ts": "export { key as b } from \"./made\";",
+    "made.ts": "export const key = Symbol(\"k\");\nexport interface I { [key]: 1 }"
+  },
+  {
+    "main.ts": "import { I } from \"./between\";\nimport { key } from \"./made\";\ndeclare const i: I;\ni[key];",
+    "between.ts": "export { I, key } from \"./made\";",
+    "made.ts": "export const key = Symbol(\"k\");\nexport interface I { [key]: 1 }"
+  },
+  {
+    "main.ts": "import { I } from \"./between\";\nimport { key } from \"./made\";\ndeclare const i: I;\ni[key];",
+    "between.ts": "export { I } from \"./made\";",
+    "made.ts": "export const key = Symbol(\"k\");\nexport interface I { [key]: 1 }"
+  },
+  {
+    "main.ts": "import { J } from \"./between\";\nimport { key } from \"./made\";\ndeclare const j: J;\nj[key];",
+    "between.ts": "import { key } from \"./made\";\nexport interface J { [key]: 2 }",
+    "made.ts": "export const key = Symbol(\"k\");"
+  },
+  {
+    "main.ts": "import { J, theirs } from \"./between\";\nimport { key } from \"./made\";\ndeclare const j: J;\nj[key]; j[theirs];",
+    "between.ts": "import { key } from \"./made\";\nexport { key as theirs };\nexport interface J { [key]: 2 }",
+    "made.ts": "export const key = Symbol(\"k\");"
+  },
+  {
+    "main.ts": "import { a } from \"./between\";\nimport { I, b } from \"./made\";\ndeclare const i: I;\ni[a]; i[b];",
+    "between.ts": "export { b as a } from \"./made\";",
+    "made.ts": "export const a = Symbol(\"a\");\nexport const b = Symbol(\"b\");\nexport interface I { [a]: 1; [b]: 2 }"
+  },
+  {
+    "main.ts": "import { a, b } from \"./between\";\nimport { I } from \"./made\";\ndeclare const i: I;\ni[a]; i[b];",
+    "between.ts": "export { b as a, a as b } from \"./made\";",
+    "made.ts": "export const a = Symbol(\"a\");\nexport const b = Symbol(\"b\");\nexport interface I { [a]: 1; [b]: 2 }"
+  },
+  {
+    "main.ts": "import { theirs } from \"./between\";\nimport { I } from \"./made\";\ndeclare const i: I;\ni[theirs];",
+    "between.ts": "export { other as theirs } from \"./made\";",
+    "made.ts": "export const key = Symbol(\"k\");\nexport const other = \"x\";\nexport interface I { [key]: 1; x: 3 }"
+  },
+  {
+    "main.ts": "import { theirs } from \"./between\";\nimport { I } from \"./made\";\nconst key = Symbol();\ndeclare const i: I;\ni[theirs];",
+    "between.ts": "export { key as theirs } from \"./made\";",
+    "made.ts": "export const key = Symbol(\"k\");\nexport interface I { [key]: 1 }"
+  },
+  {
+    "main.ts": "import { theirs } from \"./between\";\nimport { C } from \"./made\";\nnew C()[theirs];",
+    "between.ts": "export { key as theirs } from \"./made\";",
+    "made.ts": "export const key = Symbol(\"k\");\nexport class C { [key] = 1 as const }"
+  },
+  {
+    "main.ts": "import { theirs } from \"./between\";\nimport { o } from \"./made\";\no[theirs];",
+    "between.ts": "export { key as theirs } from \"./made\";",
+    "made.ts": "export const key = Symbol(\"k\");\nexport const o = { [key]: 1 as const };"
+  },
+  {
+    "main.ts": "import { c } from \"./b2\";\nimport { I } from \"./made\";\nimport { b } from \"./b1\";\ndeclare const i: I;\ni[c]; i[b];",
+    "b2.ts": "export { b as c } from \"./b1\";",
+    "b1.ts": "export { key as b } from \"./made\";",
+    "made.ts": "export const key = Symbol(\"k\");\nexport interface I { [key]: 1 }"
+  },
+  {
+    "main.ts": "import { c } from \"./b2\";\nimport { I } from \"./made\";\ndeclare const i: I;\ni[c];",
+    "b2.ts": "export * from \"./made\";\nexport { key as c } from \"./made\";",
+    "made.ts": "export const key = Symbol(\"k\");\nexport interface I { [key]: 1 }"
+  },
+  {
+    "main.ts": "import { theirs as t, theirs, I } from \"./other\";\ndeclare const i: I; i[t]; i[theirs]; i;\nconst o = { [t]: 1 as const, x: 3 }; o[theirs]; o;\ninterface M { [t]: 4; [theirs]: 4 }\ndeclare const m: M; m[t]; m[theirs]; m;\nconst d = { [t]: 1 as const, [theirs]: \"s\" }; d[t]; d[theirs]; d;\nclass K { [t] = 1; [theirs] = 2 as const }\nnew K()[t]; new K();",
+    "other.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1; plain: 2 }"
+  },
+  {
+    "main.ts": "import { theirs as t } from \"./mid\";\nimport { theirs, I } from \"./other\";\nconst o = { [t]: 1 as const, x: 3 }; o[theirs]; o;\ninterface M { [t]: 4 }\ndeclare const m: M; m[theirs]; m; export { o, t };",
+    "mid.ts": "export { theirs } from \"./other\";",
+    "other.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1; plain: 2 }"
   }
 ]

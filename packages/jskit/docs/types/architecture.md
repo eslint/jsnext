@@ -1702,7 +1702,8 @@ too — as it names a constant of its own, and keeps a member `[key]` on a
 type it reads from that same buffer — `#sharesSymbol()` — where it
 drops every other member under a made symbol and marks the list short.
 One name still tells one symbol apart: a constant of this file with
-the exported name leaves both unnamed, and so do two imports of it. A record that exports it under another name,
+the exported name leaves both unnamed, and so do imports of two
+symbols with it. A record that exports it under another name,
 `export { key as other }`, does not set the flag, since `[other]`
 names nothing in its lists. A file that exports the symbol again
 under the name it has there does: an import it lists, which is a
@@ -1712,10 +1713,29 @@ reads those statements, and counts the name where one statement alone
 exports it and the file makes or imports no symbol of the name. Its
 `[key]` is then that one symbol, in the types it copies from that
 buffer and in its own, and a file that imports the symbol from it
-shares it with what it reads from the same buffer. The symbol is told
-apart by the buffer it is imported from, so one reached two ways, from
-the file that made it and through a file between, is two names and
-nothing is read.
+shares it with what it reads from the same buffer.
+
+**A symbol is told apart by the record that made it**, a buffer and a
+name there, which `#exportedSymbol()` finds from an export record. The
+record of a name exported again says where it comes from, `EX_SOURCE`
+and `EX_SOURCE_NAME`, in the specifier that file wrote, and nothing in
+a buffer says which file a specifier means. The `sameFiles` option
+does: for a specifier of the program's, each specifier that file writes
+for a file the program names too, and the program's specifier for it.
+Where it has an entry the record is followed to that buffer, flagged
+or not, since `export { key as other } from "./keys"` sets no flag and
+is the symbol all the same; where it has none, the record is the
+symbol if it carries `EXF_SYMBOL` and nothing otherwise. A binding is
+named for the symbol it comes to — `#symbolOrigins` — so
+`import { other } from "./between"` is `[key]`, and two bindings that
+come to one record are one symbol under one name. `#sharesSymbol()`
+follows the type's own buffer the same way, from the record under the
+member's name, which has to carry the flag there, and keeps the member
+where both come to one record. So a symbol reached two ways, from the
+file that made it and through a file between, is one symbol where the
+program imports every file on the way, and two names with nothing read
+where it does not. `inferProgramTypes()` fills the option in from the
+files each file's specifiers resolved to.
 
 The name of a member under a symbol is never string `0`, which is what
 `#symbolName()` answers for a key that is no symbol: where it would
