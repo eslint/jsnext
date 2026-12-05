@@ -3333,7 +3333,11 @@ export class TypesWalker {
 							: this.#ast.literalString(exported);
 
 					this.#markTypeOnly(statement, specifier, name, symbol);
-					this.#export(name, symbol, PART_WHOLE);
+					this.#export(
+						name,
+						this.#aliasedNamespace(symbol),
+						PART_WHOLE,
+					);
 					this.#typeOnly = 0;
 				}
 			}
@@ -3829,7 +3833,18 @@ export class TypesWalker {
 							reader.kind(local) === N_Identifier &&
 							typed.has(this.#ast.name(local))
 						) {
-							return true;
+							const symbol = this.#resolvedSymbol(
+								local,
+								RF_VALUE,
+							);
+
+							// A namespace of this file by another name says so.
+							if (
+								symbol === -1 ||
+								this.#aliasedNamespace(symbol) === symbol
+							) {
+								return true;
+							}
 						}
 					}
 
@@ -5331,6 +5346,57 @@ export class TypesWalker {
 				parameters.length === 0 ? 0 : builder.poolList(parameters),
 			);
 		}
+	}
+
+	/**
+	 * The namespace a name stands for: `import al = N` makes `al`
+	 * another name for `N`, so a list that exports `al` exports the
+	 * namespace. It is followed where `N` is one name, a namespace of
+	 * this file and nothing else, and where what the namespace holds is
+	 * known, a value or types alone.
+	 * @param symbol The scope symbol ID.
+	 * @returns The namespace's scope symbol ID, or the symbol given.
+	 */
+	#aliasedNamespace(symbol: number): number {
+		const scope = this.#scope;
+		const reader = this.#reader;
+		const defs = scope.listItems(scope.symbolField(symbol, V_DEFINITIONS));
+
+		if (defs.length !== 1) {
+			return symbol;
+		}
+
+		const handle = scope.definitionField(defs[0], D_NODE);
+		const node = handle === 0 ? 0 : this.#nodeAt(handle);
+
+		if (
+			node === 0 ||
+			reader.kind(node) !== N_TSImportEqualsDeclaration ||
+			(reader.flags(node) & NF_TYPE_ONLY) !== 0
+		) {
+			return symbol;
+		}
+
+		const reference = reader.field(node, NODE_B);
+
+		if (reader.kind(reference) !== N_Identifier) {
+			return symbol;
+		}
+
+		const target = this.#resolvedSymbol(reference, RF_VALUE);
+
+		if (target === -1 || target === symbol) {
+			return symbol;
+		}
+
+		const kinds =
+			scope.symbolField(target, V_FLAGS) >>> VF_DEFINITION_SHIFT;
+
+		return (kinds & DEFINES_NAMESPACE) !== 0 &&
+			(kinds & (DEFINES_VALUE | DEFINES_TYPE | DEFINES_BOTH)) === 0 &&
+			this.#namespaceState(target) !== -1
+			? target
+			: symbol;
 	}
 
 	/**

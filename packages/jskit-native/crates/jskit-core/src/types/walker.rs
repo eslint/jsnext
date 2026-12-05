@@ -2593,7 +2593,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     };
 
                     self.mark_type_only(statement, specifier, &name, symbol);
-                    self.export(name, symbol as u32, PART_WHOLE);
+                    self.export(name, self.aliased_namespace(symbol as u32), PART_WHOLE);
                     self.type_only = 0;
                 }
             }
@@ -4213,6 +4213,58 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             self.builder.patch_export(index, EX_TYPE, declared);
             self.builder.patch_export(index, EX_PARAMETERS, pool);
+        }
+    }
+
+    /// The namespace a name stands for: `import al = N` makes `al` another
+    /// name for `N`, so a list that exports `al` exports the namespace. It
+    /// is followed where `N` is one name, a namespace of this file and
+    /// nothing else, and where what the namespace holds is known, a value
+    /// or types alone. Otherwise the symbol given is returned.
+    fn aliased_namespace(&self, symbol: u32) -> u32 {
+        let ast = self.ast;
+        let defs_pool = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
+
+        if scope_list_count(self.scope_words, defs_pool) != 1 {
+            return symbol;
+        }
+
+        let handle = scope_definition_field(
+            self.scope_words,
+            scope_list_item(self.scope_words, defs_pool, 0),
+            D_NODE,
+        );
+        let node = if handle == 0 { 0 } else { self.node_at(handle) };
+
+        if node == 0
+            || ast.kind(node) != N_TS_IMPORT_EQUALS_DECLARATION
+            || (ast.flags(node) & NF_TYPE_ONLY) != 0
+        {
+            return symbol;
+        }
+
+        let reference = ast.field(node, NODE_B);
+
+        if ast.kind(reference) != N_IDENTIFIER {
+            return symbol;
+        }
+
+        let target = self.resolved_symbol(reference, RF_VALUE);
+
+        if target == -1 || target as u32 == symbol {
+            return symbol;
+        }
+
+        let target = target as u32;
+        let kinds = scope_symbol_field(self.scope_words, target, V_FLAGS) >> VF_DEFINITION_SHIFT;
+
+        if kinds & DEFINES_NAMESPACE != 0
+            && kinds & (DEFINES_VALUE | DEFINES_TYPE | DEFINES_BOTH) == 0
+            && self.namespace_state(target) != -1
+        {
+            target
+        } else {
+            symbol
         }
     }
 
@@ -19506,7 +19558,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                             && ast.kind(local) == N_IDENTIFIER
                             && typed.contains(&ast.name(local).to_vec())
                         {
-                            return true;
+                            let symbol = self.resolved_symbol(local, RF_VALUE);
+
+                            // A namespace of this file by another name says so.
+                            if symbol == -1 || self.aliased_namespace(symbol as u32) as i64 == symbol
+                            {
+                                return true;
+                            }
                         }
                     }
                 }

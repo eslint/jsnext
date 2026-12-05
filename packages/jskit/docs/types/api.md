@@ -835,7 +835,9 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           imported with `import type` and lists among its exports; the
           list is `null` where the file exports such a name another
           way: one it imported by `import =` that is not known to be a
-          whole module, a default it imported
+          whole module or a namespace of the file itself,
+          `import al = N`, which is listed as `N` would be, a default
+          it imported
           with `import type`, or `export type * as`. What
           `export type * from` exports is listed, as the checker
           lists it, unless the file exports all of a second file too.

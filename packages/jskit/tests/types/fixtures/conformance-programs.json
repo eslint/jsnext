@@ -1739,5 +1739,50 @@
     "keys.ts": "export const pub: unique symbol = Symbol();\nexport interface I { [pub]: 1; plain: 2 }\n",
     "mid.ts": "export { pub as again, pub as more, I } from \"./keys\";\n",
     "main.ts": "import { again, more, I } from \"./mid\";\ndeclare const i: I;\ni[again];\ni[more];\n"
+  },
+  {
+    "main.ts": "import * as ns from \"./other\";\nns;\nns.al;\nns.al.v;\nns.own;",
+    "other.ts": "namespace N { export const v = 1 }\nimport al = N;\nexport { al };\nexport const own = 1;"
+  },
+  {
+    "main.ts": "import * as ns from \"./other\";\nns;\nns.own;\ndeclare const i: ns.al.I; i; i.a;",
+    "other.ts": "namespace N { export interface I { a: 1 } }\nimport al = N;\nexport { al };\nexport const own = 1;"
+  },
+  {
+    "main.ts": "import * as ns from \"./other\";\nns;\nns.again.v;\nns.al.v;\nns.N.v;",
+    "other.ts": "export namespace N { export const v = 1; export interface I { a: 2 } }\nimport al = N;\nexport { al, al as again };\nexport const own = 1;"
+  },
+  {
+    "main.ts": "import { al } from \"./other\";\nal;\nal.v;\ndeclare const i: al.I; i.a;",
+    "other.ts": "namespace N { export const v = 1; export interface I { a: 2 } }\nimport al = N;\nexport { al };"
+  },
+  {
+    "main.ts": "import * as ns from \"./other\";\nns;\nns.al.v;",
+    "other.ts": "import al = N;\nexport { al };\nexport const own = 1;\nnamespace N { export const v = 1 }\nexport function f() {}"
+  },
+  {
+    "main.ts": "import * as ns from \"./other\";\nns;\nns.al.v;\nns.al.w;",
+    "other.ts": "namespace N { export const v = 1 }\nnamespace N { export const w = 2 }\nimport al = N;\nexport { al };"
+  },
+  {
+    "main.ts": "import * as ns from \"./other\";\nns;",
+    "other.ts": "namespace N { export const v = 1 }\nimport al = N;\nexport type { al };\nexport const own = 1;"
+  },
+  {
+    "main.ts": "import * as ns from \"./other\";\nns;",
+    "other.ts": "namespace N { export const v = 1 }\nimport type al = N;\nexport { al };\nexport const own = 1;"
+  },
+  {
+    "main.ts": "import * as ns from \"./other\";\nns;",
+    "other.ts": "namespace N { export const v = 1; export namespace M { export const w = 1 } }\nimport al = N;\nimport two = al;\nimport deep = N.M;\nfunction F() {}\nnamespace F { export const x = 1 }\nimport fa = F;\nexport { two, deep, fa };\nexport const own = 1;"
+  },
+  {
+    "main.ts": "import * as ns from \"./other\";\nns;\nimport d from \"./other\";\nd;",
+    "other.ts": "namespace N { export const v = 1 }\nimport al = N;\nexport default al;\nexport const own = 1;"
+  },
+  {
+    "main.ts": "import * as ns from \"./mid\";\nns;\nns.al.v;\nns.b.v;",
+    "mid.ts": "export { al, al as b } from \"./other\";\nexport * from \"./other\";",
+    "other.ts": "namespace N { export const v = 1 }\nimport al = N;\nexport { al };\nexport const own = 1;"
   }
 ]

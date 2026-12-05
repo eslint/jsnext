@@ -340,7 +340,11 @@ export function late() {}`,
 			'import type D from "./base";\nexport default D;',
 			'import r = require("./gone");\nexport { r };',
 			'import type r = require("./base");\nexport { r };',
-			"namespace N { export interface I { a: 1 } }\nimport r = N;\nexport { r };",
+			"namespace N { export const v = 1 }\nimport type r = N;\nexport { r };",
+			"namespace N { export const v = 1 }\nimport r = N;\nexport default r;",
+			"namespace N { export const v = 1 }\nimport r = N;\nimport two = r;\nexport { two };",
+			"namespace N { export namespace M { export const v = 1 } }\nimport r = N.M;\nexport { r };",
+			"function F() {}\nnamespace F { export const v = 1 }\nimport r = F;\nexport { r };",
 		]) {
 			expect(
 				names(MAIN, {
@@ -349,6 +353,48 @@ export function late() {}`,
 				}),
 			).toEqual([null]);
 		}
+	});
+
+	it("lists a namespace of the file under the name import = gives it", () => {
+		// Where the list writes it, as the namespace itself would be.
+		expect(
+			names(MAIN, {
+				"./other":
+					"namespace N { export const v = 1 }\nimport al = N;\nexport { al };\nexport const own = 1;",
+			}),
+		).toEqual([["al", "own"]]);
+		expect(
+			names(MAIN, {
+				"./other":
+					"import al = N;\nexport { al, al as again };\nexport const own = 1;\nexport namespace N { export const v = 1 }\nnamespace N { export const w = 2 }\nexport function f() {}",
+			}),
+		).toEqual([["f", "al", "again", "own", "N"]]);
+
+		// One of types alone is no member, under any name.
+		expect(
+			names(MAIN, {
+				"./other":
+					"namespace N { export interface I { a: 1 } }\nimport al = N;\nexport { al };\nexport const own = 1;",
+			}),
+		).toEqual([["own"]]);
+
+		// Nor is one exported as a type alone.
+		expect(
+			names(MAIN, {
+				"./other":
+					"namespace N { export const v = 1 }\nimport al = N;\nexport type { al };\nexport const own = 1;",
+			}),
+		).toEqual([["own"]]);
+
+		// Through a file that exports it again.
+		expect(
+			names('import * as ns from "./mid";\nns;', {
+				"./other":
+					"namespace N { export const v = 1 }\nimport al = N;\nexport { al };\nexport const own = 1;",
+				"./mid":
+					'export { al, al as b } from "./other";\nexport * from "./other";',
+			}),
+		).toEqual([["al", "b", "own"]]);
 	});
 
 	it("lists what export type * exports, which is a member all the same", () => {
