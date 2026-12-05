@@ -1493,5 +1493,43 @@
     "keys.ts": "const key = Symbol();\nexport { key as pub };\nexport interface I { [key]: 1; a: 2 }\n",
     "more.ts": "const key = Symbol();\nexport { key as b };\nexport interface J { [key]: 2 }\n",
     "mid.ts": "import { pub } from \"./keys\";\nexport { pub as again };\nexport interface M { [pub]: 5 }\n"
+  },
+  {
+    "main.ts": "import * as ns from \"./mid\";\nns;\nns.own;\n",
+    "mid.ts": "export type * from \"./far\";\nexport const own = 1;\n",
+    "far.ts": "export const far = 2;\nexport interface T { a: 1 }\nexport class K {}\n"
+  },
+  {
+    "main.ts": "import * as ns from \"./top\";\nns;\n",
+    "top.ts": "export * from \"./mid\";\nexport const top = 0;\n",
+    "mid.ts": "export type * from \"./far\";\nexport const own = 1;\n",
+    "far.ts": "export const far = 2;\nexport interface T { a: 1 }\n"
+  },
+  {
+    "main.ts": "import * as ns from \"./mid\";\nns;\n",
+    "mid.ts": "export type * from \"./far\";\nexport const own = 1;\n",
+    "far.ts": "const v = 2;\nclass K {}\nexport type { v, K };\nexport const w = 3;\nexport default 4;\nexport interface T { a: 1 }\nexport type A = 1;\nexport enum E { X }\nexport namespace N { export const n = 1; }\nexport namespace Ty { export type t = 1; }\nexport function f() {}\n"
+  },
+  {
+    "main.ts": "import * as ns from \"./mid\";\nns;\n",
+    "mid.ts": "export type * from \"./far\";\nexport const own = 1;\n",
+    "far.ts": "export type * from \"./deep\";\nexport const far = 2;\n",
+    "deep.ts": "export const deep = 3;\nexport class D {}\n"
+  },
+  {
+    "main.ts": "import * as ns from \"./mid\";\nns;\nns.own;\n",
+    "mid.ts": "export type * from \"./far\";\nexport const own = 1;\n",
+    "far.ts": "export const own = \"s\";\nexport const far = 2;\n"
+  },
+  {
+    "main.ts": "import * as ns from \"./mid\";\nns;\n",
+    "mid.ts": "export type * from \"./far\";\nexport type * from \"./deep\";\nexport const own = 1;\n",
+    "far.ts": "export const same = 1;\nexport const far = 2;\n",
+    "deep.ts": "export const same = 2;\nexport const deep = 3;\n"
+  },
+  {
+    "main.ts": "import * as ns from \"./mid\";\nns;\n",
+    "mid.ts": "export type * from \"./far\";\nexport * from \"./far\";\n",
+    "far.ts": "export const far = 2;\n"
   }
 ]

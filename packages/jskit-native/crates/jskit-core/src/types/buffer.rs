@@ -35,6 +35,12 @@ pub const TYPES_F_DECLARATION: u32 = 2;
 /// from a file whose buffer has the bit. Without it, a record that says
 /// value exports one.
 pub const TYPES_F_TYPE_EXPORTS: u32 = 4;
+
+/// A bit of the header's flags word, beside `TYPES_F_TYPE_EXPORTS`: the
+/// module may export a name as a type alone for a reason other than
+/// `export type * from`, whose names are members of a namespace import
+/// all the same.
+pub const TYPES_F_TYPE_NAMES: u32 = 8;
 pub const TYPES_H_TYPE_COUNT: usize = 3;
 pub const TYPES_H_MEMBER_COUNT: usize = 4;
 pub const TYPES_H_SYMBOL_COUNT: usize = 5;

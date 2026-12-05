@@ -308,6 +308,11 @@ impl ForeignTypes {
         (self.shared.words[TYPES_H_FLAGS] & TYPES_F_TYPE_EXPORTS) != 0
     }
 
+    /// Whether it may for a reason other than `export type * from`.
+    pub fn exports_type_names(&self) -> bool {
+        (self.shared.words[TYPES_H_FLAGS] & TYPES_F_TYPE_NAMES) != 0
+    }
+
     /// How many names the file exports.
     pub fn export_count(&self) -> u32 {
         self.shared.words[TYPES_H_EXPORT_COUNT]

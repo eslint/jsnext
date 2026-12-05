@@ -51,6 +51,7 @@ import {
 	TYPES_F_DECLARATION,
 	TYPES_F_MODULE,
 	TYPES_F_TYPE_EXPORTS,
+	TYPES_F_TYPE_NAMES,
 	TYPES_H_FLAGS,
 	TYPES_H_IMPORTS_BASE,
 	TYPES_H_IMPORT_COUNT,
@@ -743,6 +744,15 @@ export class TypesBuilder {
 	 */
 	markTypeExports(): void {
 		this.#flags |= TYPES_F_TYPE_EXPORTS;
+	}
+
+	/**
+	 * Notes that the module may export a name as a type alone by
+	 * something other than `export type * from`.
+	 * @returns Nothing.
+	 */
+	markTypeNames(): void {
+		this.#flags |= TYPES_F_TYPE_EXPORTS | TYPES_F_TYPE_NAMES;
 	}
 
 	/**

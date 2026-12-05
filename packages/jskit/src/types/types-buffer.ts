@@ -149,6 +149,16 @@ export const TYPES_F_DECLARATION = 2;
  */
 export const TYPES_F_TYPE_EXPORTS = 4;
 
+/**
+ * A bit of the header's flags word, beside `TYPES_F_TYPE_EXPORTS`: the
+ * module may export a name as a type alone for a reason other than
+ * `export type * from`. A name that statement exports is a type alone
+ * to whoever imports it, and a member all the same of the object a
+ * namespace import binds, so a module with the first bit and not this
+ * one has the members its records say.
+ */
+export const TYPES_F_TYPE_NAMES = 8;
+
 //-----------------------------------------------------------------------------
 // Records
 //-----------------------------------------------------------------------------

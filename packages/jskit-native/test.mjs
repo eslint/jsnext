@@ -983,6 +983,12 @@ x; b.d; N.v; L.y; L.z;`,
 			"class A {}\nfunction A2() {}\nexport { A2 as B };\nexport type { A as B };",
 			'import { K } from "./base";\nexport type { K };\nexport * as inner from "./base";',
 			'export type * as all from "./base";',
+			'export type * from "./base";\nexport type * from "./plain";',
+			'export type * from "./base";\nexport * from "./plain";',
+			'export type * from "./stars";\nexport const top = 1;',
+			'export * from "./stars";',
+			'export { own } from "./stars";',
+			'import { own } from "./stars";\nexport { own };',
 			'export * as all from "./base";',
 			'export * from "./base";',
 			'export { K } from "./base";',
@@ -1001,7 +1007,14 @@ x; b.d; N.v; L.y; L.z;`,
 			assertParity(() => typesOf(code));
 			assertParity(() =>
 				typesOf(code, {
-					imports: { "./base": base, "./plain": plain },
+					imports: {
+						"./base": base,
+						"./plain": plain,
+						"./stars": typesOf(
+							'export type * from "./base";\nexport const own = 1;',
+							{ imports: { "./base": base } },
+						),
+					},
 				}),
 			);
 		}
