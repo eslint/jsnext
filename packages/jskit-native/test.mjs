@@ -936,6 +936,46 @@ x; b.d; N.v; L.y; L.z;`,
 		assertParity(() => typesOf(matching, { globals, imports, lib: false }));
 	});
 
+	test("inferTypes parity: a module that may export a type alone", () => {
+		const typesOf = (code, options) => {
+			const parsed = jskit.parse(code);
+
+			return jskit.inferTypes(parsed, jskit.analyze(parsed), options);
+		};
+		const base = typesOf(
+			"class K {}\nexport type { K };\nexport const v = 1;",
+		);
+		const plain = typesOf("export class K {}\nexport default class {}");
+
+		for (const code of [
+			"class A {}\nexport type { A };\nexport const own = 1;",
+			"class A {}\nexport { type A };\nexport const own = 1;",
+			'export type * from "./base";\nexport const own = 1;',
+			'export type * as all from "./base";',
+			'export * as all from "./base";',
+			'export * from "./base";',
+			'export { K } from "./base";',
+			'export { K as L, v } from "./plain";',
+			'import type { K } from "./plain";\nexport { K };',
+			'import { type K } from "./plain";\nexport { K as L };',
+			'import type D from "./plain";\nexport default D;',
+			'import D, * as all from "./base";\nexport default D;\nexport { all };',
+			'import type * as all from "./plain";\nexport { all };',
+			'import r = require("./plain");\nexport { r };',
+			'import { K } from "./base";\nexport { K };',
+			'import { K } from "./base";\nexport const x = 1;',
+			'import type { K } from "./plain";\nimport { type K as B } from "./plain";\nexport const x: K | B = null!;\nexport * from "./plain";',
+			"declare const v: 1;",
+		]) {
+			assertParity(() => typesOf(code));
+			assertParity(() =>
+				typesOf(code, {
+					imports: { "./base": base, "./plain": plain },
+				}),
+			);
+		}
+	});
+
 	test("inferTypes parity: a generic global several scripts declare", () => {
 		const typesOf = (code, options) => {
 			const parsed = jskit.parse(code);

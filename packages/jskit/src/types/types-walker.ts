@@ -2612,6 +2612,10 @@ export class TypesWalker {
 			this.#builder.markDeclaration();
 		}
 
+		if (isModule && this.#exportsTypes(list, size)) {
+			this.#builder.markTypeExports();
+		}
+
 		// Each `export * from` with a buffer, to list after the named exports.
 		const stars: ForeignSource[] = [];
 
@@ -3334,6 +3338,145 @@ export class TypesWalker {
 		}
 
 		this.#exportStars(stars, starSpecifiers);
+	}
+
+	/**
+	 * Whether the module may export a name as a type alone: it writes
+	 * `export type`, on a statement or on one name; it exports a name
+	 * it imported with `import type`, by `import =`, or from a file
+	 * that may do the same; or it exports again from such a file. The
+	 * names are matched as written, which is exact at the top level of
+	 * a module: nothing there shadows an import.
+	 * @param list The program's statement list.
+	 * @param size How many statements it has.
+	 * @returns `true` when it may.
+	 */
+	#exportsTypes(list: number, size: number): boolean {
+		const reader = this.#reader;
+		const typed = new Set<string>();
+
+		for (let i = 0; i < size; i++) {
+			const statement = reader.listItem(list, i);
+
+			if (reader.kind(statement) === N_TSImportEqualsDeclaration) {
+				const id = reader.field(statement, NODE_A);
+
+				if (id !== 0 && reader.kind(id) === N_Identifier) {
+					typed.add(this.#ast.name(id));
+				}
+
+				continue;
+			}
+
+			if (reader.kind(statement) !== N_ImportDeclaration) {
+				continue;
+			}
+
+			const every =
+				(reader.flags(statement) & NF_TYPE_ONLY) !== 0 ||
+				this.#sourceExportsTypes(reader.field(statement, NODE_B));
+			const specifiers = reader.field(statement, NODE_A);
+			const count = reader.listSize(specifiers);
+
+			for (let j = 0; j < count; j++) {
+				const specifier = reader.listItem(specifiers, j);
+
+				if (every || (reader.flags(specifier) & NF_TYPE_ONLY) !== 0) {
+					typed.add(
+						this.#ast.name(
+							reader.field(
+								specifier,
+								reader.kind(specifier) === N_ImportSpecifier
+									? NODE_B
+									: NODE_A,
+							),
+						),
+					);
+				}
+			}
+		}
+
+		for (let i = 0; i < size; i++) {
+			const statement = reader.listItem(list, i);
+			const declaration = reader.field(statement, NODE_A);
+
+			switch (reader.kind(statement)) {
+				case N_ExportAllDeclaration:
+					if (
+						(reader.flags(statement) & NF_TYPE_ONLY) !== 0 ||
+						(declaration === 0 &&
+							this.#sourceExportsTypes(
+								reader.field(statement, NODE_B),
+							))
+					) {
+						return true;
+					}
+
+					break;
+
+				case N_ExportDefaultDeclaration:
+					if (
+						reader.kind(declaration) === N_Identifier &&
+						typed.has(this.#ast.name(declaration))
+					) {
+						return true;
+					}
+
+					break;
+
+				case N_ExportNamedDeclaration: {
+					if (declaration !== 0) {
+						break;
+					}
+
+					const from = reader.field(statement, NODE_C);
+
+					if (
+						(reader.flags(statement) & NF_TYPE_ONLY) !== 0 ||
+						(from !== 0 && this.#sourceExportsTypes(from))
+					) {
+						return true;
+					}
+
+					const specifiers = reader.field(statement, NODE_B);
+					const count = reader.listSize(specifiers);
+
+					for (let j = 0; j < count; j++) {
+						const specifier = reader.listItem(specifiers, j);
+						const local = reader.field(specifier, NODE_A);
+
+						if (
+							(reader.flags(specifier) & NF_TYPE_ONLY) !== 0 ||
+							(from === 0 &&
+								reader.kind(local) === N_Identifier &&
+								typed.has(this.#ast.name(local)))
+						) {
+							return true;
+						}
+					}
+
+					break;
+				}
+
+				default:
+					break;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Whether the buffer given for a module says it may export a name
+	 * as a type alone.
+	 * @param node The specifier's `Literal` node.
+	 * @returns `true` when a buffer was given and says so.
+	 */
+	#sourceExportsTypes(node: number): boolean {
+		return (
+			this.#moduleTypes(this.#ast.literalString(node))?.exportsTypes ===
+			true
+		);
 	}
 
 	/**

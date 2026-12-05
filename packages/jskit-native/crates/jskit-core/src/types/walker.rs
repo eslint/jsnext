@@ -1946,6 +1946,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.builder.mark_declaration();
         }
 
+        if is_module && self.exports_types(list, size) {
+            self.builder.mark_type_exports();
+        }
+
         // Each `export * from` with a buffer, to list after the named exports.
         let mut stars: Vec<usize> = Vec::new();
 
@@ -17681,6 +17685,115 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.import_sources.insert(specifier, source);
 
         source
+    }
+
+    /// Whether the module may export a name as a type alone: it writes
+    /// `export type`, on a statement or on one name; it exports a name
+    /// it imported with `import type`, by `import =`, or from a file
+    /// that may do the same; or it exports again from such a file. The
+    /// names are matched as written, which is exact at the top level of
+    /// a module: nothing there shadows an import.
+    fn exports_types(&self, list: u32, size: u32) -> bool {
+        let ast = self.ast;
+        let mut typed: HashSet<Vec<u16>> = HashSet::new();
+
+        for i in 0..size {
+            let statement = ast.raw_list_item(list, i);
+
+            if ast.kind(statement) == N_TS_IMPORT_EQUALS_DECLARATION {
+                let id = ast.field(statement, NODE_A);
+
+                if id != 0 && ast.kind(id) == N_IDENTIFIER {
+                    typed.insert(ast.name(id).to_vec());
+                }
+
+                continue;
+            }
+
+            if ast.kind(statement) != N_IMPORT_DECLARATION {
+                continue;
+            }
+
+            let every = (ast.flags(statement) & NF_TYPE_ONLY) != 0
+                || self.source_exports_types(ast.field(statement, NODE_B));
+            let specifiers = ast.field(statement, NODE_A);
+
+            for j in 0..ast.raw_list_size(specifiers) {
+                let specifier = ast.raw_list_item(specifiers, j);
+
+                if every || (ast.flags(specifier) & NF_TYPE_ONLY) != 0 {
+                    let local = if ast.kind(specifier) == N_IMPORT_SPECIFIER {
+                        NODE_B
+                    } else {
+                        NODE_A
+                    };
+
+                    typed.insert(ast.name(ast.field(specifier, local)).to_vec());
+                }
+            }
+        }
+
+        for i in 0..size {
+            let statement = ast.raw_list_item(list, i);
+            let declaration = ast.field(statement, NODE_A);
+
+            match ast.kind(statement) {
+                N_EXPORT_ALL_DECLARATION => {
+                    if (ast.flags(statement) & NF_TYPE_ONLY) != 0
+                        || (declaration == 0
+                            && self.source_exports_types(ast.field(statement, NODE_B)))
+                    {
+                        return true;
+                    }
+                }
+
+                N_EXPORT_DEFAULT_DECLARATION => {
+                    if ast.kind(declaration) == N_IDENTIFIER
+                        && typed.contains(&ast.name(declaration).to_vec())
+                    {
+                        return true;
+                    }
+                }
+
+                N_EXPORT_NAMED_DECLARATION if declaration == 0 => {
+                    let from = ast.field(statement, NODE_C);
+
+                    if (ast.flags(statement) & NF_TYPE_ONLY) != 0
+                        || (from != 0 && self.source_exports_types(from))
+                    {
+                        return true;
+                    }
+
+                    let specifiers = ast.field(statement, NODE_B);
+
+                    for j in 0..ast.raw_list_size(specifiers) {
+                        let specifier = ast.raw_list_item(specifiers, j);
+                        let local = ast.field(specifier, NODE_A);
+
+                        if (ast.flags(specifier) & NF_TYPE_ONLY) != 0
+                            || (from == 0
+                                && ast.kind(local) == N_IDENTIFIER
+                                && typed.contains(&ast.name(local).to_vec()))
+                        {
+                            return true;
+                        }
+                    }
+                }
+
+                _ => {}
+            }
+        }
+
+        false
+    }
+
+    /// Whether the buffer given for a module, named by its `Literal`
+    /// node, says it may export a name as a type alone.
+    fn source_exports_types(&self, node: u32) -> bool {
+        let text = self.ast.literal_string(node);
+
+        self.module_types(&text[..])
+            .is_some_and(|types| types.exports_types())
     }
 
     /// The buffer given for the module an `export … from` names. The

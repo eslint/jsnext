@@ -1418,13 +1418,16 @@ indexes into their own record sections; optional ID fields store `id + 1` so
 
 Little-endian 32-bit words throughout. The header is 29 words
 (`TYPES_H_*`); two words are reserved for a future imports section (see
-[Future affordances](#future-affordances)). The flags word has two bits.
+[Future affordances](#future-affordances)). The flags word has three bits.
 `TYPES_F_MODULE`: the file has an `import` or an `export` at its top
 level, so its exports section lists what it exports and not
 [globals](#globals-from-other-files). `TYPES_F_DECLARATION`: the walk
 was told the file is a declaration file, whose namespaces are all
 ambient; `Types` reads the file the same way unless it is told
 otherwise, since the buffer's claims hold for the file read that way.
+`TYPES_F_TYPE_EXPORTS`: the module may export a name as a type alone
+that its export record calls a value, which is said under
+[Exports](#exports).
 
 ```text
 header          29 words                  TYPES_H_*
@@ -1538,6 +1541,22 @@ The section is what lets a name another file imports
 be followed into this buffer without this file's syntax tree, and it is
 written from what the two passes already bound to the scope symbols, so it
 costs one pass over the program's top-level statements.
+
+A record's meaning bits say what the name is where it is declared, and
+that is not always what the file exports of it: `export type { C }` of
+a class exports the type and no value, and the record of `C` says both.
+Nothing that imports the name by name is misled, since a value read of
+it is an error the checker reports. The list of a namespace import's
+names is the one reader that has to know, so the header says it for the
+whole file, `TYPES_F_TYPE_EXPORTS`, where it may be so: the module
+writes `export type` on a statement or a name; it exports, in a list
+or by default, a name it imported with `import type`, by `import =`,
+or from a file whose buffer has the bit; or it exports again, by name or
+with `export *`, from such a file. The names are matched as written,
+which is exact at the top level of a module, where nothing shadows an
+import. `export * as ns` passes nothing on: the namespace is a value
+whatever is in it. Without the bit, a record that says value exports
+one.
 
 A **module** lists what its `export` declarations name: a declaration
 exported where it is written, a name exported after it under whatever name
@@ -2885,6 +2904,24 @@ TNext>`, has them in the library's own type parameters, and is
     private or protected member is the union's only where every
     constituent has it from one declaration — a class and its subclass —
     which is asked of the member's ID.
+
+A **namespace import**, `import * as ns from "./other"`, is a
+reference to a file and no record of this buffer says what it has. Its
+names are every value the file exports, and the exports section of that
+file's buffer lists them in the order the checker binds them: the
+function declarations, then the rest as written, then what each
+`export *` brings that is not yet named, `default` never among those.
+So the list is read straight from the buffer `Types` is given under
+the specifier in its `imports` option, each record with `EXF_VALUE`
+by its name. It is `null` wherever the buffer may not be the whole
+answer: none was given; the file is no module, or declares one by name;
+its header has `TYPES_F_TYPE_EXPORTS`; a record has no meaning bit,
+which says "not known" — a name exported again from a file no buffer
+was given for, or `export import`; an `export *` leads to a file it
+was not given; or this file, or one of the `globals`, declares a
+module by name, which may add to what the file exports. A file that
+ends in `export =` is not asked this way at all: the walk types the
+import as the value assigned.
 
 ### The type arguments a query fills in
 

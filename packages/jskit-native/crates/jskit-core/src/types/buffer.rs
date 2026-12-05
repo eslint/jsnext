@@ -25,6 +25,16 @@ pub const TYPES_F_MODULE: u32 = 1;
 /// buffer's claims hold for the file read that way, so whatever asks it
 /// a question reads the file the same way.
 pub const TYPES_F_DECLARATION: u32 = 2;
+
+/// A bit of the header's flags word: the module may export a name as a
+/// type alone that its export record calls a value. An export record
+/// says what the name means where it is declared, and
+/// `export type { C }` of a class exports no value all the same. Set
+/// for a module that writes `export type`, that exports a name it
+/// imported with `import type` or by `import =`, or that exports again
+/// from a file whose buffer has the bit. Without it, a record that says
+/// value exports one.
+pub const TYPES_F_TYPE_EXPORTS: u32 = 4;
 pub const TYPES_H_TYPE_COUNT: usize = 3;
 pub const TYPES_H_MEMBER_COUNT: usize = 4;
 pub const TYPES_H_SYMBOL_COUNT: usize = 5;

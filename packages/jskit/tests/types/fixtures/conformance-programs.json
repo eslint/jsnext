@@ -502,5 +502,60 @@
     "main.ts": "import { theirs as a, I } from \"./other\";\nimport { theirs as b } from \"./third\";\ndeclare const i: I;\ni[a];\ni[b];\ni;\ninterface J { [a]: 1; [b]: 2 }\ndeclare const j: J;\nj[a];\nj[b];\nj;",
     "other.ts": "export const theirs: unique symbol = Symbol(); export const made = Symbol(\"m\");\nexport interface I { [theirs]: 1; plain: 2 }",
     "third.ts": "export const theirs: unique symbol = Symbol(); export const made = Symbol(\"m\");"
+  },
+  {
+    "main.ts": "import * as ns from \"./other\";\nns;",
+    "other.ts": "export const a = 1;\nexport function f() {}\nexport class C {}\nexport interface I {}\nexport type T = 1;\nexport namespace N { export const z = 1; }\nexport namespace Only { export interface Q {} }\nexport enum E { X }\nexport declare const enum CE { Y }\nexport default function () {}\nexport function g() {}\nexport let l = 1, v = 2;"
+  },
+  {
+    "main.ts": "import * as ns from \"./other\";\nns;",
+    "other.ts": "const a = 1; function f() {} class C {} interface I {} type T = 1;\nexport { a as b, f, C, I, T };\nexport const z = 1;\nexport { a as default };"
+  },
+  {
+    "main.ts": "import * as ns from \"./two\";\nns;",
+    "two.ts": "export const a = 1;\nexport * from \"./other\";\nexport * as inner from \"./other\";\nexport function late() {}",
+    "other.ts": "export const a = 2;\nexport const b = 2;\nexport default 1;\nexport interface I {}\nexport function f() {}"
+  },
+  {
+    "main.ts": "import * as ns from \"./two\";\nns;",
+    "two.ts": "export { a, I, f as g } from \"./other\";\nimport { b } from \"./other\";\nexport { b };\nexport const own = 1;\nimport type { a as ta } from \"./other\";\nexport { ta };\nexport type { b as tb } from \"./other\";",
+    "other.ts": "export const a = 2;\nexport const b = 2;\nexport default 1;\nexport interface I {}\nexport function f() {}"
+  },
+  {
+    "main.ts": "import * as ns from \"./two\";\nns;",
+    "two.ts": "export { a } from \"pkg\";\nexport const own = 1;"
+  },
+  {
+    "main.ts": "import * as ns from \"./two\";\nns;",
+    "two.ts": "export * from \"pkg\";\nexport const own = 1;"
+  },
+  {
+    "main.ts": "import * as ns from \"./two\";\nns;",
+    "two.ts": "const o = { a: 1 };\nexport = o;"
+  },
+  {
+    "main.ts": "import * as ns from \"./two\";\ndeclare module \"./two\" { export const extra: number; }\nns;",
+    "two.ts": "export const own = 1;"
+  },
+  {
+    "main.ts": "import * as ns from \"./two\";\nns;",
+    "two.ts": "export function f() {}\nexport namespace f { export const x = 1; }\nexport class K {}\nexport interface K { m(): void }\nexport const v = 1;\nexport type v = 1;\nexport declare function over(a: string): void;\nexport const mid = 1;\nexport declare function over(a: number): void;"
+  },
+  {
+    "main.ts": "import * as ns from \"./two\";\nns;",
+    "two.ts": "export type { A };\nclass A {}\nexport const own = 1;\nexport declare const d: number;\nexport abstract class Ab {}\nexport import req = Inner.x;\nnamespace Inner { export const x = 1; }\nexport var hoisted = 1;\nexport const { p, q: [r] } = { p: 1, q: [2] };"
+  },
+  {
+    "main.ts": "import * as ns from \"./two\";\nns;",
+    "two.ts": "const own = 1;"
+  },
+  {
+    "main.ts": "import * as ns from \"./two\";\nns;",
+    "two.d.ts": "export const own: number;\ndeclare const hidden: number;\nexport function f(): void;\ninterface I {}\nexport { hidden as shown };"
+  },
+  {
+    "main.ts": "import * as ns from \"./two\";\nns.inner; ns.again; ns.N;",
+    "two.ts": "export * as inner from \"./other\";\nimport * as again from \"./other\";\nexport { again };\nexport namespace N { export const z = 1; export function y() {} }",
+    "other.ts": "export const a = 2;\nexport function f() {}\nexport default 1;"
   }
 ]

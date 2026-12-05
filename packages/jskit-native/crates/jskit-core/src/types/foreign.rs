@@ -302,6 +302,12 @@ impl ForeignTypes {
         (self.shared.words[TYPES_H_FLAGS] & TYPES_F_MODULE) != 0
     }
 
+    /// Whether the file may export a name as a type alone that its
+    /// export record calls a value: `export type { C }` of a class.
+    pub fn exports_types(&self) -> bool {
+        (self.shared.words[TYPES_H_FLAGS] & TYPES_F_TYPE_EXPORTS) != 0
+    }
+
     /// How many names the file exports.
     pub fn export_count(&self) -> u32 {
         self.shared.words[TYPES_H_EXPORT_COUNT]

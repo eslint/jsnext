@@ -50,6 +50,7 @@ import {
 	TYPES_H_DEPRECATED_COUNT,
 	TYPES_F_DECLARATION,
 	TYPES_F_MODULE,
+	TYPES_F_TYPE_EXPORTS,
 	TYPES_H_FLAGS,
 	TYPES_H_IMPORTS_BASE,
 	TYPES_H_IMPORT_COUNT,
@@ -734,6 +735,14 @@ export class TypesBuilder {
 	 */
 	markDeclaration(): void {
 		this.#flags |= TYPES_F_DECLARATION;
+	}
+
+	/**
+	 * Notes that the module may export a name as a type alone.
+	 * @returns Nothing.
+	 */
+	markTypeExports(): void {
+		this.#flags |= TYPES_F_TYPE_EXPORTS;
 	}
 
 	/**
