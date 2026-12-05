@@ -1093,6 +1093,33 @@ x; b.d; N.v; L.y; L.z;`,
 		}
 	});
 
+	test("inferTypes parity: what a class has for being a function", () => {
+		const typesOf = (code, options) => {
+			const parsed = jskit.parse(code);
+
+			return jskit.inferTypes(parsed, jskit.analyze(parsed), options);
+		};
+		const script = typesOf(
+			"interface Function { toString(): 5; extra: 6 }",
+		);
+		const sources = [
+			"class Box<T> { v!: T; get(): T { return this.v; } }\nclass Two<A, B> { a!: A; b!: B }\nabstract class Abs<T> { abstract m(): T }\nclass Kid extends Box<string> {}\nBox.prototype; Box.prototype.v; Box.prototype.get(); Two.prototype; Two.prototype.b; Abs.prototype; Kid.prototype; Kid.prototype.v;",
+			"const E = class<T> { v!: T };\nconst N = class Named<T> { v!: T };\nclass Outer<T> { static In = class<U> { u!: U } }\nfunction f<T>() { class L<U> { u!: U; t!: T } return L.prototype; }\nnamespace Space { export class Held<T> { v!: T } }\nE.prototype; N.prototype; Outer.In.prototype; f(); Space.Held.prototype; Outer.prototype;",
+			'class Plain { x = 1 }\nclass Base { static toString(): 7 { return 7; } }\nclass Kid extends Base {}\nclass Grand extends Kid {}\nclass Gen<T> { v!: T }\nclass GenKid extends Gen<string> {}\nPlain.toString; Plain.toString(); Plain["toString"](); Plain.caller; Plain.arguments; Plain.extra; Kid.toString(); Grand.toString(); Grand.arguments; GenKid.toString(); Plain.bind; Plain.call; Plain.apply; Plain.hasOwnProperty;',
+			"declare function mix<T>(b: T): T;\ndeclare const k: string;\nclass Arr extends Array<number> {}\nclass M extends mix(Object) {}\nclass N {}\nnamespace N { export const toString = 1 }\nclass O { static [k] = 1 }\nclass P extends O {}\nArr.toString(); M.toString(); N.toString; O.toString; P.toString;",
+			'class C { a = 1 }\ninterface Function { toString(): 5 }\ninterface String { charAt(): 5 }\nC.toString(); C.toString; "a".charAt(); (1).toFixed();',
+			'export {};\nclass C { a = 1 }\ndeclare global { interface Function { toString(): 5 } interface String { charAt(): 5 } }\nC.toString(); "a".charAt(); (1).toFixed();',
+			"export class Box<T> { v!: T }\nexport default class Def<T> { v!: T }\nBox.prototype; Def.prototype; Box.toString();",
+		];
+
+		for (const code of sources) {
+			for (const globals of [[], [script]]) {
+				assertParity(() => typesOf(code, { globals }));
+				assertParity(() => typesOf(code, { globals, lib: false }));
+			}
+		}
+	});
+
 	test("inferTypes parity: every import of a module that ends in export =", () => {
 		const typesOf = (code, options) => {
 			const parsed = jskit.parse(code);

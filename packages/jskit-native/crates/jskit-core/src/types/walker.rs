@@ -8315,6 +8315,67 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         TYPE_NONE
     }
 
+    /// Whether a node is a class declaration at the top level of the
+    /// file, exported or not.
+    fn is_top_class(&self, node: u32) -> bool {
+        let ast = self.ast;
+        let body = ast.field(ast.root, NODE_A);
+
+        if ast.kind(node) != N_CLASS_DECLARATION {
+            return false;
+        }
+
+        (0..ast.raw_list_size(body)).any(|i| {
+            let statement = ast.raw_list_item(body, i);
+            let kind = ast.kind(statement);
+
+            statement == node
+                || ((kind == N_EXPORT_NAMED_DECLARATION || kind == N_EXPORT_DEFAULT_DECLARATION)
+                    && ast.field(statement, NODE_A) == node)
+        })
+    }
+
+    /// Whether every static member a class's constructor has is one the
+    /// walk can name: the class and each class it extends is declared in
+    /// this file, with no static member under a key the walk cannot name
+    /// and no namespace of its name.
+    fn closed_statics(&self, type_id: u32, depth: u32) -> bool {
+        let instance = self.builder.type_field(type_id, TY_DATA1);
+
+        if depth == 0
+            || self.constructors.get(&instance) != Some(&type_id)
+            || self.open_statics.contains(&instance)
+            || self.merges_namespace(type_id)
+        {
+            return false;
+        }
+
+        let pool = self.builder.type_field(instance, TY_DATA0);
+
+        for i in 0..self.builder.pool_count(pool) {
+            let mut extended = self.builder.pool_item(pool, i);
+
+            // A base written with type arguments is a reference.
+            if (self.builder.type_field(extended, TY_SHAPE) & TYS_REFERENCE) != 0 {
+                let named = self.builder.type_field(extended, TY_SYMBOL) - 1;
+                let target = self.builder.symbol_field(named, SY_TARGET);
+
+                if self.builder.symbol_field(named, SY_ORIGIN) != TYO_LOCAL || target == 0 {
+                    return false;
+                }
+
+                extended = self.builder.declared_type(target - 1);
+            }
+
+            match self.constructors.get(&extended) {
+                Some(&base) if self.closed_statics(base, depth - 1) => {}
+                _ => return false,
+            }
+        }
+
+        true
+    }
+
     /// Whether a namespace merges with what a type is the value of, and
     /// so may export a member of any name.
     fn merges_namespace(&self, type_id: u32) -> bool {
@@ -8537,8 +8598,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let count = self.builder.pool_count(pool);
 
                 // And it is a function, with a `prototype` of its own:
-                // the class's instances, where the class has no type
-                // parameters to stand `any` in for. Its `name` and
+                // the class's instances, with `any` for each type
+                // parameter the class has. Its `name` and
                 // `length` are `Function`'s where it extends nothing,
                 // and a base's answer where it extends. Not where a
                 // static member under a key with no name, or a namespace
@@ -8552,15 +8613,36 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                     if prototype {
                         let handle = self.builder.type_field(instance, TY_NODE);
-
-                        // The parameters are named when the walk is done.
-                        return if handle != 0
-                            && self.type_parameters(self.ast.node_at_handle(handle)) == 0
-                        {
-                            instance
+                        let named = self.builder.type_field(instance, TY_SYMBOL);
+                        let list = if handle == 0 {
+                            0
                         } else {
-                            TYPE_NONE
+                            self.type_parameters(self.ast.node_at_handle(handle))
                         };
+
+                        if handle == 0 || list == 0 {
+                            return if handle == 0 { TYPE_NONE } else { instance };
+                        }
+
+                        // A class declared inside another declaration is
+                        // named with that one's type parameters, and a
+                        // class expression by what it is assigned to.
+                        if named == 0 || !self.is_top_class(self.ast.node_at_handle(handle)) {
+                            return TYPE_NONE;
+                        }
+
+                        // `Box<any>`, for a `class Box<T>`.
+                        let args: Vec<u32> =
+                            self.parameter_types(list).iter().map(|_| TYPE_ANY).collect();
+                        let pool = self.builder.pool_list(&args);
+
+                        return self.builder.intern_type(
+                            TYF_OBJECT,
+                            TYS_REFERENCE,
+                            named,
+                            pool,
+                            TYPE_NONE,
+                        );
                     }
 
                     if count == 0 {
@@ -8624,6 +8706,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                             return found;
                         }
                     }
+                }
+
+                // What no class on the way declares is the function's:
+                // `toString`, and what every object has. Not `call`,
+                // `bind`, or `apply`, which are typed by whether the
+                // checker is asked to be strict about them.
+                if !is_ascii_name(name, "call")
+                    && !is_ascii_name(name, "bind")
+                    && !is_ascii_name(name, "apply")
+                    && self.closed_statics(type_id, depth)
+                {
+                    return self.library_member("Function", name, depth);
                 }
             }
 
@@ -17809,6 +17903,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return TYPE_NONE;
         };
         let units: Vec<u16> = name.encode_utf16().collect();
+
+        // What the file itself adds to the interface is not read here.
+        if self.adds_to_global(&units) {
+            return TYPE_NONE;
+        }
+
         let declared = self.foreign_declared(source, &units);
 
         if declared == TYPE_NONE {

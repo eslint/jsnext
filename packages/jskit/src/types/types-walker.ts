@@ -10114,8 +10114,8 @@ export class TypesWalker {
 
 				/*
 				 * And it is a function, with a `prototype` of its own:
-				 * the class's instances, where the class has no type
-				 * parameters to stand `any` in for. Its `name` and
+				 * the class's instances, with `any` for each type
+				 * parameter the class has. Its `name` and
 				 * `length` are `Function`'s where it extends nothing,
 				 * and a base's answer where it extends. Not where a
 				 * static member under a key with no name, or a namespace
@@ -10135,14 +10135,40 @@ export class TypesWalker {
 
 					if (name === "prototype") {
 						const handle = builder.typeField(instance, TY_NODE);
+						const named = builder.typeField(instance, TY_SYMBOL);
+						const list =
+							handle === 0
+								? 0
+								: this.#typeParameters(
+										typeNodeAtHandle(this.#reader, handle),
+									);
 
-						// The parameters are named when the walk is done.
-						return handle !== 0 &&
-							this.#typeParameters(
+						if (handle === 0 || list === 0) {
+							return handle === 0 ? TYPE_NONE : instance;
+						}
+
+						/*
+						 * `Box<any>`, for a `class Box<T>`. A class
+						 * declared inside another declaration is named
+						 * with that one's type parameters, and a class
+						 * expression by what it is assigned to.
+						 */
+						return named === 0 ||
+							!this.#isTopClass(
 								typeNodeAtHandle(this.#reader, handle),
-							) === 0
-							? instance
-							: TYPE_NONE;
+							)
+							? TYPE_NONE
+							: builder.internType(
+									TYF_OBJECT,
+									TYS_REFERENCE,
+									named,
+									builder.poolList(
+										this.#parameterTypes(list).map(
+											() => TYPE_ANY,
+										),
+									),
+									TYPE_NONE,
+								);
 					}
 
 					if (count === 0) {
@@ -10225,6 +10251,21 @@ export class TypesWalker {
 						}
 					}
 				}
+
+				/*
+				 * What no class on the way declares is the function's:
+				 * `toString`, and what every object has. Not `call`,
+				 * `bind`, or `apply`, which are typed by whether the
+				 * checker is asked to be strict about them.
+				 */
+				if (
+					name !== "call" &&
+					name !== "bind" &&
+					name !== "apply" &&
+					this.#closedStatics(type, depth)
+				) {
+					return this.#libraryMember("Function", name, depth);
+				}
 			}
 
 			return TYPE_NONE;
@@ -10251,6 +10292,92 @@ export class TypesWalker {
 		}
 
 		return TYPE_NONE;
+	}
+
+	/**
+	 * Whether a node is a class declaration at the top level of the
+	 * file, exported or not.
+	 * @param node The node index.
+	 * @returns `true` when it is one.
+	 */
+	#isTopClass(node: number): boolean {
+		const reader = this.#reader;
+		const body = reader.field(reader.root, NODE_A);
+		const size = reader.listSize(body);
+
+		if (reader.kind(node) !== N_ClassDeclaration) {
+			return false;
+		}
+
+		for (let i = 0; i < size; i++) {
+			const statement = reader.listItem(body, i);
+			const kind = reader.kind(statement);
+
+			if (
+				statement === node ||
+				((kind === N_ExportNamedDeclaration ||
+					kind === N_ExportDefaultDeclaration) &&
+					reader.field(statement, NODE_A) === node)
+			) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Whether every static member a class's constructor has is one the
+	 * walk can name: the class and each class it extends is declared in
+	 * this file, with no static member under a key the walk cannot
+	 * name and no namespace of its name.
+	 * @param type The constructor's type ID.
+	 * @param depth How many bases remain to follow.
+	 * @returns `true` when a name none of them declares is no static
+	 *      member.
+	 */
+	#closedStatics(type: number, depth: number): boolean {
+		const builder = this.#builder;
+		const instance = builder.typeField(type, TY_DATA1);
+
+		if (
+			depth === 0 ||
+			this.#constructors.get(instance) !== type ||
+			this.#openStatics.has(instance) ||
+			this.#mergesNamespace(type)
+		) {
+			return false;
+		}
+
+		const pool = builder.typeField(instance, TY_DATA0);
+		const count = builder.poolCount(pool);
+
+		for (let i = 0; i < count; i++) {
+			let extended = builder.poolItem(pool, i);
+
+			// A base written with type arguments is a reference.
+			if ((builder.typeField(extended, TY_SHAPE) & TYS_REFERENCE) !== 0) {
+				const named = builder.typeField(extended, TY_SYMBOL) - 1;
+				const target = builder.symbolField(named, SY_TARGET);
+
+				if (
+					builder.symbolField(named, SY_ORIGIN) !== TYO_LOCAL ||
+					target === 0
+				) {
+					return false;
+				}
+
+				extended = builder.declaredType(target - 1);
+			}
+
+			const base = this.#constructors.get(extended);
+
+			if (base === undefined || !this.#closedStatics(base, depth - 1)) {
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	/**
@@ -21019,6 +21146,11 @@ export class TypesWalker {
 		const source = this.#library;
 
 		if (source === null) {
+			return TYPE_NONE;
+		}
+
+		// What the file itself adds to the interface is not read here.
+		if (this.#addsToGlobal(name)) {
 			return TYPE_NONE;
 		}
 

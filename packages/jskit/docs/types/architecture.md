@@ -1056,12 +1056,15 @@ x: string)` adds `x` to the class's member run where the constructor
   class of the file declares is read off that value as it is read off
   the library's class itself: `Arr.from` is `Array.from`, with
   whatever a script given adds to `ArrayConstructor`. A computed
-  static key has no record. A class is a function too, and three of
-  what that gives it are read: `Sub.prototype` is the class's
-  instances, the extending class's own and never a base's, for a class
-  with no type parameters — the checker's `Box<any>` for a
-  `class Box<T>` has no record to be — and `Sub.name` and
-  `Sub.length` are `Function`'s, a `string` and a `number` read
+  static key has no record. A class is a function too, and what
+  that gives it is read: `Sub.prototype` is the class's
+  instances, the extending class's own and never a base's, with
+  `any` for each type parameter the class has, `Box<any>` for a
+  `class Box<T>` — a reference made for the read, and only for a
+  class declared at the top level of the file, since a class inside a
+  generic function or class is named with that one's parameters too
+  and a class expression by what it is assigned to — and `Sub.name`
+  and `Sub.length` are `Function`'s, a `string` and a `number` read
   from the library's buffer, where the class extends nothing. A class
   that extends asks its bases in turn, so a base's `static length` is
   found first and a chain of the file's classes ends at `Function`;
@@ -1070,9 +1073,17 @@ x: string)` adds `x` to the class's member run where the constructor
   the name is not compared. None of the three is answered where a
   static member may be under the name unseen: a class in
   `#openStatics`, and one a namespace merges with, which may export
-  it. Nothing else the class does not declare is claimed — not
-  `bind`, `call`, `apply`, or `toString`, and nothing off a
-  function, which an assignment may give a member of its own.
+  it. Any other name `Function` declares — `toString`, `caller`,
+  `arguments` — is read from the library's buffer too, where the
+  class and every class it extends is the file's own with every
+  static member named, so that no class on the way can have the name.
+  Not `bind`, `call`, or `apply`, which the checker types by
+  whether it was asked to be strict about them, not what `Function`
+  inherits from `Object`, and nothing off a function, which an
+  assignment may give a member of its own. No member of a library
+  interface is read this way in a file that itself declares the
+  interface's name, at its top level or in a `declare global` block:
+  what it adds there is overloads the read would have to order.
 - **`this`** is the instance type of the class around it — the record
   itself, where the checker has a `this` type constrained to it — inside
   the value of an instance member: a method, an accessor, the constructor,
