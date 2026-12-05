@@ -1824,5 +1824,8 @@
   },
   {
     "main.ts": "export {};\ninterface I { m(a: string): 1; m(a: number): 2 }\ndeclare const i: I;\ndeclare const o: { (a: string): 1; (a: number): 2 };\ni.m.call(i, \"a\");\ni.m.call(i, 1);\no.call(null, 1);\no.call(null, \"a\");\n"
+  },
+  {
+    "main.ts": "export {};\ntype A = string[];\ntype AA = A;\ntype R = readonly number[];\ntype G<T> = T[];\ntype O = [2?];\ntype Wrap<T extends unknown[]> = [0, ...T];\nclass C<T extends unknown[]> { x!: [0, ...T]; }\ndeclare const a: [1, ...([2] | AA)];\ndeclare const b: [1, ...R];\ndeclare const c: [...G<boolean>, 1];\ndeclare const d: [...A];\ndeclare const e: readonly [...R];\ndeclare const f: [...([2] | string[]), 1, 3];\ndeclare const g: [...([2?] | A), 1];\ndeclare const h: [...O, 1];\ndeclare const i: Wrap<[1, 2]>;\ndeclare const j: [1, ...Later];\ntype Later = bigint[];\ndeclare const k: [...([2] | [3, ...number[]]), 1];\ndeclare const l: [1?, ...[2]];\ndeclare const m: [1, ...readonly number[]];\na; b; c; d; e; f; g; h; i; j; k; l; m;\na[0]; a[1]; b[1]; c[0]; d[0]; e[0]; f[0]; f[1]; f[2]; j[1]; k[0]; k[1]; m[1];\na.length; b.length; c.length; d.length; f.length; g.length; h.length; i.length; k.length; l.length; new C<[1, 2]>().x.length;\nconst [p, q] = f; p; q;\nfor (const x of a) { x; }\nfunction fn(...args: [1, ...A]) { args; args[1]; args.length; }\n"
   }
 ]
