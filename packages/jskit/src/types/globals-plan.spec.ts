@@ -100,7 +100,7 @@ export as namespace U; export default function () {}`,
 					},
 				),
 			),
-		).toEqual({ names: ["v", "global"], modules: ["pkg"], unknown: false });
+		).toEqual({ names: ["v"], modules: ["pkg"], unknown: false });
 		expect(
 			declaredNamesOf(parse(`const { p } = { p: 1 };`, { source: true }))
 				.unknown,
@@ -284,8 +284,56 @@ describe("planGlobals()", () => {
 		).toEqual({ late: [true, false], named: [false, true] });
 	});
 
+	it("reads a file of globals listed first as any file an import leads to", () => {
+		const first =
+			"export const b = 1; declare global { interface B { n: 1 } }";
+
+		expect(
+			planOf({
+				"/b.ts": first,
+				"/a.ts":
+					"import { b } from './b'; declare global { const x: typeof b; const y: B }",
+			}),
+		).toEqual({ late: [false, false], named: [true, false] });
+
+		// The imported file writes a name a later one declares.
+		expect(
+			planOf({
+				"/b.ts": first,
+				"/a.ts":
+					"import { b } from './b'; declare global { const x: typeof b }",
+				"/c.ts": "declare const n: 1;",
+			}),
+		).toBeNull();
+
+		// Through a file between, and with a later file to name.
+		expect(
+			planOf(
+				{
+					"/b.ts": first,
+					"/a.ts":
+						"import { m } from './m'; declare global { const x: typeof m; const l: Later }",
+					"/c.ts": "interface Later { s: 1 }",
+				},
+				[],
+				{ "/m.ts": "import { b } from './b'; export const m = b;" },
+			),
+		).toEqual({ late: [false, true, false], named: [true, false, true] });
+
+		// Inferred again, its buffer when read is not the one it keeps.
+		expect(
+			planOf({
+				"/b.ts":
+					"export const b = 1; declare global { const early: Later }",
+				"/a.ts":
+					"import { b } from './b'; declare global { const x: typeof b }",
+				"/c.ts": "interface Later { s: 1 }",
+			}),
+		).toBeNull();
+	});
+
 	it("has no plan for a turn that is not known, or a file that is cached or cannot be read", () => {
-		// An import that leads to a file of globals.
+		// An import that leads to a file of globals listed after.
 		expect(
 			planOf({
 				"/a.ts":
