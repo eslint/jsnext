@@ -937,9 +937,17 @@ TNext>` for a `Generator<number>`. A base that is an array is
           `number | { b: number }` for `{ [text]: 1, a: { b: 1 } }`,
           where it has a property each of them lacks: a string is a
           subtype of `{ length: number }`. Two written alike are
-          listed once, and two that differ are not answered, since
-          the checker gives each the other's properties as
-          `undefined`; neither is one beside `{}`, an array, a
+          listed once. Two that differ are each listed, with the
+          properties the others have and it lacks after its own, in
+          the order the literals first write them, optional and
+          `undefined`, as the checker reads them together:
+          `number | { b: number; d?: undefined } | { d: number; b?: undefined }`
+          for `{ [text]: 1, a: { b: 1 }, c: { d: 2 } }`. Two with
+          the same properties of the same types in another order are
+          the first. That is answered where every property of each
+          is a string, a number, a bigint, a boolean, or `null`,
+          and not for a literal with another literal or `undefined`
+          in it; neither is one answered beside `{}`, an array, a
           class, or an interface. The `typeId` is `TYPE_NONE` for a
           literal with any other property — any other array, a tuple,
           any other object literal, an accessor, a function with no

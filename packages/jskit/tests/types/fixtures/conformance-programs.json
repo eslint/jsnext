@@ -720,5 +720,77 @@
   },
   {
     "main.ts": "export {};\ntype R = [1, ...R2]; type R2 = [2, ...R3]; type R3 = [3];\ndeclare const r: R; r; r.length;\ntype Loop = [1, ...Loop];\ndeclare const l: Loop; l;\nfunction g(...args: [1, ...R3]) { args; args.length; }\nconst lit = [1, 2] as const; type L = typeof lit; declare const tl: [0, ...L]; tl; tl.length;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const text: string;\nconst o = { [text]: 1, a: { b: 1 }, c: { d: 2 } };\no;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const text: string;\nconst o = { [text]: 1, a: { x: 1 }, b: { y: \"s\" }, c: { z: true, x: 2 } };\no;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const text: string;\nconst o = { [text]: { b: 1 }, c: { d: 2 } };\no;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const text: string;\nconst o = { [text]: { b: 1 }, c: { b: \"s\" } };\no;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const text: string;\nconst o = { [text]: { a: 1, b: \"s\" }, c: { b: \"t\", a: 2 } };\no;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const text: string;\nconst o = { [text]: { b: 1 }, c: { b: 2, d: 3 } };\no;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const text: string;\nconst o = { [text]: { b: 1 }, c: { d: 2 }, e: { b: 5 }, f: \"s\", g: null };\no;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const text: string;\nconst o = { [text]: { b: null }, c: { d: 2 } };\no;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const text: string;\nconst o = { [text]: { b: undefined }, c: { d: 2 } };\no;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const text: string;\nconst o = { [text]: { b: { n: 1 } }, c: { d: 2 } };\no;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const n: number;\nconst o = { [n]: { b: 1 }, 0: { d: 2 }, c: { e: 1 } };\no;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const text: string;\nconst o = { [text]: \"s\", a: { length: 1 }, c: { d: 2 } };\no;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const text: string;\nconst p = { b: 1 };\nconst o = { [text]: p, c: { d: 2 } };\no;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const text: string;\nconst o = { [text]: { a: 1, b: \"s\" }, c: { b: \"t\", a: 2 }, e: { z: 1 } };\no;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const text: string;\nconst o = { [text]: { x: 1 }, c: { x: \"s\", y: 1 } };\no;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const text: string;\nconst p = { b: 1 };\nconst o = { [text]: { ...p }, c: { d: 2 } };\no;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const s: symbol;\nconst o = { [s]: { b: 1 }, [Symbol.iterator]: { d: 2 } };\no;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const text: string;\nlet n = 1;\nconst o = { [text]: { b: n }, c: { d: text } };\no;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const text: string;\nconst o = { [text]: { b: 1 }, [text + \"x\"]: { d: 2 } };\no;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const text: string;\nconst o = { [text]: { a: 1, b: \"s\" }, c: { b: 1, a: \"s\" } };\no;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const text: string;\nconst o = { [text]: { b: null }, c: { b: 1 }, e: { d: 1 } };\no;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const text: string;\nconst o = { [text]: { b: true }, c: { b: false }, e: { d: 1n } };\no;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const text: string;\nconst o = { [text]: undefined, a: { b: 1 }, c: { d: 2 }, e: true };\no;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const text: string;\nconst o = { [text]: { a: 1 }, p: { b: 1 }, q: { a: 2, b: 3 }, r: { c: \"s\", a: 1 } };\no;"
   }
 ]

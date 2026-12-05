@@ -30,6 +30,7 @@ import {
 	SY_SPECIFIER,
 	TM_FLAGS,
 	TMF_INDEX_KEYED,
+	TMF_OPTIONAL,
 	TM_NAME,
 	TM_NODE,
 	TM_TYPE,
@@ -44,6 +45,7 @@ import {
 	TYF_UNION,
 	TYPES_H_STRING_COUNT,
 	TYPE_INTRINSIC_COUNT,
+	TYPE_UNDEFINED,
 	TYPE_SYMBOL_WORDS,
 	TYPE_WORDS,
 	TYO_LIB,
@@ -617,6 +619,58 @@ export class TypesOverlay extends TypesBufferReader {
 			run,
 			types.length,
 			this.typeField(source, TY_NODE),
+		);
+		this.#derived.set(key, type);
+
+		return type;
+	}
+
+	/**
+	 * An object type of the buffer's with members added that it lacks,
+	 * each optional and `undefined`, made the first time it is asked
+	 * for: `{ b: number; d?: undefined }` for `{ b: number }`. That is
+	 * what the checker makes of an object literal read beside others
+	 * that have the members. The copy has no node: it is what no
+	 * expression writes.
+	 * @param source The ID of the object type copied.
+	 * @param missing The string ID of each member's name, in order.
+	 * @returns The copy's type ID, the same for the same two.
+	 */
+	widenedObject(source: number, missing: readonly number[]): number {
+		const key = `${source}?${missing.join(",")}`;
+		const known = this.#derived.get(key);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		const first = this.typeField(source, TY_MEMBER_FIRST);
+		const count = this.typeField(source, TY_MEMBER_COUNT);
+		const run = this.memberCount + this.#members.length / MEMBER_WORDS;
+		const type = this.typeCount + this.#records.length / TYPE_WORDS;
+
+		for (let i = 0; i < count; i++) {
+			this.#members.push(
+				this.memberField(first + i, TM_NAME),
+				this.memberField(first + i, TM_TYPE),
+				this.memberField(first + i, TM_FLAGS),
+				this.memberField(first + i, TM_NODE),
+			);
+		}
+
+		for (let i = 0; i < missing.length; i++) {
+			this.#members.push(missing[i], TYPE_UNDEFINED, TMF_OPTIONAL, 0);
+		}
+
+		this.#records.push(
+			this.typeField(source, TY_FLAGS),
+			this.typeField(source, TY_SHAPE),
+			this.typeField(source, TY_SYMBOL),
+			this.typeField(source, TY_DATA0),
+			this.typeField(source, TY_DATA1),
+			run,
+			count + missing.length,
+			0,
 		);
 		this.#derived.set(key, type);
 
