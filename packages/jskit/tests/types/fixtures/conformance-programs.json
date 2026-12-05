@@ -1556,5 +1556,23 @@
     "main.ts": "export {};\ndeclare global { interface Box { p: 3; q: 4 } }\ndeclare const b: Box;\nb.p;\nb.q;\n",
     "script.ts": "interface Box { p: 1 }\n",
     "second.ts": "interface Box { p: 2 }\n"
+  },
+  {
+    "main.ts": "import d, { f, g, h, k } from \"pkg\";\nimport * as ns from \"pkg\";\nimport { c } from \"x.css\";\nf;\nf(1);\nf(\"s\");\ng;\ng(\"s\");\ng(true);\nh(\"s\");\nh(1);\nh(true);\nk;\nd;\nd(1);\nns.f;\nns.f(\"s\");\nc;\nc(1);\n",
+    "pkg.d.ts": "declare module \"pkg\" {\n\texport function f(a: number): 1;\n\texport function g(a: string): string;\n\tfunction h(a: string): 1;\n\tfunction h(a: any): 2;\n\tfunction k(): 1;\n\texport default function d(a: number): 1;\n}\ndeclare module \"pkg\" {\n\texport function f(a: string): 2;\n\texport function g(a: number): number;\n\texport function g(a: boolean): boolean;\n\tfunction h(a: number): 3;\n\tfunction h(a: any): 4;\n\texport default function d(a: string): 2;\n}\ndeclare module \"*.css\" {\n\tfunction c(a: number): 1;\n}\ndeclare module \"*.css\" {\n\tfunction c(a: string): 2;\n}\n"
+  },
+  {
+    "main.ts": "import { f, m } from \"pkg\";\nimport { f as again } from \"./mid\";\nf;\nf(\"s\");\nf(1);\nf(true);\nm;\nm(1);\nm(\"s\");\nm(true);\nagain;\nagain(1);\n",
+    "mid.ts": "export { f } from \"pkg\";\n",
+    "a.d.ts": "declare module \"pkg\" {\n\tfunction f(a: any): 1;\n\tfunction m(a: number): 1;\n}\ndeclare module \"pkg\" {\n\tfunction f(a: string): 2;\n}\ndeclare module \"pkg\" {\n\tfunction f(a: number): 3;\n}\n",
+    "aug.ts": "export {};\ndeclare module \"pkg\" { function m(a: string): 2; }\ndeclare module \"pkg\" { function m(a: boolean): 3; }\n"
+  },
+  {
+    "main.ts": "import { v, w, n, c, t } from \"pkg\";\nimport { f, g } from \"other\";\nv;\nw;\nn;\nc;\nf;\ng;\nt;\nt(\"a\", \"b\");\n",
+    "pkg.d.ts": "declare module \"pkg\" {\n\tconst v: () => 1;\n\tfunction w(): 1;\n\tfunction n(): 1;\n\tfunction c(): 1;\n\tfunction t<T>(a: T): T;\n}\ndeclare module \"pkg\" {\n\tconst v: (a: string) => 2;\n\tconst w: number;\n\tfunction n(a: string): 2;\n\tnamespace n { const x: 1; }\n\tinterface c { a: 1 }\n\tfunction c(a: string): 2;\n\tfunction t<T>(a: T, b: T): T[];\n}\ndeclare module \"other\" {\n\tfunction f(a: number): 1;\n\tfunction g(a: number): 1;\n\texport { f };\n}\ndeclare module \"other\" {\n\tfunction f(a: string): 2;\n\tfunction g(a: string): 2;\n\texport { f, g };\n}\n"
+  },
+  {
+    "main.ts": "gf;\ngf(1);\ngf(\"s\");\ngo(\"s\");\nexport {};\n",
+    "g.d.ts": "export {};\ndeclare global { function gf(a: number): 1; function go(a: any): 1; }\ndeclare global { function gf(a: string): 2; function go(a: string): 2; }\n"
   }
 ]
