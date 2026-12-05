@@ -506,5 +506,11 @@
   "export {};\nclass A extends Array<string> { static a = 1 }\nclass B extends A { static b = 2 }\nB.from; B.a; B.b; B.of;",
   "export {};\nclass K { static s = 1; i = 2 }\nclass L extends K {}\nK.name; K.prototype; K.length; L.s; L.name; K.call; K.bind; K.apply; K.toString;",
   "export {};\nclass U extends Uint8Array {}\nclass S extends Set<number> {}\nclass R extends RegExp {}\nU.from; U.BYTES_PER_ELEMENT; U.of; S.prototype; R.lastMatch; R.prototype;",
-  "export {};\nclass G<T> extends Array<T> { static make<T>(): G<T> { return new G<T>(); } }\nclass H extends G<string> {}\nG.from; G.of(1); G.make; H.of; H.isArray(1); H.make<number>();\nconst K = class extends Promise<void> {};\nK.resolve; K.reject;"
+  "export {};\nclass G<T> extends Array<T> { static make<T>(): G<T> { return new G<T>(); } }\nclass H extends G<string> {}\nG.from; G.of(1); G.make; H.of; H.isArray(1); H.make<number>();\nconst K = class extends Promise<void> {};\nK.resolve; K.reject;",
+  "class Base { static s = 1; b = 1 }\nclass Sub extends Base { static t = 2; c = 2 }\nabstract class A { abstract m(): void }\ndeclare class D { d: 1 }\nconst K = class Inner {};\nBase.name; Base.length; Sub.name; Sub.length; A.name; D.name; K.name;\nBase.prototype; Sub.prototype; A.prototype; D.prototype; K.prototype;\nSub.bind; Sub.call; Sub.apply; Sub.toString;",
+  "class Arr extends Array<number> {}\nclass E extends Error {}\nclass I { a = 1 }\ninterface I { b: 2 }\nclass Box<T> { v!: T }\nArr.prototype; Arr.name; Arr.length; E.name; E.prototype; I.prototype; I.name;\nBox.prototype; Box.name; Box.length;",
+  "class Sub { m() { return 1 } }\nconst p = Sub.prototype;\nconst n = Sub.name.length;\np.m(); Sub.prototype.m(); n; Sub.name.toUpperCase();\nfunction f() {}\nf.name; f.prototype;",
+  "class A { static length = 'x' as const }\nclass B extends A {}\nclass C extends B { static override name = 'c' }\nclass Own { static length = 5; static name = 'x' }\nB.length; C.length; C.name; B.name; Own.length; Own.name; C.prototype;",
+  "declare const k: string;\nclass O { static [k] = 1 }\nclass P extends O {}\nO.name; O.prototype; O.length; P.name; P.length; P.prototype;\nclass N {}\nnamespace N { export const extra = 1 }\nN.name; N.prototype; N.length; N.extra;",
+  "declare function mix<T>(b: T): T;\ndeclare const Unknown: any;\nclass M extends mix(Object) {}\nclass U extends Unknown {}\nM.name; M.prototype; U.name; U.prototype;"
 ]

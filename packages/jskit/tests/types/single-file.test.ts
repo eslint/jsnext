@@ -1924,14 +1924,14 @@ S.anything; S.known; S["x-y"]; new S().inst;`);
 		});
 	});
 
-	it("never answers for a member a function has of its own", () => {
+	it("answers a member a function has of its own before the signature", () => {
 		const types = statementTypes(`class S { static [k: string]: number }
 declare const f: { (): void; [k: string]: number };
 S.name; S.prototype; S.call; S.toString; f.x;`);
 
 		expect(types).toEqual({
-			"S.name": "unknown",
-			"S.prototype": "unknown",
+			"S.name": "string",
+			"S.prototype": "S",
 			"S.call": "unknown",
 			"S.toString": "unknown",
 			"f.x": "unknown",

@@ -109,13 +109,13 @@ B.of; B.a; B.b; B.isArray(1);`),
 		).toEqual(["7", "7", "boolean"]);
 	});
 
-	it("is not known for prototype, a member no one declares, or without the library", () => {
+	it("is not known for a name of Function's, a member no one declares, or without the library", () => {
 		expect(
 			statements(`class Arr extends Array<number> {}
 class Plain {}
 class Sub extends Plain {}
-Arr.prototype; Arr.nothing; Plain.name; Sub.prototype;`),
-		).toEqual(["unknown", "unknown", "unknown", "unknown"]);
+Arr.prototype; Arr.name; Arr.nothing; Plain.name; Sub.prototype;`),
+		).toEqual(["Arr", "unknown", "unknown", "string", "Sub"]);
 		expect(
 			statements(
 				"class Arr extends Array<number> {}\nArr.isArray; Arr.of;",

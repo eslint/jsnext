@@ -1323,6 +1323,25 @@ x; b.d; N.v; L.y; L.z;`,
 		}
 	});
 
+	test("inferTypes parity: a class's name, length, and prototype", () => {
+		const sources = [
+			"class Base { static s = 1; b = 1 } class Sub extends Base { static t = 2; c = 2 } abstract class A { abstract m(): void } declare class D { d: 1 } const K = class Inner {}; Base.name; Base.length; Sub.name; Sub.length; A.name; D.name; K.name; Base.prototype; Sub.prototype; A.prototype; D.prototype; K.prototype; Sub.bind; Sub.call; Sub.apply; Sub.toString;",
+			"class Arr extends Array<number> {} class E extends Error {} class I { a = 1 } interface I { b: 2 } class Box<T> { v!: T } Arr.prototype; Arr.name; Arr.length; E.name; E.prototype; I.prototype; I.name; Box.prototype; Box.name; Box.length;",
+			"class Sub { m() { return 1 } } const p = Sub.prototype; const n = Sub.name.length; p.m(); Sub.prototype.m(); n; Sub.name.toUpperCase(); function f() {} f.name; f.prototype;",
+			"class A { static length = 'x' as const } class B extends A {} class C extends B { static override name = 'c' } class Own { static length = 5; static name = 'x' } B.length; C.length; C.name; B.name; Own.length; Own.name; C.prototype;",
+			"declare const k: string; class O { static [k] = 1 } class P extends O {} O.name; O.prototype; O.length; P.name; P.length; P.prototype; class N {} namespace N { export const extra = 1 } N.name; N.prototype; N.length; N.extra;",
+			"declare function mix<T>(b: T): T; declare const Unknown: any; class M extends mix(Object) {} class U extends Unknown {} M.name; M.prototype; U.name; U.prototype;",
+		];
+
+		for (const code of sources) {
+			const parsed = jskit.parse(code);
+			const scope = jskit.analyze(parsed);
+
+			assertParity(() => jskit.inferTypes(parsed, scope));
+			assertParity(() => jskit.inferTypes(parsed, scope, { lib: false }));
+		}
+	});
+
 	test("inferTypes parity: what a member run leaves out", () => {
 		const typesOf = (code, options) => {
 			const parsed = jskit.parse(code);
