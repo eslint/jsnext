@@ -129,9 +129,9 @@ export interface ProgramHost<Id> {
 	 * what a file listed after it declares. Where none of them writes a
 	 * module specifier the host is asked for each once, and only one
 	 * that names a later file and is named by another is inferred twice.
-	 * So it is where one imports another listed before it, as long as
-	 * that one names no later file: list a file of `globals` before the
-	 * files that import it.
+	 * So it is where one imports another, wherever each is listed: the
+	 * imported one is inferred first, as long as it names no file
+	 * inferred after it and no two import each other.
 	 */
 	globals?: Iterable<Id>;
 

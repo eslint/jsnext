@@ -636,7 +636,7 @@ describe("the globals of a program", () => {
 			),
 		).toEqual(["/i.ts", "/m.ts", "/j.ts", "/n.ts"]);
 
-		// A file of globals that another imports is read as before.
+		// A file of globals that another imports, listed after it.
 		expect(
 			readsOf(
 				{
@@ -644,6 +644,19 @@ describe("the globals of a program", () => {
 						"import { b } from './j'; declare global { const x: typeof b; }",
 					"/j.ts":
 						"export const b = 1; declare global { interface B { c: 1 } }",
+				},
+				["/i.ts", "/j.ts"],
+			),
+		).toEqual(["/i.ts", "/j.ts"]);
+
+		// Two that import each other have no turn to take first.
+		expect(
+			readsOf(
+				{
+					"/i.ts":
+						"import { b } from './j'; export const a = 1; declare global { const x: typeof b; }",
+					"/j.ts":
+						"import { a } from './i'; export const b = 1; declare global { const y: typeof a; }",
 				},
 				["/i.ts", "/j.ts"],
 			),
@@ -864,7 +877,23 @@ describe("the globals of a program", () => {
 		}
 	});
 
-	it("are read once where one imports another listed before it", () => {
+	it("are read once where one imports another, wherever each is listed", () => {
+		/**
+		 * Every order of a list.
+		 * @param list The list.
+		 * @returns Each order.
+		 */
+		function ordersOf(list: string[]): string[][] {
+			return list.length <= 1
+				? [list]
+				: list.flatMap((item, i) =>
+						ordersOf([
+							...list.slice(0, i),
+							...list.slice(i + 1),
+						]).map(rest => [item, ...rest]),
+					);
+		}
+
 		const first =
 			"export const b = 1; declare global { interface B { n: 1 } }";
 		const programs: Record<string, string>[] = [
@@ -897,39 +926,170 @@ describe("the globals of a program", () => {
 					"import { m } from './m'; declare global { const x: typeof m; const y: B }",
 				"/m.ts": "import { b } from './b'; export const m = b;",
 			},
+
+			// Two that import one, beside a script.
+			{
+				"/a.ts":
+					"import { b } from './b'; import { d } from './d'; declare global { const x: typeof b; const w: typeof d }",
+				"/d.ts":
+					"import { b } from './b'; export const d = b; declare global { const y: B }",
+				"/b.ts": first,
+				"/c.ts": "interface Lone { c: 3 }\ndeclare const z: Lone;",
+			},
 		];
 
-		for (const sources of programs) {
-			const globals = Object.keys(sources).filter(id => id !== "/m.ts");
-			const planned = hostOf(sources, { globals });
-			const files = inferProgramTypes([], planned.host);
+		// Inferred again: the imported file could name what is not made yet.
+		const again: Record<string, string>[] = [
+			{
+				"/a.ts":
+					"import { b } from './b'; declare global { const x: typeof b; interface A { k: 1 } }",
+				"/b.ts": "export const b = 1; declare global { const y: A }",
+			},
+			{
+				"/a.ts":
+					"import { b } from './b'; declare global { const x: typeof b; interface Settings { a: B } }",
+				"/b.ts":
+					"import { c } from './c'; export const b = c; declare global { interface B { n: C } interface Settings { b: 2 } }",
+				"/c.ts":
+					"export const c = 3; declare global { interface C { m: 1 } interface Settings { c: 3 } }",
+			},
 
-			// Each file is asked for once.
-			expect(planned.read.slice().sort()).toEqual(
-				Object.keys(sources).sort(),
-			);
+			// The importing file is, and the imported one is not.
+			{
+				"/a.ts":
+					"import { b } from './b'; declare global { const x: typeof b; interface Settings { a: 1 } }",
+				"/d.ts":
+					"export {}; declare global { interface Settings { d: 4 } }",
+				"/b.ts": first,
+			},
+		];
 
-			/*
-			 * A module one of them declares leaves no plan, and the two
-			 * whole rounds are what a plan has to make.
-			 */
-			const rounds = hostOf(
+		for (const sources of [...programs, ...again]) {
+			const listed = Object.keys(sources).filter(id => id !== "/m.ts");
+
+			for (const globals of ordersOf(listed)) {
+				const planned = hostOf(sources, { globals });
+				const files = inferProgramTypes([], planned.host);
+
+				// Each file is asked for once.
+				if (programs.includes(sources)) {
+					expect(planned.read.slice().sort(), globals.join()).toEqual(
+						Object.keys(sources).sort(),
+					);
+				}
+
+				/*
+				 * A module one of them declares leaves no plan, and the two
+				 * whole rounds are what a plan has to make.
+				 */
+				const rounds = hostOf(
+					{
+						...sources,
+						"/mod.ts":
+							"declare module 'unused-zz' { export const v: 1; }",
+					},
+					{ globals: [...globals, "/mod.ts"] },
+				);
+				const whole = inferProgramTypes([], rounds.host);
+
+				for (const id of Object.keys(sources)) {
+					expect(
+						Array.from(new Uint8Array(files.get(id)!.types)),
+						`${id} of ${globals.join()}`,
+					).toEqual(Array.from(new Uint8Array(whole.get(id)!.types)));
+				}
+			}
+		}
+	});
+
+	it("are, for a chain of imports, what listing each after what it imports makes", () => {
+		const sources: Record<string, string> = {
+			"/a.ts":
+				"import { b } from './b'; declare global { const x: typeof b; const viaA: B }",
+			"/b.ts":
+				"import { c } from './c'; export const b = c; declare global { interface B { n: C } }",
+			"/c.ts":
+				"export const c = 3; declare global { interface C { m: 1 } }",
+		};
+		const bytes = (globals: string[], more: string[] = []): number[][] => {
+			const { host, read } = hostOf(
 				{
 					...sources,
 					"/mod.ts":
 						"declare module 'unused-zz' { export const v: 1; }",
 				},
-				{ globals: [...globals, "/mod.ts"] },
+				{ globals: [...globals, ...more] },
 			);
-			const whole = inferProgramTypes([], rounds.host);
+			const files = inferProgramTypes([], host);
 
-			for (const id of Object.keys(sources)) {
-				expect(
-					Array.from(new Uint8Array(files.get(id)!.types)),
-					id,
-				).toEqual(Array.from(new Uint8Array(whole.get(id)!.types)));
+			// Each is asked for once, where there is a plan.
+			if (more.length === 0) {
+				expect(read.slice().sort(), globals.join()).toEqual(
+					Object.keys(sources).sort(),
+				);
 			}
+
+			return Object.keys(sources).map(id =>
+				Array.from(new Uint8Array(files.get(id)!.types)),
+			);
+		};
+
+		/*
+		 * Listed so, the first round of two has made each buffer a
+		 * later file reads. Listed any other way it has not, and the
+		 * two rounds leave `C` a name the first file cannot follow.
+		 */
+		const whole = bytes(["/c.ts", "/b.ts", "/a.ts"], ["/mod.ts"]);
+
+		for (const globals of [
+			["/c.ts", "/b.ts", "/a.ts"],
+			["/a.ts", "/b.ts", "/c.ts"],
+			["/b.ts", "/a.ts", "/c.ts"],
+			["/b.ts", "/c.ts", "/a.ts"],
+			["/a.ts", "/c.ts", "/b.ts"],
+			["/c.ts", "/a.ts", "/b.ts"],
+		]) {
+			expect(bytes(globals), globals.join()).toEqual(whole);
 		}
+	});
+
+	it("are given in the order listed, whichever is inferred first", () => {
+		const sources = {
+			"/a.ts":
+				"import { b } from './b'; declare global { const x: typeof b; interface Settings { a: 1 } }",
+			"/b.ts":
+				"export const b = 1; declare global { interface B { n: 1 } }",
+			"/d.ts":
+				"export {}; declare global { interface Settings { d: 4 } }",
+			"/main.ts": "export {}; declare const s: Settings; s.a; s.d; s;",
+		};
+		const names = (globals: string[]): string[] => {
+			const { host } = hostOf(sources, { globals });
+			const files = inferProgramTypes(["/main.ts"], host);
+			const main = files.get("/main.ts")!;
+			const queries = new Types(main.types, main.parsed, {
+				globals: globals.map(id => files.get(id)!.types),
+			});
+			const body = toAST(main.parsed).body;
+			const last = body[body.length - 1];
+
+			// The imported file's turn is first, wherever it is listed.
+			expect([...files.keys()].indexOf("/b.ts"), globals.join()).toBe(0);
+			expect(statements(main), globals.join()).toEqual([
+				"1",
+				"4",
+				"Settings",
+			]);
+
+			return last.type === "ExpressionStatement"
+				? (queries.getPropertyNames(last.expression) ?? [])
+				: [];
+		};
+
+		// The blocks' members in the order of the list.
+		expect(names(["/a.ts", "/d.ts", "/b.ts"])).toEqual(["a", "d"]);
+		expect(names(["/d.ts", "/a.ts", "/b.ts"])).toEqual(["d", "a"]);
+		expect(names(["/b.ts", "/d.ts", "/a.ts"])).toEqual(["d", "a"]);
 	});
 
 	it("are read once where there is one, and once where they are kept", () => {

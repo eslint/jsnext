@@ -2170,18 +2170,29 @@ each specifier to. A file an earlier turn inferred is not inferred
 again by a later one that imports it too: every word of it was counted
 in the earlier turn, so it names nothing declared after that.
 
-An import may lead to another file of `globals`. Listed before the
-importing file and inferred once, that file has the buffer it keeps by
-the time it is read, so the turn reads it as any file an earlier turn
-inferred, and counts the words of that file's turn with its own. Where
-the importing file is inferred twice, its first inference is handed the
-buffers of the files of `globals` before it, which it would otherwise
-infer again for itself.
+An import may lead to another file of `globals`. That file's turn is
+taken first, wherever the two are listed: the plan's `order` walks the
+imports between the files of `globals` depth first and puts each after
+what it imports, and the rest stay in the order listed. "Later" in the
+three cases above is by that order, not the list's. Inferred once, the
+imported file has the buffer it keeps by the time it is read, so the
+importing turn reads it as any file an earlier turn inferred, and counts
+the words of that file's turn with its own. Where the importing file is
+inferred twice, its first inference is handed the buffers of the files
+of `globals` inferred before it, which it would otherwise infer again
+for itself. Only the turns move: the buffers a file is given are in the
+order the files are listed, since that is the order the declarations of
+one name merge in. For a chain of imports listed out of order the plan
+writes what the same files listed in the order of their imports write,
+which is more than the two rounds make of them as listed: there the
+first round has not made a buffer by the time a later-listed file's
+draft is read, and a name two files away is left unfollowed.
 
 There is no plan, and the two rounds run as described above, where a
-turn is not known ahead: an import leads to a file of `globals` listed
-after the importing one, which would be inferred inside the turn, or to
-one listed before that is itself inferred again, or to a cached file, whose
+turn is not known ahead: an import leads to a file of `globals` that
+is itself inferred again, since it could name what a file inferred after
+it declares, the importing file among them, or two files of `globals`
+import each other, or an import leads to a cached file, whose
 buffer was made with globals nothing here knows; or one file of
 `globals` declares a module while any of them imports, since a
 declared module stands in for the file a specifier means once its
