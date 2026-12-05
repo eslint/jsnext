@@ -3093,6 +3093,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut interfaces: HashMap<Vec<u16>, Vec<u32>> = HashMap::new();
         let mut first: HashMap<(bool, Vec<u16>), u32> = HashMap::new();
         let mut namespaces: Vec<(u32, Vec<u32>)> = Vec::new();
+        let mut worldwide: Vec<u32> = Vec::new();
 
         for (i, &block) in blocks.iter().enumerate() {
             let list = self.block_list(block);
@@ -3132,9 +3133,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     -1
                 };
 
-                // A block of no namespace the walk reads is read by itself.
+                // A block of no namespace the walk reads is read by itself,
+                // but for the `declare global` blocks written beside each
+                // other, which are the blocks of one namespace.
                 if found == -1 {
-                    if kind == N_TS_MODULE_DECLARATION {
+                    if kind != N_TS_MODULE_DECLARATION {
+                        continue;
+                    }
+
+                    if ast.kind(id) == N_IDENTIFIER
+                        && ast.is_global_module(statement)
+                        && worldwide.len() < 31
+                    {
+                        worldwide.push(statement);
+                    } else {
                         self.share_blocks(&[statement], u32::from(inside));
                     }
 
@@ -3212,6 +3224,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             self.share_blocks(&nodes, bits);
+        }
+
+        // Every one of them is ambient.
+        if !worldwide.is_empty() {
+            self.share_blocks(&worldwide, (1u32 << worldwide.len()) - 1);
         }
     }
 

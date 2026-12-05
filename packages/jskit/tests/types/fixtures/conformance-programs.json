@@ -882,5 +882,66 @@
   },
   {
     "main.ts": "export {};\nclass X { m(a: string): void {} }\ninterface X { m(a: number): void }\ndeclare const x: X;\nx.m;\nx.m(1);"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface A { a: 1 } }\ndeclare global { interface A { b: 2 } }\ndeclare const x: A;\nx;"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface A { a: 1 } interface A { b: 2 } }\ndeclare const x: A;\nx;"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface A { a: 1 } }\ninterface A { b: 2 }\ndeclare const x: A;\nx;"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { class A { a: 1 } }\ndeclare global { interface A { b: 2 } }\ndeclare const x: A;\nx;"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Foo { a: 1 } interface Bar { z: 1 } }\ndeclare global { interface Foo { b: 2 } }\ndeclare const x: Foo;\ndeclare const y: Bar;\nx;\ny;"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface A { a: 1 } }\ndeclare global { interface A { b: 2 } }\ndeclare global { interface A { c: 3; a: 1 } }\ndeclare const x: A;\nx;"
+  },
+  {
+    "main.ts": "export {};\ninterface B { z: 0 }\ndeclare global { interface A { a: 1 } }\ndeclare global { interface A extends B { b: 2 } }\ndeclare const x: A;\nx;"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface A<T> { a: T } }\ndeclare global { interface A<T> { b: T[] } }\ndeclare const x: A<string>;\nx;"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Array<T> { first: T } }\ndeclare global { interface Array<T> { second: T[] } }\ndeclare const x: string[];\nx.first;\nx.second;\nx.length;"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface String { one: 1 } }\ndeclare global { interface String { two: 2 } }\n\"s\".one;\n\"s\".two;\n\"s\".length;"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface A { m(a: string): string; p: 1 } }\ndeclare global { interface A { m(a: number): number; q: 2 } }\ndeclare const x: A;\nx.m;\nx.p;\nx.q;\nx.m(1);"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface A { a: 1 } var A: { new (): A; s: 1 }; }\ndeclare global { interface A { b: 2 } var other: A; }\nA;\nother;\nA.s;\nother.b;\nnew A();"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { namespace NS { interface I { a: 1 } const v: 1; } }\ndeclare global { namespace NS { interface I { b: 2 } const w: I; } }\ndeclare const x: NS.I;\nx;\nNS.v;\nNS.w;"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface A { a: 1 } }\ndeclare global { interface B { held: A } const made: B; type T = A; }\ndeclare const x: B;\nx.held;\nmade;\nmade.held.a;\ndeclare const t: T;\nt;"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { class A { a: 1 } }\ndeclare global { class A { b: 2 } }\ndeclare const x: A;\nx;"
+  },
+  {
+    "main.ts": "import \"./glob\";\ndeclare const x: A;\nx;\nx.a;\nx.b;",
+    "glob.ts": "export {};\ndeclare global { interface A { a: 1 } }\ndeclare global { interface A { b: 2 } }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { function f(a: string): string; const c: 1; }\ndeclare global { function f(a: number): number; }\nf;\nf(1);\nc;"
+  },
+  {
+    "main.ts": "export {};\ndeclare module \"pkg\" { global { interface A { a: 1 } } }\ndeclare global { interface A { b: 2 } }\ndeclare const x: A;\nx;"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface A { a: 1 } export {}; }\ndeclare global { interface A { b: 2 } }\ndeclare const x: A;\nx;"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { type T = 1; enum E { X } }\ndeclare global { type U = T; const e: E; }\ndeclare const u: U;\nu;\ne;"
   }
 ]

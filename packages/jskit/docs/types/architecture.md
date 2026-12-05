@@ -2326,8 +2326,11 @@ them: the file's own index for a script, an index over those records for
 a module, `null` for a module with no such block. The walk makes its
 global sources from that and nothing else changes: a module's globals
 merge with a script's by the rules above. Every block of one module is
-listed behind the one record. Each block has a scope of its own, so a
-name two of them declare is listed once with no meaning bit, and
+listed behind the one record. Each block has a scope of its own, and
+`#shareBlocks()` reads them as the blocks of one namespace: an
+interface two of them declare is one interface, a class beside it one
+type with it, and a namespace one namespace, each with one symbol. Any
+other name two of them declare is listed once with no meaning bit, and
 `#globalNamed()` reads such a name from nowhere, alone or as a part.
 
 The module that declares them uses them as well, and there the scope
@@ -2335,7 +2338,9 @@ analysis is no help: a block's names are declared in the block's own
 scope, so a use anywhere else in the file resolves to nothing.
 `#ownGlobal()` is the lookup that stands in. It maps each name the
 file's blocks declare to its scope symbol, `-1` for one two blocks
-declare, and answers only for a name neither the library nor a buffer of
+declare that are not one — `#shareBlocks()` reads the file's blocks
+as the blocks of one namespace, so an interface two of them declare
+has one symbol and one record — and answers only for a name neither the library nor a buffer of
 `globals` declares, so the order a global is asked for stays the
 library, the buffers given, the file. It is asked in four places and no
 others: `#resolvedSymbol()` when a type's name resolved to nothing,
