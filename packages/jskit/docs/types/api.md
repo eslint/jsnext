@@ -966,8 +966,17 @@ mixin(Base)`, answers with the instance type of the class
           for `x.a` with `class X { a?: number }` before
           `interface X { a: number }`. `getPropertyTypeId()` answers the same
           for each, but for a method both declare under a name with
-          type parameters, which is `TYPE_NONE`. Neither answers for a method before a property, an
-          optional method or an accessor beside another, one a declaration writes and another
+          type parameters, which is `TYPE_NONE`. A method both declare
+          ends at the first property of the name, which the checker
+          reports and reads no method after: `() => 1` for `x.m` with
+          `class X { m(): 1 }` before `interface X { m: string }`. It
+          may be absent where one of those methods, or any property of
+          the name, is optional: `{ (): 1; (): 3; } | undefined` with
+          `class X { m?(): 1 }` before `interface X { m(): 3 }`. One
+          declaration's own methods end at a property the same way.
+          `getPropertyTypeId()` is `TYPE_NONE` for a method both
+          declare where one is optional or a property follows. Neither
+          answers for an accessor beside another, one a declaration writes and another
           inherits, overloads with a parameter typed as a literal, or
           anything across declarations whose type parameters differ.
           A method both declare is not answered, and the names are

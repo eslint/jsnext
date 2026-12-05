@@ -266,6 +266,10 @@ const ENTRY_SETTLED: u32 = 1 << 18;
 /// `string` or `number`, whose `name` is its key's type ID.
 const ENTRY_EXTRA: u32 = 1 << 19;
 
+/// Beside the `TMF_*` flags `declared_kinds()` answers with: some
+/// member of the name is no method.
+const DECLARED_PROPERTY: u32 = 1 << 30;
+
 /// An entry that is nothing but word that the declaration writes more
 /// than its entries hold: a member under a key nothing here names.
 const ENTRY_OPEN: u32 = 1 << 20;
@@ -8193,10 +8197,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// A member read off a class's or an interface's record, with what
     /// another declaration of the name adds: a class and an interface of
-    /// one name are one type. A member two of them declare is an error
-    /// for a property, which is not read, and a set of overloads for a
-    /// method, the signatures of each in the declarations' order — but
-    /// for an optional method, which may be absent. One that a
+    /// one name are one type. A member two of them declare is the first
+    /// declaration's where that one writes a property, and a set of
+    /// overloads for a method, the signatures of each in the
+    /// declarations' order as far as the first property of the name,
+    /// which ends them — or `undefined`, where one of those methods or
+    /// any property of the name is optional. It is not read beside an
+    /// accessor. One that a
     /// declaration writes and another inherits is not read.
     fn with_companions(&mut self, type_id: u32, found: u32, name: &[u16], depth: u32) -> u32 {
         if depth <= 1 {
@@ -8212,8 +8219,6 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut parts: Vec<u32> = if own { vec![found] } else { Vec::new() };
         let mut writers: Vec<u32> = if own { vec![type_id] } else { Vec::new() };
         let mut kinds: Vec<i64> = if own { vec![flags] } else { Vec::new() };
-        let mut every = if own { flags } else { i64::from(TMF_METHOD) };
-        let mut any = if own { flags } else { 0 };
         let mut found = found;
 
         for companion in companions {
@@ -8221,9 +8226,6 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let theirs = self.declared_flags(companion, name);
 
             if theirs != -1 {
-                every = (every & theirs & i64::from(TMF_METHOD))
-                    | ((every | theirs) & i64::from(TMF_OPTIONAL));
-                any |= theirs;
                 writers.push(companion);
                 kinds.push(theirs);
                 parts.push(if generic {
@@ -8257,36 +8259,97 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return TYPE_NONE;
         }
 
+        // The declarations, in the order they are written.
+        let mut order: Vec<usize> = Vec::new();
+        let mut starts: Vec<u32> = Vec::new();
+        let mut all: u32 = 0;
+
+        for (i, writer) in writers.iter().enumerate() {
+            let Some(&node) = self.companion_nodes.get(writer) else {
+                return TYPE_NONE;
+            };
+            let at = self.ast.start(node);
+            let mut slot = order.len();
+
+            while slot > 0 && starts[slot - 1] > at {
+                slot -= 1;
+            }
+
+            order.insert(slot, i);
+            starts.insert(slot, at);
+            all |= self.declared_kinds(*writer, name);
+        }
+
+        if (all & (TMF_GETTER | TMF_SETTER)) != 0 {
+            return TYPE_NONE;
+        }
+
         // The first written is the one read, where it is a property.
-        if (any & i64::from(TMF_GETTER | TMF_SETTER)) == 0 {
-            let mut first = TYPE_NONE;
-            let mut kind: i64 = 0;
-            let mut start: Option<u32> = None;
+        if (kinds[order[0]] & i64::from(TMF_METHOD)) == 0 {
+            return parts[order[0]];
+        }
 
-            for (i, part) in parts.iter().enumerate() {
-                let Some(&node) = self.companion_nodes.get(&writers[i]) else {
-                    return TYPE_NONE;
-                };
-                let at = self.ast.start(node);
+        // The methods, as far as the first property of the name.
+        let mut methods: Vec<u32> = Vec::new();
+        let mut optional = (all & TMF_OPTIONAL) != 0;
 
-                if start.is_none_or(|known| at < known) {
-                    start = Some(at);
-                    first = *part;
-                    kind = kinds[i];
-                }
+        for &at in &order {
+            if (kinds[at] & i64::from(TMF_METHOD)) == 0 {
+                break;
             }
 
-            if (kind & i64::from(TMF_METHOD)) == 0 {
-                return first;
+            optional |= (kinds[at] & i64::from(TMF_OPTIONAL)) != 0;
+            methods.push(if (kinds[at] & i64::from(TMF_OPTIONAL)) != 0 {
+                self.without_undefined(parts[at])
+            } else {
+                parts[at]
+            });
+
+            if (self.declared_kinds(writers[at], name) & DECLARED_PROPERTY) != 0 {
+                break;
             }
         }
 
-        // Methods all, none of them optional, in the order they are read.
-        if every == i64::from(TMF_METHOD) && any == i64::from(TMF_METHOD) {
-            self.joined_overloads(&parts)
+        let joined = if methods.len() == 1 {
+            methods[0]
         } else {
-            TYPE_NONE
+            self.joined_overloads(&methods)
+        };
+
+        // One of them optional, or a property, and it may be absent.
+        if joined == TYPE_NONE || !optional {
+            joined
+        } else {
+            self.union(&[joined, TYPE_UNDEFINED], 0)
         }
+    }
+
+    /// What a record's own members of a name are between them, not the
+    /// first's kind alone: `TMF_METHOD` where one is a method; where one
+    /// is not, `DECLARED_PROPERTY`, with whether it is an accessor and
+    /// whether it is optional, as `TMF_*` flags; and `0` when the
+    /// declaration writes no such member.
+    fn declared_kinds(&self, type_id: u32, name: &[u16]) -> u32 {
+        let name_id = self.builder.string_id(name);
+        let first = self.builder.type_field(type_id, TY_MEMBER_FIRST);
+        let count = self.builder.type_field(type_id, TY_MEMBER_COUNT);
+        let mut kinds = 0;
+
+        for i in 0..count {
+            let flags = self.builder.member_field(first + i, TM_FLAGS);
+
+            if i64::from(self.builder.member_field(first + i, TM_NAME)) == name_id
+                && (flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) == 0
+            {
+                kinds |= if (flags & TMF_METHOD) == 0 {
+                    (flags & (TMF_OPTIONAL | TMF_GETTER | TMF_SETTER)) | DECLARED_PROPERTY
+                } else {
+                    TMF_METHOD
+                };
+            }
+        }
+
+        kinds
     }
 
     /// The flags of the member of a name among a record's own — whether
@@ -13470,7 +13533,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// Folds the methods of one name in a member list into a single member
     /// whose type is their overloaded record, at the first one's position.
-    /// `bounds` is where each declaration after the first starts in
+    /// A property of the name ends them, as the checker has it, which
+    /// reports the property and reads no method after it; and the member
+    /// is optional where one of those methods or any property of the name
+    /// is. `bounds` is where each declaration after the first starts in
     /// `entries`, or `None` when one declaration wrote them all.
     fn merge_overloads(&mut self, entries: &mut Vec<MemberEntry>, bounds: Option<&[usize]>) {
         // Which declaration each entry came from, kept beside it as it moves.
@@ -13500,12 +13566,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 // A method is deprecated when every signature of it is.
                 let mut flags = self.settled_flags(&entries[i]);
+                let mut open = true;
+                let mut optional = 0;
 
                 for j in (i + 1)..entries.len() {
-                    if entries[j].name == name
-                        && (entries[j].flags & TMF_METHOD) != 0
+                    let named = entries[j].name == name
                         && ((entries[j].flags ^ entries[i].flags) & ENTRY_EXTRA) == 0
-                    {
+                        && (entries[j].flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) == 0;
+
+                    if named && (open || (entries[j].flags & TMF_METHOD) == 0) {
+                        optional |= entries[j].flags & TMF_OPTIONAL;
+                    }
+
+                    if named && open && (entries[j].flags & TMF_METHOD) != 0 {
                         flags &= self.settled_flags(&entries[j]) | !TMF_DEPRECATED;
 
                         if signatures.is_empty() {
@@ -13522,6 +13595,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                             declarations.push(groups[j]);
                         }
                     } else {
+                        if named {
+                            open = false;
+                        }
+
                         if grouped {
                             groups[kept] = groups[j];
                         }
@@ -13531,7 +13608,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     }
                 }
 
-                if !signatures.is_empty() {
+                flags |= optional;
+
+                if signatures.is_empty() {
+                    entries[i].flags |= optional;
+                } else {
                     entries.truncate(kept);
 
                     let pool = self.builder.pool_list(&signatures);

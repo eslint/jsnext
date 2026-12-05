@@ -3555,8 +3555,15 @@ together, outermost first.
   in the declarations' order, a later declaration's tried first, and
   declines where a parameter is typed as a literal. Only what the
   records themselves list counts — a member one writes and another
-  inherits is not answered — and neither is a method before a property,
-  an optional method or an accessor beside another, nor any member of
+  inherits is not answered. The methods end at the first property of
+  the name, in the declarations' order, as the checker's do: it reports
+  the property and reads no method after it, so `#mergeOverloads()`
+  folds one declaration's methods no further than that, and
+  `#withCompanions()` joins the records' no further — `#declaredKinds()`
+  says whether a record lists a property after its method. The member
+  is that function or `undefined` where one of those methods, or any
+  property of the name, is optional. Not answered is an accessor beside
+  another, nor any member of
   an interface declared on both sides of the class, whose one record
   does not keep the order the checker lists the signatures in. The
   queries make the same function for `getPropertyTypeId()`, beside

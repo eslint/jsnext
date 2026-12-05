@@ -731,6 +731,12 @@ const ENTRY_CONSTRUCT = 1 << 17;
 const ENTRY_EXTRA = 1 << 19;
 
 /**
+ * Beside the `TMF_*` flags `#declaredKinds()` answers with: some
+ * member of the name is no method.
+ */
+const DECLARED_PROPERTY = 1 << 30;
+
+/**
  * An entry that is nothing but word that the declaration writes more
  * than its entries hold: a member under a key nothing here names.
  */
@@ -10597,8 +10603,10 @@ export class TypesWalker {
 	 * declaration's where that one writes a property, optional or not,
 	 * as the checker reads it, which reports the others, and a set of
 	 * overloads for a method, the signatures of each in the
-	 * declarations' order — but for an optional method, which may be
-	 * absent, an accessor, a method before a property, and for an
+	 * declarations' order as far as the first property of the name,
+	 * which ends them — or `undefined`, where one of those methods or
+	 * any property of the name is optional. It is not read beside an
+	 * accessor, or for an
 	 * interface declared on both sides of the class, whose record does
 	 * not keep that order. One that a declaration writes and another
 	 * inherits is not read.
@@ -10626,18 +10634,12 @@ export class TypesWalker {
 		const parts = own ? [found] : [];
 		const writers = own ? [type] : [];
 		const kinds = own ? [flags] : [];
-		let every = own ? flags : TMF_METHOD;
-		let any = own ? flags : 0;
 
 		for (let i = 0; i < companions.length; i++) {
 			const other = this.#namedMember(companions[i], name, depth - 1);
 			const theirs = this.#declaredFlags(companions[i], name);
 
 			if (theirs !== -1) {
-				every =
-					(every & theirs & TMF_METHOD) |
-					((every | theirs) & TMF_OPTIONAL);
-				any |= theirs;
 				writers.push(companions[i]);
 				kinds.push(theirs);
 				parts.push(
@@ -10669,37 +10671,107 @@ export class TypesWalker {
 			return TYPE_NONE;
 		}
 
-		// The first written is the one read, where it is a property.
-		if ((any & (TMF_GETTER | TMF_SETTER)) === 0) {
-			let first = TYPE_NONE;
-			let kind = 0;
-			let start = -1;
+		// The declarations, in the order they are written.
+		const order: number[] = [];
+		const starts: number[] = [];
+		let all = 0;
 
-			for (let i = 0; i < parts.length; i++) {
-				const node = this.#companionNodes.get(writers[i]);
+		for (let i = 0; i < parts.length; i++) {
+			const node = this.#companionNodes.get(writers[i]);
 
-				if (node === undefined) {
-					return TYPE_NONE;
-				}
-
-				const at = this.#reader.start(node);
-
-				if (start === -1 || at < start) {
-					start = at;
-					first = parts[i];
-					kind = kinds[i];
-				}
+			if (node === undefined) {
+				return TYPE_NONE;
 			}
 
-			if ((kind & TMF_METHOD) === 0) {
-				return first;
+			const at = this.#reader.start(node);
+			let slot = order.length;
+
+			while (slot > 0 && starts[slot - 1] > at) {
+				slot--;
+			}
+
+			order.splice(slot, 0, i);
+			starts.splice(slot, 0, at);
+			all |= this.#declaredKinds(writers[i], name);
+		}
+
+		if ((all & (TMF_GETTER | TMF_SETTER)) !== 0) {
+			return TYPE_NONE;
+		}
+
+		// The first written is the one read, where it is a property.
+		if ((kinds[order[0]] & TMF_METHOD) === 0) {
+			return parts[order[0]];
+		}
+
+		// The methods, as far as the first property of the name.
+		const methods: number[] = [];
+		let optional = all & TMF_OPTIONAL;
+
+		for (let i = 0; i < order.length; i++) {
+			const at = order[i];
+
+			if ((kinds[at] & TMF_METHOD) === 0) {
+				break;
+			}
+
+			optional |= kinds[at] & TMF_OPTIONAL;
+			methods.push(
+				(kinds[at] & TMF_OPTIONAL) !== 0
+					? this.#withoutUndefined(parts[at])
+					: parts[at],
+			);
+
+			if (
+				(this.#declaredKinds(writers[at], name) & DECLARED_PROPERTY) !==
+				0
+			) {
+				break;
 			}
 		}
 
-		// Methods all, none of them optional, in the order they are read.
-		return every === TMF_METHOD && any === TMF_METHOD
-			? this.#joinedOverloads(parts)
-			: TYPE_NONE;
+		const joined =
+			methods.length === 1 ? methods[0] : this.#joinedOverloads(methods);
+
+		// One of them optional, or a property, and it may be absent.
+		return joined === TYPE_NONE || optional === 0
+			? joined
+			: this.#union([joined, TYPE_UNDEFINED], 0);
+	}
+
+	/**
+	 * What a record's own members of a name are between them: every
+	 * one's kind, not the first's alone.
+	 * @param type The record's type ID.
+	 * @param name The members' name.
+	 * @returns `TMF_METHOD` where one is a method; where one is not,
+	 *      `DECLARED_PROPERTY`, with whether it is an accessor and
+	 *      whether it is optional, as `TMF_*` flags; `0` when the
+	 *      declaration writes no such member.
+	 */
+	#declaredKinds(type: number, name: string): number {
+		const builder = this.#builder;
+		const nameId = builder.stringId(name);
+		const first = builder.typeField(type, TY_MEMBER_FIRST);
+		const count = builder.typeField(type, TY_MEMBER_COUNT);
+		let kinds = 0;
+
+		for (let i = 0; i < count; i++) {
+			const flags = builder.memberField(first + i, TM_FLAGS);
+
+			if (
+				builder.memberField(first + i, TM_NAME) === nameId &&
+				(flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) === 0
+			) {
+				kinds |=
+					(flags & TMF_METHOD) === 0
+						? (flags & (TMF_OPTIONAL | TMF_GETTER | TMF_SETTER)) |
+							DECLARED_PROPERTY
+						: TMF_METHOD;
+			}
+		}
+
+		return kinds;
 	}
 
 	/**
@@ -15994,6 +16066,10 @@ export class TypesWalker {
 	/**
 	 * Folds the methods of one name in a member list into a single member
 	 * whose type is their overloaded record, at the first one's position.
+	 * A property of the name ends them, as the checker has it, which
+	 * reports the property and reads no method after it; and the member
+	 * is optional where one of those methods or any property of the name
+	 * is.
 	 * @param entries The entries, in source order; edited in place.
 	 * @param bounds Where each declaration after the first starts in
 	 *      `entries`, or `null` when one declaration wrote them all.
@@ -16028,15 +16104,21 @@ export class TypesWalker {
 
 			// A method is deprecated when every signature of it is.
 			let flags = this.#settledFlags(entry);
+			let open = true;
+			let optional = 0;
 
 			for (let j = i + 1; j < entries.length; j++) {
 				const other = entries[j];
-
-				if (
+				const named =
 					other.name === entry.name &&
-					(other.flags & TMF_METHOD) !== 0 &&
-					((other.flags ^ entry.flags) & ENTRY_EXTRA) === 0
-				) {
+					((other.flags ^ entry.flags) & ENTRY_EXTRA) === 0 &&
+					(other.flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) === 0;
+
+				if (named && (open || (other.flags & TMF_METHOD) === 0)) {
+					optional |= other.flags & TMF_OPTIONAL;
+				}
+
+				if (named && open && (other.flags & TMF_METHOD) !== 0) {
 					(signatures ??= [entry.type]).push(other.type);
 					flags &= this.#settledFlags(other) | ~TMF_DEPRECATED;
 
@@ -16044,6 +16126,10 @@ export class TypesWalker {
 						(declarations ??= [groups[i]]).push(groups[j]);
 					}
 				} else {
+					if (named) {
+						open = false;
+					}
+
 					if (groups !== null) {
 						groups[kept] = groups[j];
 					}
@@ -16052,7 +16138,18 @@ export class TypesWalker {
 				}
 			}
 
-			if (signatures !== null) {
+			flags |= optional;
+
+			if (signatures === null) {
+				if ((entry.flags & TMF_OPTIONAL) === 0 && optional !== 0) {
+					entries[i] = {
+						name: entry.name,
+						type: entry.type,
+						flags: entry.flags | TMF_OPTIONAL,
+						node: entry.node,
+					};
+				}
+			} else {
 				entries.length = kept;
 
 				const type = this.#overloadType(

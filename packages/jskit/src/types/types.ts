@@ -3079,7 +3079,8 @@ export class Types<TNode extends number = number> {
 	 * @param parts The records of the type's declarations.
 	 * @param name The member's name.
 	 * @returns The member's type ID, or `TYPE_NONE`: for a method before
-	 *      a property, an optional method, which may be absent, an
+	 *      a property, in another declaration or its own, an optional
+	 *      method, which may be absent, an
 	 *      accessor, a signature with a parameter typed as a literal,
 	 *      which a call tries before the others, and declarations whose
 	 *      order is not the records'.
@@ -3087,7 +3088,7 @@ export class Types<TNode extends number = number> {
 	#declaredTogether(parts: number[], name: string): number {
 		const buffer = this.#buffer;
 		const reader = this.#reader;
-		const found: { start: number; member: number }[] = [];
+		const found: { start: number; member: number; part: number }[] = [];
 
 		if (this.#isInterleaved(parts)) {
 			return TYPE_NONE;
@@ -3116,6 +3117,7 @@ export class Types<TNode extends number = number> {
 						? -1
 						: reader.start(typeNodeAtHandle(reader, handle)),
 				member,
+				part: parts[i],
 			});
 		}
 
@@ -3146,6 +3148,13 @@ export class Types<TNode extends number = number> {
 
 		if (every !== TMF_METHOD || any !== TMF_METHOD) {
 			return TYPE_NONE;
+		}
+
+		// A property of the name after a method ends the signatures there.
+		for (let i = 0; i < found.length; i++) {
+			if (this.#isNamedAgain(found[i].part, found[i].member)) {
+				return TYPE_NONE;
+			}
 		}
 
 		const literal =
@@ -3230,6 +3239,34 @@ export class Types<TNode extends number = number> {
 	 * @param type The record's type ID.
 	 * @param name The member's name.
 	 * @returns The member's ID, or `-1`.
+	 */
+	#isNamedAgain(type: number, member: number): boolean {
+		const buffer = this.#buffer;
+		const end =
+			buffer.typeField(type, TY_MEMBER_FIRST) +
+			buffer.typeField(type, TY_MEMBER_COUNT);
+		const name = buffer.memberField(member, TM_NAME);
+
+		for (let i = member + 1; i < end; i++) {
+			if (
+				buffer.memberField(i, TM_NAME) === name &&
+				(buffer.memberField(i, TM_FLAGS) &
+					(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) ===
+					0
+			) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * The member of a name among a record's own, the first where it
+	 * lists more than one.
+	 * @param type The record's type ID.
+	 * @param name The member's name.
+	 * @returns The member's ID, `-1` when the record lists none.
 	 */
 	#ownMember(type: number, name: string): number {
 		const buffer = this.#buffer;
