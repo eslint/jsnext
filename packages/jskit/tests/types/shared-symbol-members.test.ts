@@ -1,8 +1,8 @@
 /**
  * @fileoverview A member under a symbol another file made,
  * `interface I { [key]: 1 }` for a `key` that file exports: read and
- * listed in a file that imports the symbol under its own name from the
- * file that made it.
+ * listed in a file that imports the symbol from the file that made it,
+ * under its own name or another.
  */
 
 import { describe, expect, it } from "vitest";
@@ -128,7 +128,36 @@ export interface I { [theirs]: 1; [k: symbol]: 1 | 2 }`,
 		expect(whole.names).toEqual(["[theirs]"]);
 	});
 
-	it("is not known under another name, or through another file", () => {
+	it("is read and listed under the name that file exports, whatever the import calls it", () => {
+		expect(
+			answers({
+				"/main.ts": `import { theirs as t, made as m, I, C } from "./other";
+declare const i: I; interface J { [t]: 2; j: 1 } declare const j: J;
+interface E extends I { e: 1 } declare const e: E;
+const o = { [t]: 3 }; class K { [t] = 4; static [t] = "s" }
+i[t]; i[m]; j[t]; e[t]; o[t]; new C()[t]; new K()[t]; K[t]; i; j; e; o; new K();`,
+				"/other.ts": `${KEYS}
+export interface I { [theirs]: 1; plain: 2; [made]: 3 }
+export class C { [theirs] = "x" }`,
+			}).map(answer => [answer.type, answer.names]),
+		).toEqual([
+			["1", expect.any(Array)],
+			["3", expect.any(Array)],
+			["2", expect.any(Array)],
+			["1", expect.any(Array)],
+			["number", expect.any(Array)],
+			["string", expect.any(Array)],
+			["number", expect.any(Array)],
+			["string", expect.any(Array)],
+			["I", ["plain", "[theirs]", "[made]"]],
+			["J", ["j", "[theirs]"]],
+			["E", ["e", "plain", "[theirs]", "[made]"]],
+			[expect.any(String), ["[theirs]"]],
+			["K", ["[theirs]"]],
+		]);
+	});
+
+	it("is not known where the name it is exported by names two symbols here", () => {
 		const other = `${KEYS}
 export interface I { [theirs]: 1; plain: 2 }`;
 		const unknown = [
@@ -136,12 +165,50 @@ export interface I { [theirs]: 1; plain: 2 }`;
 			{ type: "I", names: null },
 		];
 
-		// Imported under another name.
+		// A constant of this file with the exported name.
 		expect(
 			answers({
 				"/main.ts": `import { theirs as t, I } from "./other";
+const theirs = Symbol(); declare const i: I; i[t]; i;`,
+				"/other.ts": other,
+			}),
+		).toEqual(unknown);
+
+		// The one symbol, imported twice.
+		expect(
+			answers({
+				"/main.ts": `import { theirs as t, theirs, I } from "./other";
 declare const i: I; i[t]; i;`,
 				"/other.ts": other,
+			}),
+		).toEqual(unknown);
+
+		// Two files' symbols of one name.
+		expect(
+			answers({
+				"/main.ts": `import { theirs as a, I } from "./other";
+import { theirs as b } from "./third"; const kept = { [b]: 1 };
+declare const i: I; i[a]; i;`,
+				"/other.ts": other,
+				"/third.ts": KEYS,
+			}),
+		).toEqual(unknown);
+	});
+
+	it("is not known through another file, or under a name the file exports it by besides its own", () => {
+		const other = `${KEYS}
+export interface I { [theirs]: 1; plain: 2 }`;
+		const unknown = [
+			{ type: "unknown", names: null },
+			{ type: "I", names: null },
+		];
+
+		// Exported under another name by the file that made it.
+		expect(
+			answers({
+				"/main.ts": `import { pub as t, I } from "./other";
+declare const i: I; i[t]; i;`,
+				"/other.ts": `${other}\nexport { theirs as pub };`,
 			}),
 		).toEqual(unknown);
 

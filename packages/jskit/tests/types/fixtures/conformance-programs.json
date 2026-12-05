@@ -454,5 +454,53 @@
   {
     "main.ts": "export {};\ndeclare global { interface Pair<A, B> { mine: 1 } }\ndeclare const s: Pair<1, 2>;\ns;",
     "other.ts": "interface Pair<A, B> { first: 1 }"
+  },
+  {
+    "main.ts": "import { theirs as t, I, C, own as theirs2 } from \"./other\";\ndeclare const i: I;\ni[t];\ni;\ninterface J { [t]: 2; j: 1 }\ndeclare const j: J;\nj[t];\nj;\nconst o = { [t]: 3 };\no[t];\no;\ndeclare const c: C;\nc[t];\nc[theirs2];\nclass K { [t] = 4 }\nnew K()[t];\nnew K();",
+    "other.ts": "export const theirs: unique symbol = Symbol();\nexport const own = Symbol();\nexport interface I { [theirs]: 1 }\nexport class C { [theirs] = 5; [own] = \"s\" }"
+  },
+  {
+    "main.ts": "import { theirs as t, I } from \"./other\";\nconst theirs = Symbol();\ndeclare const i: I;\ni[t];\ninterface J { [t]: 2; [theirs]: 3 }\ndeclare const j: J;\nj[t];\nj[theirs];\nj;",
+    "other.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1 }"
+  },
+  {
+    "main.ts": "import { theirs as t, theirs, I } from \"./other\";\ndeclare const i: I;\ni[t];\ni[theirs];\ninterface J { [t]: 2 }\ndeclare const j: J;\nj[theirs];\nj;",
+    "other.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1 }"
+  },
+  {
+    "main.ts": "import { key as a, I } from \"./other\";\nimport { key as b, H } from \"./third\";\ndeclare const i: I;\ni[a];\ni[b];\ndeclare const h: H;\nh[b];\nh[a];\ninterface J { [a]: 1; [b]: 2 }\ndeclare const j: J;\nj[a];\nj;",
+    "other.ts": "export const key: unique symbol = Symbol();\nexport interface I { [key]: 1 }",
+    "third.ts": "export const key: unique symbol = Symbol();\nexport interface H { [key]: 2 }"
+  },
+  {
+    "main.ts": "import { theirs, I } from \"./other\";\nconst o = { [theirs]: 3, a: 1 };\no;\nconst mine = Symbol();\nconst p = { [mine]: 1 };\np;",
+    "other.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1 }"
+  },
+  {
+    "main.ts": "import { theirs as t, I, make, T } from \"./other\";\nimport * as ns from \"./other\";\nconst o = { [t]: 3, a: 1 };\no;\ninterface J extends I { j: 1 }\ndeclare const j: J;\nj[t];\nj;\nmake()[t];\ndeclare const tt: T;\ntt[t];\nfunction f(k: typeof t) { return k; }\nf(t);\nt;\nconst copy = t;\ndeclare const i: I;\ni[copy];\ni[ns.theirs];\nclass S { static [t] = 1 }\nS[t];\nexport { t as again };",
+    "other.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1 }\nexport declare function make(): I;\nexport type T = { [theirs]: 2 };"
+  },
+  {
+    "main.ts": "import { theirs as t, I } from \"./mid\";\ndeclare const i: I;\ni[t];\ninterface J { [t]: 2 }\ndeclare const j: J;\nj;",
+    "mid.ts": "export { theirs, I } from \"./other\";",
+    "other.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1 }"
+  },
+  {
+    "main.ts": "import { default as t, I } from \"./other\";\ndeclare const i: I;\ni[t];\ninterface J { [t]: 2 }\ndeclare const j: J;\nj;",
+    "other.ts": "const theirs: unique symbol = Symbol();\nexport default theirs;\nexport interface I { [theirs]: 1 }"
+  },
+  {
+    "main.ts": "import { pub as t, I } from \"./other\";\ndeclare const i: I;\ni[t];\ninterface J { [t]: 2 }\ndeclare const j: J;\nj[t];\nj;",
+    "other.ts": "const theirs: unique symbol = Symbol();\nexport { theirs as pub };\nexport interface I { [theirs]: 1 }"
+  },
+  {
+    "main.ts": "import { theirs as a, I } from \"./other\";\nimport { theirs as b } from \"./third\";\ndeclare const i: I;\ni[a];\ni;",
+    "other.ts": "export const theirs: unique symbol = Symbol(); export const made = Symbol(\"m\");\nexport interface I { [theirs]: 1; plain: 2 }",
+    "third.ts": "export const theirs: unique symbol = Symbol(); export const made = Symbol(\"m\");"
+  },
+  {
+    "main.ts": "import { theirs as a, I } from \"./other\";\nimport { theirs as b } from \"./third\";\ndeclare const i: I;\ni[a];\ni[b];\ni;\ninterface J { [a]: 1; [b]: 2 }\ndeclare const j: J;\nj[a];\nj[b];\nj;",
+    "other.ts": "export const theirs: unique symbol = Symbol(); export const made = Symbol(\"m\");\nexport interface I { [theirs]: 1; plain: 2 }",
+    "third.ts": "export const theirs: unique symbol = Symbol(); export const made = Symbol(\"m\");"
   }
 ]

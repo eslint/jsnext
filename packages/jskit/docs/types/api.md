@@ -780,15 +780,17 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           has, then `a`. The order of a union's names, and of what a
           module exports, is not the checker's.
           A symbol another file made is named the same way where
-          this file imports it under its own name,
-          `import { key } from "./keys"`, from the file that made it,
-          whose buffer was given: a member this file declares under it
-          is listed as `[key]`, and so is one of a class or an
-          interface read from that file's buffer.
+          this file imports it, `import { key } from "./keys"`, from
+          the file that made it, whose buffer was given: a member this
+          file declares under it is listed as `[key]`, and so is one
+          of a class or an interface read from that file's buffer. It
+          is the name that file exports, whatever the import calls
+          it: `[key]` for `import { key as k }` too.
           A type is `null` where two
           symbols share the name, or the key is a symbol declared by a
-          class, or one imported under another name or from a file
-          that only exports it again, and a type read from another
+          class, or one imported from a file that only exports it
+          again or exports it under a name not its own, and a type
+          read from another
           file's buffer is `null` where it has a member under any
           symbol this file does not name so, since that file's
           `[key]` is no symbol of this one. `null` for
