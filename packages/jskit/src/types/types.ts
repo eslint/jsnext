@@ -187,12 +187,14 @@ import {
 	TYPE_NONE,
 	TYPE_NULL,
 	TYPE_NUMBER,
+	TYPE_OBJECT,
 	TYPE_ORIGIN_NAMES,
 	TYPE_STRING,
 	TYPE_SYMBOL,
 	TYPE_TRUE,
 	TYPE_UNDEFINED,
 	TYPE_UNKNOWN,
+	TYPE_VOID,
 	TY_DATA0,
 	TY_DATA1,
 	TY_FLAGS,
@@ -240,6 +242,87 @@ const UNSUBSTITUTED = -1;
 
 /** How deep `typeToString()` renders nested structure before eliding. */
 const RENDER_DEPTH = 3;
+
+/**
+ * Where an intrinsic type stands in a union as the checker prints it,
+ * by type ID: the checker orders a union's members by when their types
+ * were made, and these are made before any a program writes, in this
+ * order. `0` for a type that is none of them; `null` and `undefined`
+ * are printed after everything else.
+ */
+const PRINT_RANKS = /* @__PURE__ */ (() => {
+	const ranks = new Array<number>(TYPE_INTRINSIC_COUNT).fill(0);
+	const last = TYPE_INTRINSIC_COUNT + 1;
+
+	ranks[TYPE_STRING] = -9;
+	ranks[TYPE_NUMBER] = -8;
+	ranks[TYPE_BIGINT] = -7;
+	ranks[TYPE_FALSE] = -6;
+	ranks[TYPE_TRUE] = -5;
+	ranks[TYPE_BOOLEAN] = -4;
+	ranks[TYPE_SYMBOL] = -3;
+	ranks[TYPE_VOID] = -2;
+	ranks[TYPE_OBJECT] = -1;
+	ranks[TYPE_NULL] = last;
+	ranks[TYPE_UNDEFINED] = last + 1;
+
+	return ranks;
+})();
+
+/**
+ * A union's members in the order the checker prints them, as far as
+ * that can be told: the primitives first, in the checker's order, then
+ * everything else as it is recorded, then `null` and `undefined`.
+ * `false` and `true` together are `boolean`.
+ * @param parts The members' type IDs, as recorded.
+ * @returns The same members in that order, or `parts` itself where it
+ *      already is.
+ */
+function unionOrder(parts: number[]): number[] {
+	let sorted = true;
+	let both = 0;
+	let rank = -Infinity;
+
+	for (let i = 0; i < parts.length; i++) {
+		const next =
+			parts[i] < TYPE_INTRINSIC_COUNT ? PRINT_RANKS[parts[i]] : 0;
+
+		if (next < rank) {
+			sorted = false;
+		}
+
+		if (parts[i] === TYPE_FALSE || parts[i] === TYPE_TRUE) {
+			both++;
+		}
+
+		rank = next;
+	}
+
+	if (sorted && both < 2) {
+		return parts;
+	}
+
+	const ordered: number[] = [];
+
+	// A handful of ranks, each kept in the order it is recorded in.
+	for (let at = -9; at <= TYPE_INTRINSIC_COUNT + 2; at++) {
+		for (let i = 0; i < parts.length; i++) {
+			const part = parts[i];
+
+			if ((part < TYPE_INTRINSIC_COUNT ? PRINT_RANKS[part] : 0) !== at) {
+				continue;
+			}
+
+			if (both > 1 && part === TYPE_TRUE) {
+				continue;
+			}
+
+			ordered.push(both > 1 && part === TYPE_FALSE ? TYPE_BOOLEAN : part);
+		}
+	}
+
+	return ordered;
+}
 
 /**
  * How many unions and intersections a `typeof` question enters, one inside
@@ -12919,9 +13002,11 @@ export class Types<TNode extends number = number> {
 	}
 
 	#renderList(type: number, separator: string, depth: number): string {
-		const parts = this.#recordedParts(type);
-		const rendered: string[] = [];
 		const intersection = separator === " & ";
+		const parts = intersection
+			? this.#recordedParts(type)
+			: unionOrder(this.#recordedParts(type));
+		const rendered: string[] = [];
 
 		for (let i = 0; i < parts.length; i++) {
 			const text = this.#render(parts[i], depth - 1);

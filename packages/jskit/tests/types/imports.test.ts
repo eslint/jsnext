@@ -547,7 +547,7 @@ function f(x: Mode | string) { if (typeof x === "string") { x; } else { x; } }`;
 			"obj.k => Color",
 			"Local.P => Local.P",
 			"Local.Q => Local.Q",
-			"x => Mode | string",
+			"x => string | Mode",
 			"x => Mode",
 		]);
 	});

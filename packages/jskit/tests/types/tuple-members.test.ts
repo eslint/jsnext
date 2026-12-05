@@ -69,8 +69,8 @@ describe("a tuple's members by type", () => {
 				"pop",
 			]),
 		).toEqual([
-			"((string | number | undefined | boolean)[]) => number",
-			"() => string | number | undefined | boolean",
+			"((string | number | boolean | undefined)[]) => number",
+			"() => string | number | boolean | undefined",
 		]);
 	});
 

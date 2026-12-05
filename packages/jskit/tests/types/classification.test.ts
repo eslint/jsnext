@@ -356,8 +356,8 @@ describe("tuple positions", () => {
 		const code = `declare const t: [number, ...boolean[], string]; t[0]; t[1]; t[2];`;
 
 		expect(typeOf(code, "t[0]")).toBe("number");
-		expect(typeOf(code, "t[1]")).toBe("boolean | string");
-		expect(typeOf(code, "t[2]")).toBe("boolean | string");
+		expect(typeOf(code, "t[1]")).toBe("string | boolean");
+		expect(typeOf(code, "t[2]")).toBe("string | boolean");
 	});
 
 	it("reads through a labeled rest", () => {

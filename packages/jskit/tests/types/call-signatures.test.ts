@@ -354,7 +354,7 @@ px(target, {});`;
 			"st([1]) => Set<number>",
 			"st(strs) => Set<string>",
 			'st(["a", "b"]) => Set<string>',
-			'st([1, "a"]) => Set<number | string>',
+			'st([1, "a"]) => Set<string | number>',
 			"st() => Set<unknown>",
 			"st(null) => Set<unknown>",
 			"it(other) => Set<number>",

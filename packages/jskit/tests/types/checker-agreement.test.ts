@@ -195,7 +195,7 @@ first; second; size;`;
 			true,
 		);
 		expect(fixture.queries.typeToString(use(code, "item;"))).toBe(
-			"number | string | undefined",
+			"string | number | undefined",
 		);
 	});
 });
@@ -285,7 +285,7 @@ describe("const assertions", () => {
 		);
 		expect(fixture.queries.isNullish(use(code, "mid;"))).toBe(true);
 		expect(fixture.queries.typeToString(use(code, "item;"))).toBe(
-			"1 | undefined | 2",
+			"1 | 2 | undefined",
 		);
 	});
 
@@ -307,7 +307,7 @@ const head = a[0]; const later = a[4]; for (const item of f) { item; } a; f; hea
 			'number | "z"',
 		);
 		expect(fixture.queries.typeToString(use(code, "item;"))).toBe(
-			"1 | string",
+			"string | 1",
 		);
 	});
 
@@ -364,10 +364,10 @@ const head = c[0]; const mid = c[1]; for (const item of c) { item; } b; c; g; h;
 
 		expect(fixture.queries.isArray(use(code, "b;"))).toBe(true);
 		expect(fixture.queries.typeToString(use(code, "b;"))).toBe(
-			"readonly (number | string)[]",
+			"readonly (string | number)[]",
 		);
 		expect(fixture.queries.typeToString(use(code, "c;"))).toBe(
-			"readonly [1, ...(number | string)[], 3]",
+			"readonly [1, ...(string | number)[], 3]",
 		);
 		expect(fixture.queries.typeToString(use(code, "g;"))).toBe(
 			"readonly [1, 2, ...number[]]",
@@ -376,14 +376,14 @@ const head = c[0]; const mid = c[1]; for (const item of c) { item; } b; c; g; h;
 			'readonly [...number[], "k", 1, 2]',
 		);
 		expect(fixture.queries.typeToString(use(code, "i;"))).toBe(
-			"readonly [1, ...(boolean | number)[]]",
+			"readonly [1, ...(number | boolean)[]]",
 		);
 		expect(fixture.queries.typeToString(use(code, "head;"))).toBe("1");
 		expect(fixture.queries.typeToString(use(code, "mid;"))).toBe(
-			"number | string",
+			"string | number",
 		);
 		expect(fixture.queries.typeToString(use(code, "item;"))).toBe(
-			"number | string",
+			"string | number",
 		);
 	});
 
@@ -515,7 +515,7 @@ const c = [missing.x] as const; const d = [...m] as const; const e = [...o] as c
 		);
 		expect(fixture.queries.typeToString(use(code, "b;"))).toBe("string[]");
 		expect(fixture.queries.typeToString(use(code, "c;"))).toBe(
-			'("x" | number)[]',
+			'(number | "x")[]',
 		);
 		expect(fixture.queries.typeToString(use(code, "d;"))).toBe("null[]");
 	});
@@ -1354,7 +1354,7 @@ describe("literals a union's base type covers", () => {
 
 	it("keeps a deferred type, which only carries the unknown flag", () => {
 		expect(declared("keyof T | string", "class T { a = 1 } ")[0]).toBe(
-			"keyof T | string",
+			"string | keyof T",
 		);
 		expect(declared("keyof T | never", "class T { a = 1 } ")[0]).toBe(
 			"keyof T",
@@ -1391,7 +1391,7 @@ const a = c ? an : "s"; const b = c ? un : 1; const d = c ? nv : 1; a; b; d;`;
 			"string | 1 | null",
 		);
 		expect(declared('"a" | "b"')[0]).toBe('"a" | "b"');
-		expect(declared("true | false")[0]).toBe("true | false");
+		expect(declared("true | false")[0]).toBe("boolean");
 	});
 
 	it("reduces through an alias written inline", () => {
@@ -1410,7 +1410,7 @@ const a = c ? an : "s"; const b = c ? un : 1; const d = c ? nv : 1; a; b; d;`;
 			TYF_STRING,
 		]);
 		expect(declared("E.A | string", "enum E { A, B } ")[0]).toBe(
-			"E.A | string",
+			"string | E.A",
 		);
 	});
 
@@ -1421,16 +1421,16 @@ const a = c ? an : "s"; const b = c ? un : 1; const d = c ? nv : 1; a; b; d;`;
 		expect(declared("F.B | number", prelude)[0]).toBe("number");
 		expect(declared("F.C | F.D | number", prelude)[0]).toBe("number");
 		expect(declared("F.S | F.T | string", prelude)[0]).toBe("string");
-		expect(declared("F.S | number", prelude)[0]).toBe("F.S | number");
+		expect(declared("F.S | number", prelude)[0]).toBe("number | F.S");
 	});
 
 	it("keeps an enum member whose value is computed", () => {
 		const prelude =
 			"declare function g(): number; enum N { A = g(), B = 2 } ";
 
-		expect(declared("N.A | number", prelude)[0]).toBe("N.A | number");
+		expect(declared("N.A | number", prelude)[0]).toBe("number | N.A");
 		expect(declared("N.B | number", prelude)[0]).toBe("number");
-		expect(declared("N | number", prelude)[0]).toBe("N.A | number");
+		expect(declared("N | number", prelude)[0]).toBe("number | N.A");
 	});
 
 	it("reads an enum member's value through a constant", () => {
@@ -1442,10 +1442,10 @@ const a = c ? an : "s"; const b = c ? un : 1; const d = c ? nv : 1; a; b; d;`;
 
 		// A `let`, an annotated constant, and one declared after its use.
 		expect(declared("P.I | P.J | P.L | number", prelude)[0]).toBe(
-			"P.I | P.J | P.L | number",
+			"number | P.I | P.J | P.L",
 		);
 		expect(declared("P | string", prelude)[0]).toBe(
-			"P.B | P.G | P.I | P.J | P.K | P.L | string",
+			"string | P.B | P.G | P.I | P.J | P.K | P.L",
 		);
 	});
 
@@ -1455,11 +1455,11 @@ const a = c ? an : "s"; const b = c ? un : 1; const d = c ? nv : 1; a; b; d;`;
 
 		expect(declared("P.C | string", prelude)[0]).toBe("string");
 		expect(declared("P.D | P.E | number", prelude)[0]).toBe("number");
-		expect(declared("P.F | number", prelude)[0]).toBe("P.F | number");
-		expect(declared("P.N | number", prelude)[0]).toBe("P.N | number");
+		expect(declared("P.F | number", prelude)[0]).toBe("number | P.F");
+		expect(declared("P.N | number", prelude)[0]).toBe("number | P.N");
 
 		// `Q` is declared while `R` is, and `R` on the way.
-		expect(declared("Q | number", prelude)[0]).toBe("Q.B | number");
+		expect(declared("Q | number", prelude)[0]).toBe("number | Q.B");
 		expect(declared("R.A | number", prelude)[0]).toBe("number");
 	});
 
@@ -1467,8 +1467,8 @@ const a = c ? an : "s"; const b = c ? un : 1; const d = c ? nv : 1; a; b; d;`;
 		const prelude =
 			'import { v, w } from "./v"; namespace NS { export const x = 1; } enum P { A = v, B = w.x, C = NS.x, D = globalThing, E = -v, F = v + 1, G = a.b.c } ';
 
-		expect(declared("P | number", prelude)[0]).toBe("P | number");
-		expect(declared("P | string", prelude)[0]).toBe("P | string");
+		expect(declared("P | number", prelude)[0]).toBe("number | P");
+		expect(declared("P | string", prelude)[0]).toBe("string | P");
 	});
 
 	it("drops an enum every member of which is covered", () => {
@@ -1477,22 +1477,22 @@ const a = c ? an : "s"; const b = c ? un : 1; const d = c ? nv : 1; a; b; d;`;
 			TYF_NUMBER,
 		]);
 		expect(declared("S | string", 'enum S { X = "x" } ')[0]).toBe("string");
-		expect(declared("E | number", "enum E {} ")[0]).toBe("E | number");
+		expect(declared("E | number", "enum E {} ")[0]).toBe("number | E");
 		expect(declared("E | string", "enum E { A, B } ")[0]).toBe(
-			"E | string",
+			"string | E",
 		);
 	});
 
 	it("leaves the members of a mixed enum the primitive does not cover", () => {
 		const prelude = 'enum M { A, B = "b", C = 2 } ';
 
-		expect(declared("M | number", prelude)[0]).toBe("M.B | number");
-		expect(declared("M | string", prelude)[0]).toBe("M.A | M.C | string");
+		expect(declared("M | number", prelude)[0]).toBe("number | M.B");
+		expect(declared("M | string", prelude)[0]).toBe("string | M.A | M.C");
 		expect(declared("M | number | string", prelude)[0]).toBe(
-			"number | string",
+			"string | number",
 		);
 		expect(declared("M.A | M | number | M.B", prelude)[0]).toBe(
-			"M.B | number",
+			"number | M.B",
 		);
 		expect(declared("M | number", prelude)[1]).toBe(
 			TYF_UNION | TYF_NUMBER | TYF_STRING_LITERAL | TYF_ENUM_LITERAL,
@@ -1711,7 +1711,7 @@ describe("boolean as a constituent", () => {
 		const fixture = typesOf(code);
 
 		expect(fixture.queries.typeToString(use(code, "x;"))).toBe(
-			"boolean | string",
+			"string | boolean",
 		);
 		expect(fixture.queries.isTypeOf(use(code, "b;"), "boolean")).toBe(true);
 		expect(fixture.queries.getTypeFlags(use(code, "x;"))).toBe(
@@ -1873,7 +1873,7 @@ describe("an enum member as a unit type", () => {
 		expect(unit("D", ENUMS)).toEqual(["D", "D.A", "D.C", "D.Z"]);
 		expect(unit("D.A | D.B", ENUMS)).toEqual(["D.A", "D.A"]);
 		expect(unit("D.B", ENUMS)[0]).toBe("D.A");
-		expect(unit("D | number", ENUMS)[0]).toBe("D.C | number");
+		expect(unit("D | number", ENUMS)[0]).toBe("number | D.C");
 
 		const code = `${ENUMS}const b = D.B; const d = D.D2; b; d;`;
 		const fixture = typesOf(code);
@@ -2008,7 +2008,7 @@ enum Ar { A = 1 << 4, B = 16, C = 0x10, D = 2 ** 4, E = 32 >> 1, F = -16 >>> 28,
 
 		// `string` covers the member that is one, so the enum is not whole.
 		expect(unit("(D | string) & (number | string)", ENUMS)[0]).toBe(
-			"D.A | D.Z | string",
+			"string | D.A | D.Z",
 		);
 	});
 

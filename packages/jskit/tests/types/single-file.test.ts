@@ -539,7 +539,7 @@ a; b; c; d; e; f;`);
 			a: "number",
 			b: "string",
 			c: "boolean",
-			d: "(number | string)[]",
+			d: "(string | number)[]",
 			e: "bigint",
 			f: "null",
 		});
@@ -557,7 +557,7 @@ d; e; f; s; g; h;`);
 			d: "number",
 			e: "number",
 			f: "boolean",
-			s: "(number | string)[]",
+			s: "(string | number)[]",
 			g: "number",
 			h: "unknown",
 		});
@@ -568,7 +568,7 @@ d; e; f; s; g; h;`);
 const { p: [a] } = o;
 a;`);
 
-		expect(types).toEqual({ a: "number | string" });
+		expect(types).toEqual({ a: "string | number" });
 	});
 
 	it("binds a name with a default only where undefined cannot reach it", () => {
@@ -797,7 +797,7 @@ declare const i: { [k: string]: number } & { a: 1 };
 u.a; mixed.a; mixed.b; i.a; i.b;`);
 
 		expect(types).toEqual({
-			"u.a": "number | string",
+			"u.a": "string | number",
 			"mixed.a": "string | number",
 			"mixed.b": "unknown",
 			"i.a": "1",
@@ -841,7 +841,7 @@ t["0"]; t[n]; t["length"]; p[1]; arr["0"];`);
 
 		expect(types).toEqual({
 			't["0"]': "number",
-			"t[n]": "number | string",
+			"t[n]": "string | number",
 			't["length"]': "2",
 			"p[1]": "bigint",
 			'arr["0"]': "string",
@@ -1295,9 +1295,9 @@ describe("type operators", () => {
 	});
 
 	it("evaluates an indexed access by a union of keys", () => {
-		expect(written('A["a" | "b"]', A)).toBe("1 | string | undefined");
+		expect(written('A["a" | "b"]', A)).toBe("string | 1 | undefined");
 		expect(written("A[keyof A]", A)).toBe(
-			"1 | string | undefined | boolean | bigint",
+			"string | bigint | boolean | 1 | undefined",
 		);
 	});
 
@@ -1306,7 +1306,7 @@ describe("type operators", () => {
 		expect(written("{ [i: number]: string }[number]")).toBe("string");
 		expect(written("string[][number]")).toBe("string");
 		expect(written("[number, string][0]")).toBe("number");
-		expect(written("[number, string][number]")).toBe("number | string");
+		expect(written("[number, string][number]")).toBe("string | number");
 	});
 
 	it("defers an indexed access it cannot settle", () => {
@@ -1568,7 +1568,7 @@ b; `);
 			b: "string | number",
 			a: "string | number",
 			c: '"x" | "y"',
-			q: "boolean | number",
+			q: "number | boolean",
 		});
 	});
 
@@ -1892,7 +1892,7 @@ f(); g?.(); p(1); u.k();`);
 		expect(types).toEqual({
 			"f()": "string | number",
 			"g?.()": "bigint | undefined",
-			"p(1)": "boolean | number",
+			"p(1)": "number | boolean",
 			"u.k()": "string | null",
 		});
 	});
@@ -1916,10 +1916,10 @@ describe("a static index signature", () => {
 S.anything; S.known; S["x-y"]; new S().inst;`);
 
 		expect(types).toEqual({
-			"this.other": "number | string",
-			"S.anything": "number | string",
+			"this.other": "string | number",
+			"S.anything": "string | number",
 			"S.known": "string",
-			'S["x-y"]': "number | string",
+			'S["x-y"]': "string | number",
 			"new S().inst": "boolean",
 		});
 	});
@@ -1984,7 +1984,7 @@ const typed: World = { nest(b = 2) { b; } };`);
 		expect(types).toEqual({
 			block: "unknown",
 			flag: "unknown",
-			n: "bigint | number",
+			n: "number | bigint",
 			"each((n = 1) => { n; })": "void",
 			b: "unknown",
 		});
@@ -2067,7 +2067,7 @@ declare const u8: U | null; u8;`);
 			u3: "U",
 			u4: 'U | "c"',
 			u5: "string",
-			u6: "Wide | number",
+			u6: "number | Wide",
 			u7: "Wide",
 			u8: "U | null",
 		});
@@ -2080,8 +2080,8 @@ declare const o2: G<number> | string; o2;
 type Self = Self | string;
 declare const o3: Self | "a"; o3;`);
 
-		expect(types.o1).toBe("Obj | string");
-		expect(types.o2).toBe("G<number> | string");
+		expect(types.o1).toBe("string | Obj");
+		expect(types.o2).toBe("string | G<number>");
 		expect(typeof types.o3).toBe("string");
 	});
 });
@@ -2488,7 +2488,7 @@ describe("the constraint of a type parameter", () => {
 	it("is what the parameter extends, through another parameter", () => {
 		expect(constrained(0)).toBe("string");
 		expect(constrained(2)).toBe("string");
-		expect(constrained(3)).toBe("T | number");
+		expect(constrained(3)).toBe("number | T");
 		expect(constrained(4)).toBe("{ a: 1 }");
 		expect(
 			queries.isTypeOfById(
@@ -3057,7 +3057,7 @@ new CE().v; new CE().n; new CE().get(); new CE().get;`);
 
 		expect(types).toEqual({
 			"fu(1)": "unknown",
-			"fs(1)": "number | string",
+			"fs(1)": "string | number",
 			"this.v": "T",
 			"new CE().v": "unknown",
 			"new CE().n": "number",
@@ -3124,7 +3124,7 @@ fnr(function () { return 1; }); fnr(() => { return s; });`);
 			"h(true)": "1 | undefined",
 			"one()": "number",
 			"lit()": '"a"',
-			"two(c)": "true | false",
+			"two(c)": "boolean",
 			"same(c)": "number",
 			"bare(c)": "string | undefined",
 			"thrower()": "void",
@@ -3137,7 +3137,7 @@ fnr(function () { return 1; }); fnr(() => { return s; });`);
 			"av()": "Promise<void>",
 			"nested()": "() => string",
 			"untyped(1)": "any",
-			"both(c)": "1 | string",
+			"both(c)": "string | 1",
 			"tried()": "1 | 2",
 			"fin()": "number",
 			"sw(1)": '"a" | "b" | undefined',
@@ -3178,7 +3178,7 @@ u; v; w; f(); g(c); o.k; o.undefined; s ?? undefined; [undefined, 1]; void 0;`);
 			"o.k": "undefined",
 			"o.undefined": "undefined",
 			"s ?? undefined": "string | undefined",
-			"[undefined, 1]": "(undefined | number)[]",
+			"[undefined, 1]": "(number | undefined)[]",
 			"void 0": "undefined",
 		});
 	});

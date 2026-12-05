@@ -128,7 +128,7 @@ plain; either; both; mixed; partly;`;
 		expect(awaitedAt(code, "either;")).toBe("string");
 		expect(awaitedAt(code, "both;")).toBe("string");
 		expect(awaitedAt(code, "mixed;")).toBe("string | number");
-		expect(awaitedAt(code, "partly;")).toBe("boolean | string");
+		expect(awaitedAt(code, "partly;")).toBe("string | boolean");
 	});
 
 	it("makes the union of what each constituent awaits to", () => {
@@ -156,7 +156,7 @@ nothing; empty;`;
 		expect(awaitedAt(code, "sides;")).toBe("boolean");
 		expect(awaitedAt(code, "one;")).toBe("boolean");
 		expect(awaitedAt(code, "digits;")).toBe("1 | 2");
-		expect(awaitedAt(code, "covered;")).toBe("1 | string");
+		expect(awaitedAt(code, "covered;")).toBe("string | 1");
 		expect(awaitedAt(code, "anything;")).toBe("any");
 		expect(awaitedAt(code, "unknowable;")).toBe("unknown");
 		expect(awaitedAt(code, "nothing;")).toBe("string | number");
@@ -232,7 +232,7 @@ a; b; c;`;
 		// The same constituents in another order are another union.
 		expect(awaited("c")).not.toBe(awaited("a"));
 		expect(fixture.queries.typeToStringById(awaited("c"))).toBe(
-			"number | string",
+			"string | number",
 		);
 	});
 
@@ -633,7 +633,7 @@ declare const sign: Sign | number | null;
 declare const side: Left | Right;
 sign; side;`;
 
-		expect(nonNullableAt(code, "sign;")).toBe("Minus | Plus | number");
+		expect(nonNullableAt(code, "sign;")).toBe("number | Minus | Plus");
 
 		// And the empty object type, written twice, is listed once.
 		expect(derivedAt(code, "side;", "baseTypeOfLiteralIdById")).toBe(
@@ -750,9 +750,9 @@ many; nullable; flag; big; object; enums; named;`;
 
 		expect(baseAt(code, "many;")).toBe("string | number");
 		expect(baseAt(code, "nullable;")).toBe("string | number | null");
-		expect(baseAt(code, "flag;")).toBe("boolean | number");
-		expect(baseAt(code, "big;")).toBe("bigint | string");
-		expect(baseAt(code, "object;")).toBe("Row | string | number");
+		expect(baseAt(code, "flag;")).toBe("number | boolean");
+		expect(baseAt(code, "big;")).toBe("string | bigint");
+		expect(baseAt(code, "object;")).toBe("string | number | Row");
 		expect(baseAt(code, "enums;")).toBe("Color | Side");
 		expect(baseAt(code, "named;")).toBe("string | number");
 	});

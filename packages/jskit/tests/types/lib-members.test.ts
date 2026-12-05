@@ -76,7 +76,7 @@ describe("a member of a type of the standard library", () => {
 			"({ a: 1 }) => boolean",
 		);
 		expect(memberOf(queries, CODE, "promise", "finally")).toBe(
-			"((() => void) | undefined | null) => Promise<boolean>",
+			"((() => void) | null | undefined) => Promise<boolean>",
 		);
 		expect(memberOf(queries, CODE, "date", "getTime")).toBe("() => number");
 		expect(memberOf(queries, CODE, "error", "message")).toBe("string");
