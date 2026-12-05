@@ -393,13 +393,12 @@ export function inferProgramTypes<Id>(
 	 * Several files of `globals` are read to plan them before any is
 	 * inferred, with the files they import, so what the host hands over
 	 * is kept for the inference that follows, and so is what it resolves
-	 * a specifier to. Where the plan holds it is kept throughout, and the
-	 * host is asked for each file once; where it does not, each is
-	 * handed back once and the rounds ask the host as they always have.
+	 * a specifier to. It is kept throughout, plan or no plan, so the
+	 * host is asked for each file once however many times the rounds
+	 * infer it: a file's buffers are the same each time it is read.
 	 */
 	const sources = new Map<Id, ProgramSource | null>();
 	const resolved = new Map<Id, Map<string, Id | null>>();
-	let keeping = true;
 	const reading: ProgramHost<Id> =
 		ids.length > 1
 			? {
@@ -415,12 +414,7 @@ export function inferProgramTypes<Id>(
 
 						if (target === undefined) {
 							target = host.resolve(specifier, importer);
-
-							if (keeping) {
-								asked.set(specifier, target);
-							}
-						} else if (!keeping) {
-							asked.delete(specifier);
+							asked.set(specifier, target);
 						}
 
 						return target;
@@ -430,12 +424,7 @@ export function inferProgramTypes<Id>(
 
 						if (source === undefined) {
 							source = host.read(id);
-
-							if (keeping) {
-								sources.set(id, source);
-							}
-						} else if (!keeping) {
-							sources.delete(id);
+							sources.set(id, source);
 						}
 
 						return source;
@@ -444,8 +433,6 @@ export function inferProgramTypes<Id>(
 				}
 			: host;
 	const plan = ids.length > 1 ? planGlobals(ids, reading, files) : null;
-
-	keeping = plan !== null;
 
 	/*
 	 * Where the files of every turn are known ahead, a file of
