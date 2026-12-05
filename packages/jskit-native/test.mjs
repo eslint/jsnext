@@ -1392,6 +1392,59 @@ x; b.d; N.v; L.y; L.z;`,
 		}
 	});
 
+	test("inferTypes parity: a symbol its file exports under another name", () => {
+		const typesOf = (code, options) => {
+			const parsed = jskit.parse(code);
+
+			return jskit.inferTypes(parsed, jskit.analyze(parsed), options);
+		};
+		const keys = typesOf(
+			"const key = Symbol(); const other: unique symbol = Symbol(); const inner = Symbol(); let loose = Symbol();\nexport { key as pub, key as too, other as key, loose as free }; export default inner;\nexport interface I { [key]: 1; [other]: 2; [inner]: 3; plain: 4 } export const o = { [key]: 5 }; export class C { static [other] = 6; [inner] = 7 }",
+		);
+		const more = typesOf(
+			"const key = Symbol();\nexport { key as theirs }; export interface J { [key]: 8 }",
+		);
+		const ambient = typesOf(
+			'declare module "pkg" { const key: unique symbol; export { key as pub }; export default key; export interface I { [key]: 1 } }',
+		);
+		const mid = typesOf(
+			'import { pub } from "./keys"; export { pub }; export interface M { [pub]: 9 } export * from "./keys"; export { pub as again, default as inner } from "./keys";',
+			{ imports: { "./keys": keys } },
+		);
+		const sources = [
+			'import d, { pub, too, key, free, I, o, C } from "./keys";\ndeclare const i: I; i[pub]; i[too]; i[key]; i[d]; i[free]; o[pub]; C[key]; new C()[d]; i; pub; d; interface L { [pub]: 1; [d]: 2 } declare const l: L; l[too]; l; export { pub, d as default };',
+			'import { pub, I } from "./keys"; import { theirs, J } from "./more";\ndeclare const i: I; declare const j: J; i[pub]; j[theirs]; i[theirs];',
+			'import { pub, I } from "./keys";\nconst key = Symbol(); declare const i: I; i[pub]; i;',
+			'import { pub, again, inner, M } from "./mid"; import { I } from "./keys";\ndeclare const i: I; declare const m: M; i[pub]; i[again]; i[inner]; m[pub]; m;',
+			'import d, { pub, I } from "pkg";\ndeclare const i: I; i[pub]; i[d]; i;',
+			'import * as ns from "./keys";\ndeclare const i: ns.I; i[ns.pub]; i[ns.default];',
+		];
+		const imports = { "./keys": keys, "./more": more, "./mid": mid };
+
+		for (const code of sources) {
+			for (const sameFiles of [
+				undefined,
+				{ "./mid": { "./keys": "./keys" } },
+				{ "./mid": { "./keys": "./more" } },
+			]) {
+				for (const lib of [undefined, false]) {
+					assertParity(() =>
+						typesOf(code, {
+							lib,
+							imports,
+							sameFiles,
+							globals: [ambient],
+						}),
+					);
+				}
+			}
+		}
+
+		for (const buffer of [keys, more, ambient, mid]) {
+			assert.ok(buffer.byteLength > 0);
+		}
+	});
+
 	test("inferTypes parity: a member under a symbol another file made", () => {
 		const typesOf = (code, options) => {
 			const parsed = jskit.parse(code);

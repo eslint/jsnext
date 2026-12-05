@@ -1584,6 +1584,13 @@ export class TypesWalker {
 	readonly #symbolOrigins = new Map<number, [ForeignTypes, string]>();
 
 	/**
+	 * Each buffer a symbol an import binds was made in, to a number of
+	 * its own, from `1` in the order they are first met: what tells two
+	 * symbols of one name apart in the bindings' type records.
+	 */
+	readonly #originIds = new Map<ForeignTypes, number>();
+
+	/**
 	 * For a specifier of the program's, what the specifiers that file
 	 * writes mean here: each one that names a file the program names
 	 * too, to the specifier the program writes for it. `null` for none.
@@ -4998,6 +5005,19 @@ export class TypesWalker {
 
 		this.#exported.add(name);
 
+		/*
+		 * A symbol of the file's own is listed by the name of its
+		 * constant, which an export under another name says: no file
+		 * is named, and the name is the constant's.
+		 */
+		const own = this.#isImported(symbol)
+			? undefined
+			: this.#madeSymbolNames().get(symbol);
+
+		if (own !== undefined && own !== name) {
+			sourceName = builder.intern(own) + 1;
+		}
+
 		const apart = this.#isDeclaredApart(symbol);
 		const typed = !apart || (meaning & EXF_TYPE) !== 0;
 		const parameters = typed ? this.#aliasParameters(symbol) : [];
@@ -5023,10 +5043,7 @@ export class TypesWalker {
 				parameters.length === 0 ? 0 : builder.poolList(parameters),
 				(this.#isDeprecatedSymbol(symbol) ? EXF_DEPRECATED : 0) |
 					// A symbol of the file's own, under the name it is listed by.
-					(!this.#isImported(symbol) &&
-					this.#madeSymbolNames().get(symbol) === name
-						? EXF_SYMBOL
-						: 0) |
+					(own === name ? EXF_SYMBOL : 0) |
 					this.#typeOnly |
 					meaning,
 				source,
@@ -14872,8 +14889,9 @@ export class TypesWalker {
 			const specifier = this.#nodeAt(
 				scope.definitionField(defs[0], D_NODE),
 			);
+			const kind = reader.kind(specifier);
 			const imported =
-				reader.kind(specifier) === N_ImportSpecifier
+				kind === N_ImportSpecifier
 					? reader.field(specifier, NODE_A)
 					: 0;
 			const builder = this.#builder;
@@ -14884,11 +14902,13 @@ export class TypesWalker {
 
 			// The text of the name is the name, or an escape.
 			if (
-				imported !== 0 &&
-				reader.source.slice(
-					reader.start(imported),
-					reader.end(imported),
-				) === exported
+				imported === 0
+					? kind === N_ImportDefaultSpecifier &&
+						exported === "default"
+					: reader.source.slice(
+							reader.start(imported),
+							reader.end(imported),
+						) === exported
 			) {
 				const from = this.#sourceOf(named);
 				const origin =
@@ -15002,7 +15022,14 @@ export class TypesWalker {
 				same === undefined ? undefined : this.#moduleTypes(same);
 
 			if (same === undefined || next === undefined) {
-				return marked ? [types, name] : null;
+				if (marked) {
+					return [types, name];
+				}
+
+				// One the file made and exports under another name.
+				return from === 0 && there !== 0
+					? [types, foreign.string(there - 1)]
+					: null;
 			}
 
 			name = foreign.string(there - 1);
@@ -19117,13 +19144,26 @@ export class TypesWalker {
 		}
 
 		// A symbol the other file made is that one symbol here too.
-		if (exported !== null && this.#sharedSymbolSource(symbol) !== null) {
+		const origin =
+			exported === null || this.#sharedSymbolSource(symbol) === null
+				? undefined
+				: this.#symbolOrigins.get(symbol);
+
+		if (origin !== undefined) {
+			let from = this.#originIds.get(origin[0]);
+
+			if (from === undefined) {
+				from = this.#originIds.size + 1;
+				this.#originIds.set(origin[0], from);
+			}
+
+			// Its record says the symbol: the name there, and the buffer.
 			value = builder.addType(
 				TYF_UNIQUE_SYMBOL,
 				0,
 				0,
-				0,
-				0,
+				builder.intern(origin[1]) + 1,
+				from,
 				0,
 				0,
 				this.#handle(local),

@@ -1270,6 +1270,11 @@ pub struct TypesWalker<'a, 'b> {
     /// as far back as the files given lead, and its name there.
     symbol_origins: HashMap<u32, (&'b ForeignTypes, Vec<u16>)>,
 
+    /// Each buffer a symbol an import binds was made in, numbered from
+    /// `1` by its place here: what tells two symbols of one name apart
+    /// in the bindings' type records.
+    origin_ids: Vec<&'b ForeignTypes>,
+
     /// Each identifier that names a made symbol as the key of a member an
     /// interface or a type literal declares, in the order met. The walk
     /// types no expression there, so each is typed once all are.
@@ -1748,6 +1753,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             carried: None,
             symbol_sources: HashMap::new(),
             symbol_origins: HashMap::new(),
+            origin_ids: Vec::new(),
             made_keys: Vec::new(),
             made_keys_seen: HashSet::new(),
             added_globals: HashMap::new(),
@@ -3948,6 +3954,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             meaning = self.meaning_of(symbol, part);
         }
 
+        // A symbol of the file's own is listed by the name of its
+        // constant, which an export under another name says: no file
+        // is named, and the name is the constant's.
+        let own = if self.is_imported(symbol) {
+            None
+        } else {
+            self.made_symbol_names().get(&symbol).cloned()
+        };
+        let made = own.as_ref().is_some_and(|own| *own == name);
+
+        if let Some(own) = own.as_ref().filter(|_| !made) {
+            source_name = self.builder.intern(own) + 1;
+        }
+
         let apart = self.is_declared_apart(symbol);
         let typed = !apart || meaning & EXF_TYPE != 0;
         let parameters = if typed {
@@ -3982,11 +4002,6 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         };
 
         // A symbol of the file's own, under the name it is listed by.
-        let made = !self.is_imported(symbol)
-            && self
-                .made_symbol_names()
-                .get(&symbol)
-                .is_some_and(|made| *made == name);
         let flags = if self.is_deprecated_symbol(symbol) {
             EXF_DEPRECATED
         } else {
@@ -12443,7 +12458,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             if scope_definition_field(self.scope_words, def, D_TYPE) == DEF_CODE_IMPORT {
                 let specifier =
                     self.node_at(scope_definition_field(self.scope_words, def, D_NODE));
-                let imported = if ast.kind(specifier) == N_IMPORT_SPECIFIER {
+                let kind = ast.kind(specifier);
+                let imported = if kind == N_IMPORT_SPECIFIER {
                     ast.field(specifier, NODE_A)
                 } else {
                     0
@@ -12455,10 +12471,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     .to_vec();
 
                 // The text of the name is the name, or an escape.
-                if imported != 0
-                    && ast.source[ast.start(imported) as usize..ast.end(imported) as usize]
+                if if imported == 0 {
+                    kind == N_IMPORT_DEFAULT_SPECIFIER && is_ascii_name(&exported, "default")
+                } else {
+                    ast.source[ast.start(imported) as usize..ast.end(imported) as usize]
                         == exported[..]
-                {
+                } {
                     if let Some(from) = self.source_of(named) {
                         if let Some(origin) = self.exported_symbol(from, &exported, false) {
                             source = Some(from);
@@ -12659,7 +12677,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     types = next;
                     specifier = Some(to);
                 }
-                _ => return if marked { Some((types, name)) } else { None },
+                _ if marked => return Some((types, name)),
+                // One the file made and exports under another name.
+                _ if from == 0 && there != 0 => {
+                    return Some((types, types.string(there - 1).to_vec()));
+                }
+                _ => return None,
             }
         }
 
@@ -16143,12 +16166,33 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             // A symbol the other file made is that one symbol here too.
-            if exported.is_some() && self.shared_symbol_source(symbol).is_some() {
+            let origin = if exported.is_some() && self.shared_symbol_source(symbol).is_some() {
+                self.symbol_origins.get(&symbol).cloned()
+            } else {
+                None
+            };
+
+            if let Some((types, theirs)) = origin {
+                let from = match self
+                    .origin_ids
+                    .iter()
+                    .position(|known| std::ptr::eq(*known, types))
+                {
+                    Some(at) => at,
+                    None => {
+                        self.origin_ids.push(types);
+                        self.origin_ids.len() - 1
+                    }
+                } as u32
+                    + 1;
+
+                // Its record says the symbol: the name there, and the buffer.
+                let stated = self.builder.intern(&theirs) + 1;
                 let handle = self.handle(local);
 
                 value = self
                     .builder
-                    .add_type(TYF_UNIQUE_SYMBOL, 0, 0, 0, 0, 0, 0, handle);
+                    .add_type(TYF_UNIQUE_SYMBOL, 0, 0, stated, from, 0, 0, handle);
             }
 
             self.builder.set_symbol_type(symbol, value);

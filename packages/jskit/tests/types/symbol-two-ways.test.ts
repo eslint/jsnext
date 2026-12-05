@@ -311,3 +311,157 @@ declare const i: I; i[theirs];`;
 		}
 	});
 });
+
+describe("a symbol its file exports under another name", () => {
+	const KEYS = `const key = Symbol();
+export { key as pub };
+export interface I { [key]: 1; plain: 2 }
+export const o = { [key]: "s" };`;
+
+	it("is the symbol of that file's types", () => {
+		const found = answers({
+			"/main.ts": `import { pub, I, o } from "./keys";
+declare const i: I; i[pub]; o[pub]; pub; i;`,
+			"/keys.ts": KEYS,
+		});
+
+		expect(found.map(answer => answer.type)).toEqual([
+			"1",
+			"string",
+			"unique symbol",
+			"I",
+		]);
+
+		// Named for the constant, as the file that made it names it.
+		expect(found[3].names).toEqual(["plain", "[key]"]);
+	});
+
+	it("names a member this file declares under it", () => {
+		expect(
+			answers({
+				"/main.ts": `import { pub } from "./keys";
+interface J { [pub]: 4 } declare const j: J; j[pub]; j;
+class C { [pub] = 1; } new C()[pub];`,
+				"/keys.ts": KEYS,
+			}).map(answer => [answer.type, answer.names?.at(-1)]),
+		).toEqual([
+			["4", "toLocaleString"],
+			["J", "[key]"],
+			["number", "toLocaleString"],
+		]);
+	});
+
+	it("is the symbol as the default export", () => {
+		expect(
+			typesOf({
+				"/main.ts": `import d, { I } from "./keys";
+declare const i: I; i[d];`,
+				"/keys.ts": `const key = Symbol();
+export default key;
+export interface I { [key]: 1 }`,
+			}),
+		).toEqual(["1"]);
+		expect(
+			typesOf({
+				"/main.ts": `import d, { key, I } from "./keys";
+declare const i: I; i[d]; i[key];`,
+				"/keys.ts": `const inner: unique symbol = Symbol();
+export const key = Symbol();
+export { inner as default };
+export interface I { [key]: 1; [inner]: 2 }`,
+			}),
+		).toEqual(["2", "1"]);
+	});
+
+	it("is one symbol under each name it is exported by", () => {
+		expect(
+			typesOf({
+				"/main.ts": `import { a, b, key, I } from "./keys";
+declare const i: I; i[a]; i[b]; i[key];`,
+				"/keys.ts": `export const key = Symbol();
+export { key as a, key as b };
+export interface I { [key]: 1 }`,
+			}),
+		).toEqual(["1", "1", "1"]);
+	});
+
+	it("is told from a symbol exported under its name", () => {
+		expect(
+			typesOf({
+				"/main.ts": `import { pub, key, I } from "./keys";
+declare const i: I; i[pub]; i[key];`,
+				"/keys.ts": `const key = Symbol();
+const other = Symbol();
+export { key as pub, other as key };
+export interface I { [key]: 1; [other]: 2 }`,
+			}),
+		).toEqual(["1", "2"]);
+	});
+
+	it("says its constant in the export's record, and no file", () => {
+		const parsed = parse(KEYS, { source: true });
+		const types = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" })),
+			parsed,
+		);
+
+		expect(
+			types.getExports().map(entry => [entry.name, entry.source]),
+		).toEqual([
+			["pub", null],
+			["I", null],
+			["o", null],
+		]);
+	});
+
+	it("names nothing where this file has a symbol of the name", () => {
+		expect(
+			typesOf({
+				"/main.ts": `import { pub, I } from "./keys";
+const key = Symbol(); interface J { [key]: 7 }
+declare const i: I; declare const j: J; i[pub]; j[key];`,
+				"/keys.ts": KEYS,
+			}),
+		).toEqual(["unknown", "unknown"]);
+	});
+
+	it("names nothing for two symbols made under one name", () => {
+		expect(
+			typesOf({
+				"/main.ts": `import { a, I } from "./keys"; import { b, J } from "./more";
+declare const i: I; declare const j: J; i[a]; j[b]; i[b];`,
+				"/keys.ts": `const key = Symbol();
+export { key as a };
+export interface I { [key]: 1 }`,
+				"/more.ts": `const key = Symbol();
+export { key as b };
+export interface J { [key]: 2 }`,
+			}),
+		).toEqual(["unknown", "unknown", "unknown"]);
+	});
+
+	it("names nothing through a file that imports and exports it", () => {
+		expect(
+			typesOf({
+				"/main.ts": `import { pub, J } from "./mid"; import { I } from "./keys";
+declare const j: J; declare const i: I; j[pub]; i[pub];`,
+				"/mid.ts": `import { pub } from "./keys";
+export { pub };
+export interface J { [pub]: 1 }`,
+				"/keys.ts": KEYS,
+			}),
+		).toEqual(["unknown", "1"]);
+	});
+
+	it("is no symbol where the constant is none", () => {
+		expect(
+			typesOf({
+				"/main.ts": `import { pub, I } from "./keys";
+declare const i: I; i[pub];`,
+				"/keys.ts": `let key = Symbol();
+export { key as pub };
+export interface I { [k: symbol]: 1 }`,
+			}),
+		).toEqual(["unknown"]);
+	});
+});

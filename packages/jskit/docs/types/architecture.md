@@ -1654,7 +1654,9 @@ a name imported and then exported — is listed with where it comes from:
 `EX_SOURCE` is the module specifier as the program writes it and
 `EX_SOURCE_NAME` the name that module exports it under, each a string ID
 plus one, `default` for a default import and `*` for the module taken
-whole. Both are `0` for a name the file declares. When the walk was given
+whole. Both are `0` for a name the file declares, but for
+[a symbol it made](#a-symbol-another-file-made) and exports under
+another name, which has `EX_SOURCE_NAME` alone. When the walk was given
 that file's buffer the name is also described in full
 [in this one](#imported-files); without it the type words are
 `TYPE_NONE` and the flags say nothing, since what it names is the other
@@ -1735,8 +1737,13 @@ drops every other member under a made symbol and marks the list short.
 One name still tells one symbol apart: a constant of this file with
 the exported name leaves both unnamed, and so do imports of two
 symbols with it. A record that exports it under another name,
-`export { key as other }`, does not set the flag, since `[other]`
-names nothing in its lists. A file that exports the symbol again
+`export { key as other }` or `export default key`, does not set the
+flag, since `[other]` names nothing in its lists. It says the name
+that does instead: `EX_SOURCE_NAME` is `key`, with no `EX_SOURCE`
+beside it, which no record of a name from another file has. A binding
+that imports it, `import { other }` or a default import, is then the
+symbol `[key]` of that buffer, as one imported under its own name is.
+A file that exports the symbol again
 under the name it has there does: an import it lists, which is a
 symbol it names already, and `export { key } from "./keys"` or
 `export * from "./keys"`, which bind nothing — `#carriesSymbol()`
@@ -1756,8 +1763,12 @@ for a file the program names too, and the program's specifier for it.
 Where it has an entry the record is followed to that buffer, flagged
 or not, since `export { key as other } from "./keys"` sets no flag and
 is the symbol all the same; where it has none, the record is the
-symbol if it carries `EXF_SYMBOL` and nothing otherwise. A binding is
-named for the symbol it comes to — `#symbolOrigins` — so
+symbol if it carries `EXF_SYMBOL`, the symbol its `EX_SOURCE_NAME`
+names if it has that alone, and nothing otherwise. A binding is
+named for the symbol it comes to — `#symbolOrigins` — and its type
+record says which that is, for the queries that name a member from the
+syntax: `TY_DATA0` is the name there, a string ID plus one, and
+`TY_DATA1` a number for the buffer, so
 `import { other } from "./between"` is `[key]`, and two bindings that
 come to one record are one symbol under one name. `#sharesSymbol()`
 follows the type's own buffer the same way, from the record under the

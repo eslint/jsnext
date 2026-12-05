@@ -122,6 +122,8 @@ pub const EX_SOURCE: usize = 5;
 
 /// String ID, plus one, of the name that module exports it under:
 /// `default` for a default import, `*` for the module as a whole.
+/// With no `EX_SOURCE`, the constant of a symbol the file made and
+/// exports under another name.
 pub const EX_SOURCE_NAME: usize = 6;
 
 /// The name of the record that stands for an `export * from` whose names

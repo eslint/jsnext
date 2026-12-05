@@ -9545,26 +9545,6 @@ export class Types<TNode extends number = number> {
 			const named = new Map<number, string>();
 
 			for (let node = 1; node < reader.nodeCount; node++) {
-				/*
-				 * A symbol another file made is named as that file
-				 * exports it: `key`, for `import { key as k }`.
-				 */
-				if (reader.kind(node) === N_ImportSpecifier) {
-					const imported = reader.field(node, NODE_A);
-
-					if (reader.kind(imported) === N_Identifier) {
-						named.set(
-							typeNodeHandle(reader, reader.field(node, NODE_B)),
-							reader.source.slice(
-								reader.start(imported),
-								reader.end(imported),
-							),
-						);
-					}
-
-					continue;
-				}
-
 				if (reader.kind(node) !== N_VariableDeclarator) {
 					continue;
 				}
@@ -9596,8 +9576,31 @@ export class Types<TNode extends number = number> {
 				}
 			}
 
+			// The buffer of the first symbol imported under each name.
+			const origins = new Map<string, number>();
+
 			for (let id = TYPE_INTRINSIC_COUNT; id < buffer.typeCount; id++) {
 				if (buffer.typeField(id, TY_FLAGS) !== TYF_UNIQUE_SYMBOL) {
+					continue;
+				}
+
+				const made = buffer.typeField(id, TY_DATA0);
+
+				/*
+				 * A symbol another file made is named as it is there,
+				 * whatever the import calls it, and two bindings of the
+				 * one symbol count once.
+				 */
+				if (made !== 0) {
+					const theirs = buffer.string(made - 1);
+					const from = buffer.typeField(id, TY_DATA1);
+
+					if (origins.get(theirs) !== from) {
+						times.set(theirs, (times.get(theirs) ?? 0) + 1);
+						origins.set(theirs, from);
+					}
+
+					declared.push([id, theirs]);
 					continue;
 				}
 
