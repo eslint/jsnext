@@ -2604,7 +2604,13 @@ keeps what the list leaves out to itself. Any other name both bodies
 declare — a function, a variable, a class in each — is still two scope
 symbols whose declarations the checker merges; no record here
 describes the result, so the name is listed with no meaning bit and no
-type: "not known".
+type: "not known". The one result that is described is a function:
+where every symbol of the name is declared by function declarations
+alone, `#blockFunction()` hands their types to `#joinedOverloads()` in
+the order they are written and `#exportSection()` lists that as the
+name's value — unless one is deprecated, which the others may not be,
+or a block of the module lists its exports, `export { f }`, whose
+names are aliases the checker does not merge.
 
 A function that several **buffers** declare in one module is joined
 where it is imported: two scripts that each write

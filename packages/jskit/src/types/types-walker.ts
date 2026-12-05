@@ -2148,9 +2148,17 @@ export class TypesWalker {
 
 	/**
 	 * The names two declarations of the ambient module being listed
-	 * declare apart, `null` while the file's own exports are listed.
+	 * declare apart, each to the scope symbols that declare it after
+	 * the first; `null` while the file's own exports are listed.
 	 */
-	#conflicts: Set<string> | null = null;
+	#conflicts: Map<string, number[]> | null = null;
+
+	/**
+	 * Whether a declaration of the ambient module being listed says
+	 * what it exports, `export { }`, in place of exporting everything
+	 * it declares: a name it lists is an alias of its own.
+	 */
+	#listedBlock = false;
 
 	/** The scope symbols `import * as name` declares. */
 	readonly #namespaceImports = new Set<number>();
@@ -2357,6 +2365,9 @@ export class TypesWalker {
 
 	/** The definition type code of a variable. */
 	readonly #variableCode = codeOfDefinitionType(DEF_VARIABLE);
+
+	/** The definition type code of a function's name. */
+	readonly #functionCode = codeOfDefinitionType(DEF_FUNCTION_NAME);
 
 	/** The definition type code of a parameter. */
 	readonly #parameterCode = codeOfDefinitionType(DEF_PARAMETER);
@@ -3449,7 +3460,9 @@ export class TypesWalker {
 	 * Lists what the bodies of one ambient module's declarations export,
 	 * with a list of names of their own. Each declaration has its own
 	 * scope, so a name two of them declare is two symbols whose
-	 * declarations merge: it is listed once and says nothing, "not
+	 * declarations merge: it is listed once, as one function with the
+	 * signatures of each where every one declares a function and no
+	 * declaration lists its exports, and otherwise says nothing, "not
 	 * known".
 	 * @param nodes The `TSModuleDeclaration` nodes.
 	 * @returns Nothing.
@@ -3458,20 +3471,34 @@ export class TypesWalker {
 		const builder = this.#builder;
 		const exported = this.#exported;
 		const exportedAt = this.#exportedAt;
-		const conflicts = new Set<string>();
+		const conflicts = new Map<string, number[]>();
 
 		this.#exported = new Set();
 		this.#exportedAt = new Map();
 		this.#conflicts = conflicts;
+		this.#listedBlock = false;
 
 		for (let i = 0; i < nodes.length; i++) {
 			this.#exportBody(nodes[i]);
 		}
 
-		for (const name of conflicts) {
+		for (const [name, others] of conflicts) {
 			const listed = this.#exportedAt.get(name);
 
-			if (listed !== undefined) {
+			if (listed === undefined) {
+				continue;
+			}
+
+			const joined =
+				!this.#listedBlock &&
+				builder.exportField(listed[0], EX_FLAGS) === EXF_VALUE &&
+				builder.exportField(listed[0], EX_TYPE) === TYPE_NONE
+					? this.#blockFunction([listed[1]].concat(others))
+					: TYPE_NONE;
+
+			if (joined !== TYPE_NONE) {
+				builder.patchExport(listed[0], EX_VALUE, joined);
+			} else {
 				builder.patchExport(listed[0], EX_VALUE, TYPE_NONE);
 				builder.patchExport(listed[0], EX_TYPE, TYPE_NONE);
 				builder.patchExport(listed[0], EX_PARAMETERS, 0);
@@ -3482,6 +3509,44 @@ export class TypesWalker {
 		this.#exported = exported;
 		this.#exportedAt = exportedAt;
 		this.#conflicts = null;
+	}
+
+	/**
+	 * The function that the declarations of one ambient module declare
+	 * under a name between them, each in a scope of its own: one
+	 * function, with the signatures of each in the order they are
+	 * written.
+	 * @param symbols The scope symbols that declare the name.
+	 * @returns The type ID, `TYPE_NONE` where one declares anything but
+	 *      a function, where one is deprecated, which the others may
+	 *      not be, and where a signature is not read.
+	 */
+	#blockFunction(symbols: number[]): number {
+		const scope = this.#scope;
+		const declared: number[] = [];
+
+		for (let i = 0; i < symbols.length; i++) {
+			const defs = scope.listItems(
+				scope.symbolField(symbols[i], V_DEFINITIONS),
+			);
+
+			if (defs.length === 0 || this.#isDeprecatedSymbol(symbols[i])) {
+				return TYPE_NONE;
+			}
+
+			for (let j = 0; j < defs.length; j++) {
+				if (
+					scope.definitionField(defs[j], D_TYPE) !==
+					this.#functionCode
+				) {
+					return TYPE_NONE;
+				}
+			}
+
+			declared.push(this.#builder.symbolType(symbols[i]));
+		}
+
+		return this.#joinedOverloads(declared);
 	}
 
 	/**
@@ -3534,6 +3599,10 @@ export class TypesWalker {
 				default:
 					break;
 			}
+		}
+
+		if (!every) {
+			this.#listedBlock = true;
 		}
 
 		const stars: ForeignSource[] = [];
@@ -5061,7 +5130,13 @@ export class TypesWalker {
 			if (listed !== undefined && listed[1] === symbol) {
 				this.#exportMore(listed[0], symbol, part);
 			} else if (this.#conflicts !== null) {
-				this.#conflicts.add(name);
+				const others = this.#conflicts.get(name);
+
+				if (others === undefined) {
+					this.#conflicts.set(name, [symbol]);
+				} else if (others.indexOf(symbol) === -1) {
+					others.push(symbol);
+				}
 			}
 
 			return;

@@ -1192,6 +1192,8 @@ x; b.d; N.v; L.y; L.z;`,
 			'declare module "pkg" { function f(a: string): string; function k(a: number): 1; function k(a: string): 2; function h(): 1; const v: 1; function n(): 1; function lit(a: 1): 1; function c(): 1; export default function d(a: string): 1; }',
 			'declare module "pkg" { function f(a: number): number; function k(a: boolean): 3; const v: 2; namespace n { const x: 1 } function lit(a: 2): 2; interface c { a: 1 } }',
 			'declare module "pkg" { function f(a: boolean): boolean; export default function d(a: number): 2; }',
+			'declare module "pkg" { function f(a: any): 1; function k(a: string): 1; function k(a: any): 2; const v: () => 1; function n(): 1; function c(): 1; /** @deprecated */ function h(a: number): 1; function lit(a: 1): 1; export default function d(a: number): 1; }\ndeclare module "pkg" { function f(a: string): 2; function k(a: number): 3; const v: (a: string) => 2; function n(a: string): 2; namespace n { const x: 1 } interface c { a: 1 } function h(a: string): 2; function lit(a: 2): 2; export default function d(a: string): 2; }\ndeclare module "pkg" { function f(a: number): 3; }',
+			'declare module "pkg" { function f(a: number): 1; function k(a: number): 1; export { f }; }\ndeclare module "pkg" { function f(a: string): 2; function k(a: string): 2; export { f, k }; }',
 		].map(code => typesOf(code));
 		const augment = typesOf(
 			'export {};\ndeclare module "pkg" { function f(a: symbol): symbol; function h(a: 1): 2; }',
@@ -1211,6 +1213,9 @@ x; b.d; N.v; L.y; L.z;`,
 			{ globals: [scripts[0], scripts[2], augment] },
 			{ globals: [augment], imports: { pkg: file } },
 			{ globals: [augment] },
+			{ globals: [scripts[3]] },
+			{ globals: [scripts[3], scripts[0], augment] },
+			{ globals: [scripts[4]] },
 		]) {
 			assertParity(() => typesOf(code, options));
 			assertParity(() => typesOf(code, { ...options, lib: false }));

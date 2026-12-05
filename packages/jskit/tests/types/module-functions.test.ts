@@ -143,3 +143,85 @@ describe("a function several scripts declare in one module", () => {
 		).toEqual(["v", "n", "c"]);
 	});
 });
+
+describe("a function two blocks of one script declare in a module", () => {
+	it("is one function with the signatures of each, in the blocks' order", () => {
+		expect(
+			read(`import { f } from "pkg"; f; f(1); f("s");`, [
+				`declare module "pkg" { function f(a: number): 1; }
+declare module "pkg" { export function f(a: string): 2; }`,
+			]),
+		).toEqual(["{ (number): 1; (string): 2; }", "1", "2"]);
+	});
+
+	it("tries a later block's signatures first", () => {
+		expect(
+			read(`import { f, h } from "pkg"; f("s"); h("s"); h(1); h(true);`, [
+				`declare module "pkg" { function f(a: any): 1; function h(a: string): 1; function h(a: any): 2; }
+declare module "pkg" { function f(a: string): 2; function h(a: number): 3; function h(a: any): 4; }`,
+			]),
+		).toEqual(["2", "4", "3", "4"]);
+	});
+
+	it("joins three blocks, and what another script and a module add", () => {
+		expect(
+			read(`import { f } from "pkg"; f; f("s"); f(1); f(true);`, [
+				`declare module "pkg" { function f(a: any): 1; }
+declare module "pkg" { function f(a: string): 2; }
+declare module "pkg" { function f(a: number): 3; }`,
+			]),
+		).toEqual(["{ (any): 1; (string): 2; (number): 3; }", "2", "3", "1"]);
+		expect(
+			read(`import { f } from "pkg"; f; f(true);`, [
+				`declare module "pkg" { function f(a: number): 1; }
+declare module "pkg" { function f(a: string): 2; }`,
+				`declare module "pkg" { function f(a: boolean): 3; }`,
+			]),
+		).toEqual(["{ (number): 1; (string): 2; (boolean): 3; }", "3"]);
+	});
+
+	it("is read through a namespace import, a default, and a pattern", () => {
+		expect(
+			read(
+				`import * as ns from "pkg"; import d from "pkg"; import { g } from "x.css";
+ns.f; ns.f("s"); d; d(1); g; g(1);`,
+				[
+					`declare module "pkg" { function f(a: number): 1; export default function d(a: number): 1; }
+declare module "pkg" { function f(a: string): 2; export default function d(a: string): 2; }
+declare module "*.css" { function g(a: number): 1; }
+declare module "*.css" { function g(a: string): 2; }`,
+				],
+			),
+		).toEqual([
+			"{ (number): 1; (string): 2; }",
+			"2",
+			"{ (number): 1; (string): 2; }",
+			"1",
+			"{ (number): 1; (string): 2; }",
+			"1",
+		]);
+	});
+
+	it("is not joined with anything but a function, or a deprecated one", () => {
+		expect(
+			read(
+				`import { v, w, n, c, dep, lit } from "pkg"; v; w; n; c; dep; lit;`,
+				[
+					`declare module "pkg" { const v: () => 1; function w(): 1; function n(): 1; function c(): 1;
+	/** @deprecated */ function dep(a: number): 1; function lit(a: 1): 1; }
+declare module "pkg" { const v: (a: string) => 2; const w: number; function n(a: string): 2; namespace n { const x: 1; }
+	interface c { a: 1 } function c(a: string): 2; function dep(a: string): 2; function lit(a: 2): 2; }`,
+				],
+			),
+		).toEqual(["v", "w", "n", "c", "dep", "lit"]);
+	});
+
+	it("is not joined where a block lists what it exports", () => {
+		expect(
+			read(`import { f, g } from "pkg"; f; g;`, [
+				`declare module "pkg" { function f(a: number): 1; function g(a: number): 1; export { f }; }
+declare module "pkg" { function f(a: string): 2; function g(a: string): 2; export { f, g }; }`,
+			]),
+		).toEqual(["f", "(string) => 2"]);
+	});
+});

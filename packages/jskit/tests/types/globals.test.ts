@@ -1209,8 +1209,8 @@ first; second; shared.a; shared.b; over;`,
 			// An interface both declare is one interface.
 			"shared.a => 1",
 			"shared.b => 2",
-			// A function both declare is not typed.
-			"over => over",
+			// A function both declare is one function.
+			"over => { (string): string; (number): number; }",
 		]);
 	});
 

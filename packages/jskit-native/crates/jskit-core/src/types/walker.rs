@@ -1476,7 +1476,11 @@ pub struct TypesWalker<'a, 'b> {
 
     /// The names two declarations of the ambient module being listed
     /// declare apart, `None` while the file's own exports are listed.
-    conflicts: Option<Vec<Vec<u16>>>,
+    conflicts: Option<Vec<(Vec<u16>, Vec<u32>)>>,
+    /// Whether a declaration of the ambient module being listed says
+    /// what it exports, `export { }`, in place of exporting everything
+    /// it declares: a name it lists is an alias of its own.
+    listed_block: bool,
 
     /// The type buffers of the scripts given that declare an ambient
     /// module, `declare module "name"`, in the order given.
@@ -1785,6 +1789,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             imported_entries: HashMap::new(),
             exported_at: HashMap::new(),
             conflicts: None,
+            listed_block: false,
             ambients,
             augments,
             namespace_imports: HashSet::new(),
@@ -2627,20 +2632,40 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// Lists what the bodies of one ambient module's declarations export,
     /// with a list of names of their own. Each declaration has its own
     /// scope, so a name two of them declare is two symbols whose
-    /// declarations merge: it is listed once and says nothing, "not
+    /// declarations merge: it is listed once, as one function with the
+    /// signatures of each where every one declares a function and no
+    /// declaration lists its exports, and otherwise says nothing, "not
     /// known".
     fn export_section(&mut self, nodes: &[u32]) {
         let exported = std::mem::take(&mut self.exported);
         let exported_at = std::mem::take(&mut self.exported_at);
 
         self.conflicts = Some(Vec::new());
+        self.listed_block = false;
 
         for &node in nodes {
             self.export_body(node);
         }
 
-        for name in self.conflicts.take().unwrap_or_default() {
-            if let Some(&(index, _)) = self.exported_at.get(&name) {
+        for (name, others) in self.conflicts.take().unwrap_or_default() {
+            let Some(&(index, first)) = self.exported_at.get(&name) else {
+                continue;
+            };
+            let joined = if !self.listed_block
+                && self.builder.export_field(index, EX_FLAGS) == EXF_VALUE
+                && self.builder.export_field(index, EX_TYPE) == TYPE_NONE
+            {
+                let mut symbols = vec![first];
+
+                symbols.extend(others);
+                self.block_function(&symbols)
+            } else {
+                TYPE_NONE
+            };
+
+            if joined != TYPE_NONE {
+                self.builder.patch_export(index, EX_VALUE, joined);
+            } else {
                 self.builder.patch_export(index, EX_VALUE, TYPE_NONE);
                 self.builder.patch_export(index, EX_TYPE, TYPE_NONE);
                 self.builder.patch_export(index, EX_PARAMETERS, 0);
@@ -2650,6 +2675,37 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         self.exported = exported;
         self.exported_at = exported_at;
+    }
+
+    /// The function that the declarations of one ambient module declare
+    /// under a name between them, each in a scope of its own: one
+    /// function, with the signatures of each in the order they are
+    /// written. `TYPE_NONE` where one declares anything but a function,
+    /// where one is deprecated, which the others may not be, and where a
+    /// signature is not read.
+    fn block_function(&mut self, symbols: &[u32]) -> u32 {
+        let mut declared: Vec<u32> = Vec::new();
+
+        for &symbol in symbols {
+            let defs = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
+            let count = scope_list_count(self.scope_words, defs);
+
+            if count == 0 || self.is_deprecated_symbol(symbol) {
+                return TYPE_NONE;
+            }
+
+            for i in 0..count {
+                let def = scope_list_item(self.scope_words, defs, i);
+
+                if scope_definition_field(self.scope_words, def, D_TYPE) != DEF_CODE_FUNCTION {
+                    return TYPE_NONE;
+                }
+            }
+
+            declared.push(self.builder.symbol_type(symbol));
+        }
+
+        self.joined_overloads(&declared)
     }
 
     /// Lists what the body of an ambient module's declaration exports. It
@@ -2692,6 +2748,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 }
                 _ => {}
             }
+        }
+
+        if !every {
+            self.listed_block = true;
         }
 
         let mut stars: Vec<usize> = Vec::new();
@@ -3960,8 +4020,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 if listed == symbol {
                     self.export_more(index, symbol, part);
                 } else if let Some(conflicts) = self.conflicts.as_mut() {
-                    if !conflicts.contains(&name) {
-                        conflicts.push(name);
+                    match conflicts.iter_mut().find(|known| known.0 == name) {
+                        Some(known) => {
+                            if !known.1.contains(&symbol) {
+                                known.1.push(symbol);
+                            }
+                        }
+                        None => conflicts.push((name, vec![symbol])),
                     }
                 }
             }
