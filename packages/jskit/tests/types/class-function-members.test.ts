@@ -268,11 +268,86 @@ f.bind(null, "a"); f.bind(); f.bind(...[null]); bound.length;`),
 			"number",
 			"(string) => C",
 			"(number[]) => string",
-			"unknown",
+			"(number | undefined) => number",
 			"unknown",
 			"unknown",
 			"unknown",
 		]);
+	});
+
+	it("is a function of the parameters left for bind with arguments", () => {
+		expect(
+			statements(`function g(a: string, b: number, c?: boolean): 1 { return 1; }
+function d(a: string, b = 1): 2 { return 2; }
+const arrow = (a: string, b: number): 5 => 5;
+declare function dec(a: "lit", b: 1 | 2): 6;
+class C { m(a: string, b: number): this { return this; } }
+const bound = g.bind(null, "a");
+g.bind(null, "a"); g.bind(null, "a", 1); g.bind(null, "a", 1, true); bound; bound(1); g.bind(null, "a", 1)();
+d.bind(null, "a", 2); arrow.bind(null, "a"); dec.bind(null, "lit"); dec.bind(null, "lit", 1);
+new C().m.bind(new C(), "a"); g.bind(null, "a").length;`),
+		).toEqual([
+			"(number, boolean | undefined) => 1",
+			"(boolean | undefined) => 1",
+			"() => 1",
+			"(number, boolean | undefined) => 1",
+			"1",
+			"1",
+			"() => 2",
+			"(number) => 5",
+			"(1 | 2) => 6",
+			"() => 6",
+			"(number) => C",
+			"unknown",
+		]);
+
+		// Whatever the arguments are: one that does not fit is reported,
+		// and its parameter is dropped all the same.
+		expect(
+			statements(`function g(a: string, b: number): 1 { return 1; }
+declare const u: string | number;
+g.bind(null, 1); g.bind(null, u); g.bind(null, {});`),
+		).toEqual(["(number) => 1", "(number) => 1", "(number) => 1"]);
+
+		// More arguments than parameters, a spread, and a rest parameter.
+		expect(
+			statements(`function g(a: string, b: number): 1 { return 1; }
+function r(a: string, ...rest: number[]): 2 { return 2; }
+declare const typed: (...a: number[]) => string;
+g.bind(null, "a", 1, 2); g.bind(null, ...["a"]); g.bind(null, "a", ...[1]);
+r.bind(null, "a"); r.bind(null, "a", 1); typed.bind(null, 1);`),
+		).toEqual(new Array(6).fill("unknown"));
+	});
+
+	it("is what the last signature returns for call and apply of overloads", () => {
+		expect(
+			statements(`function over(a: string): 1;
+function over(a: number): 2;
+function over(a: any): any { return a; }
+declare function last(a: string): 1;
+declare function last(a: number, b: number): 2;
+declare function genFirst<T>(a: T[]): T;
+declare function genFirst(a: string): 1;
+interface I { m(a: string): 1; m(a: number): 2 }
+declare const i: I;
+over.call(null, "a"); over.call(null, 1); over.apply(null, ["a"]); last.call(null, "a");
+genFirst.call(null, [1]); i.m.call(i, "a"); i.m.apply(i, [1]);`),
+		).toEqual(["2", "2", "2", "2", "1", "2", "2"]);
+
+		// A last signature that is generic, takes a this, or is a predicate.
+		expect(
+			statements(`declare function gen(a: string): 1;
+declare function gen<T>(a: T[]): T;
+declare function self(a: string): 1;
+declare function self(this: { x: 1 }, a: number): 2;
+declare function pred(a: string): boolean;
+declare function pred(a: unknown): a is number;
+declare function over(a: string): 1;
+declare function over(a: number): 2;
+declare const o: { (a: string): 1; (a: number): 2 };
+gen.call(null, "a"); self.call({ x: 1 }, 1); pred.call(null, 1);
+over.bind(null); over.bind(null, 1); o.call(null, 1);`),
+		).toEqual(new Array(6).fill("unknown"));
 	});
 
 	it("is not answered for a function that is more than the one signature", () => {

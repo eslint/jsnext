@@ -1812,5 +1812,17 @@
   },
   {
     "main.ts": "export {};\ndeclare global { interface Box { m?(a: string): 1; n: number } interface Box { m: number; n(): 1 } }\ndeclare const b: Box;\nb.m;\nb.n;\n"
+  },
+  {
+    "main.ts": "export {};\nfunction f(a: string): number { return 1; }\nfunction g(a: string, b: number, c?: boolean): 1 { return 1; }\nfunction r(a: string, ...rest: number[]): 2 { return 2; }\nf.bind(null, \"a\");\ng.bind(null, \"a\");\ng.bind(null, \"a\", 1);\ng.bind(null, \"a\", 1, true);\ng.bind(null, \"a\")(1);\ng.bind(null, \"a\", 1)();\nr.bind(null, \"a\");\nr.bind(null, \"a\", 1);\nconst s: string = \"x\";\ng.bind(null, s);\ndeclare const u: string | number;\ng.bind(null, u);\ng.bind(null, 1);\ng.bind(null, \"a\", 1, true, 4);\nf.bind(null, ...[\"a\"]);\n"
+  },
+  {
+    "main.ts": "export {};\nfunction d(a: string, b = 1): 1 { return 1; }\nfunction o(a?: string, b?: number): 1 { return 1; }\nfunction p({ x }: { x: 1 }, [y]: [2], z: 3): 1 { return 1; }\nconst arrow = (a: string, b: number): 5 => 5;\ndeclare function dec(a: \"lit\", b: 1 | 2): 6;\nd.bind(null, \"a\");\nd.bind(null, \"a\", 2);\no.bind(null, \"a\");\no.bind(null, undefined);\np.bind(null, { x: 1 });\narrow.bind(null, \"a\");\ndec.bind(null, \"lit\");\ndec.bind(null, \"lit\", 1);\nconst bound = g2.bind(null, true);\nbound;\nbound(1);\nfunction g2(a: boolean, b: number): string { return \"\"; }\n"
+  },
+  {
+    "main.ts": "export {};\nfunction over(a: string): 1;\nfunction over(a: number): 2;\nfunction over(a: any): any { return a; }\ndeclare function last(a: string): 1;\ndeclare function last(a: number, b: number): 2;\ndeclare function gen(a: string): 1;\ndeclare function gen<T>(a: T[]): T;\ndeclare function genFirst<T>(a: T[]): T;\ndeclare function genFirst(a: string): 1;\nover.call(null, \"a\");\nover.call(null, 1);\nover.apply(null, [\"a\"]);\nover.apply(null, [1]);\nlast.call(null, \"a\");\nlast.call(null, 1, 2);\ngen.call(null, \"a\");\ngen.call(null, [1]);\ngenFirst.call(null, \"a\");\ngenFirst.call(null, [1]);\nover.bind(null);\nover.bind(null, 1);\nover.bind(null, \"a\");\n"
+  },
+  {
+    "main.ts": "export {};\ninterface I { m(a: string): 1; m(a: number): 2 }\ndeclare const i: I;\ndeclare const o: { (a: string): 1; (a: number): 2 };\ni.m.call(i, \"a\");\ni.m.call(i, 1);\no.call(null, 1);\no.call(null, \"a\");\n"
   }
 ]

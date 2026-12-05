@@ -30877,20 +30877,29 @@ export class TypesWalker {
 	 * function the file writes, as the checker types the three under
 	 * `strictBindCallApply`: `call` and `apply` are what the function
 	 * returns, and `bind` with the one argument, the `this` to bind,
-	 * is the function again.
+	 * is the function again. With more arguments it is a function of
+	 * the parameters left, one fewer for each argument, whatever the
+	 * arguments are: the checker reports one that does not fit and
+	 * drops its parameter all the same.
 	 *
-	 * It answers for a function with one signature, no type parameters,
-	 * and no `this` parameter, whose return type is in hand, and only
+	 * Of an overloaded function, `call` and `apply` are what its last
+	 * signature returns, whatever is passed: the checker infers from a
+	 * function with several signatures by its last, and selects among
+	 * them only for a call written as one.
+	 *
+	 * It answers for a function with no type parameters and no `this`
+	 * parameter, whose return type is in hand, and only
 	 * where the three are the library's: not for a function a namespace
 	 * merges with or the file assigns such a member of, and not where a
 	 * script or the file adds to `Function` or `CallableFunction`.
 	 * @param node The `CallExpression` node's index, whose callee is a
 	 *      `MemberExpression`.
-	 * @param fn The type ID of what the member is read off.
+	 * @param whole The type ID of what the member is read off.
 	 * @returns The type ID, `TYPE_NONE` when unknown.
 	 */
-	#throughFunction(node: number, fn: number): number {
+	#throughFunction(node: number, whole: number): number {
 		const reader = this.#reader;
+		let fn = whole;
 		const builder = this.#builder;
 		const member = reader.field(node, NODE_A);
 		const property = reader.field(member, NODE_B);
@@ -30919,10 +30928,27 @@ export class TypesWalker {
 			return TYPE_NONE;
 		}
 
+		// The last of several signatures, for a call or an apply.
+		if (
+			name !== "bind" &&
+			builder.typeField(fn, TY_SHAPE) ===
+				(TYS_FUNCTION | TYS_OVERLOADED) &&
+			(builder.typeField(fn, TY_FLAGS) & TYF_UNION) === 0
+		) {
+			const signatures = builder.typeField(fn, TY_DATA0);
+			const count = builder.poolCount(signatures);
+
+			if (count === 0) {
+				return TYPE_NONE;
+			}
+
+			fn = builder.poolItem(signatures, count - 1);
+		}
+
 		if (
 			builder.typeField(fn, TY_SHAPE) !== TYS_FUNCTION ||
-			builder.typeField(fn, TY_NODE) === 0 ||
-			this.#mergesNamespace(fn) ||
+			builder.typeField(whole, TY_NODE) === 0 ||
+			this.#mergesNamespace(whole) ||
 			this.#assignsMember(name) ||
 			this.#ownParameters(fn).length !== 0 ||
 			this.#parameterMarker(fn, 0) === PARAMETER_THIS
@@ -30945,25 +30971,57 @@ export class TypesWalker {
 
 		// With arguments bound as well, it takes fewer.
 		const args = reader.field(node, NODE_B);
+		const size = reader.listSize(args);
+		const pool = builder.typeField(fn, TY_DATA0);
+		const count = builder.poolCount(pool);
+		const bound = size - 1;
 
-		if (
-			reader.listSize(args) !== 1 ||
-			reader.kind(reader.listItem(args, 0)) === N_SpreadElement
-		) {
+		if (size === 0 || bound > count || bound > 255) {
 			return TYPE_NONE;
 		}
 
-		let copy = this.#boundCopies.get(fn);
+		for (let i = 0; i < size; i++) {
+			if (reader.kind(reader.listItem(args, i)) === N_SpreadElement) {
+				return TYPE_NONE;
+			}
+		}
+
+		// What a rest parameter is left as is the checker's to write.
+		for (let i = 0; bound !== 0 && i < count; i++) {
+			if (this.#parameterMarker(fn, i) === PARAMETER_REST) {
+				return TYPE_NONE;
+			}
+		}
+
+		let copy = this.#boundCopies.get(fn * 256 + bound);
 
 		// A function of its own: no name, and no declaration to read off.
 		if (copy === undefined) {
-			const markers = builder.parameterMarkers(fn);
+			let parameters = pool;
+			let markers = builder.parameterMarkers(fn);
+
+			if (bound !== 0) {
+				const types: number[] = [];
+				const marks: number[] = [];
+				let plain = true;
+
+				for (let i = bound; i < count; i++) {
+					const marker = this.#parameterMarker(fn, i);
+
+					types.push(builder.poolItem(pool, i));
+					marks.push(marker);
+					plain &&= marker === PARAMETER_REQUIRED;
+				}
+
+				parameters = builder.poolList(types);
+				markers = plain ? 0 : builder.poolList(marks);
+			}
 
 			copy = builder.addType(
 				builder.typeField(fn, TY_FLAGS),
 				TYS_FUNCTION,
 				0,
-				builder.typeField(fn, TY_DATA0),
+				parameters,
 				returned,
 				0,
 				0,
@@ -30974,7 +31032,7 @@ export class TypesWalker {
 				builder.setParameterMarkers(copy, markers);
 			}
 
-			this.#boundCopies.set(fn, copy);
+			this.#boundCopies.set(fn * 256 + bound, copy);
 			this.#boundTypes.add(copy);
 		}
 

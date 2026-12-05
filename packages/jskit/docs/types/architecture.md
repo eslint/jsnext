@@ -1124,8 +1124,17 @@ x: string)` adds `x` to the class's member run where the constructor
   `#throughFunction()` answers what the function returns for
   `f.call()` and `f.apply()`, whatever they are passed, and a copy of
   the function for `f.bind(thisArg)`, which has no name and no
-  declaration to read members off. It answers for a function with one
-  signature, no type parameters, no `this` parameter, and no type
+  declaration to read members off. `f.bind(thisArg, a, b)` is a
+  function of the parameters left, one fewer for each argument and
+  whatever the arguments are, since the checker reports an argument
+  that does not fit and drops its parameter all the same; it has no
+  type where an argument is a spread, where there are more arguments
+  than parameters, or where the function has a rest parameter. Of an
+  overloaded function, `call` and `apply` are what the last signature
+  returns, whatever is passed: the checker infers from a function
+  with several signatures by its last, and selects among them only
+  for a call written as one. `bind` of one has no type. It answers
+  for a function with no type parameters, no `this` parameter, and no type
   predicate, whose return type is in hand, under the conditions a
   function's other members are read by, and not where a script or the
   file adds to `CallableFunction`. A function is read
@@ -3503,8 +3512,9 @@ working as designed.
     - `new` of a library class whose construct signatures the arguments
       do not settle — `new Uint8Array(names)`, `new WeakSet(null)` —
       which is the bare reference, `Uint8Array`, with no type arguments;
-    - `bind`, `call`, and `apply` of a function with overloads,
-      type parameters, or a `this` parameter, any member a
+    - `bind`, `call`, and `apply` of a function with type parameters
+      or a `this` parameter, `bind` of a function with overloads or,
+      with arguments to bind, a rest parameter, any member a
       function read from another file has from `Function`, a member
       an object type has from `Function` or `Object` and not from its
       own declaration, and a character read from a string by index;

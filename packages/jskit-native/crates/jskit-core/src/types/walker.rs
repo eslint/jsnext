@@ -1213,7 +1213,7 @@ pub struct TypesWalker<'a, 'b> {
     member_object: u32,
 
     /// Function type ID to the copy of it that `bind()` of it returns.
-    bound_copies: HashMap<u32, u32>,
+    bound_copies: HashMap<u64, u32>,
 
     /// Every such copy: a signature no declaration writes.
     bound_types: HashSet<u32>,
@@ -18843,7 +18843,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// the file writes, as the checker types the three under
     /// `strictBindCallApply`: `call` and `apply` are what the function
     /// returns, and `bind` with the one argument is the function again.
-    fn through_function(&mut self, node: u32, function: u32) -> u32 {
+    fn through_function(&mut self, node: u32, whole: u32) -> u32 {
+        let mut function = whole;
         let ast = self.ast;
         let member = ast.field(node, NODE_A);
         let property = ast.field(member, NODE_B);
@@ -18874,9 +18875,24 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return TYPE_NONE;
         }
 
+        // The last of several signatures, for a call or an apply.
+        if !binds
+            && self.builder.type_field(function, TY_SHAPE) == (TYS_FUNCTION | TYS_OVERLOADED)
+            && (self.builder.type_field(function, TY_FLAGS) & TYF_UNION) == 0
+        {
+            let signatures = self.builder.type_field(function, TY_DATA0);
+            let count = self.builder.pool_count(signatures);
+
+            if count == 0 {
+                return TYPE_NONE;
+            }
+
+            function = self.builder.pool_item(signatures, count - 1);
+        }
+
         if self.builder.type_field(function, TY_SHAPE) != TYS_FUNCTION
-            || self.builder.type_field(function, TY_NODE) == 0
-            || self.merges_namespace(function)
+            || self.builder.type_field(whole, TY_NODE) == 0
+            || self.merges_namespace(whole)
             || self.assigns_member(&name)
             || !self.own_parameters(function).is_empty()
             || self.parameter_marker(function, 0) == PARAMETER_THIS
@@ -18898,20 +18914,63 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         // With arguments bound as well, it takes fewer.
         let args = ast.field(node, NODE_B);
+        let size = ast.raw_list_size(args);
+        let pool = self.builder.type_field(function, TY_DATA0);
+        let count = self.builder.pool_count(pool);
 
-        if ast.raw_list_size(args) != 1 || ast.kind(ast.raw_list_item(args, 0)) == N_SPREAD_ELEMENT
-        {
+        if size == 0 || size - 1 > count || size - 1 > 255 {
             return TYPE_NONE;
         }
 
-        if let Some(&copy) = self.bound_copies.get(&function) {
+        let bound = size - 1;
+
+        for i in 0..size {
+            if ast.kind(ast.raw_list_item(args, i)) == N_SPREAD_ELEMENT {
+                return TYPE_NONE;
+            }
+        }
+
+        // What a rest parameter is left as is the checker's to write.
+        if bound != 0 {
+            for i in 0..count {
+                if self.parameter_marker(function, i) == PARAMETER_REST {
+                    return TYPE_NONE;
+                }
+            }
+        }
+
+        let key = function as u64 * 256 + bound as u64;
+
+        if let Some(&copy) = self.bound_copies.get(&key) {
             return copy;
         }
 
         // A function of its own: no name, and no declaration to read off.
-        let markers = self.builder.parameter_markers(function);
+        let mut markers = self.builder.parameter_markers(function);
         let flags = self.builder.type_field(function, TY_FLAGS);
-        let parameters = self.builder.type_field(function, TY_DATA0);
+        let mut parameters = pool;
+
+        if bound != 0 {
+            let mut types: Vec<u32> = Vec::new();
+            let mut marks: Vec<u32> = Vec::new();
+            let mut plain = true;
+
+            for i in bound..count {
+                let marker = self.parameter_marker(function, i);
+
+                types.push(self.builder.pool_item(pool, i));
+                marks.push(marker);
+                plain = plain && marker == PARAMETER_REQUIRED;
+            }
+
+            parameters = self.builder.pool_list(&types);
+            markers = if plain {
+                0
+            } else {
+                self.builder.pool_list(&marks)
+            };
+        }
+
         let copy = self
             .builder
             .add_type(flags, TYS_FUNCTION, 0, parameters, returned, 0, 0, 0);
@@ -18920,7 +18979,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.builder.set_parameter_markers(copy, markers);
         }
 
-        self.bound_copies.insert(function, copy);
+        self.bound_copies.insert(key, copy);
         self.bound_types.insert(copy);
 
         copy
