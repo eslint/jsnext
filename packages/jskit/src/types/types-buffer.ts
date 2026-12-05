@@ -137,6 +137,18 @@ export const TYPES_F_MODULE = 1;
  */
 export const TYPES_F_DECLARATION = 2;
 
+/**
+ * A bit of the header's flags word: the module may export a name as a
+ * type alone that its export record calls a value. An export record
+ * says what the name means where it is declared, and `export type { C }`
+ * of a class exports no value all the same. Set for a module that
+ * writes `export type`, that exports a name it imported with
+ * `import type` or by `import =`, or that exports again from a file
+ * whose buffer has the bit. Without it, a record that says value
+ * exports one.
+ */
+export const TYPES_F_TYPE_EXPORTS = 4;
+
 //-----------------------------------------------------------------------------
 // Records
 //-----------------------------------------------------------------------------

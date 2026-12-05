@@ -119,6 +119,7 @@ import {
 	PARAMETER_THIS,
 	RC_NODE,
 	RC_SIGNATURE,
+	SY_DECL,
 	SY_NAME,
 	SY_ORIGIN,
 	SY_SPECIFIER,
@@ -219,6 +220,7 @@ import {
 	TMF_PRIVATE,
 	TMF_PROTECTED,
 	EXF_NAMESPACE,
+	EXPORT_ASSIGN,
 	EXPORT_STAR,
 	EX_SOURCE,
 	EX_SOURCE_NAME,
@@ -991,6 +993,15 @@ export interface TypesOptions {
 	globals?: ArrayBufferLike[];
 
 	/**
+	 * The type buffers `inferTypes()` was given as `imports` when it
+	 * made the buffer asked about, by the specifier each is imported
+	 * under. The buffer asked about says only which file a namespace
+	 * import names, `import * as ns from "./other"`, so the list of what
+	 * `ns` has is known only where that file's buffer is given here.
+	 */
+	imports?: Readonly<Record<string, ArrayBufferLike | null>>;
+
+	/**
 	 * Whether the program is a declaration file. A namespace of one
 	 * exports what it declares whether or not it says `declare`, which
 	 * decides whether two declarations of a name in two blocks of a
@@ -1219,6 +1230,21 @@ export class Types<TNode extends number = number> {
 	 */
 	#scriptGlobals = 0;
 
+	/** The buffers given as `imports`, by specifier. */
+	readonly #importBuffers: Readonly<Record<string, ArrayBufferLike | null>>;
+
+	/**
+	 * Whether a buffer given as one of the globals declares a module by
+	 * name, which may add to what a file exports.
+	 */
+	#globalsDeclareModules = false;
+
+	/**
+	 * Symbol ID of a namespace import to the names it has, `null` where
+	 * they are not known.
+	 */
+	readonly #importedLists = new Map<number, string[] | null>();
+
 	/** Typed nodes by start offset, built on the first `NodeRef` query. */
 	#handlesByStart: Map<number, number[]> | null = null;
 
@@ -1370,6 +1396,8 @@ export class Types<TNode extends number = number> {
 			options.declaration ??
 			(this.#buffer.words[TYPES_H_FLAGS] & TYPES_F_DECLARATION) !== 0;
 
+		this.#importBuffers = options.imports ?? {};
+
 		const globals = options.globals ?? [];
 		const blocks: ForeignTypes[] = [];
 
@@ -1380,6 +1408,10 @@ export class Types<TNode extends number = number> {
 
 			if (declared !== null) {
 				(foreign.isModule ? blocks : this.#globals).push(declared);
+			}
+
+			if (foreign.modules.size !== 0) {
+				this.#globalsDeclareModules = true;
 			}
 		}
 
@@ -4420,6 +4452,12 @@ export class Types<TNode extends number = number> {
 	 *      type's members are not all known.
 	 */
 	propertyNamesById(type: number): string[] | null {
+		const imported = this.#importedNames(type);
+
+		if (imported !== undefined) {
+			return imported;
+		}
+
 		const resolved = this.#resolved(type);
 
 		if ((this.#buffer.typeField(resolved, TY_FLAGS) & TYF_UNION) !== 0) {
@@ -4452,6 +4490,139 @@ export class Types<TNode extends number = number> {
 		}
 
 		return placed.length === names.length ? placed : names;
+	}
+
+	/**
+	 * The names a namespace import has, `import * as ns from "./other"`:
+	 * every value the file exports, in the order its buffer lists them,
+	 * which is the order the checker binds them in — the functions it
+	 * declares, then the rest as written, then what each `export *`
+	 * brings.
+	 * @param type The type ID.
+	 * @returns The names; `null` where they are not all known, which is
+	 *      where the file's buffer was not given as one of the
+	 *      `imports`, where it is no module or assigns its exports with
+	 *      `export =`, where an `export *` of its leads to a file it
+	 *      was not given, and where this file or one of the globals
+	 *      declares a module by name, which may add to it; `undefined`
+	 *      for a type that is no namespace import.
+	 */
+	#importedNames(type: number): string[] | null | undefined {
+		const buffer = this.#buffer;
+
+		if (
+			type === TYPE_NONE ||
+			(buffer.typeField(type, TY_SHAPE) &
+				(TYS_REFERENCE | TYS_FOREIGN)) !==
+				(TYS_REFERENCE | TYS_FOREIGN)
+		) {
+			return undefined;
+		}
+
+		const symbol = buffer.typeField(type, TY_SYMBOL);
+
+		if (symbol === 0) {
+			return undefined;
+		}
+
+		const known = this.#importedLists.get(symbol);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		const handle = buffer.symbolField(symbol - 1, SY_DECL);
+		const specifier = buffer.symbolField(symbol - 1, SY_SPECIFIER);
+
+		if (
+			handle === 0 ||
+			specifier === 0 ||
+			this.#reader.kind(typeNodeAtHandle(this.#reader, handle)) !==
+				N_ImportNamespaceSpecifier
+		) {
+			return undefined;
+		}
+
+		const answer = this.#exportedValueNames(buffer.string(specifier - 1));
+
+		this.#importedLists.set(symbol, answer);
+
+		return answer;
+	}
+
+	/**
+	 * Whether this file declares a module by name, which may add to
+	 * what another file exports.
+	 * @returns `true` when it does.
+	 */
+	#declaresModule(): boolean {
+		const buffer = this.#buffer;
+		const end = buffer.exportCount + buffer.ambientCount;
+
+		for (let at = buffer.exportCount; at < end; at++) {
+			if ((buffer.exportField(at, EX_FLAGS) & EXF_MODULE) !== 0) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * The names of the values a file exports, for `#importedNames()`.
+	 * @param specifier The specifier the file is imported under.
+	 * @returns The names in the order the file's buffer lists them, or
+	 *      `null` where they are not all known.
+	 */
+	#exportedValueNames(specifier: string): string[] | null {
+		const given = Object.hasOwn(this.#importBuffers, specifier)
+			? this.#importBuffers[specifier]
+			: null;
+
+		if (
+			given === null ||
+			given === undefined ||
+			this.#globalsDeclareModules ||
+			this.#declaresModule()
+		) {
+			return null;
+		}
+
+		const foreign = new ForeignTypes(given);
+
+		if (
+			!foreign.isModule ||
+			foreign.exportsTypes ||
+			foreign.modules.size !== 0
+		) {
+			return null;
+		}
+
+		const names: string[] = [];
+
+		for (let i = 0; i < foreign.entries.length; i++) {
+			const entry = foreign.entries[i];
+			const name = foreign.reader.string(
+				foreign.reader.exportField(entry, EX_NAME),
+			);
+
+			const flags = foreign.reader.exportField(entry, EX_FLAGS);
+
+			// No bit at all says "not known": it may be a value.
+			if (
+				name === EXPORT_STAR ||
+				name === EXPORT_ASSIGN ||
+				(flags & (EXF_VALUE | EXF_TYPE | EXF_NAMESPACE)) === 0
+			) {
+				return null;
+			}
+
+			if ((flags & EXF_VALUE) !== 0) {
+				names.push(name);
+			}
+		}
+
+		return names;
 	}
 
 	/**

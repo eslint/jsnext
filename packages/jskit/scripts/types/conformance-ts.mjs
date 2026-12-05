@@ -1924,6 +1924,7 @@ for (const file of [...fixtures.keys(), ...files]) {
 	try {
 		let parsed;
 		let types;
+		let imports = {};
 
 		if (together === undefined) {
 			parsed = parse(code, { sourceType: "module", jsx });
@@ -1932,7 +1933,17 @@ for (const file of [...fixtures.keys(), ...files]) {
 				analyze(parsed, { sourceType: "module", dialect: "ts", jsx }),
 			);
 		} else {
-			({ parsed, types } = programBuffersOf(file));
+			const inferred = programBuffersOf(file);
+
+			({ parsed, types } = inferred);
+
+			// What `inferTypes()` was given, for a namespace import's names.
+			imports = Object.fromEntries(
+				[...inferred.imports].map(([specifier, id]) => [
+					specifier,
+					programBuffersOf(id).types,
+				]),
+			);
 		}
 
 		const globals =
@@ -1945,6 +1956,7 @@ for (const file of [...fixtures.keys(), ...files]) {
 		globalFiles = new Set(globals);
 		queries = new Types(types, parsed, {
 			globals: globals.map(path => programBuffersOf(path).types),
+			imports,
 		});
 		buffer = new TypesBufferReader(types);
 		ast = new AstReader(parsed);

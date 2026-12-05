@@ -717,7 +717,16 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           `getPropertyDeclaration()`. It answers for a class, an
           interface, a type literal, and an object literal, through an
           alias and through a type parameter's constraint. An index
-          signature and a static member are not listed. A base may be
+          signature and a static member are not listed. A namespace
+          import, `import * as ns from "./other"`, lists every value
+          the file exports — its functions, then the rest as written,
+          then what each `export *` brings — where `Types` is given
+          that file's buffer: `new Types(types, parsed, { imports })`,
+          with the `imports` that `inferTypes()` was given. It is
+          `null` without the buffer, for a file that exports a name as
+          a type alone (`export type { C }`) or one whose meaning is
+          not known, and where any file given declares a module by
+          name, which may add to it. A base may be
           a class or an interface of the standard library — `code`,
           `name`, `message`, `stack`, `cause` for
           `class MyError extends Error { code = 1 }` — and what the
