@@ -15262,6 +15262,58 @@ export class TypesWalker {
 			}
 		}
 
+		/*
+		 * A symbol exported again from another file under another name,
+		 * `export { key as again } from "./keys"`, binds nothing here,
+		 * and a reader of this buffer cannot tell it from one the file
+		 * imports: it is one more symbol of its name, unless it is the
+		 * one imported.
+		 */
+		const list = reader.field(reader.root, NODE_A);
+
+		for (let i = 0; i < reader.listSize(list); i++) {
+			const statement = reader.listItem(list, i);
+
+			if (
+				reader.kind(statement) !== N_ExportNamedDeclaration ||
+				reader.field(statement, NODE_A) !== 0 ||
+				reader.field(statement, NODE_C) === 0
+			) {
+				continue;
+			}
+
+			const from = this.#sourceNamed(reader.field(statement, NODE_C));
+			const specifiers = reader.field(statement, NODE_B);
+
+			for (
+				let j = 0;
+				from !== null && j < reader.listSize(specifiers);
+				j++
+			) {
+				const specifier = reader.listItem(specifiers, j);
+				const local = reader.field(specifier, NODE_A);
+				const exported = reader.field(specifier, NODE_B);
+
+				if (
+					reader.kind(local) !== N_Identifier ||
+					(reader.kind(exported) === N_Identifier &&
+						this.#ast.name(local) === this.#ast.name(exported))
+				) {
+					continue;
+				}
+
+				const origin = this.#exportedSymbol(
+					from,
+					this.#ast.name(local),
+					false,
+				);
+
+				if (origin !== null && imported.get(origin[1]) !== origin[0]) {
+					times.set(origin[1], (times.get(origin[1]) ?? 0) + 1);
+				}
+			}
+		}
+
 		for (const [symbol, name] of made) {
 			if (times.get(name) !== 1) {
 				made.delete(symbol);
@@ -15490,11 +15542,57 @@ export class TypesWalker {
 		const theirs =
 			ours[0] === source.types && ours[1] === key
 				? ours
-				: this.#exportedSymbol(source, key, true);
+				: (this.#exportedSymbol(source, key, true) ??
+					this.#renamedSymbol(source, key));
 
 		return (
 			theirs !== null && theirs[0] === ours[0] && theirs[1] === ours[1]
 		);
+	}
+
+	/**
+	 * The symbol a buffer lists a member under by a name it does not
+	 * export the symbol by: one its file imported and exports again
+	 * under another name, `import { key } from "./keys"` with
+	 * `export { key as again }`. The file names the symbol as the file
+	 * that made it does, so it is the one symbol of that name an export
+	 * of the buffer leads back to.
+	 * @param source The buffer.
+	 * @param key The symbol's name in the file that made it.
+	 * @returns The buffer that made it and the name, or `null` where no
+	 *      export leads to a symbol of the name, or two lead to two.
+	 */
+	#renamedSymbol(
+		source: ForeignSource,
+		key: string,
+	): [ForeignTypes, string] | null {
+		const foreign = source.types.reader;
+		const entries = source.types.entries;
+		let found: [ForeignTypes, string] | null = null;
+
+		for (let i = 0; i < entries.length; i++) {
+			if (foreign.exportField(entries[i], EX_SOURCE) === 0) {
+				continue;
+			}
+
+			const origin = this.#exportedSymbol(
+				source,
+				foreign.string(foreign.exportField(entries[i], EX_NAME)),
+				false,
+			);
+
+			if (origin === null || origin[1] !== key) {
+				continue;
+			}
+
+			if (found !== null && found[0] !== origin[0]) {
+				return null;
+			}
+
+			found = origin;
+		}
+
+		return found;
 	}
 
 	/**

@@ -68,7 +68,11 @@ package, or imported from a file — the same three-way provenance
     followed. Infer files in dependency order and each buffer carries
     what the next one needs.
 
-- **`sameFiles`** — which specifiers of two files mean one file. Each
+- **`sameFiles`** — which specifiers of two files mean one file.
+  `inferProgramTypes()` also hands a file the buffer of each file it
+  reaches only through what another exports again, under a specifier
+  no file can write, so a symbol is followed back to the file that
+  made it. Each
   file names another by a specifier of its own, so nothing in the buffers
   says that `"./keys.js"` here and `"../keys.js"` in an imported file
   are the same file. Keyed by a specifier of `imports`, each value maps a
@@ -894,7 +898,13 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           exports the symbol again under that name,
           `export { key } from "./keys"`, `export *`, or an import
           it lists, passes it on, so a file that imports both the
-          symbol and a type from it reads the member; and a member
+          symbol and a type from it reads the member. So does a file
+          that imports the symbol and exports it under another name,
+          `import { key } from "./keys"` with
+          `export { key as again }`: `i[again]` reads the member
+          `[key]` of a type from that file or from the one that made
+          the symbol, whether or not the program imports that one
+          itself. And a member
           is read off a type alias of the file the symbol came from
           as off an interface.
           A type is `null` where two

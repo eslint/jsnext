@@ -1801,7 +1801,19 @@ Where it has an entry the record is followed to that buffer, flagged
 or not, since `export { key as other } from "./keys"` sets no flag and
 is the symbol all the same; where it has none, the record is the
 symbol if it carries `EXF_SYMBOL`, the symbol its `EX_SOURCE_NAME`
-names if it has that alone, and nothing otherwise. A binding is
+names if it has that alone, and nothing otherwise. `inferProgramTypes()` fills the option in for every file a file can
+reach by export records, not only those it imports: where an imported
+file exports a name again from a file this one does not name, that
+file's buffer is added to `imports` under a specifier no file can
+write, `"\0"` and a number, and joined to it here. A buffer that
+lists a member under a symbol by a name it does not export it by —
+its file imports the symbol and exports it under another —
+is matched by `#renamedSymbol()`, which looks for the one symbol of
+that name its export records lead back to; and so that this cannot
+mistake a symbol the file only passes on, `export { key as again }
+from`, for one it names, `#madeSymbolNames()` counts such a symbol
+as one more of its name, which leaves the name telling nothing apart
+where another symbol in the file has it. A binding is
 named for the symbol it comes to — `#symbolOrigins` — and its type
 record says which that is, for the queries that name a member from the
 syntax: `TY_DATA0` is the name there, a string ID plus one, and

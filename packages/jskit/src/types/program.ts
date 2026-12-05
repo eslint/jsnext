@@ -49,6 +49,8 @@ import {
 	V_IDENTIFIERS,
 } from "../scope/index.js";
 import { typeNodeHandle } from "./handles.js";
+import { EX_SOURCE } from "./types-buffer.js";
+import { TypesBufferReader } from "./types-buffer-reader.js";
 
 /**
  * The buffers of one file, as a host hands them to
@@ -473,10 +475,50 @@ interface Frame<Id> {
 	resolved: Map<string, Id>;
 }
 
+/** The specifiers each type buffer exports a name again from. */
+const exportedFrom = /* @__PURE__ */ new WeakMap<
+	ArrayBufferLike,
+	Set<string>
+>();
+
+/**
+ * The specifiers a file exports a name again from, as its type buffer
+ * lists them: `export { key } from "./keys"`, `export * from`, and a
+ * name it imports and then exports.
+ * @param types The file's type buffer.
+ * @returns The specifiers, as the file writes them.
+ */
+function exportSources(types: ArrayBufferLike): Set<string> {
+	let sources = exportedFrom.get(types);
+
+	if (sources === undefined) {
+		const reader = new TypesBufferReader(types);
+
+		sources = new Set();
+
+		for (let i = 0; i < reader.exportCount; i++) {
+			const source = reader.exportField(i, EX_SOURCE);
+
+			if (source !== 0) {
+				sources.add(reader.string(source - 1));
+			}
+		}
+
+		exportedFrom.set(types, sources);
+	}
+
+	return sources;
+}
+
 /**
  * Which specifiers of a file's imports mean a file the file names too:
  * the `sameFiles` option of `inferTypes()`. Each file resolved its own
  * specifiers, so two that came to one file are the same file.
+ *
+ * A file the file does not name is one it can still reach: a file it
+ * imports exports a name again from there. That file's buffer is added
+ * to the frame's under a specifier no file can write, so that a symbol
+ * made there is the one symbol by whichever file it is reached through.
  * @param frame The file, every specifier of it followed.
  * @param files The files inferred so far.
  * @returns For a specifier of the file's, each specifier that file
@@ -490,6 +532,9 @@ function sameFiles<Id>(
 	// The first specifier this file writes for each file it has.
 	const ours = new Map<Id, string>();
 
+	// Every specifier that means a file, the reached ones after its own.
+	const named: [string, Id][] = [];
+
 	for (const [specifier, id] of frame.resolved) {
 		if (
 			!ours.has(id) &&
@@ -500,9 +545,15 @@ function sameFiles<Id>(
 		}
 	}
 
-	let same: Record<string, Record<string, string>> | undefined;
+	for (const entry of frame.resolved) {
+		named.push(entry);
+	}
 
-	for (const [specifier, id] of frame.resolved) {
+	let same: Record<string, Record<string, string>> | undefined;
+	let reached = 0;
+
+	for (let i = 0; i < named.length; i++) {
+		const [specifier, id] = named[i];
 		const file = ours.has(id) ? files.get(id) : undefined;
 
 		if (file === undefined) {
@@ -510,7 +561,19 @@ function sameFiles<Id>(
 		}
 
 		for (const [theirs, to] of file.imports) {
-			const here = ours.get(to);
+			let here = ours.get(to);
+
+			// A file reached only through what this one exports again.
+			if (here === undefined && exportSources(file.types).has(theirs)) {
+				const other = files.get(to);
+
+				if (other !== undefined) {
+					here = `\0${reached++}`;
+					ours.set(to, here);
+					frame.buffers[here] = other.types;
+					named.push([here, to]);
+				}
+			}
 
 			if (here !== undefined) {
 				same ??= Object.create(null) as Record<
@@ -652,6 +715,10 @@ export function inferFile<Id>(
 
 		stack.pop();
 		open.delete(frame.id);
+
+		// Before the buffers are handed over: it adds the files reached.
+		const same = sameFiles(frame, files);
+
 		files.set(frame.id, {
 			parsed: frame.source.parsed,
 			scope: frame.source.scope,
@@ -661,7 +728,7 @@ export function inferFile<Id>(
 				declaration: frame.source.declaration,
 				imports: frame.buffers,
 				globals,
-				sameFiles: sameFiles(frame, files),
+				sameFiles: same,
 			}),
 			imports: frame.resolved,
 		});

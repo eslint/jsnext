@@ -12796,6 +12796,53 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 }
             }
 
+            // A symbol exported again from another file under another
+            // name, `export { key as again } from "./keys"`, binds
+            // nothing here, and a reader of this buffer cannot tell it
+            // from one the file imports: it is one more symbol of its
+            // name, unless it is the one imported.
+            let list = ast.field(ast.root, NODE_A);
+
+            for i in 0..ast.raw_list_size(list) {
+                let statement = ast.raw_list_item(list, i);
+
+                if ast.kind(statement) != N_EXPORT_NAMED_DECLARATION
+                    || ast.field(statement, NODE_A) != 0
+                    || ast.field(statement, NODE_C) == 0
+                {
+                    continue;
+                }
+
+                let Some(from) = self.source_named(ast.field(statement, NODE_C)) else {
+                    continue;
+                };
+                let specifiers = ast.field(statement, NODE_B);
+
+                for j in 0..ast.raw_list_size(specifiers) {
+                    let specifier = ast.raw_list_item(specifiers, j);
+                    let local = ast.field(specifier, NODE_A);
+                    let exported = ast.field(specifier, NODE_B);
+
+                    if ast.kind(local) != N_IDENTIFIER
+                        || (ast.kind(exported) == N_IDENTIFIER
+                            && ast.name(local) == ast.name(exported))
+                    {
+                        continue;
+                    }
+
+                    let Some(origin) = self.exported_symbol(from, &ast.name(local), false) else {
+                        continue;
+                    };
+
+                    if !imported
+                        .get(&origin.1)
+                        .is_some_and(|first| std::ptr::eq(*first, origin.0))
+                    {
+                        *times.entry(origin.1).or_insert(0) += 1;
+                    }
+                }
+            }
+
             made.retain(|_, name| times.get(name) == Some(&1));
             self.made_names = times.keys().cloned().collect();
 
@@ -12992,10 +13039,50 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return true;
         }
 
-        match self.exported_symbol(source, &key, true) {
+        match self
+            .exported_symbol(source, &key, true)
+            .or_else(|| self.renamed_symbol(source, &key))
+        {
             Some(theirs) => std::ptr::eq(theirs.0, ours.0) && theirs.1 == ours.1,
             None => false,
         }
+    }
+
+    /// The symbol a buffer lists a member under by a name it does not
+    /// export the symbol by: one its file imported and exports again
+    /// under another name, `import { key } from "./keys"` with
+    /// `export { key as again }`. The file names the symbol as the file
+    /// that made it does, so it is the one symbol of that name an export
+    /// of the buffer leads back to. `None` where no export leads to a
+    /// symbol of the name, or two lead to two.
+    fn renamed_symbol(&self, source: usize, key: &[u16]) -> Option<(&'b ForeignTypes, Vec<u16>)> {
+        let types = self.sources[source].types;
+        let mut found: Option<(&'b ForeignTypes, Vec<u16>)> = None;
+
+        for &entry in types.entries() {
+            if types.export_field(entry, EX_SOURCE) == 0 {
+                continue;
+            }
+
+            let name = types.string(types.export_field(entry, EX_NAME)).to_vec();
+            let Some(origin) = self.exported_symbol(source, &name, false) else {
+                continue;
+            };
+
+            if origin.1 != key {
+                continue;
+            }
+
+            if let Some(known) = &found {
+                if !std::ptr::eq(known.0, origin.0) {
+                    return None;
+                }
+            }
+
+            found = Some(origin);
+        }
+
+        found
     }
 
     /// The symbol a buffer exports under a name: the buffer whose record

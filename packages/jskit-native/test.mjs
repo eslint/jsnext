@@ -1222,6 +1222,63 @@ x; b.d; N.v; L.y; L.z;`,
 		}
 	});
 
+	test("inferTypes parity: a symbol a file imports and exports under another name", () => {
+		const typesOf = (code, options) => {
+			const parsed = jskit.parse(code);
+
+			return jskit.inferTypes(
+				parsed,
+				jskit.analyze(parsed, { sourceType: "module" }),
+				options,
+			);
+		};
+		const made = typesOf(
+			'export const key = Symbol("k");\nexport interface I { [key]: 1; plain: 2 }',
+		);
+		const other = typesOf('export const key = Symbol("k");');
+		const betweens = [
+			'import { key, I } from "./made";\nexport { key as again, key as more, key as default, I };\nexport interface J { [key]: 1; x: 2 }\nexport const o = { [key]: 3 };',
+			'import { key as k, I } from "./made";\nexport { k as again, I };',
+			'import { key } from "./made";\nexport { key as again } from "./other";\nexport interface J { [key]: 1; x: 2 }',
+			'export { key as again, I } from "./made";\nconst key = Symbol();\nexport interface J { [key]: 1; x: 2 }',
+			'import { key } from "./made";\nimport { key as q } from "./other";\nexport { q as again };\nexport interface J { [key]: 1; x: 2 }',
+		];
+		const code =
+			'import d, { again, more, I, J, o } from "./between";\ndeclare const i: I; declare const j: J; i[again]; i[more]; j[again]; j[d]; o[again]; again;';
+
+		for (const text of betweens) {
+			const inner = { imports: { "./made": made, "./other": other } };
+
+			assertParity(() => typesOf(text, inner));
+
+			const between = typesOf(text, inner);
+
+			for (const options of [
+				{ imports: { "./between": between } },
+				{
+					imports: { "./between": between, "<made>": made },
+					sameFiles: { "./between": { "./made": "<made>" } },
+				},
+				{
+					imports: {
+						"./between": between,
+						"<made>": made,
+						"<other>": other,
+					},
+					sameFiles: {
+						"./between": {
+							"./made": "<made>",
+							"./other": "<other>",
+						},
+					},
+				},
+			]) {
+				assertParity(() => typesOf(code, options));
+				assertParity(() => typesOf(code, { ...options, lib: false }));
+			}
+		}
+	});
+
 	test("inferTypes parity: what another file adds to an interface of a module", () => {
 		const typesOf = (code, options) => {
 			const parsed = jskit.parse(code);
