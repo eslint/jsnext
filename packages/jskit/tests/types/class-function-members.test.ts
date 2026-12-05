@@ -1,7 +1,8 @@
 /**
  * @fileoverview What a class has for being a function: `Sub.name`,
- * `Sub.length`, `Sub.prototype`, and `Sub.toString`, and the classes
- * they are not answered for.
+ * `Sub.length`, `Sub.prototype`, `Sub.toString`, and what `Function`
+ * inherits from `Object`; the same members of a function the file
+ * writes; and the classes and functions they are not answered for.
  */
 
 import { describe, expect, it } from "vitest";
@@ -205,12 +206,11 @@ Arr.name; Arr.length; E.name; E.length; M.name; M.prototype; U.name; U.prototype
 		]);
 	});
 
-	it("is not answered for bind, call, and apply, nor for a function", () => {
+	it("is not answered for bind, call, and apply", () => {
 		expect(
 			statements(`class Sub {}
 function f() {}
-Sub.bind; Sub.call; Sub.apply; Sub.hasOwnProperty; f.name; f.prototype;
-f.toString;`),
+Sub.bind; Sub.call; Sub.apply; f.bind; f.call(null); f.apply;`),
 		).toEqual([
 			"unknown",
 			"unknown",
@@ -218,7 +218,149 @@ f.toString;`),
 			"unknown",
 			"unknown",
 			"unknown",
-			"unknown",
 		]);
+	});
+
+	it("is Object's where Function declares no such name", () => {
+		expect(
+			statements(`class Plain { static s = 1 }
+class Kid extends Plain {}
+class Gen<T> { v!: T }
+const E = class {};
+Plain.hasOwnProperty; Plain.hasOwnProperty("a"); Plain.valueOf();
+Plain.constructor; Plain.isPrototypeOf; Plain.propertyIsEnumerable("a");
+Plain.toLocaleString(); Kid.hasOwnProperty("s"); Kid.valueOf;
+Gen.constructor; E.valueOf();`),
+		).toEqual([
+			"(string | number | symbol) => boolean",
+			"boolean",
+			"Object",
+			"Function",
+			"(Object) => boolean",
+			"boolean",
+			"string",
+			"boolean",
+			"() => Object",
+			"Function",
+			"Object",
+		]);
+	});
+
+	it("is a static member's where a class on the way declares the name", () => {
+		expect(
+			statements(`class Base { static valueOf(): 5 { return 5; } }
+class Kid extends Base {}
+Base.valueOf(); Kid.valueOf(); Kid.hasOwnProperty("a");`),
+		).toEqual(["5", "5", "boolean"]);
+	});
+});
+
+describe("a member a function has for being one", () => {
+	it("is Function's, and Object's where Function declares no such name", () => {
+		expect(
+			statements(`function f(a: string): number { return 1; }
+const g = (a: number) => a;
+const h = function (this: Date, a: string) { return a; };
+declare function d(a: string): 1;
+declare function d(a: number): 2;
+async function af() {}
+function* gf() {}
+f.name; f.length; f.toString(); f.toString; f.prototype; f.caller;
+f.arguments; f.hasOwnProperty("a"); f.valueOf; f.constructor;
+g.name; g.length; h.name; d.name; d.length; af.name; gf.valueOf();
+(function () {}).name; (() => 1).length;`),
+		).toEqual([
+			"string",
+			"number",
+			"string",
+			"() => string",
+			"any",
+			"Function",
+			"any",
+			"boolean",
+			"() => Object",
+			"Function",
+			"string",
+			"number",
+			"string",
+			"string",
+			"number",
+			"string",
+			"Object",
+			"string",
+			"number",
+		]);
+	});
+
+	it("is read off a method, and off a value typed as a function", () => {
+		expect(
+			statements(`class A { m(a: string) { return 1; } static s() {} }
+const o = { m(a: string) { return 1; }, a: () => 1 };
+declare const cb: (a: string) => void;
+type Fn = () => void;
+declare const fn: Fn;
+function outer<T>(given: (a: T) => void) { return given.name; }
+new A().m.name; A.s.length; o.m.name; o.a.valueOf(); cb.name;
+cb.toString(); fn.name; fn.valueOf(); outer(cb);`),
+		).toEqual([
+			"string",
+			"number",
+			"string",
+			"Object",
+			"string",
+			"string",
+			"string",
+			"Object",
+			"string",
+		]);
+	});
+
+	it("is not answered for a name the file assigns to as a member", () => {
+		// An assignment declares a property of a function.
+		expect(
+			statements(`function f() {}
+const g = () => 1;
+f.extra = 1; f.valueOf = 5; g.hasOwnProperty = 7;
+f.valueOf; g.hasOwnProperty; g.valueOf; f.hasOwnProperty; f.name;`).slice(3),
+		).toEqual(["unknown", "unknown", "unknown", "unknown", "string"]);
+
+		// Under a computed key, any name may be the one assigned.
+		expect(
+			statements(`function f() {}
+declare const k: string;
+const o: Record<string, number> = {};
+o[k] = 1;
+f.name; f.valueOf;`).slice(1),
+		).toEqual(["unknown", "unknown"]);
+	});
+
+	it("is not answered where a namespace or the file adds to it", () => {
+		expect(
+			statements(`function f() {}
+namespace f { export const valueOf = 1; export const other = 2 }
+f.valueOf; f.other; f.name; f.hasOwnProperty;`),
+		).toEqual(["1", "2", "unknown", "unknown"]);
+		expect(
+			statements(`function f() {}
+class K {}
+interface Function { extra: 1 }
+f.name; f.valueOf; K.valueOf; K.toString;`),
+		).toEqual(["unknown", "unknown", "unknown", "unknown"]);
+		expect(
+			statements(`function f() {}
+class K {}
+interface Object { valueOf(a: number): 2 }
+f.valueOf; K.valueOf; f.name; K.hasOwnProperty;`),
+		).toEqual(["unknown", "unknown", "string", "unknown"]);
+	});
+
+	it("is not answered for a callable object or a constructor type", () => {
+		expect(
+			statements(`declare const ctor: new () => Date;
+declare const obj: { (a: string): void; name: 5 };
+interface Callable { (): void; valueOf(): 3 }
+declare const c: Callable;
+ctor.name; obj.name; obj.length; c.valueOf; c.name;`),
+		).toEqual(["unknown", "5", "unknown", "() => 3", "unknown"]);
 	});
 });

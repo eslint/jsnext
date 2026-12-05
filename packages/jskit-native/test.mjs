@@ -1130,10 +1130,22 @@ x; b.d; N.v; L.y; L.z;`,
 			'class C { a = 1 }\ninterface Function { toString(): 5 }\ninterface String { charAt(): 5 }\nC.toString(); C.toString; "a".charAt(); (1).toFixed();',
 			'export {};\nclass C { a = 1 }\ndeclare global { interface Function { toString(): 5 } interface String { charAt(): 5 } }\nC.toString(); "a".charAt(); (1).toFixed();',
 			"export class Box<T> { v!: T }\nexport default class Def<T> { v!: T }\nBox.prototype; Def.prototype; Box.toString();",
+			'class Plain { static s = 1 }\nclass Base { static valueOf(): 5 { return 5; } }\nclass Kid extends Base {}\nclass Gen<T> { v!: T }\nconst E = class {};\nPlain.hasOwnProperty; Plain.hasOwnProperty("a"); Plain.valueOf(); Plain.constructor; Plain.isPrototypeOf; Plain.propertyIsEnumerable("a"); Plain.toLocaleString(); Kid.valueOf(); Kid.hasOwnProperty; Gen.constructor; E.valueOf(); Plain.nothing;',
+			'function f(a: string): number { return 1; }\nconst g = (a: number) => a;\nconst h = function (this: Date, a: string) { return a; };\ndeclare function d(a: string): 1;\ndeclare function d(a: number): 2;\nasync function af() {}\nfunction* gf() {}\nf.name; f.length; f.toString(); f.toString; f.prototype; f.caller; f.arguments; f.hasOwnProperty("a"); f.valueOf; f.constructor; f.bind; f.call(null, "a"); f.apply; f.nothing; g.name; g.length; h.name; d.name; d.length; af.name; gf.valueOf(); (function () {}).name; (() => 1).length; const { name, length } = f; name; length;',
+			"class A { m(a: string) { return 1; } static s() {} }\nconst o = { m(a: string) { return 1; }, a: () => 1 };\ndeclare const cb: (a: string) => void;\ntype Fn = () => void;\ndeclare const fn: Fn;\ndeclare const ctor: new () => Date;\ndeclare const obj: { (a: string): void; name: 5 };\ninterface Callable { (): void; valueOf(): 3 }\ndeclare const c: Callable;\nfunction outer<T>(given: (a: T) => void) { return given.name; }\nnew A().m.name; A.s.length; o.m.name; o.a.valueOf(); cb.name; cb.toString(); fn.name; fn.valueOf(); outer(cb); ctor.name; obj.name; obj.length; c.valueOf; c.name;",
+			"function f() {}\nconst g = () => 1;\nf.extra = 1; f.valueOf = 5; g.hasOwnProperty = 7;\nf.valueOf; g.hasOwnProperty; g.valueOf; f.hasOwnProperty; f.name; f.extra;",
+			"function f() {}\ndeclare const k: string;\nconst o: Record<string, number> = {};\no[k] = 1;\nf.name; f.valueOf;",
+			"function f() {}\nnamespace f { export const valueOf = 1; export const other = 2 }\nfunction g() {}\nf.valueOf; f.other; f.name; f.hasOwnProperty; g.name; g.valueOf;",
+			"function f() {}\nclass K {}\ninterface Object { valueOf(a: number): 2 }\nf.valueOf; K.valueOf; f.name; K.hasOwnProperty; f.toString;",
+			"export {};\nfunction f() {}\nclass K {}\ndeclare global { interface Object { valueOf(a: number): 2 } }\nf.valueOf; K.valueOf; f.name; K.hasOwnProperty;",
 		];
 
+		const objects = typesOf(
+			"interface Object { valueOf(a: number): 2 }\ndeclare function gf(a: string): void;\ndeclare namespace f { const name: 5 }",
+		);
+
 		for (const code of sources) {
-			for (const globals of [[], [script]]) {
+			for (const globals of [[], [script], [objects]]) {
 				assertParity(() => typesOf(code, { globals }));
 				assertParity(() => typesOf(code, { globals, lib: false }));
 			}
