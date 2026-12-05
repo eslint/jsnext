@@ -207,6 +207,16 @@ package, or imported from a file — the same three-way provenance
     signature for a key the others index by, one by a symbol or a
     pattern, type parameters written under other names than the
     scripts write, or a declaration of the name elsewhere in the file.
+    A method both sides write is not said again: it is one method,
+    listed where the scripts write it, and `getPropertyTypeId()`
+    answers it as the overloads of both, the scripts' signatures
+    first — `{ (number): number; (string): string; }` for
+    `m(a: string): string` in the block beside a script's
+    `m(a: number): number`. It is `TYPE_NONE` where the overloads are
+    not all known: an optional method, a method beside a property, a
+    parameter typed as a literal, a name with type parameters, and a
+    global two scripts declare, whose copy holds what the first of
+    them writes.
     What the block's interface extends is listed after what the
     scripts' does, and `getPropertyTypeId()` reads a member of it:
     `interface Settings<T> { mine: T }` beside a script's

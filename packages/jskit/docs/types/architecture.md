@@ -2405,12 +2405,25 @@ names — every declaration of one interface has to write them alike, and
 a member is read through whichever record declares it — and with no
 member the copy has too, under a name or a symbol, no index signature
 for a key another record indexes by, and none by a symbol or a pattern,
-which is not compared. A block's interface may extend: the structure
+which is not compared. A method is the exception: where every record
+that writes a name writes a method that is neither optional nor an
+accessor, the name is one method, listed where it is first written,
+and `#declaredTogether()` answers it as it answers a method a class
+and an interface both declare, with the copy placed before every
+declaration of the file, since it has no node to place it by. The
+signatures are listed in that order and a call tries the last
+declaration's first, which is what the checker does with the
+declarations of one interface. A block's interface may extend: the structure
 lists each record and then its bases, so the copy's bases come before
 the block's, as the checker has them, and `#propertyType()` looks in
 the bases of every record of a type that has no type parameters.
 Anywhere else both the copy and the block's interfaces are marked as
-not the whole type, and no list is given. A script's own class or
+not the whole type, and no list is given. `#propertyType()` does not
+answer a method off a record marked so, nor off a copy that is
+inexact — the copy of a global several scripts declare holds what the
+first of them writes — since one record's signatures are not the
+method where another declaration may add overloads to it. A property
+is still read: every declaration has to write it alike. A script's own class or
 interface at its top level is marked the same way where a buffer given
 declares the name: the two are one type to the checker, in an order
 that is the program's.

@@ -1118,5 +1118,35 @@
   {
     "main.ts": "import { D, a } from './other';\ndeclare const d: D;\nd;\nd.k;\na;",
     "other.ts": "export const a = 1;\nclass D { k = 1 }\nexport type { D };"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { m(a: string): string; own: 1 } }\ndeclare const s: Settings;\ns;\ns.m;\ns.m(1);\ns.m('a');\ns.own;\ns.n;",
+    "g.ts": "interface Settings { m(a: number): number; n: 2 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { m(a: string): string } }\ndeclare const s: Settings;\ns;\ns.m;\ns.m(1);",
+    "g.ts": "declare class Settings { m(a: number): number; k: 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { m(a: string): 'b1' } }\ndeclare global { interface Settings { m(a: string): 'b2' } }\ndeclare const s: Settings;\ns.m;\ns.m('x');\ns;",
+    "g.ts": "interface Settings { m(a: number): 'g'; z: 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { m(a: string): string; m(a: boolean): boolean } }\ndeclare const s: Settings;\ns;\ns.m;\ns.m(1);\ns.m(true);",
+    "g.ts": "interface Settings { m(a: number): number; m(a: bigint): bigint }",
+    "h.ts": "interface Settings { m(a: symbol): symbol }"
+  },
+  {
+    "main.ts": "export {};\ndeclare const s: Settings;\ns;\ns.m;\ns.m(1);\ns.k;",
+    "g.ts": "interface Settings { m(a: number): number; m(a: bigint): bigint; k: 1 }",
+    "h.ts": "interface Settings { m(a: symbol): symbol; j: 2 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { m?(a: string): string } }\ndeclare const s: Settings;\ns;\ns.m;",
+    "g.ts": "interface Settings { m(a: number): number }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { m: (a: string) => string } }\ndeclare const s: Settings;\ns;\ns.m;",
+    "g.ts": "interface Settings { m(a: number): number }"
   }
 ]

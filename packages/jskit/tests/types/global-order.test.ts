@@ -221,9 +221,14 @@ describe("what a file itself adds to a global other files declare", () => {
 
 	it("does not list where the two sides may say one thing twice", () => {
 		const cases: [string, string][] = [
-			// A method both write is overloaded.
+			// A property both write, and a method beside a property.
+			["p: number", "interface Settings { p: number }"],
 			[
-				"m(a: number): number",
+				"m: (a: number) => number",
+				"interface Settings { m(a: string): string }",
+			],
+			[
+				"m?(a: number): number",
 				"interface Settings { m(a: string): string }",
 			],
 			// So may an index signature be, and a member under a symbol.
@@ -255,6 +260,136 @@ describe("what a file itself adds to a global other files declare", () => {
 				),
 			).toBeNull();
 		}
+	});
+
+	it("reads a method both sides write as the overloads of both", () => {
+		/**
+		 * What `getPropertyTypeId()` answers for a member of the last
+		 * statement's expression, and the names it lists.
+		 * @param code The module's text.
+		 * @param scripts The text of each script of globals.
+		 * @returns The member `m` as text, and the names.
+		 */
+		const read = (
+			code: string,
+			scripts: string[],
+		): [string, string[] | null] => {
+			const globals = scripts.map(text => typesOf(text));
+			const parsed = parse(code, { source: true });
+			const queries = new Types(typesOf(code, { globals }), parsed, {
+				globals,
+			});
+			const statement = toAST(parsed).body.at(-1);
+
+			if (statement?.type !== "ExpressionStatement") {
+				return ["", null];
+			}
+
+			return [
+				queries.typeToStringById(
+					queries.getPropertyTypeId(statement.expression, "m"),
+				),
+				queries.getPropertyNames(statement.expression),
+			];
+		};
+		const block = (members: string): string =>
+			`export {};\ndeclare global { interface Settings { ${members} } }\ndeclare const s: Settings; s;`;
+
+		// The script's signatures first, and the name where first written.
+		expect(
+			read(block("m(a: string): string; own: 1"), [
+				"interface Settings { m(a: number): number; n: 2 }",
+			]),
+		).toEqual([
+			"{ (number): number; (string): string; }",
+			["m", "n", "own"],
+		]);
+
+		// A class the script declares, and two blocks of the file.
+		expect(
+			read(block("m(a: string): string"), [
+				"declare class Settings { m(a: number): number; k: 1 }",
+			]),
+		).toEqual(["{ (number): number; (string): string; }", ["m", "k"]]);
+		expect(
+			read(
+				"export {};\ndeclare global { interface Settings { m(a: string): 1 } }\ndeclare global { interface Settings { m(a: boolean): 2 } }\ndeclare const s: Settings; s;",
+				["interface Settings { m(a: number): 0; z: 1 }"],
+			),
+		).toEqual(["{ (number): 0; (string): 1; (boolean): 2; }", ["m", "z"]]);
+
+		// Overloads on either side.
+		expect(
+			read(block("m(a: string): string; m(a: boolean): boolean"), [
+				"interface Settings { m(a: number): number; m(a: bigint): bigint }",
+			])[0],
+		).toBe(
+			"{ (number): number; (bigint): bigint; (string): string; (boolean): boolean; }",
+		);
+	});
+
+	it("does not read a method whose overloads are not all known", () => {
+		const read = (code: string, scripts: string[]): string => {
+			const globals = scripts.map(text => typesOf(text));
+			const parsed = parse(code, { source: true });
+			const queries = new Types(typesOf(code, { globals }), parsed, {
+				globals,
+			});
+			const statement = toAST(parsed).body.at(-1);
+
+			return statement?.type === "ExpressionStatement"
+				? queries.typeToStringById(
+						queries.getPropertyTypeId(statement.expression, "m"),
+					)
+				: "";
+		};
+		const block = (members: string): string =>
+			`export {};\ndeclare global { interface Settings { ${members} } }\ndeclare const s: Settings; s;`;
+		const using = "export {};\ndeclare const s: Settings; s;";
+
+		// Two scripts: the copy holds what the first of them writes.
+		expect(
+			read(using, [
+				"interface Settings { m(a: number): number }",
+				"interface Settings { m(a: symbol): symbol }",
+			]),
+		).toBe("unknown");
+		expect(
+			read(block("m(a: string): string"), [
+				"interface Settings { m(a: number): number }",
+				"interface Settings { m(a: symbol): symbol }",
+			]),
+		).toBe("unknown");
+
+		// One script is the whole of it.
+		expect(
+			read(using, ["interface Settings { m(a: number): number }"]),
+		).toBe("(number) => number");
+
+		// Optional, beside a property, and a parameter typed as a literal.
+		expect(
+			read(block("m?(a: string): string"), [
+				"interface Settings { m(a: number): number }",
+			]),
+		).toBe("unknown");
+		expect(
+			read(block("m: (a: string) => string"), [
+				"interface Settings { m(a: number): number }",
+			]),
+		).toBe("unknown");
+		expect(
+			read(block("m(a: 1): string"), [
+				"interface Settings { m(a: number): number }",
+			]),
+		).toBe("unknown");
+
+		// Another module's block may add to it.
+		expect(
+			read(block("m(a: string): string"), [
+				"interface Settings { m(a: number): number }",
+				"export {};\ndeclare global { interface Settings { m(a: bigint): bigint } }",
+			]),
+		).toBe("unknown");
 	});
 
 	it("lists a block's index signatures after the scripts'", () => {

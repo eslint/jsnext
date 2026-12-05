@@ -1312,6 +1312,14 @@ export class Types<TNode extends number = number> {
 	/** The record of each interface to the nodes that declare it. */
 	readonly #interfaceNodes = new Map<number, number[]>();
 
+	/**
+	 * The copy the walk made of each global that a `declare global`
+	 * block of this file adds to, where the two are known to be the
+	 * whole type: its declarations are the scripts', written before
+	 * any of the file's own.
+	 */
+	readonly #joinedCopies = new Set<number>();
+
 	/** What each record leaves out, `null` where that is not known. */
 	readonly #unrecorded = new Map<number, Unrecorded | null>();
 
@@ -3010,13 +3018,20 @@ export class Types<TNode extends number = number> {
 				continue;
 			}
 
-			// A record of another file's has no place in this one.
-			if (handle === 0) {
+			/*
+			 * A record of another file's has no place in this one, but
+			 * for the copy of a global the file's blocks add to: the
+			 * scripts that declare it come before every block.
+			 */
+			if (handle === 0 && !this.#joinedCopies.has(parts[i])) {
 				return TYPE_NONE;
 			}
 
 			found.push({
-				start: reader.start(typeNodeAtHandle(reader, handle)),
+				start:
+					handle === 0
+						? -1
+						: reader.start(typeNodeAtHandle(reader, handle)),
 				member,
 			});
 		}
@@ -4152,6 +4167,7 @@ export class Types<TNode extends number = number> {
 		const count = buffer.typeField(type, TY_MEMBER_COUNT);
 		let found = TYPE_NONE;
 		let declared = false;
+		let method = false;
 
 		for (let i = 0; i < count && !declared; i++) {
 			if (
@@ -4161,11 +4177,30 @@ export class Types<TNode extends number = number> {
 				buffer.string(buffer.memberField(first + i, TM_NAME)) === name
 			) {
 				found = buffer.memberField(first + i, TM_TYPE);
+				method =
+					(buffer.memberField(first + i, TM_FLAGS) & TMF_METHOD) !==
+					0;
 				declared = true;
 			}
 		}
 
 		const shape = buffer.typeField(type, TY_SHAPE);
+
+		/*
+		 * A method is the overloads of every declaration of the type,
+		 * so where another may add to it from elsewhere, one record's
+		 * signatures are not the method. Nor are those of the copy of
+		 * a global several scripts declare, which holds what the first
+		 * of them writes.
+		 */
+		if (
+			method &&
+			(shape & (TYS_CLASS | TYS_INTERFACE)) !== 0 &&
+			(((shape & TYS_INEXACT) !== 0 && this.#isGlobalCopy(type)) ||
+				this.#declarationsOf(type) === null)
+		) {
+			return TYPE_NONE;
+		}
 
 		// A member under a well-known symbol is on the record's own list.
 		if (!declared && name.startsWith("[")) {
@@ -10322,20 +10357,12 @@ export class Types<TNode extends number = number> {
 		const copies = new Map<string, number>();
 
 		for (let type = TYPE_INTRINSIC_COUNT; type < buffer.typeCount; type++) {
-			const shape = buffer.typeField(type, TY_SHAPE);
-			const named = buffer.typeField(type, TY_SYMBOL);
-
-			if (
-				named !== 0 &&
-				buffer.typeField(type, TY_FLAGS) === TYF_OBJECT &&
-				(shape & (TYS_CLASS | TYS_INTERFACE)) !== 0 &&
-				(shape & TYS_REFERENCE) === 0 &&
-				buffer.typeField(type, TY_NODE) === 0 &&
-				buffer.symbolField(named - 1, SY_TARGET) === 0 &&
-				buffer.symbolField(named - 1, SY_ORIGIN) === TYO_GLOBAL
-			) {
+			if (this.#isGlobalCopy(type)) {
 				const name = buffer.string(
-					buffer.symbolField(named - 1, SY_NAME),
+					buffer.symbolField(
+						buffer.typeField(type, TY_SYMBOL) - 1,
+						SY_NAME,
+					),
 				);
 
 				if (!copies.has(name)) {
@@ -10353,7 +10380,10 @@ export class Types<TNode extends number = number> {
 
 			const scopes = scoped.get(name);
 			const records: number[] = [copy];
-			const taken = new Set<string>();
+
+			// Each name written, to whether it is a method and no more.
+			const taken = new Map<string, boolean>();
+			const plain = TMF_METHOD | TMF_OPTIONAL | TMF_GETTER | TMF_SETTER;
 			let known =
 				this.#globals.length !== 0 &&
 				!this.#globalDeclares(name, this.#scriptGlobals) &&
@@ -10403,10 +10433,20 @@ export class Types<TNode extends number = number> {
 					const written = buffer.string(
 						buffer.memberField(member, TM_NAME),
 					);
+					const overload =
+						(buffer.memberField(member, TM_FLAGS) & plain) ===
+						TMF_METHOD;
 
-					// A member two write is an overload, or written twice.
-					known &&= !taken.has(written);
-					taken.add(written);
+					/*
+					 * A member two write is written twice, or an overload:
+					 * a method of both is one method, listed where it is
+					 * first written.
+					 */
+					known &&=
+						(taken.get(written) ?? true) && overload
+							? true
+							: !taken.has(written);
+					taken.set(written, overload);
 				}
 
 				indexed |= keys;
@@ -10433,7 +10473,7 @@ export class Types<TNode extends number = number> {
 					);
 
 					known &&= !taken.has(written);
-					taken.add(written);
+					taken.set(written, false);
 				}
 			}
 
@@ -10446,7 +10486,38 @@ export class Types<TNode extends number = number> {
 			}
 
 			found.set(copy, known ? records : null);
+
+			if (known) {
+				this.#joinedCopies.add(copy);
+			}
 		}
+	}
+
+	/**
+	 * Whether a record is the copy the walk made of a class or an
+	 * interface it read from a buffer of globals.
+	 * @param type The type ID.
+	 * @returns `true` when it is.
+	 */
+	#isGlobalCopy(type: number): boolean {
+		const buffer = this.#buffer;
+
+		if (type < TYPE_INTRINSIC_COUNT || type >= buffer.typeCount) {
+			return false;
+		}
+
+		const shape = buffer.typeField(type, TY_SHAPE);
+		const named = buffer.typeField(type, TY_SYMBOL);
+
+		return (
+			named !== 0 &&
+			buffer.typeField(type, TY_FLAGS) === TYF_OBJECT &&
+			(shape & (TYS_CLASS | TYS_INTERFACE)) !== 0 &&
+			(shape & TYS_REFERENCE) === 0 &&
+			buffer.typeField(type, TY_NODE) === 0 &&
+			buffer.symbolField(named - 1, SY_TARGET) === 0 &&
+			buffer.symbolField(named - 1, SY_ORIGIN) === TYO_GLOBAL
+		);
 	}
 
 	/**
