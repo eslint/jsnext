@@ -822,7 +822,8 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           files that export it again, and so is a name the file
           imported with `import type` and lists among its exports; the
           list is `null` where the file exports such a name another
-          way: one it imported by `import =`, a default it imported
+          way: one it imported by `import =` that is not known to be a
+          whole module, a default it imported
           with `import type`, or `export type * as`. What
           `export type * from` exports is listed, as the checker
           lists it, unless the file exports all of a second file too.
