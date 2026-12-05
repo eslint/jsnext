@@ -10851,7 +10851,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// them, written in its place or behind a name: `...U`, for
     /// `type U = [2] | [3, 4]`. `None` where the type is no union or a
     /// constituent is no tuple.
-    fn spread_tuples(&mut self, type_id: u32) -> Option<Vec<u32>> {
+    ///
+    /// An array among them is the tuple that is a rest of it and nothing
+    /// else, `[...string[]]`, and a read-only one spreads as the array
+    /// it is read-only of.
+    fn spread_tuples(&mut self, type_id: u32, node: u32) -> Option<Vec<u32>> {
         let mut flat: Vec<u32> = Vec::new();
         let mut groups: Vec<u32> = Vec::new();
 
@@ -10864,9 +10868,41 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         for i in 0..flat.len() {
             flat[i] = self.spread_tuple(flat[i]);
 
-            if !self.is_written_tuple(flat[i]) {
+            if self.is_written_tuple(flat[i]) {
+                continue;
+            }
+
+            let shape = if flat[i] < TYPE_INTRINSIC_COUNT
+                || self.builder.type_field(flat[i], TY_FLAGS) != TYF_OBJECT
+            {
+                0
+            } else {
+                self.builder.type_field(flat[i], TY_SHAPE)
+            };
+            let pool = if (shape & !TYS_READONLY) == (TYS_REFERENCE | TYS_ARRAY) {
+                self.builder.type_field(flat[i], TY_DATA0)
+            } else {
+                0
+            };
+
+            if pool == 0 || self.builder.pool_count(pool) != 1 {
                 return None;
             }
+
+            let spread = if (shape & TYS_READONLY) == 0 {
+                flat[i]
+            } else {
+                let inner = self.builder.pool_item(pool, 0);
+
+                self.array_type(inner, node, false)
+            };
+            let elements = self.builder.pool_list(&[spread]);
+            let markers = self.builder.pool_list(&[TUPLE_ELEMENT_REST]);
+            let handle = self.handle(node);
+
+            flat[i] = self
+                .builder
+                .add_type(TYF_OBJECT, TYS_TUPLE, 0, elements, markers, 0, 0, handle);
         }
 
         Some(flat)
@@ -11079,7 +11115,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             };
 
             let several = if marker == TUPLE_ELEMENT_REST && !self.is_written_tuple(spread) {
-                self.spread_tuples(type_id)
+                self.spread_tuples(type_id, item)
             } else {
                 None
             };

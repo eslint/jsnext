@@ -630,14 +630,17 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       written. A tuple that spreads a union of tuples,
       `[1, ...U]` for a `type U = [2] | [3, 4]`, is a tuple for
       each of them, `[1, 2] | [1, 3, 4]`, with a `length` of
-      `2 | 3`, listed in the order they are written in. A tuple
+      `2 | 3`, listed in the order they are written in. An array
+      in the union is a rest of it:
+      `[1, ...([2] | string[])]` is `[1, 2] | [1, ...string[]]`.
+      A tuple
       that spreads `typeof` a constant written as a tuple of
       literals, `[0, ...typeof t]` for a
       `const t = [1, 2] as const`, is `[0, 1, 2]`, where the
       constant is read nowhere it could be narrowed.
       Nothing is answered for a tuple whose rest element spreads
       anything else but an array — a union that holds anything but
-      tuples, an
+      tuples and arrays, or an array behind a name, an
       interface that extends an array, an alias that spreads itself,
       or `[...T, 1]`, which is whatever `T`
       stands for — nor for one

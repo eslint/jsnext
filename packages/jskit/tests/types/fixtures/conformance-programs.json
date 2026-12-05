@@ -1678,5 +1678,8 @@
   },
   {
     "main.ts": "function outer<T>(cb: (a: T) => T, x: T) {\n\tcb.call(null, x);\n\tcb.bind(null);\n}\nfunction f(a: string): number { return 1; }\nconst r = f.call(null, \"a\");\nr;\nconst bound = f.bind(null);\nbound;\nbound(\"a\");\nbound.length;\nf.call(...[null, \"a\"] as const);\nf[\"call\"](null, \"a\");\nconst { call } = f;\ntype Fn = (a: string) => number;\ndeclare const aliased: Fn;\naliased.call(null, \"a\");\nlet lf = (a: string) => 1;\nlf.call(null, \"a\");\n"
+  },
+  {
+    "main.ts": "declare const a: [1, ...([2] | string[])];\ntype U = [2, 3] | boolean[];\ndeclare const b: [0, ...U];\ndeclare const c: readonly [1, ...([4] | Date[])];\ndeclare const d: [1, ...([5] | readonly bigint[])];\ndeclare const e: [1, ...([6] | Array<symbol>)];\ndeclare const f: [1, ...(RegExp[] | Error[])];\ndeclare const g: [...([7] | Map<1, 2>[]), 8];\ndeclare const h: [1, ...([9] | Set<1>[] | [10, 11])];\na;\na[0];\na[1];\na.length;\nb;\nb[1];\nb.length;\nc;\nc[1];\nd;\ne;\nf;\nf[1];\ng;\nh;\nh[1];\nh.length;\n"
   }
 ]

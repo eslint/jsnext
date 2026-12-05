@@ -474,6 +474,11 @@ The rules are fixed and conservative. The ones worth knowing:
   union `[1, 2] | [1, 3, 4]`, each a record of its own on the
   tuple's node, and two unions make a tuple for each pair, the first
   union's turning slowest, with a tuple two pairs make held once.
+  An array in the union counts as the tuple that is a rest of it and
+  nothing else, `[...string[]]`, a record `#spreadTuples()` makes for
+  it on the rest element's node — of the array a read-only one is
+  read-only of, as the checker spreads it — so
+  `[1, ...([2] | string[])]` is `[1, 2] | [1, ...string[]]`.
   `#spreadTuples()` reads the union's constituents as `#union()`
   does and each through `#spreadTuple()`, and `#spreadRows()` lays
   the tuples out, up to `TUPLE_SPREAD_ROWS` of them. The union lists

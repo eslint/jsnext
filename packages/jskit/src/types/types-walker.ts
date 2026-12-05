@@ -13211,7 +13211,7 @@ export class TypesWalker {
 				marker === TUPLE_ELEMENT_REST ? this.#spreadTuple(type) : type;
 			const several =
 				marker === TUPLE_ELEMENT_REST && !this.#isWrittenTuple(spread)
-					? this.#spreadTuples(type)
+					? this.#spreadTuples(type, element)
 					: null;
 
 			if (several !== null) {
@@ -13385,12 +13385,16 @@ export class TypesWalker {
 	/**
 	 * The tuples a rest element spreads where it spreads a union of
 	 * them, written in its place or behind a name: `...U`, for
-	 * `type U = [2] | [3, 4]`.
+	 * `type U = [2] | [3, 4]`. An array among them is the tuple that
+	 * is a rest of it and nothing else, `[...string[]]`, and a
+	 * read-only one spreads as the array it is read-only of.
 	 * @param type The type the rest element spreads.
+	 * @param node The rest element's node index.
 	 * @returns Each tuple in the union's order, or `null` where the
-	 *      type is no union or a constituent is no tuple.
+	 *      type is no union or a constituent is neither.
 	 */
-	#spreadTuples(type: number): number[] | null {
+	#spreadTuples(type: number, node: number): number[] | null {
+		const builder = this.#builder;
 		const flat: number[] = [];
 
 		this.#spread(type, flat, [], INTERSECTION_NAME_DEPTH);
@@ -13402,9 +13406,38 @@ export class TypesWalker {
 		for (let i = 0; i < flat.length; i++) {
 			flat[i] = this.#spreadTuple(flat[i]);
 
-			if (!this.#isWrittenTuple(flat[i])) {
+			if (this.#isWrittenTuple(flat[i])) {
+				continue;
+			}
+
+			const shape =
+				flat[i] < TYPE_INTRINSIC_COUNT ||
+				builder.typeField(flat[i], TY_FLAGS) !== TYF_OBJECT
+					? 0
+					: builder.typeField(flat[i], TY_SHAPE);
+			const pool =
+				(shape & ~TYS_READONLY) === (TYS_REFERENCE | TYS_ARRAY)
+					? builder.typeField(flat[i], TY_DATA0)
+					: 0;
+
+			if (pool === 0 || builder.poolCount(pool) !== 1) {
 				return null;
 			}
+
+			flat[i] = builder.addType(
+				TYF_OBJECT,
+				TYS_TUPLE,
+				0,
+				builder.poolList([
+					(shape & TYS_READONLY) === 0
+						? flat[i]
+						: this.#arrayType(builder.poolItem(pool, 0), node),
+				]),
+				builder.poolList([TUPLE_ELEMENT_REST]),
+				0,
+				0,
+				this.#handle(node),
+			);
 		}
 
 		return flat;
