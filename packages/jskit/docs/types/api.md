@@ -803,11 +803,17 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           file declares under it is listed as `[key]`, and so is one
           of a class or an interface read from that file's buffer. It
           is the name that file exports, whatever the import calls
-          it: `[key]` for `import { key as k }` too.
+          it: `[key]` for `import { key as k }` too. A file that
+          exports the symbol again under that name,
+          `export { key } from "./keys"`, `export *`, or an import
+          it lists, passes it on, so a file that imports both the
+          symbol and a type from it reads the member; and a member
+          is read off a type alias of the file the symbol came from
+          as off an interface.
           A type is `null` where two
           symbols share the name, or the key is a symbol declared by a
-          class, or one imported from a file that only exports it
-          again or exports it under a name not its own, and a type
+          class, or one imported from a file that exports it under a
+          name not its own, and a type
           read from another
           file's buffer is `null` where it has a member under any
           symbol this file does not name so, since that file's

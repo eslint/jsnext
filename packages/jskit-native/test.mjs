@@ -1227,7 +1227,24 @@ x; b.d; N.v; L.y; L.z;`,
 		const twin = typesOf(
 			"export const theirs: unique symbol = Symbol(); export interface I { [theirs]: 1 }",
 		);
+		const pure = typesOf(
+			'export { theirs, I, T, C, made as renamed } from "./other"; export { theirs as again } from "./other"; export interface K { q: 1 }',
+			{ imports: { "./other": other } },
+		);
+		const star = typesOf(
+			'export * from "./other"; export * from "./twin"; export const made = "s";',
+			{ imports: { "./other": other, "./twin": twin } },
+		);
+		const outer = typesOf('export * from "./pure";', {
+			imports: { "./pure": pure },
+		});
 		const sources = [
+			'import { theirs, renamed, again, I, T, C } from "./pure";\ndeclare const i: I; declare const t: T; i[theirs]; i[renamed]; i[again]; t[theirs]; new C()[theirs]; C[theirs]; class D extends C {} new D()[theirs]; i; t; interface J extends I { [theirs]: 1 } declare const j: J; j[theirs]; j; export { theirs, J };',
+			'import { theirs, made, I, T } from "./star";\ndeclare const i: I; declare const t: T; i[theirs]; i[made]; t[theirs]; i; t;',
+			'import { theirs, I, T } from "./outer"; import { theirs as direct } from "./other";\ndeclare const i: I; declare const t: T; i[theirs]; i[direct]; t[theirs]; i;',
+			'import { theirs as mine, T } from "./other";\ndeclare const t: T; t[mine]; t[Symbol.iterator]; const theirs = Symbol(); t[theirs];',
+			'export { theirs, I } from "./other"; export * from "./twin"; import { T } from "./other"; declare const t: T; t; export interface Q extends T { q: 1 }',
+			'export * from "./other"; const theirs = Symbol(); export interface Q { [theirs]: 1 } import { I } from "./other"; declare const i: I; i;',
 			'import { theirs, made, I, T, C, G } from "./other";\ndeclare const i: I; declare const t: T; declare const g: G<string>; class D extends C {} interface J extends I { z: 1 } declare const j: J; const o = { [theirs]: 5, q: 1 }; type L = { [theirs]: "l"; [made]: 2 }; declare const l: L;\ni[theirs]; i[made]; i.plain; t[theirs]; new C()[theirs]; C[theirs]; new D()[theirs]; g[theirs]; j[theirs]; o[theirs]; l[theirs]; l[made]; i; t; new C(); new D(); g; j; o; l; theirs; const copy = theirs; copy; i[copy];',
 			'import { theirs as t, outer, inner, loose, I, In } from "./other";\ndeclare const i: I; declare const n: In; i[t]; n[outer]; n[inner]; i[loose]; i; n; t; outer; inner;',
 			'import { theirs, I } from "./other";\nfunction f() { const theirs = Symbol(); return { [theirs]: 1 }; } declare const i: I; i[theirs]; i; f();',
@@ -1251,6 +1268,9 @@ x; b.d; N.v; L.y; L.z;`,
 							"./other": other,
 							"./mid": between,
 							"./twin": twin,
+							"./pure": pure,
+							"./star": star,
+							"./outer": outer,
 						},
 					}),
 				);

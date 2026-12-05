@@ -1240,6 +1240,15 @@ pub struct TypesWalker<'a, 'b> {
     /// A made symbol's name to its scope symbol ID, with `made_symbols`.
     made_by_name: HashMap<Vec<u16>, u32>,
 
+    /// Every name a made symbol of the file has, with `made_symbols`:
+    /// those two symbols share too, which name nothing.
+    made_names: HashSet<Vec<u16>>,
+
+    /// The name of each symbol the file exports again without binding
+    /// it, `export { key } from "./keys"`, to the buffer of the file it
+    /// is exported from: `None` until one is asked for.
+    carried: Option<HashMap<Vec<u16>, usize>>,
+
     /// Scope symbol ID of an import binding, to the buffer of the file
     /// that made the symbol it binds, `None` for any other binding.
     symbol_sources: HashMap<u32, Option<usize>>,
@@ -1711,6 +1720,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             library_added: HashMap::new(),
             made_symbols: None,
             made_by_name: HashMap::new(),
+            made_names: HashSet::new(),
+            carried: None,
             symbol_sources: HashMap::new(),
             made_keys: Vec::new(),
             made_keys_seen: HashSet::new(),
@@ -8706,8 +8717,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 return self.foreign_reference_symbol_member(type_id, symbol - 1, &member, depth);
             }
 
+            // A type alias of another file is copied here with what it
+            // lists under a symbol this file shares, and nothing under
+            // any other.
             if origin != TYO_LOCAL {
-                return TYPE_NONE;
+                let shared = self.is_made_name(name)
+                    && match self.source_of(symbol - 1) {
+                        Some(from) => self.shares_symbol(from, name),
+                        None => false,
+                    };
+
+                if !shared {
+                    return TYPE_NONE;
+                }
             }
 
             let declared = self.builder.declared_type(target - 1);
@@ -11839,6 +11861,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             made.retain(|_, name| times.get(name) == Some(&1));
+            self.made_names = times.keys().cloned().collect();
 
             for (&symbol, name) in &made {
                 self.made_by_name.insert(name.clone(), symbol);
@@ -11905,15 +11928,117 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         source
     }
 
+    /// Whether a name is that of a symbol the file exports again from a
+    /// buffer without binding it: `export { key } from "./keys"` and
+    /// `export * from "./keys"`, where that file's buffer flags its
+    /// export `key` with `EXF_SYMBOL`. The file then lists a member
+    /// under the symbol as `[key]`, as that file does, and so does a
+    /// file that imports the symbol from this one.
+    ///
+    /// Only where the name is the same on both sides, where one statement
+    /// alone exports it, and where the file makes or imports no symbol of
+    /// the name, in any scope: `[key]` is then one symbol here.
+    fn carries_symbol(&mut self, source: usize, key: &[u16]) -> bool {
+        if self.carried.is_none() {
+            let ast = self.ast;
+            let list = ast.field(ast.root, NODE_A);
+            let size = ast.raw_list_size(list);
+            let mut found: HashMap<Vec<u16>, usize> = HashMap::new();
+            let mut twice: Vec<Vec<u16>> = Vec::new();
+
+            self.carried = Some(HashMap::new());
+            self.made_symbol_names();
+
+            for i in 0..size {
+                let statement = ast.raw_list_item(list, i);
+                let kind = ast.kind(statement);
+                let mut names: Vec<Vec<u16>> = Vec::new();
+                let mut from: Option<usize> = None;
+
+                if kind == N_EXPORT_NAMED_DECLARATION
+                    && ast.field(statement, NODE_A) == 0
+                    && ast.field(statement, NODE_C) != 0
+                {
+                    let specifiers = ast.field(statement, NODE_B);
+
+                    from = self.source_named(ast.field(statement, NODE_C));
+
+                    for j in 0..ast.raw_list_size(specifiers) {
+                        let specifier = ast.raw_list_item(specifiers, j);
+                        let local = ast.field(specifier, NODE_A);
+                        let exported = ast.field(specifier, NODE_B);
+
+                        if ast.kind(local) == N_IDENTIFIER
+                            && ast.kind(exported) == N_IDENTIFIER
+                            && ast.name(local) == ast.name(exported)
+                        {
+                            names.push(ast.name(local).to_vec());
+                        }
+                    }
+                } else if kind == N_EXPORT_ALL_DECLARATION && ast.field(statement, NODE_A) == 0 {
+                    from = self.source_named(ast.field(statement, NODE_B));
+
+                    if let Some(from) = from {
+                        let types = self.sources[from].types;
+
+                        for &j in types.entries() {
+                            names.push(types.string(types.export_field(j, EX_NAME)).to_vec());
+                        }
+                    }
+                }
+
+                let Some(from) = from else {
+                    continue;
+                };
+                let types = self.sources[from].types;
+
+                for name in names {
+                    let Some(entry) = types.export_of(&name) else {
+                        continue;
+                    };
+
+                    if is_ascii_name(&name, "default")
+                        || (types.export_field(entry, EX_FLAGS) & EXF_SYMBOL) == 0
+                    {
+                        continue;
+                    }
+
+                    if found.contains_key(&name) {
+                        twice.push(name);
+                    } else {
+                        found.insert(name, from);
+                    }
+                }
+            }
+
+            for name in &twice {
+                found.remove(name);
+            }
+
+            for name in &self.made_names {
+                found.remove(name);
+            }
+
+            self.carried = Some(found);
+        }
+
+        match self.carried.as_ref().and_then(|carried| carried.get(key)) {
+            Some(&from) => std::ptr::eq(self.sources[from].types, self.sources[source].types),
+            None => false,
+        }
+    }
+
     /// Whether a made symbol's name is the name of one symbol here and in
     /// another buffer: the symbol that buffer's file made, imported here
-    /// under its own name.
+    /// under its own name or exported again from it under that name.
     fn shares_symbol(&mut self, source: usize, name: u32) -> bool {
         self.made_symbol_names();
 
         let text = self.builder.string_at(name);
-        let Some(&symbol) = self.made_by_name.get(&text[1..text.len() - 1]) else {
-            return false;
+        let key = text[1..text.len() - 1].to_vec();
+        let Some(&symbol) = self.made_by_name.get(&key) else {
+            // One the file exports again without binding is the same symbol.
+            return self.carries_symbol(source, &key);
         };
 
         match self.symbol_sources.get(&symbol) {
@@ -17922,6 +18047,24 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.leave_copy(source, entered);
         self.copying = false;
 
+        // A symbol exported again is the same symbol where this file
+        // lists a member under it by the same name: one it imports from
+        // that file, or exports again from it, under the name that file
+        // exports.
+        let flags = types.export_field(entry, EX_FLAGS);
+        let mut carries = false;
+
+        if (flags & EXF_SYMBOL) != 0 && types.string(types.export_field(entry, EX_NAME)) == name.as_slice() {
+            let mut key: Vec<u16> = vec![u16::from(b'[')];
+
+            key.extend_from_slice(&name);
+            key.push(u16::from(b']'));
+
+            let id = self.intern_key(&key);
+
+            carries = self.shares_symbol(source, id);
+        }
+
         let id = self.builder.intern(&name);
         let pool = if parameters.is_empty() {
             0
@@ -17935,7 +18078,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             value,
             declared,
             pool,
-            types.export_field(entry, EX_FLAGS) & !EXF_SYMBOL,
+            if carries { flags } else { flags & !EXF_SYMBOL },
             module,
             source_name,
         );

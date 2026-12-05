@@ -1673,12 +1673,20 @@ too — as it names a constant of its own, and keeps a member `[key]` on a
 type it reads from that same buffer — `#sharesSymbol()` — where it
 drops every other member under a made symbol and marks the list short.
 One name still tells one symbol apart: a constant of this file with
-the exported name leaves both unnamed, and so do two imports of it. Only the file that makes the
-symbol sets the flag. A record that exports it under another name,
-`export { key as other }`, does not, since `[other]` names nothing in
-its lists, and a record that exports it again from the file that
-imported it does not, so a symbol reached through a file between is
-not named: two paths to one symbol would otherwise give it two names.
+the exported name leaves both unnamed, and so do two imports of it. A record that exports it under another name,
+`export { key as other }`, does not set the flag, since `[other]`
+names nothing in its lists. A file that exports the symbol again
+under the name it has there does: an import it lists, which is a
+symbol it names already, and `export { key } from "./keys"` or
+`export * from "./keys"`, which bind nothing — `#carriesSymbol()`
+reads those statements, and counts the name where one statement alone
+exports it and the file makes or imports no symbol of the name. Its
+`[key]` is then that one symbol, in the types it copies from that
+buffer and in its own, and a file that imports the symbol from it
+shares it with what it reads from the same buffer. The symbol is told
+apart by the buffer it is imported from, so one reached two ways, from
+the file that made it and through a file between, is two names and
+nothing is read.
 
 The name of a member under a symbol is never string `0`, which is what
 `#symbolName()` answers for a key that is no symbol: where it would

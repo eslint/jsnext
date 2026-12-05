@@ -1552,6 +1552,19 @@ export class TypesWalker {
 	readonly #madeByName = new Map<string, number>();
 
 	/**
+	 * Every name a made symbol of the file has, with `#madeSymbols`:
+	 * those two symbols share too, which name nothing.
+	 */
+	readonly #madeNames = new Set<string>();
+
+	/**
+	 * The name of each symbol the file exports again without binding
+	 * it, `export { key } from "./keys"`, to the buffer of the file it
+	 * is exported from: `undefined` until one is asked for.
+	 */
+	#carried: Map<string, ForeignSource> | undefined = undefined;
+
+	/**
 	 * Scope symbol ID of an import binding, to the buffer of the file
 	 * that made the symbol it binds, `null` for any other binding.
 	 */
@@ -10487,8 +10500,21 @@ export class TypesWalker {
 				);
 			}
 
+			/*
+			 * A type alias of another file is copied here with what it
+			 * lists under a symbol this file shares, and nothing under
+			 * any other.
+			 */
 			if (builder.symbolField(symbol - 1, SY_ORIGIN) !== TYO_LOCAL) {
-				return TYPE_NONE;
+				const from = this.#sourceOf(symbol - 1);
+
+				if (
+					!this.#isMadeName(name) ||
+					from === null ||
+					!this.#sharesSymbol(from, name)
+				) {
+					return TYPE_NONE;
+				}
 			}
 
 			return this.#applied(
@@ -14059,7 +14085,121 @@ export class TypesWalker {
 			}
 		}
 
+		for (const name of times.keys()) {
+			this.#madeNames.add(name);
+		}
+
 		return made;
+	}
+
+	/**
+	 * Whether a name is that of a symbol the file exports again from a
+	 * buffer without binding it: `export { key } from "./keys"` and
+	 * `export * from "./keys"`, where that file's buffer flags its
+	 * export `key` with `EXF_SYMBOL`. The file then lists a member
+	 * under the symbol as `[key]`, as that file does, and so does a
+	 * file that imports the symbol from this one.
+	 *
+	 * Only where the name is the same on both sides, where one statement
+	 * alone exports it, and where the file makes or imports no symbol of
+	 * the name, in any scope: `[key]` is then one symbol here.
+	 * @param source The buffer.
+	 * @param key The symbol's name.
+	 * @returns `true` when the file exports that buffer's symbol again.
+	 */
+	#carriesSymbol(source: ForeignSource, key: string): boolean {
+		let carried = this.#carried;
+
+		if (carried === undefined) {
+			const reader = this.#reader;
+			const list = reader.field(reader.root, NODE_A);
+			const size = reader.listSize(list);
+			const found = new Map<string, ForeignSource>();
+			const twice = new Set<string>();
+
+			carried = found;
+			this.#carried = found;
+			this.#madeSymbolNames();
+
+			for (let i = 0; i < size; i++) {
+				const statement = reader.listItem(list, i);
+				const kind = reader.kind(statement);
+				const names: string[] = [];
+				let from: ForeignSource | null = null;
+
+				if (
+					kind === N_ExportNamedDeclaration &&
+					reader.field(statement, NODE_A) === 0 &&
+					reader.field(statement, NODE_C) !== 0
+				) {
+					const specifiers = reader.field(statement, NODE_B);
+
+					from = this.#sourceNamed(reader.field(statement, NODE_C));
+
+					for (let j = 0; j < reader.listSize(specifiers); j++) {
+						const specifier = reader.listItem(specifiers, j);
+						const local = reader.field(specifier, NODE_A);
+						const exported = reader.field(specifier, NODE_B);
+
+						if (
+							reader.kind(local) === N_Identifier &&
+							reader.kind(exported) === N_Identifier &&
+							this.#ast.name(local) === this.#ast.name(exported)
+						) {
+							names.push(this.#ast.name(local));
+						}
+					}
+				} else if (
+					kind === N_ExportAllDeclaration &&
+					reader.field(statement, NODE_A) === 0
+				) {
+					from = this.#sourceNamed(reader.field(statement, NODE_B));
+
+					if (from !== null) {
+						const foreign = from.types.reader;
+						const entries = from.types.entries;
+
+						for (let j = 0; j < entries.length; j++) {
+							names.push(
+								foreign.string(
+									foreign.exportField(entries[j], EX_NAME),
+								),
+							);
+						}
+					}
+				}
+
+				for (let j = 0; from !== null && j < names.length; j++) {
+					const entry = from.types.exportOf(names[j]);
+
+					if (
+						entry === -1 ||
+						names[j] === "default" ||
+						(from.types.reader.exportField(entry, EX_FLAGS) &
+							EXF_SYMBOL) ===
+							0
+					) {
+						continue;
+					}
+
+					if (found.has(names[j])) {
+						twice.add(names[j]);
+					} else {
+						found.set(names[j], from);
+					}
+				}
+			}
+
+			for (const name of twice) {
+				found.delete(name);
+			}
+
+			for (const name of this.#madeNames) {
+				found.delete(name);
+			}
+		}
+
+		return carried.get(key)?.types === source.types;
 	}
 
 	/**
@@ -14133,7 +14273,7 @@ export class TypesWalker {
 	/**
 	 * Whether a made symbol's name is the name of one symbol here and in
 	 * another buffer: the symbol that buffer's file made, imported here
-	 * under its own name.
+	 * under its own name or exported again from it under that name.
 	 * @param source The buffer.
 	 * @param name The string ID of the name, `[key]`.
 	 * @returns `true` when a member the buffer lists by the name is under
@@ -14142,14 +14282,13 @@ export class TypesWalker {
 	#sharesSymbol(source: ForeignSource, name: number): boolean {
 		this.#madeSymbolNames();
 
-		const symbol = this.#madeByName.get(
-			this.#builder.stringAt(name).slice(1, -1),
-		);
+		const key = this.#builder.stringAt(name).slice(1, -1);
+		const symbol = this.#madeByName.get(key);
 
-		return (
-			symbol !== undefined &&
-			this.#symbolSources.get(symbol)?.types === source.types
-		);
+		// One the file exports again without binding is the same symbol.
+		return symbol === undefined
+			? this.#carriesSymbol(source, key)
+			: this.#symbolSources.get(symbol)?.types === source.types;
 	}
 
 	/**
@@ -21005,12 +21144,24 @@ export class TypesWalker {
 		source.known = known;
 		this.#copying = false;
 
+		/*
+		 * A symbol exported again is the same symbol where this file
+		 * lists a member under it by the same name: one it imports from
+		 * that file, or exports again from it, under the name that file
+		 * exports.
+		 */
+		const flags = foreign.exportField(entry, EX_FLAGS);
+		const carries =
+			(flags & EXF_SYMBOL) !== 0 &&
+			foreign.string(foreign.exportField(entry, EX_NAME)) === name &&
+			this.#sharesSymbol(source, this.#internKey(`[${name}]`));
+
 		builder.addExport(
 			builder.intern(name),
 			value,
 			type,
 			parameters.length === 0 ? 0 : builder.poolList(parameters),
-			foreign.exportField(entry, EX_FLAGS) & ~EXF_SYMBOL,
+			carries ? flags : flags & ~EXF_SYMBOL,
 			module,
 			sourceName,
 		);
