@@ -2303,22 +2303,52 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return Some(TYPE_NONE);
         };
 
-        if origin != TYO_GLOBAL
-            || !single
-            || i64::from(flags) != self.declared_flags(declared, name)
+        if origin != TYO_GLOBAL || !single {
+            return Some(TYPE_NONE);
+        }
+
+        let kinds = self.declared_kinds(declared, name);
+        let expected = if (flags & TMF_METHOD) == 0 {
+            DECLARED_PROPERTY
+        } else {
+            TMF_METHOD
+        };
+
+        // An accessor on either side, or a method beside a property.
+        if ((flags | kinds) & (TMF_GETTER | TMF_SETTER)) != 0
+            || (kinds & (TMF_METHOD | DECLARED_PROPERTY)) != expected
         {
             return Some(TYPE_NONE);
         }
 
-        if flags == 0 {
+        if (flags & TMF_METHOD) == 0 {
             return Some(others);
         }
 
-        if flags == TMF_METHOD {
-            return Some(self.joined_overloads(&[others, mine]));
+        let here = self.declared_flags(declared, name);
+        let here = if here < 0 {
+            0
+        } else {
+            (here as u32) & TMF_OPTIONAL
+        };
+        let first = if (flags & TMF_OPTIONAL) == 0 {
+            others
+        } else {
+            self.without_undefined(others)
+        };
+        let second = if here == 0 {
+            mine
+        } else {
+            self.without_undefined(mine)
+        };
+        let joined = self.joined_overloads(&[first, second]);
+
+        // Written as optional by either, the method may be absent.
+        if joined == TYPE_NONE || ((flags | here) & TMF_OPTIONAL) == 0 {
+            return Some(joined);
         }
 
-        Some(TYPE_NONE)
+        Some(self.union(&[joined, TYPE_UNDEFINED], 0))
     }
 
     /// The identifier node of each name a statement declares at its own

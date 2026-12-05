@@ -2899,11 +2899,12 @@ export class TypesWalker {
 	 * an interface the standard library or a script given declares. The
 	 * declarations merge, so a member the block alone declares is the
 	 * block's. One the others have too is a repeat or an overload. A
-	 * method one script and the block both write, neither optional, is
-	 * one method with the signatures of both, the script's first, since
-	 * every script is bound before any block. A property both write is
-	 * the script's for the same reason: the checker reads the first
-	 * declaration of a property and reports the others.
+	 * method one script and the block both write is one method with the
+	 * signatures of both, the script's first, since every script is
+	 * bound before any block, and may be absent where either writes it
+	 * as optional. A property both write is the script's for the same
+	 * reason, optional or not as the script writes it: the checker
+	 * reads the first declaration of a property and reports the others.
 	 * @param reference The type ID of the reference the member is read
 	 *      through.
 	 * @param symbol Our symbol ID for the name it references.
@@ -3053,18 +3054,33 @@ export class TypesWalker {
 
 		const flags =
 			source.types.reader.memberField(member, TM_FLAGS) & methods;
+		const kinds = this.#declaredKinds(declared, name);
 
-		if (flags !== this.#declaredFlags(declared, name)) {
+		// An accessor on either side, or a method beside a property.
+		if (
+			((flags | kinds) & (TMF_GETTER | TMF_SETTER)) !== 0 ||
+			(kinds & (TMF_METHOD | DECLARED_PROPERTY)) !==
+				((flags & TMF_METHOD) === 0 ? DECLARED_PROPERTY : TMF_METHOD)
+		) {
 			return TYPE_NONE;
 		}
 
-		if (flags === 0) {
+		if ((flags & TMF_METHOD) === 0) {
 			return others;
 		}
 
-		return flags === TMF_METHOD
-			? this.#joinedOverloads([others, mine])
-			: TYPE_NONE;
+		const here = this.#declaredFlags(declared, name) & TMF_OPTIONAL;
+		const joined = this.#joinedOverloads([
+			(flags & TMF_OPTIONAL) === 0
+				? others
+				: this.#withoutUndefined(others),
+			here === 0 ? mine : this.#withoutUndefined(mine),
+		]);
+
+		// Written as optional by either, the method may be absent.
+		return joined === TYPE_NONE || ((flags | here) & TMF_OPTIONAL) === 0
+			? joined
+			: this.#union([joined, TYPE_UNDEFINED], 0);
 	}
 
 	/**

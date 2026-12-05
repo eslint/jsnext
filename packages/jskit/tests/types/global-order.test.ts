@@ -507,31 +507,78 @@ describe("what a file itself adds to a global other files declare", () => {
 		).toEqual(["string"]);
 	});
 
+	it("reads a member either side writes as optional", () => {
+		const types = (code: string, scripts: string[]): string[] =>
+			answers(code, scripts).map(answer => answer.type);
+		const block = (members: string, uses: string): string =>
+			`export {};\ndeclare global { interface Settings { ${members} } }\ndeclare const s: Settings; ${uses}`;
+
+		// A method is absent where either writes it so, and both are joined.
+		expect(
+			types(
+				block(
+					"m(a: string): 2; n?(a: string): 2; o?(a: string): 2",
+					's.m; s.n; s.o; s.m!(1); s.n!("a"); s.o!(1); s.o?.("a");',
+				),
+				[
+					"interface Settings { m?(a: number): 1; n(a: number): 1; o?(a: number): 1 }",
+				],
+			),
+		).toEqual([
+			"{ (number): 1; (string): 2; } | undefined",
+			"{ (number): 1; (string): 2; } | undefined",
+			"{ (number): 1; (string): 2; } | undefined",
+			"1",
+			"2",
+			"1",
+			"2 | undefined",
+		]);
+
+		// A property is the script's, optional or not as the script says.
+		expect(
+			types(block("p?: 1; q?: 1; r: 1", "s.p; s.q; s.r;"), [
+				"interface Settings { p?: 1; q: 1; r?: 1 }",
+			]),
+		).toEqual(["1 | undefined", "1", "1 | undefined"]);
+
+		// For the type arguments.
+		expect(
+			types(
+				'export {};\ndeclare global { interface Box<T> { m?(a: T[]): 2; p?: T } }\ndeclare const b: Box<string>; b.m; b.m!(["a"]); b.p;',
+				["interface Box<T> { m?(a: T): 1; p: T[] }"],
+			),
+		).toEqual([
+			"{ (string): 1; (string[]): 2; } | undefined",
+			"2",
+			"string[]",
+		]);
+	});
+
 	it("does not type a read of a member the two sides write another way", () => {
 		const types = (code: string, scripts: string[]): string[] =>
 			answers(code, scripts).map(answer => answer.type);
 		const block = (members: string, uses: string): string =>
 			`export {};\ndeclare global { interface Settings { ${members} } }\ndeclare const s: Settings; ${uses}`;
 
-		// An optional method, on either side.
-		expect(
-			types(block("m(a: string): 2; n?(a: string): 2", "s.m; s.n;"), [
-				"interface Settings { m?(a: number): 1; n(a: number): 1 }",
-			]),
-		).toEqual(["unknown", "unknown"]);
-
-		// A property beside a method, an accessor, an optional property.
+		// A property beside a method, optional or not, and an accessor.
 		expect(
 			types(
 				block(
-					"m: (a: string) => 2; n(a: string): 2; p: 1; q?: 1; r: 1",
-					"s.m; s.n; s.p; s.q; s.r;",
+					"m: (a: string) => 2; n(a: string): 2; p: 1; q?: () => 1; r?(): 1; g?: 1",
+					"s.m; s.n; s.p; s.q; s.r; s.g;",
 				),
 				[
-					"interface Settings { m(a: number): 1; n: (a: number) => 1; get p(): 1; q?: 1; r?: 1 }",
+					"interface Settings { m(a: number): 1; n: (a: number) => 1; get p(): 1; q?(): 2; r?: () => 2; get g(): 1 }",
 				],
 			),
-		).toEqual(["unknown", "unknown", "unknown", "unknown", "unknown"]);
+		).toEqual([
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+		]);
 
 		// A property the script's interface inherits.
 		expect(
