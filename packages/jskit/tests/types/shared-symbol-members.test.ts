@@ -195,6 +195,83 @@ declare const i: I; i[a]; i;`,
 		).toEqual(unknown);
 	});
 
+	it("is read through a file that exports the symbol again under its name", () => {
+		const other = `${KEYS}
+export interface I { [theirs]: 1; plain: 2 }
+export type T<V> = { [theirs]: V; a: 2 };`;
+		const main = `import { theirs, I, T } from "./mid";
+declare const i: I; declare const t: T<string>; i[theirs]; i; t[theirs];`;
+		const known = [
+			{ type: "1", names: expect.any(Array) },
+			{ type: "I", names: ["plain", "[theirs]"] },
+			{ type: "string", names: expect.any(Array) },
+		];
+
+		// By name, with `export *`, and by an import exported again.
+		for (const mid of [
+			`export { theirs, I, T } from "./other";`,
+			`export * from "./other";`,
+			`import { theirs, I, T } from "./other"; export { theirs, I, T };`,
+			`import { theirs as mine } from "./other"; export { mine as theirs }; export { I, T } from "./other";`,
+		]) {
+			expect(
+				answers({
+					"/main.ts": main,
+					"/mid.ts": mid,
+					"/other.ts": other,
+				}),
+			).toEqual(known);
+		}
+
+		// And through two of them.
+		expect(
+			answers({
+				"/main.ts": main,
+				"/mid.ts": `export * from "./inner";`,
+				"/inner.ts": `export { theirs, I, T } from "./other";`,
+				"/other.ts": other,
+			}),
+		).toEqual(known);
+
+		// A member the file between declares under it is under it too.
+		expect(
+			answers({
+				"/main.ts": `import { theirs, K } from "./mid";
+declare const k: K; k[theirs]; k;`,
+				"/mid.ts": `import { theirs } from "./other"; export { theirs };
+export interface K { [theirs]: 3 }`,
+				"/other.ts": other,
+			}),
+		).toEqual([
+			{ type: "3", names: expect.any(Array) },
+			{ type: "K", names: ["[theirs]"] },
+		]);
+	});
+
+	it("is read off a type alias of the file that made the symbol", () => {
+		const other = `${KEYS}
+export type T = { [theirs]?: 1; a: 2 }; export type U = { [theirs]: 1 } | { [theirs]: 2 };
+export type W = { [Symbol.toPrimitive]: 1 };`;
+
+		expect(
+			answers({
+				"/main.ts": `import { theirs as mine, T, U, W } from "./other";
+declare const t: T; declare const u: U; declare const w: W;
+t[mine]; u[mine]; w[Symbol.toPrimitive];`,
+				"/other.ts": other,
+			}).map(answer => answer.type),
+		).toEqual(["1 | undefined", "1 | 2", "unknown"]);
+
+		// Not under a symbol of this file's own.
+		expect(
+			answers({
+				"/main.ts": `import { T } from "./other";
+const theirs: unique symbol = Symbol(); declare const t: T; t[theirs];`,
+				"/other.ts": other,
+			}).map(answer => answer.type),
+		).toEqual(["unknown"]);
+	});
+
 	it("is not known through another file, or under a name the file exports it by besides its own", () => {
 		const other = `${KEYS}
 export interface I { [theirs]: 1; plain: 2 }`;
@@ -212,13 +289,45 @@ declare const i: I; i[t]; i;`,
 			}),
 		).toEqual(unknown);
 
-		// Exported again by a file between.
+		// Exported again under another name by a file between.
+		expect(
+			answers({
+				"/main.ts": `import { pub, I } from "./mid";
+declare const i: I; i[pub]; i;`,
+				"/mid.ts": `export { theirs as pub, I } from "./other";`,
+				"/other.ts": other,
+			}),
+		).toEqual(unknown);
+
+		// The symbol through a file between, the type from where it is made.
+		expect(
+			answers({
+				"/main.ts": `import { theirs } from "./mid"; import { I } from "./other";
+declare const i: I; i[theirs]; i;`,
+				"/mid.ts": `export { theirs } from "./other";`,
+				"/other.ts": other,
+			}),
+		).toEqual(unknown);
+
+		// A file between that makes a symbol of the name itself.
 		expect(
 			answers({
 				"/main.ts": `import { theirs, I } from "./mid";
 declare const i: I; i[theirs]; i;`,
-				"/mid.ts": `export { theirs, I } from "./other";`,
+				"/mid.ts": `export { I } from "./other";
+export const theirs: unique symbol = Symbol();`,
 				"/other.ts": other,
+			}),
+		).toEqual(unknown);
+
+		// Two files between that the name comes through.
+		expect(
+			answers({
+				"/main.ts": `import { theirs, I } from "./mid";
+declare const i: I; i[theirs]; i;`,
+				"/mid.ts": `export * from "./other"; export * from "./twin";`,
+				"/other.ts": other,
+				"/twin.ts": `export const theirs: unique symbol = Symbol();`,
 			}),
 		).toEqual(unknown);
 
@@ -280,9 +389,13 @@ describe("an export that is a symbol the file made", () => {
 	/**
 	 * The meaning each export of a file is listed with.
 	 * @param code The file's text.
+	 * @param far The text of the file it imports from.
 	 * @returns Each export's name, to its meaning.
 	 */
-	function meanings(code: string): Record<string, string[]> {
+	function meanings(
+		code: string,
+		far = `export const far: unique symbol = Symbol();`,
+	): Record<string, string[]> {
 		const parsed = parse(code, { source: true });
 		const scope = analyze(parsed, { sourceType: "module" });
 		const files = inferProgramTypes(["/main.ts"], {
@@ -291,10 +404,7 @@ describe("an export that is a symbol the file made", () => {
 				id === "/main.ts"
 					? { parsed, scope }
 					: (() => {
-							const other = parse(
-								`export const far: unique symbol = Symbol();`,
-								{ source: true },
-							);
+							const other = parse(far, { source: true });
 
 							return {
 								parsed: other,
@@ -321,7 +431,25 @@ export const plain = 1; export let loose = Symbol(); import { far } from "./far"
 			inner: ["value", "symbol"],
 			plain: ["value"],
 			loose: ["value"],
-			far: ["value"],
+			far: ["value", "symbol"],
+		});
+	});
+
+	it("says so for one exported again, under the name it has there", () => {
+		const far = `export const far: unique symbol = Symbol(); export const near: unique symbol = Symbol();
+export const dup: unique symbol = Symbol();`;
+
+		expect(
+			meanings(
+				`export { far, near as other } from "./far"; const dup = Symbol(); export { dup as mine };
+export { dup } from "./far";`,
+				far,
+			),
+		).toEqual({
+			far: ["value", "symbol"],
+			other: ["value"],
+			mine: ["value"],
+			dup: ["value"],
 		});
 	});
 });

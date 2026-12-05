@@ -943,5 +943,144 @@
   },
   {
     "main.ts": "export {};\ndeclare global { type T = 1; enum E { X } }\ndeclare global { type U = T; const e: E; }\ndeclare const u: U;\nu;\ne;"
+  },
+  {
+    "main.ts": "import { theirs, I } from \"./mid\";\ndeclare const i: I;\ni[theirs];\ni;",
+    "mid.ts": "export { theirs, I } from \"./made\";",
+    "made.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1; a: 2 }"
+  },
+  {
+    "main.ts": "import { theirs, I } from \"./mid\";\ndeclare const i: I;\ni[theirs];",
+    "mid.ts": "export * from \"./made\";",
+    "made.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1; a: 2 }"
+  },
+  {
+    "main.ts": "import { pub, I } from \"./mid\";\ndeclare const i: I;\ni[pub];",
+    "mid.ts": "export { theirs as pub, I } from \"./made\";",
+    "made.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1; a: 2 }"
+  },
+  {
+    "main.ts": "import { theirs, I } from \"./mid\";\ndeclare const i: I;\ni[theirs];",
+    "mid.ts": "import { theirs, I } from \"./made\";\nexport { theirs, I };",
+    "made.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1; a: 2 }"
+  },
+  {
+    "main.ts": "import { theirs } from \"./made\";\nimport { I } from \"./mid\";\ndeclare const i: I;\ni[theirs];",
+    "mid.ts": "export { I } from \"./made\";",
+    "made.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1; a: 2 }"
+  },
+  {
+    "main.ts": "import { theirs } from \"./mid\";\nimport { I } from \"./made\";\ndeclare const i: I;\ni[theirs];",
+    "mid.ts": "export { theirs } from \"./made\";",
+    "made.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1; a: 2 }"
+  },
+  {
+    "main.ts": "import * as ns from \"./made\";\ndeclare const i: ns.I;\ni[ns.theirs];",
+    "made.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1; a: 2 }"
+  },
+  {
+    "main.ts": "import { theirs } from \"./made\";\nimport { I } from \"./other\";\ndeclare const i: I;\ni[theirs];",
+    "other.ts": "import { theirs } from \"./made\";\nexport interface I { [theirs]: 1; a: 2 }",
+    "made.ts": "export const theirs: unique symbol = Symbol();"
+  },
+  {
+    "main.ts": "import { theirs, T } from \"./made\";\ndeclare const t: T;\nt[theirs];\nt.a;",
+    "made.ts": "export const theirs: unique symbol = Symbol();\nexport type T = { [theirs]: 1; a: 2 };"
+  },
+  {
+    "main.ts": "import { theirs, C } from \"./made\";\nC[theirs];\nnew C()[theirs];",
+    "made.ts": "export const theirs: unique symbol = Symbol();\nexport class C { static [theirs]: 1 = 1; [theirs]: 2 = 2; }"
+  },
+  {
+    "main.ts": "import theirs, { I } from \"./made\";\ndeclare const i: I;\ni[theirs];",
+    "made.ts": "const theirs: unique symbol = Symbol();\nexport default theirs;\nexport interface I { [theirs]: 1; a: 2 }"
+  },
+  {
+    "main.ts": "import { theirs, I } from \"./made\";\ndeclare const i: I;\ni[theirs];",
+    "made.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1; a: 2 }"
+  },
+  {
+    "main.ts": "import { theirs, T } from \"./made\";\ndeclare const t: T<string>;\nt[theirs];\nt.a;",
+    "made.ts": "export const theirs: unique symbol = Symbol();\nexport type T<X> = { [theirs]: X; a: X[] };"
+  },
+  {
+    "main.ts": "import { theirs, T } from \"./made\";\ndeclare const t: T;\nt[theirs];",
+    "made.ts": "export const theirs: unique symbol = Symbol();\nexport type T = { [theirs]?: 1; a: 2 };"
+  },
+  {
+    "main.ts": "import { T } from \"./made\";\nconst theirs: unique symbol = Symbol();\ndeclare const t: T;\nt[theirs];",
+    "made.ts": "export const theirs: unique symbol = Symbol();\nexport type T = { [theirs]: 1; a: 2 };"
+  },
+  {
+    "main.ts": "import { theirs, U } from \"./made\";\ndeclare const u: U;\nu[theirs];",
+    "made.ts": "export const theirs: unique symbol = Symbol();\ntype T = { [theirs]: 1; a: 2 };\nexport type U = T;"
+  },
+  {
+    "main.ts": "import { theirs, U } from \"./made\";\ndeclare const u: U;\nu[theirs];",
+    "made.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1; a: 2 }\nexport type U = I;"
+  },
+  {
+    "main.ts": "import { theirs, U } from \"./made\";\ndeclare const u: U;\nu[theirs];",
+    "made.ts": "export const theirs: unique symbol = Symbol();\nexport type U = { [theirs]: 1 } & { a: 2 };"
+  },
+  {
+    "main.ts": "import { theirs, U } from \"./made\";\ndeclare const u: U;\nu[theirs];",
+    "made.ts": "export const theirs: unique symbol = Symbol();\nexport type U = { [theirs]: 1 } | { [theirs]: 2 };"
+  },
+  {
+    "main.ts": "import { theirs, T } from \"./mid\";\ndeclare const t: T;\nt[theirs];",
+    "mid.ts": "export * from \"./made\";",
+    "made.ts": "export const theirs: unique symbol = Symbol();\nexport type T = { [theirs]: 1; a: 2 };"
+  },
+  {
+    "main.ts": "import { T } from \"./made\";\ndeclare const t: T;\nt[Symbol.iterator];\nt[Symbol.toPrimitive];",
+    "made.ts": "export type T = { [Symbol.iterator](): Iterator<number>; [Symbol.toPrimitive]: 1 };"
+  },
+  {
+    "main.ts": "import { theirs as mine, T } from \"./made\";\ndeclare const t: T;\nt[mine];",
+    "made.ts": "export const theirs: unique symbol = Symbol();\nexport type T = { [theirs]: 1; a: 2 };"
+  },
+  {
+    "main.ts": "import { theirs, I, K } from \"./mid\";\ndeclare const i: I;\ndeclare const k: K;\ni[theirs];\nk[theirs];",
+    "mid.ts": "export { I } from \"./made\";\nexport const theirs: unique symbol = Symbol();\nexport interface K { [theirs]: 3 }",
+    "made.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1; a: 2 }"
+  },
+  {
+    "main.ts": "import { theirs, I, K } from \"./mid\";\ndeclare const i: I;\ndeclare const k: K;\ni[theirs];\nk[theirs];",
+    "mid.ts": "export { theirs, I } from \"./made\";\nnamespace N { export const theirs: unique symbol = Symbol(); }\nexport interface K { [N.theirs]: 3 }",
+    "made.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1; a: 2 }"
+  },
+  {
+    "main.ts": "import { theirs, I, J } from \"./mid\";\ndeclare const i: I;\ndeclare const j: J;\ni[theirs];\nj[theirs];",
+    "mid.ts": "export { theirs, I } from \"./made\";\nexport { J } from \"./other\";",
+    "other.ts": "const theirs: unique symbol = Symbol();\nexport interface J { [theirs]: 3 }",
+    "made.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1; a: 2 }"
+  },
+  {
+    "main.ts": "import { theirs, I } from \"./outer\";\ndeclare const i: I;\ni[theirs];",
+    "outer.ts": "export * from \"./mid\";",
+    "mid.ts": "export { theirs, I } from \"./made\";",
+    "made.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1; a: 2 }"
+  },
+  {
+    "main.ts": "import { theirs, I, J } from \"./mid\";\ndeclare const i: I;\ndeclare const j: J;\ni[theirs];\nj[theirs];",
+    "mid.ts": "export * from \"./made\";\nexport { theirs, J } from \"./other\";",
+    "other.ts": "export const theirs: unique symbol = Symbol();\nexport interface J { [theirs]: 3 }",
+    "made.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1; a: 2 }"
+  },
+  {
+    "main.ts": "import { theirs, K } from \"./mid\";\ndeclare const k: K;\nk[theirs];",
+    "mid.ts": "import { theirs } from \"./made\";\nexport { theirs };\nexport interface K { [theirs]: 3 }",
+    "made.ts": "export const theirs: unique symbol = Symbol();"
+  },
+  {
+    "main.ts": "import { theirs, C } from \"./mid\";\nnew C()[theirs];\nclass D extends C {}\nnew D()[theirs];",
+    "mid.ts": "export { theirs, C } from \"./made\";",
+    "made.ts": "export const theirs: unique symbol = Symbol();\nexport class C { [theirs]: 2 = 2; }"
+  },
+  {
+    "main.ts": "import { theirs, I } from \"./mid\";\ndeclare const i: I;\ni[theirs];",
+    "mid.ts": "export * from \"./made\";\nexport const theirs = \"a\";",
+    "made.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1; a: 2 }"
   }
 ]
