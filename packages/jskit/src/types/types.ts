@@ -4921,7 +4921,7 @@ export class Types<TNode extends number = number> {
 
 		if (
 			!foreign.isModule ||
-			foreign.exportsTypes ||
+			foreign.exportsTypeNames ||
 			foreign.modules.size !== 0
 		) {
 			return null;

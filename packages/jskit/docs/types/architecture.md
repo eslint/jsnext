@@ -1622,8 +1622,17 @@ default, a name it imported by `import =` or from a file whose
 buffer has the bit; it exports as its default a name it imported with
 `import type`; it exports again, by name or with `export *`, from
 such a file; or it writes `export type` of a name already listed, which
-has no record of its own. With the bit, the list of names is `null` and
-the object is inexact. The names are matched as written,
+has no record of its own. With the bit the object is inexact. The list
+of names is `null` only where `TYPES_F_TYPE_NAMES` is set beside it,
+which every one of those sets but `export type * from` and exporting
+again, with `export *`, all of a file that has the first bit alone. A
+name `export type *` exports is a type alone to whoever imports it and
+a member all the same of the object a namespace import binds, so
+there the records say every member. Two statements that export all of
+a file set the second bit where either is `export type *`: a name both
+export is then exported, where two plain ones export neither, and no
+record says which names those were. `#exportsTypes()` is asked twice,
+with and without what `export type *` counts for. The names are matched as written,
 which is exact at the top level of a module, where nothing shadows an
 import. `export * as ns` passes nothing on: the namespace is a value
 whatever is in it. Without the bit, a record that says value exports
@@ -3103,7 +3112,7 @@ So the list is read straight from the buffer `Types` is given under
 the specifier in its `imports` option, each record with `EXF_VALUE`
 by its name. It is `null` wherever the buffer may not be the whole
 answer: none was given; the file is no module, or declares one by name;
-its header has `TYPES_F_TYPE_EXPORTS`; a record has no meaning bit
+its header has `TYPES_F_TYPE_NAMES`; a record has no meaning bit
 and no `EXF_TYPE_ONLY`, which is skipped whatever else it says,
 which says "not known" — a name exported again from a file no buffer
 was given for, or `export import`; an `export *` leads to a file it

@@ -13,6 +13,7 @@ import {
 	Types,
 	TypesBufferReader,
 	TYPES_F_TYPE_EXPORTS,
+	TYPES_F_TYPE_NAMES,
 	TYPES_H_FLAGS,
 } from "../../src/index.js";
 
@@ -85,6 +86,19 @@ function exportsTypes(code: string, imports: Buffers = {}): boolean {
 	const reader = new TypesBufferReader(infer(code, imports).types);
 
 	return (reader.words[TYPES_H_FLAGS] & TYPES_F_TYPE_EXPORTS) !== 0;
+}
+
+/**
+ * Whether a module's buffer says it may export a name as a type alone
+ * by something other than `export type * from`.
+ * @param code The module.
+ * @param imports The buffer of each file it imports, by specifier.
+ * @returns `true` when the header's bit is set.
+ */
+function exportsTypeNames(code: string, imports: Buffers = {}): boolean {
+	const reader = new TypesBufferReader(infer(code, imports).types);
+
+	return (reader.words[TYPES_H_FLAGS] & TYPES_F_TYPE_NAMES) !== 0;
 }
 
 const MAIN = 'import * as ns from "./other";\nns;';
@@ -250,8 +264,8 @@ export function late() {}`,
 
 	it("is null where a name may be exported as a type alone and no record says", () => {
 		for (const other of [
-			'export type * from "./base";\nexport const own = 1;',
 			'export type * as all from "./base";\nexport const own = 1;',
+			'export type * from "./base";\nimport type D from "./base";\nexport default D;',
 			'import type D from "./base";\nexport default D;',
 			'import r = require("./base");\nexport { r };',
 		]) {
@@ -262,6 +276,85 @@ export function late() {}`,
 				}),
 			).toEqual([null]);
 		}
+	});
+
+	it("lists what export type * exports, which is a member all the same", () => {
+		const base =
+			"const v = 2;\nclass H {}\nexport type { v, H };\nexport const far = 2;\nexport class K {}\nexport interface T { a: 1 }\nexport default 4;\nexport function f() {}";
+		const other = 'export type * from "./base";\nexport const own = 1;';
+
+		expect(names(MAIN, { "./base": base, "./other": other })).toEqual([
+			["own", "f", "far", "K"],
+		]);
+
+		// A name of the file's own comes first, and is the one listed.
+		expect(
+			names(MAIN, {
+				"./base": base,
+				"./other":
+					'export type * from "./base";\nexport const far = "mine";\nexport const own = 1;',
+			}),
+		).toEqual([["far", "own", "f", "K"]]);
+
+		// Through a file that does the same, and one that exports all of it.
+		expect(
+			names(MAIN, {
+				"./base": base,
+				"./between": other,
+				"./other":
+					'export type * from "./between";\nexport const top = 0;',
+			}),
+		).toEqual([["top", "own", "f", "far", "K"]]);
+		expect(
+			names(MAIN, {
+				"./base": base,
+				"./between": other,
+				"./other": 'export * from "./between";\nexport const top = 0;',
+			}),
+		).toEqual([["top", "own", "f", "far", "K"]]);
+
+		// With no buffer for the file, what it exports is not known.
+		expect(names(MAIN, { "./other": other })).toEqual([null]);
+	});
+
+	it("is null where export type * is one of two that export all of a file", () => {
+		const base = "export const same = 1;\nexport const far = 2;";
+		const deep = "export const same = 2;\nexport const deep = 3;";
+
+		// The checker lists `same` for these, and for two plain ones not.
+		for (const other of [
+			'export type * from "./base";\nexport type * from "./deep";',
+			'export type * from "./base";\nexport * from "./deep";',
+			'export * from "./base";\nexport type * from "./base";',
+		]) {
+			expect(
+				names(MAIN, {
+					"./base": base,
+					"./deep": deep,
+					"./other": other,
+				}),
+				other,
+			).toEqual([null]);
+		}
+
+		// Nor through a file that exports by name from one that does it.
+		const between = 'export type * from "./base";\nexport const own = 1;';
+
+		expect(
+			names(MAIN, {
+				"./base": base,
+				"./between": between,
+				"./other": 'export { far, own } from "./between";',
+			}),
+		).toEqual([null]);
+		expect(
+			names(MAIN, {
+				"./base": base,
+				"./between": between,
+				"./other":
+					'import { far, own } from "./between";\nexport { far, own };',
+			}),
+		).toEqual([null]);
 	});
 
 	it("leaves out a name the file imported as a type alone", () => {
@@ -467,6 +560,52 @@ describe("the flag for a type exported alone", () => {
 		expect(exportsTypes('import a = require("./a");\nexport { a };')).toBe(
 			true,
 		);
+	});
+
+	it("says apart whether anything but export type * sets it", () => {
+		const stars = infer('export type * from "./a";').types;
+		const names = infer(
+			'import type { A } from "./a";\nexport default A;',
+		).types;
+
+		expect(exportsTypeNames('export type * from "./a";')).toBe(false);
+		expect(exportsTypeNames('export type * as all from "./a";')).toBe(true);
+		expect(
+			exportsTypeNames('import a = require("./a");\nexport { a };'),
+		).toBe(true);
+		expect(
+			exportsTypeNames(
+				'export type * from "./a";\nexport type * from "./b";',
+			),
+		).toBe(true);
+		expect(
+			exportsTypeNames('export type * from "./a";\nexport * from "./b";'),
+		).toBe(true);
+		expect(
+			exportsTypeNames(
+				"class A {}\nexport const a = 1;\nexport { A as a2, a as b };\nexport type { A as b };",
+			),
+		).toBe(
+			exportsTypes(
+				"class A {}\nexport const a = 1;\nexport { A as a2, a as b };\nexport type { A as b };",
+			),
+		);
+
+		// All of a file that only does that, and of one that does more.
+		for (const [code, all, more] of [
+			['export * from "./s";', true, false],
+			['export type * from "./s";', true, false],
+			['export * from "./n";', true, true],
+			['export type * from "./n";', true, true],
+			['export { x } from "./s";', true, true],
+			['import { x } from "./s";\nexport { x };', true, true],
+			['import { x } from "./s";\nexport const y = x;', false, false],
+		] as const) {
+			const imports = { "./s": stars, "./n": names };
+
+			expect(exportsTypes(code, imports), code).toBe(all);
+			expect(exportsTypeNames(code, imports), code).toBe(more);
+		}
 	});
 
 	it("is not set by a type import that is not exported", () => {

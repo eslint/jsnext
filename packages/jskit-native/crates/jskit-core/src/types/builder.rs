@@ -376,6 +376,12 @@ impl TypesBuilder {
         self.flags |= TYPES_F_TYPE_EXPORTS;
     }
 
+    /// Notes that the module may export a name as a type alone by
+    /// something other than `export type * from`.
+    pub fn mark_type_names(&mut self) {
+        self.flags |= TYPES_F_TYPE_EXPORTS | TYPES_F_TYPE_NAMES;
+    }
+
     /// Lists a name the file exports: the string ID of the name, the type
     /// of its value, the type it declares, and the pool handle of a
     /// generic alias's type parameters.

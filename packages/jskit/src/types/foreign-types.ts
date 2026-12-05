@@ -28,6 +28,7 @@ import {
 	TYS_REFERENCE,
 	TYPES_F_MODULE,
 	TYPES_F_TYPE_EXPORTS,
+	TYPES_F_TYPE_NAMES,
 	TYPES_H_FLAGS,
 	TY_DATA1,
 	TY_MEMBER_COUNT,
@@ -93,6 +94,12 @@ export class ForeignTypes {
 	 */
 	readonly exportsTypes: boolean;
 
+	/**
+	 * Whether it may for a reason other than `export type * from`,
+	 * whose names are members of a namespace import all the same.
+	 */
+	readonly exportsTypeNames: boolean;
+
 	/** Type ID to the member ID each of its member names has. */
 	readonly #members = new Map<number, Map<string, number>>();
 
@@ -135,6 +142,8 @@ export class ForeignTypes {
 		this.isModule = (reader.words[TYPES_H_FLAGS] & TYPES_F_MODULE) !== 0;
 		this.exportsTypes =
 			(reader.words[TYPES_H_FLAGS] & TYPES_F_TYPE_EXPORTS) !== 0;
+		this.exportsTypeNames =
+			(reader.words[TYPES_H_FLAGS] & TYPES_F_TYPE_NAMES) !== 0;
 
 		let deprecated = false;
 

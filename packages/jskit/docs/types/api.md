@@ -805,7 +805,10 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           imported with `import type` and lists among its exports; the
           list is `null` where the file exports such a name another
           way: one it imported by `import =`, a default it imported
-          with `import type`, or `export type *`. A base may be
+          with `import type`, or `export type * as`. What
+          `export type * from` exports is listed, as the checker
+          lists it, unless the file exports all of a second file too.
+          A base may be
           a class or an interface of the standard library — `code`,
           `name`, `message`, `stack`, `cause` for
           `class MyError extends Error { code = 1 }` — and what the

@@ -2684,8 +2684,13 @@ export class TypesWalker {
 			this.#builder.markDeclaration();
 		}
 
-		if (isModule && this.#exportsTypes(list, size)) {
+		if (isModule && this.#exportsTypes(list, size, true)) {
 			this.#builder.markTypeExports();
+
+			// By something other than `export type * from`.
+			if (this.#exportsTypes(list, size, false)) {
+				this.#builder.markTypeNames();
+			}
 		}
 
 		// Each `export * from` with a buffer, to list after the named exports.
@@ -3300,7 +3305,7 @@ export class TypesWalker {
 		}
 
 		if (this.#exported.has(name)) {
-			this.#builder.markTypeExports();
+			this.#builder.markTypeNames();
 		} else {
 			this.#typeOnly = EXF_TYPE_ONLY;
 		}
@@ -3520,9 +3525,13 @@ export class TypesWalker {
 	 * a module: nothing there shadows an import.
 	 * @param list The program's statement list.
 	 * @param size How many statements it has.
+	 * @param stars Whether `export type * from` counts, and exporting
+	 *      again all of a file that only does that. Its names are
+	 *      members of a namespace import all the same, so the file
+	 *      says apart whether anything else makes a name a type alone.
 	 * @returns `true` when it may.
 	 */
-	#exportsTypes(list: number, size: number): boolean {
+	#exportsTypes(list: number, size: number, stars: boolean): boolean {
 		const reader = this.#reader;
 		const typed = new Set<string>();
 
@@ -3548,6 +3557,7 @@ export class TypesWalker {
 
 			const every = this.#sourceExportsTypes(
 				reader.field(statement, NODE_B),
+				true,
 			);
 			const all = (reader.flags(statement) & NF_TYPE_ONLY) !== 0;
 			const specifiers = reader.field(statement, NODE_A);
@@ -3575,6 +3585,33 @@ export class TypesWalker {
 			}
 		}
 
+		/*
+		 * A name two `export * from` both export is exported by
+		 * neither, but where one of them is `export type *` it is,
+		 * and the records here do not say which names those were.
+		 */
+		let starCount = 0;
+		let asTypes = 0;
+
+		for (let i = 0; !stars && i < size; i++) {
+			const statement = reader.listItem(list, i);
+
+			if (
+				reader.kind(statement) === N_ExportAllDeclaration &&
+				reader.field(statement, NODE_A) === 0
+			) {
+				starCount++;
+
+				if ((reader.flags(statement) & NF_TYPE_ONLY) !== 0) {
+					asTypes++;
+				}
+			}
+		}
+
+		if (asTypes !== 0 && starCount > 1) {
+			return true;
+		}
+
 		for (let i = 0; i < size; i++) {
 			const statement = reader.listItem(list, i);
 			const declaration = reader.field(statement, NODE_A);
@@ -3582,10 +3619,12 @@ export class TypesWalker {
 			switch (reader.kind(statement)) {
 				case N_ExportAllDeclaration:
 					if (
-						(reader.flags(statement) & NF_TYPE_ONLY) !== 0 ||
+						((reader.flags(statement) & NF_TYPE_ONLY) !== 0 &&
+							(stars || declaration !== 0)) ||
 						(declaration === 0 &&
 							this.#sourceExportsTypes(
 								reader.field(statement, NODE_B),
+								stars,
 							))
 					) {
 						return true;
@@ -3611,7 +3650,7 @@ export class TypesWalker {
 
 					const from = reader.field(statement, NODE_C);
 
-					if (from !== 0 && this.#sourceExportsTypes(from)) {
+					if (from !== 0 && this.#sourceExportsTypes(from, true)) {
 						return true;
 					}
 
@@ -3646,13 +3685,13 @@ export class TypesWalker {
 	 * Whether the buffer given for a module says it may export a name
 	 * as a type alone.
 	 * @param node The specifier's `Literal` node.
+	 * @param stars Whether by `export type * from` counts.
 	 * @returns `true` when a buffer was given and says so.
 	 */
-	#sourceExportsTypes(node: number): boolean {
-		return (
-			this.#moduleTypes(this.#ast.literalString(node))?.exportsTypes ===
-			true
-		);
+	#sourceExportsTypes(node: number, stars: boolean): boolean {
+		const types = this.#moduleTypes(this.#ast.literalString(node));
+
+		return (stars ? types?.exportsTypes : types?.exportsTypeNames) === true;
 	}
 
 	/**

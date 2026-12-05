@@ -1996,8 +1996,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.builder.mark_declaration();
         }
 
-        if is_module && self.exports_types(list, size) {
+        if is_module && self.exports_types(list, size, true) {
             self.builder.mark_type_exports();
+
+            // By something other than `export type * from`.
+            if self.exports_types(list, size, false) {
+                self.builder.mark_type_names();
+            }
         }
 
         // Each `export * from` with a buffer, to list after the named exports.
@@ -2693,7 +2698,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         if self.exported.contains(name) {
-            self.builder.mark_type_exports();
+            self.builder.mark_type_names();
         } else {
             self.type_only = EXF_TYPE_ONLY;
         }
@@ -18621,7 +18626,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// the one name, has `EXF_TYPE_ONLY` on its record instead. The
     /// names are matched as written, which is exact at the top level of
     /// a module: nothing there shadows an import.
-    fn exports_types(&self, list: u32, size: u32) -> bool {
+    ///
+    /// `stars` says whether `export type * from` counts, and exporting
+    /// again all of a file that only does that.
+    fn exports_types(&self, list: u32, size: u32, stars: bool) -> bool {
         let ast = self.ast;
         let mut typed: HashSet<Vec<u16>> = HashSet::new();
 
@@ -18645,7 +18653,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 continue;
             }
 
-            let every = self.source_exports_types(ast.field(statement, NODE_B));
+            let every = self.source_exports_types(ast.field(statement, NODE_B), true);
             let all = (ast.flags(statement) & NF_TYPE_ONLY) != 0;
             let specifiers = ast.field(statement, NODE_A);
 
@@ -18669,15 +18677,41 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
+        // A name two `export * from` both export is exported by
+        // neither, but where one of them is `export type *` it is,
+        // and the records here do not say which names those were.
+        if !stars {
+            let mut all = 0;
+            let mut as_types = 0;
+
+            for i in 0..size {
+                let statement = ast.raw_list_item(list, i);
+
+                if ast.kind(statement) == N_EXPORT_ALL_DECLARATION
+                    && ast.field(statement, NODE_A) == 0
+                {
+                    all += 1;
+
+                    if (ast.flags(statement) & NF_TYPE_ONLY) != 0 {
+                        as_types += 1;
+                    }
+                }
+            }
+
+            if as_types != 0 && all > 1 {
+                return true;
+            }
+        }
+
         for i in 0..size {
             let statement = ast.raw_list_item(list, i);
             let declaration = ast.field(statement, NODE_A);
 
             match ast.kind(statement) {
                 N_EXPORT_ALL_DECLARATION => {
-                    if (ast.flags(statement) & NF_TYPE_ONLY) != 0
+                    if ((ast.flags(statement) & NF_TYPE_ONLY) != 0 && (stars || declaration != 0))
                         || (declaration == 0
-                            && self.source_exports_types(ast.field(statement, NODE_B)))
+                            && self.source_exports_types(ast.field(statement, NODE_B), stars))
                     {
                         return true;
                     }
@@ -18695,7 +18729,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 N_EXPORT_NAMED_DECLARATION if declaration == 0 => {
                     let from = ast.field(statement, NODE_C);
 
-                    if from != 0 && self.source_exports_types(from) {
+                    if from != 0 && self.source_exports_types(from, true) {
                         return true;
                     }
 
@@ -18723,11 +18757,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// Whether the buffer given for a module, named by its `Literal`
     /// node, says it may export a name as a type alone.
-    fn source_exports_types(&self, node: u32) -> bool {
+    fn source_exports_types(&self, node: u32, stars: bool) -> bool {
         let text = self.ast.literal_string(node);
 
-        self.module_types(&text[..])
-            .is_some_and(|types| types.exports_types())
+        self.module_types(&text[..]).is_some_and(|types| {
+            if stars {
+                types.exports_types()
+            } else {
+                types.exports_type_names()
+            }
+        })
     }
 
     /// The buffer given for the module an `export … from` names. The
