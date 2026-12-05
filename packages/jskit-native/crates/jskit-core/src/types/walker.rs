@@ -13879,8 +13879,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         signatures: &[u32],
         declarations: Option<&[u32]>,
     ) {
+        let ordered = self.written_order(signatures, declarations);
+
+        if ordered != signatures {
+            let pool = self.builder.pool_list(&ordered);
+
+            self.candidates.insert(type_id, ordered);
+            self.builder.set_call_order(type_id, pool);
+        }
+    }
+
+    /// The order a call tries signatures this file writes in.
+    fn written_order(&self, signatures: &[u32], declarations: Option<&[u32]>) -> Vec<u32> {
         let mut ordered: Vec<u32> = Vec::with_capacity(signatures.len());
-        let mut moved = false;
         let mut last: i64 = -1;
         let mut cutoff = 0;
         let mut index = 0;
@@ -13904,20 +13915,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 index
             };
 
-            if at < ordered.len() {
-                moved = true;
-                ordered.insert(at, signature);
-            } else {
-                ordered.push(signature);
-            }
+            ordered.insert(at, signature);
         }
 
-        if moved {
-            let pool = self.builder.pool_list(&ordered);
-
-            self.candidates.insert(type_id, ordered);
-            self.builder.set_call_order(type_id, pool);
-        }
+        ordered
     }
 
     /// The parameter list of a signature.
@@ -20231,14 +20232,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// declaration's before an earlier one's, and before either, every
     /// signature with a parameter whose type is written as a literal —
     /// which only the declaration's own text says, so such a function is
-    /// not made. `parts` is the type each declaration makes, in the
-    /// declarations' order. `TYPE_NONE` where one is no function, and
-    /// where a parameter's type is a literal.
+    /// made only where every signature is a function declaration this
+    /// file writes, and `written_order()` reads each. `parts` is the
+    /// type each declaration makes, in the declarations' order.
+    /// `TYPE_NONE` where one is no function, and where a parameter's
+    /// type is a literal and a signature is another file's, or no
+    /// function declaration's.
     fn joined_overloads(&mut self, parts: &[u32]) -> u32 {
         let mut signatures: Vec<u32> = Vec::new();
+        let mut declarations: Vec<u32> = Vec::new();
         let mut ordered: Vec<u32> = Vec::new();
+        let mut literal = false;
+        let mut written = true;
 
-        for &part in parts {
+        for (i, &part) in parts.iter().enumerate() {
             let shape = if part == TYPE_NONE {
                 0
             } else {
@@ -20262,12 +20269,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let parameters = self.builder.type_field(signature, TY_DATA0);
 
                 for k in 0..self.builder.pool_count(parameters) {
-                    if self.is_literal_typed(self.builder.pool_item(parameters, k)) {
-                        return TYPE_NONE;
-                    }
+                    literal = literal || self.is_literal_typed(self.builder.pool_item(parameters, k));
                 }
 
+                let handle = self.builder.type_field(signature, TY_NODE);
+                let kind = if handle == 0 {
+                    0
+                } else {
+                    self.ast.kind(self.ast.node_at_handle(handle))
+                };
+
+                written = written && (kind == N_FUNCTION_DECLARATION || kind == N_TS_DECLARE_FUNCTION);
                 signatures.push(signature);
+                declarations.push(i as u32);
             }
 
             let mut next = match self.candidates.get(&part) {
@@ -20277,6 +20291,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             next.extend(ordered);
             ordered = next;
+        }
+
+        if literal {
+            if !written {
+                return TYPE_NONE;
+            }
+
+            ordered = self.written_order(&signatures, Some(&declarations));
         }
 
         let key = (signatures.clone(), ordered.clone());

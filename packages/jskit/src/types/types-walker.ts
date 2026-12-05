@@ -16461,8 +16461,26 @@ export class TypesWalker {
 		signatures: number[],
 		declarations: number[] | null,
 	): void {
+		const ordered = this.#writtenOrder(signatures, declarations);
+
+		if (ordered.some((signature, i) => signature !== signatures[i])) {
+			this.#candidates.set(type, ordered);
+			this.#builder.setCallOrder(type, this.#builder.poolList(ordered));
+		}
+	}
+
+	/**
+	 * The order a call tries signatures this file writes in.
+	 * @param signatures The signatures' function type IDs, in source order.
+	 * @param declarations Which declaration each signature came from, or
+	 *      `null` when one declaration holds them all.
+	 * @returns The signatures, in the order they are tried.
+	 */
+	#writtenOrder(
+		signatures: number[],
+		declarations: number[] | null,
+	): number[] {
 		const ordered: number[] = [];
-		let moved = false;
 		let last = -1;
 		let cutoff = 0;
 		let index = 0;
@@ -16487,18 +16505,10 @@ export class TypesWalker {
 				at = index;
 			}
 
-			if (at < ordered.length) {
-				moved = true;
-				ordered.splice(at, 0, signatures[i]);
-			} else {
-				ordered.push(signatures[i]);
-			}
+			ordered.splice(at, 0, signatures[i]);
 		}
 
-		if (moved) {
-			this.#candidates.set(type, ordered);
-			this.#builder.setCallOrder(type, this.#builder.poolList(ordered));
-		}
+		return ordered;
 	}
 
 	/**
@@ -23532,16 +23542,22 @@ export class TypesWalker {
 	 * declaration's before an earlier one's, and before either, every
 	 * signature with a parameter whose type is written as a literal —
 	 * which only the declaration's own text says, so such a function is
-	 * not made.
+	 * made only where every signature is a function declaration this
+	 * file writes, and `#writtenOrder()` reads each.
 	 * @param parts The type each declaration makes, in the declarations'
 	 *      order.
 	 * @returns The type ID, `TYPE_NONE` where one is no function, and
-	 *      where a parameter's type is a literal.
+	 *      where a parameter's type is a literal and a signature is
+	 *      another file's, or no function declaration's.
 	 */
 	#joinedOverloads(parts: number[]): number {
 		const builder = this.#builder;
+		const reader = this.#reader;
 		const signatures: number[] = [];
+		const declarations: number[] = [];
 		let ordered: number[] = [];
+		let literal = false;
+		let written = true;
 
 		for (let i = 0; i < parts.length; i++) {
 			const part = parts[i];
@@ -23567,15 +23583,33 @@ export class TypesWalker {
 				const parameters = builder.typeField(tried[j], TY_DATA0);
 
 				for (let k = 0; k < builder.poolCount(parameters); k++) {
-					if (this.#isLiteralTyped(builder.poolItem(parameters, k))) {
-						return TYPE_NONE;
-					}
+					literal ||= this.#isLiteralTyped(
+						builder.poolItem(parameters, k),
+					);
 				}
 
+				const handle = builder.typeField(tried[j], TY_NODE);
+				const kind =
+					handle === 0
+						? 0
+						: reader.kind(typeNodeAtHandle(reader, handle));
+
+				written &&=
+					kind === N_FunctionDeclaration ||
+					kind === N_TSDeclareFunction;
 				signatures.push(tried[j]);
+				declarations.push(i);
 			}
 
 			ordered = (this.#candidates.get(part) ?? tried).concat(ordered);
+		}
+
+		if (literal) {
+			if (!written) {
+				return TYPE_NONE;
+			}
+
+			ordered = this.#writtenOrder(signatures, declarations);
 		}
 
 		const key = `${signatures.join()}|${ordered.join()}`;

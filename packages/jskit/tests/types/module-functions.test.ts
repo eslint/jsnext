@@ -204,16 +204,29 @@ declare module "*.css" { function g(a: string): 2; }`,
 
 	it("is not joined with anything but a function, or a deprecated one", () => {
 		expect(
-			read(
-				`import { v, w, n, c, dep, lit } from "pkg"; v; w; n; c; dep; lit;`,
-				[
-					`declare module "pkg" { const v: () => 1; function w(): 1; function n(): 1; function c(): 1;
-	/** @deprecated */ function dep(a: number): 1; function lit(a: 1): 1; }
+			read(`import { v, w, n, c, dep } from "pkg"; v; w; n; c; dep;`, [
+				`declare module "pkg" { const v: () => 1; function w(): 1; function n(): 1; function c(): 1;
+	/** @deprecated */ function dep(a: number): 1; }
 declare module "pkg" { const v: (a: string) => 2; const w: number; function n(a: string): 2; namespace n { const x: 1; }
-	interface c { a: 1 } function c(a: string): 2; function dep(a: string): 2; function lit(a: 2): 2; }`,
-				],
-			),
-		).toEqual(["v", "w", "n", "c", "dep", "lit"]);
+	interface c { a: 1 } function c(a: string): 2; function dep(a: string): 2; }`,
+			]),
+		).toEqual(["v", "w", "n", "c", "dep"]);
+	});
+
+	it("is joined where a parameter is typed as a literal", () => {
+		// The script's own text says which signatures a call tries first.
+		expect(
+			read(`import { lit, on, k } from "pkg"; lit; on; k; k(1); k(3);`, [
+				`declare module "pkg" { function lit(a: 1): 1; function on(e: string): 1; function k(a: 1 | 2): 1; }
+declare module "pkg" { function lit(a: 2): 2; function on(e: "close"): 2; function k(a: number): 2; }`,
+			]),
+		).toEqual([
+			"{ (1): 1; (2): 2; }",
+			'{ (string): 1; ("close"): 2; }',
+			"{ (1 | 2): 1; (number): 2; }",
+			"2",
+			"2",
+		]);
 	});
 
 	it("is not joined where a block lists what it exports", () => {

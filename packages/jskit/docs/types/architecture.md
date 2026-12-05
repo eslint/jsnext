@@ -2454,7 +2454,10 @@ what, if anything, they make between them:
   declaration's syntax; a buffer keeps the parameter's type and not how
   it was written, so a signature with a parameter that is a literal,
   `null`, or a union holding either stops the whole function being
-  made. One record is made for each list of signatures, however often
+  made — unless every signature is a function declaration the file
+  being walked writes, as with two blocks of one ambient module in one
+  script, where `#writtenOrder()` reads each parameter's syntax and
+  gives the checker's order outright. One record is made for each list of signatures, however often
   the name is read.
 - **Anything else** — a function beside a constant, a namespace, an
   enum, declarations whose type parameters differ — is read from none

@@ -132,14 +132,14 @@ declare module "pkg" { interface A { b: 2 } }`,
 		).toEqual(["A / a,b", "A / d"]);
 	});
 
-	it("type no function two of them declare", () => {
+	it("join a function two of them declare with a literal parameter", () => {
 		expect(
 			read(
 				`import { f } from "pkg"; f;`,
 				`declare module "pkg" { function f(a: 1): 1; }
 declare module "pkg" { function f(a: 2): 2; }`,
 			),
-		).toEqual(["f / null"]);
+		).toEqual(["{ (1): 1; (2): 2; } / null"]);
 	});
 
 	it("do not join a declaration a list of exports keeps to its block", () => {
