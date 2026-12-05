@@ -7676,7 +7676,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         for i in 0..size {
             if self.tuple_rest(type_id, list, i) {
-                return TYPE_NUMBER;
+                let pool = self.builder.type_field(type_id, TY_DATA0);
+                let rest = self.builder.pool_item(pool, i);
+
+                return if rest >= TYPE_INTRINSIC_COUNT
+                    && self.builder.type_field(rest, TY_FLAGS) == TYF_OBJECT
+                    && (self.builder.type_field(rest, TY_SHAPE) & TYS_ARRAY) != 0
+                {
+                    TYPE_NUMBER
+                } else {
+                    TYPE_NONE
+                };
             }
 
             if required == size && self.tuple_optional(type_id, list, i) {
@@ -10865,6 +10875,48 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// spread while it was being declared, `type Loop = [1, ...Loop]`,
     /// whose elements are not what it writes.
     fn spread_tuple(&mut self, type_id: u32) -> u32 {
+        let named = self.spread_named(type_id);
+
+        if self.is_written_tuple(named) {
+            named
+        } else {
+            type_id
+        }
+    }
+
+    /// The array a rest element spreads where it names one: `...A`, for
+    /// `type A = string[]`, is `...string[]`, as the checker has it. A
+    /// read-only one spreads as the array it is read-only of, written in
+    /// place or behind a name.
+    fn spread_array(&mut self, type_id: u32, node: u32) -> u32 {
+        let named = self.spread_named(type_id);
+
+        if named < TYPE_INTRINSIC_COUNT || self.builder.type_field(named, TY_FLAGS) != TYF_OBJECT {
+            return type_id;
+        }
+
+        let shape = self.builder.type_field(named, TY_SHAPE);
+        let pool = self.builder.type_field(named, TY_DATA0);
+
+        if (shape & !TYS_READONLY) != (TYS_REFERENCE | TYS_ARRAY)
+            || self.builder.pool_count(pool) != 1
+        {
+            return type_id;
+        }
+
+        if (shape & TYS_READONLY) == 0 {
+            return named;
+        }
+
+        let inner = self.builder.pool_item(pool, 0);
+
+        self.array_type(inner, node, false)
+    }
+
+    /// What the name a rest element spreads stands for, through every
+    /// alias on the way, or the type as it was for a name spread while
+    /// it was being declared.
+    fn spread_named(&mut self, type_id: u32) -> u32 {
         let mut named = type_id;
 
         for _ in 0..INTERSECTION_NAME_DEPTH {
@@ -10908,11 +10960,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             named = declared;
         }
 
-        if self.is_written_tuple(named) {
-            named
-        } else {
-            type_id
-        }
+        named
     }
 
     /// The tuples a rest element spreads where it spreads a union of
@@ -10939,6 +10987,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             if self.is_written_tuple(flat[i]) {
                 continue;
             }
+
+            flat[i] = self.spread_array(flat[i], node);
 
             let shape = if flat[i] < TYPE_INTRINSIC_COUNT
                 || self.builder.type_field(flat[i], TY_FLAGS) != TYF_OBJECT
@@ -11046,8 +11096,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let mut rest = false;
 
             for &kind in &row.1 {
+                // A fixed element may follow the rest, and nothing else.
                 if if kind == TUPLE_ELEMENT_FIXED {
-                    optional || rest
+                    optional
                 } else {
                     rest
                 } {
@@ -11092,6 +11143,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // this one is and not where the one spread is.
         if size == 1 && ast.kind(ast.raw_list_item(list, 0)) == N_TS_REST_TYPE {
             let converted = self.rest_type(ast.raw_list_item(list, 0));
+            let converted = self.spread_array(converted, ast.raw_list_item(list, 0));
             let spread = self.spread_tuple(converted);
 
             if self.builder.type_field(spread, TY_FLAGS) == TYF_TYPE_PARAMETER {
@@ -11171,7 +11223,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 marker = TUPLE_ELEMENT_OPTIONAL;
             }
 
-            let type_id = self.tuple_element(item);
+            let raw = self.tuple_element(item);
+
+            // A name for an array is spread as the array.
+            let type_id = if marker == TUPLE_ELEMENT_REST {
+                self.spread_array(raw, item)
+            } else {
+                raw
+            };
 
             written_markers.push(marker);
             written.push(type_id);

@@ -173,15 +173,116 @@ a; a[0]; a[1]; a.length; b; b[1]; c; d; e; f; f[1];`),
 	it("leaves a union that holds anything else as it is written", () => {
 		expect(
 			statements(`interface Strs extends Array<string> {}
-type A = string[];
 declare const a: [1, ...([2] | Strs)];
-declare const b: [1, ...([2] | A)];
-declare const c: [...([2] | string[]), 1];
-a; b; c;`),
+a; a.length; a[0]; a[1];`),
+		).toEqual(["[1, ...[2] | Strs]", "unknown", "1", "unknown"]);
+	});
+
+	it("spreads an array behind a name as the array", () => {
+		expect(
+			statements(`type A = string[];
+type AA = A;
+type R = readonly number[];
+type G<T> = T[];
+declare const a: [1, ...([2] | A)];
+declare const b: [1, ...([2] | AA)];
+declare const c: [1, ...([2] | R)];
+declare const d: [1, ...([2] | G<boolean>)];
+a; b; c; d; a[1]; c[1]; d[1]; a.length;`),
 		).toEqual([
-			"[1, ...[2] | Strs]",
-			"[1, ...[2] | A]",
-			"[...[2] | string[], 1]",
+			"[1, 2] | [1, ...string[]]",
+			"[1, 2] | [1, ...string[]]",
+			"[1, 2] | [1, ...number[]]",
+			"[1, 2] | [1, ...boolean[]]",
+			"string | 2",
+			"number",
+			"boolean | 2",
+			"number",
+		]);
+
+		// Alone, too, and before the name is declared.
+		expect(
+			statements(`declare const a: [1, ...A];
+type A = string[];
+type R = readonly number[];
+type G<T> = T[];
+declare const b: [1, ...R];
+declare const c: [1, ...G<boolean>];
+declare const d: [...A];
+declare const e: [...A, 1];
+declare const f: [...R];
+declare const g: readonly [...A];
+declare const h: [1, ...readonly number[]];
+a; b; c; d; e; f; g; h; a[1]; b[1]; c[1]; e[0]; a.length;`),
+		).toEqual([
+			"[1, ...string[]]",
+			"[1, ...number[]]",
+			"[1, ...boolean[]]",
+			"string[]",
+			"[...string[], 1]",
+			"number[]",
+			"readonly string[]",
+			"[1, ...number[]]",
+			"string",
+			"number",
+			"boolean",
+			"string | 1",
+			"number",
+		]);
+	});
+
+	it("spreads a union with an array in it before a fixed element", () => {
+		expect(
+			statements(`declare const a: [...([2] | string[]), 1];
+declare const b: [0, ...([2] | string[]), 1, 3];
+declare const c: [...([2] | [3, ...number[]]), 1];
+declare const d: [...([2] | string[]), ...([3] | [4])];
+a; b; c; d; a[1]; b[2]; c[0]; a.length;`),
+		).toEqual([
+			"[2, 1] | [...string[], 1]",
+			"[0, 2, 1, 3] | [0, ...string[], 1, 3]",
+			"[2, 1] | [3, ...number[], 1]",
+			"[2, 3] | [2, 4] | [...string[], 3] | [...string[], 4]",
+			"string | 1",
+			"string | 1 | 3",
+			"2 | 3",
+			"number",
+		]);
+
+		// An optional element on either side of the rest is laid out again.
+		expect(
+			statements(`declare const a: [...([2?] | string[]), 1];
+declare const b: [...([2] | string[]), 1?];
+a; b; a.length; b.length;`),
+		).toEqual([
+			"[...[2?] | string[], 1]",
+			"[...[2] | string[], 1?]",
+			"unknown",
+			"unknown",
+		]);
+	});
+
+	it("has a length only where what it spreads is read", () => {
+		expect(
+			statements(`type O = [2?];
+type Wrap<T extends unknown[]> = [0, ...T];
+class C<T extends unknown[]> { x!: [0, ...T]; }
+declare const a: [...[2?], 1];
+declare const b: [...O, 1];
+declare const c: [1?, ...[2]];
+declare const d: Wrap<[1, 2]>;
+declare const e: [1, ...[2, 3], ...[4]];
+declare const f: [1, ...string[]];
+function g<T extends unknown[]>(x: [0, ...T]) { return x.length; }
+a.length; b.length; c.length; d.length; new C<[1, 2]>().x.length; e.length; f.length;`),
+		).toEqual([
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+			"4",
+			"number",
 		]);
 	});
 
@@ -239,7 +340,7 @@ interface Arr extends Array<number> {}
 declare const f: [1, ...W];
 declare const g: [1, ...([2] | Arr)];
 f; f.length; g;`),
-		).toEqual(["[1, ...W]", "number", "[1, ...[2] | Arr]"]);
+		).toEqual(["[1, ...W]", "unknown", "[1, ...[2] | Arr]"]);
 	});
 
 	it("is left as written where one tuple would be laid out again", () => {
@@ -247,7 +348,7 @@ f; f.length; g;`),
 			statements(`type U = [2] | [3?];
 declare const a: [...U, 1];
 a; a.length;`),
-		).toEqual(["[...U, 1]", "number"]);
+		).toEqual(["[...U, 1]", "unknown"]);
 	});
 
 	it("is left as written where there are too many tuples", () => {
@@ -256,7 +357,7 @@ a; a.length;`),
 declare const a: [...U, ...U];
 declare const b: [...U, 0, ...U];
 a.length; b.length; b;`),
-		).toEqual(["number", "number", "[...U, 0, ...U]"]);
+		).toEqual(["unknown", "unknown", "[...U, 0, ...U]"]);
 	});
 });
 

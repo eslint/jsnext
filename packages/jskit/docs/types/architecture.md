@@ -478,7 +478,12 @@ The rules are fixed and conservative. The ones worth knowing:
   nothing else, `[...string[]]`, a record `#spreadTuples()` makes for
   it on the rest element's node — of the array a read-only one is
   read-only of, as the checker spreads it — so
-  `[1, ...([2] | string[])]` is `[1, 2] | [1, ...string[]]`.
+  `[1, ...([2] | string[])]` is `[1, 2] | [1, ...string[]]`. An
+  array behind a name is spread as the array, alone or in a union:
+  `[1, ...A]`, for `type A = string[]`, is `[1, ...string[]]`, which
+  `#spreadArray()` reads through the names `#spreadTuple()` does.
+  Fixed elements may follow the rest in each tuple, so
+  `[...([2] | string[]), 1]` is `[2, 1] | [...string[], 1]`.
   `#spreadTuples()` reads the union's constituents as `#union()`
   does and each through `#spreadTuple()`, and `#spreadRows()` lays
   the tuples out, up to `TUPLE_SPREAD_ROWS` of them. The union lists
@@ -490,7 +495,11 @@ The rules are fixed and conservative. The ones worth knowing:
   would be more tuples than that,
   and where the elements come in an order no tuple is written in — a
   required element after an optional one, a second rest element, an
-  optional one after a rest — which the checker lays out again. A
+  optional one after a rest — which the checker lays out again. Such
+  a tuple has no `length` either: `#tupleLength()` answers `number`
+  only for a rest element that is an array, since a rest of a tuple
+  left as written, or of a type parameter, is as many elements as
+  what it stands for has. A
   position past the end of a tuple is not read at all, on the tuple
   or in a union with a longer one, where the checker has
   `undefined`. A rest element that spreads a type query is read

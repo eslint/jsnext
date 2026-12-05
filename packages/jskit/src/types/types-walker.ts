@@ -9373,9 +9373,11 @@ export class TypesWalker {
 	/**
 	 * The type of a tuple's `length`: the one number of elements it has,
 	 * each number it can have when its last elements are optional, and
-	 * `number` when it has a rest element.
+	 * `number` when it has a rest element that is an array. A rest of
+	 * anything else — a type parameter, a tuple left as it was written —
+	 * is as many elements as what it stands for has, which is not read.
 	 * @param type The tuple's type ID.
-	 * @returns The type ID.
+	 * @returns The type ID, `TYPE_NONE` when unknown.
 	 */
 	#tupleLength(type: number): number {
 		const builder = this.#builder;
@@ -9385,7 +9387,16 @@ export class TypesWalker {
 
 		for (let i = 0; i < size; i++) {
 			if (this.#tupleRest(type, list, i)) {
-				return TYPE_NUMBER;
+				const rest = builder.poolItem(
+					builder.typeField(type, TY_DATA0),
+					i,
+				);
+
+				return rest >= TYPE_INTRINSIC_COUNT &&
+					builder.typeField(rest, TY_FLAGS) === TYF_OBJECT &&
+					(builder.typeField(rest, TY_SHAPE) & TYS_ARRAY) !== 0
+					? TYPE_NUMBER
+					: TYPE_NONE;
 			}
 
 			if (required === size && this.#tupleOptional(type, list, i)) {
@@ -13213,7 +13224,10 @@ export class TypesWalker {
 			reader.kind(reader.listItem(list, 0)) === N_TSRestType
 		) {
 			const spread = this.#spreadTuple(
-				this.#restType(reader.listItem(list, 0)),
+				this.#spreadArray(
+					this.#restType(reader.listItem(list, 0)),
+					reader.listItem(list, 0),
+				),
 			);
 
 			if (builder.typeField(spread, TY_FLAGS) === TYF_TYPE_PARAMETER) {
@@ -13292,7 +13306,13 @@ export class TypesWalker {
 				marker = TUPLE_ELEMENT_OPTIONAL;
 			}
 
-			const type = this.#tupleElement(element);
+			const raw = this.#tupleElement(element);
+
+			// A name for an array is spread as the array.
+			const type =
+				marker === TUPLE_ELEMENT_REST
+					? this.#spreadArray(raw, element)
+					: raw;
 
 			writtenMarkers.push(marker);
 			written.push(type);
@@ -13423,6 +13443,54 @@ export class TypesWalker {
 	 * @returns The tuple the name stands for, or the type as it was.
 	 */
 	#spreadTuple(type: number): number {
+		const named = this.#spreadNamed(type);
+
+		return this.#isWrittenTuple(named) ? named : type;
+	}
+
+	/**
+	 * The array a rest element spreads where it names one: `...A`, for
+	 * `type A = string[]`, is `...string[]`, as the checker has it. A
+	 * read-only one spreads as the array it is read-only of, written in
+	 * place or behind a name.
+	 * @param type The type the rest element spreads.
+	 * @param node The rest element's node index.
+	 * @returns The array, or the type as it was where it is none.
+	 */
+	#spreadArray(type: number, node: number): number {
+		const builder = this.#builder;
+		const named = this.#spreadNamed(type);
+
+		if (
+			named < TYPE_INTRINSIC_COUNT ||
+			builder.typeField(named, TY_FLAGS) !== TYF_OBJECT
+		) {
+			return type;
+		}
+
+		const shape = builder.typeField(named, TY_SHAPE);
+		const pool = builder.typeField(named, TY_DATA0);
+
+		if (
+			(shape & ~TYS_READONLY) !== (TYS_REFERENCE | TYS_ARRAY) ||
+			builder.poolCount(pool) !== 1
+		) {
+			return type;
+		}
+
+		return (shape & TYS_READONLY) === 0
+			? named
+			: this.#arrayType(builder.poolItem(pool, 0), node);
+	}
+
+	/**
+	 * What the name a rest element spreads stands for, through every
+	 * alias on the way.
+	 * @param type The type the rest element spreads.
+	 * @returns What the names lead to, or the type as it was for a name
+	 *      spread while it was being declared.
+	 */
+	#spreadNamed(type: number): number {
 		const builder = this.#builder;
 		let named = type;
 
@@ -13469,7 +13537,7 @@ export class TypesWalker {
 			named = declared;
 		}
 
-		return this.#isWrittenTuple(named) ? named : type;
+		return named;
 	}
 
 	/**
@@ -13499,6 +13567,8 @@ export class TypesWalker {
 			if (this.#isWrittenTuple(flat[i])) {
 				continue;
 			}
+
+			flat[i] = this.#spreadArray(flat[i], node);
 
 			const shape =
 				flat[i] < TYPE_INTRINSIC_COUNT ||
@@ -13611,9 +13681,8 @@ export class TypesWalker {
 			let rest = false;
 
 			for (let i = 0; i < kinds.length; i++) {
-				if (
-					kinds[i] === TUPLE_ELEMENT_FIXED ? optional || rest : rest
-				) {
+				// A fixed element may follow the rest, and nothing else.
+				if (kinds[i] === TUPLE_ELEMENT_FIXED ? optional : rest) {
 					return null;
 				}
 
