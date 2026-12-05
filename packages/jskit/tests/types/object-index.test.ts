@@ -236,11 +236,62 @@ describe("an object literal's index signature", () => {
 		]);
 	});
 
+	it("lists an object literal inside one as it is written", () => {
+		expect(indexesOf(`{ [k]: { b: { n: 1 } }, c: { d: 2 } }`)).toEqual([
+			"[string]: { b: { n: number }; d?: undefined } | { d: number; b?: undefined }",
+		]);
+		expect(
+			indexesOf(`{ [k]: 1, a: { b: { n: 1 } }, c: { d: { m: "s" } } }`),
+		).toEqual([
+			"[string]: number | { b: { n: number }; d?: undefined } | { d: { m: string }; b?: undefined }",
+		]);
+		expect(indexesOf(`{ [k]: { b: { n: null } }, c: { d: 2 } }`)).toEqual([
+			"[string]: { b: { n: null }; d?: undefined } | { d: number; b?: undefined }",
+		]);
+
+		// Beside a primitive of its name there is nothing to read it with.
+		expect(indexesOf(`{ [k]: { a: { x: 1 } }, c: { a: 2 } }`)).toEqual([
+			"[string]: { a: { x: number } } | { a: number }",
+		]);
+		expect(indexesOf(`{ [k]: { a: { x: 1 } }, c: { a: null } }`)).toEqual([
+			"[string]: { a: { x: number } } | { a: null }",
+		]);
+	});
+
+	it("reads two object literals inside two that are written alike", () => {
+		expect(
+			indexesOf(`{ [k]: { b: { n: 1 } }, c: { b: { n: 1 }, d: 2 } }`),
+		).toEqual([
+			"[string]: { b: { n: number }; d?: undefined } | { b: { n: number }; d: number }",
+		]);
+
+		// The same members in another order are the first.
+		expect(
+			indexesOf(
+				`{ [k]: { b: { n: 1 }, z: 1 }, c: { z: 2, b: { n: 3 } } }`,
+			),
+		).toEqual(["[string]: { b: { n: number }; z: number }"]);
+		expect(
+			indexesOf(
+				`{ [k]: { a: { x: 1 }, b: { y: 1 } }, c: { b: { y: 2 }, a: { x: 3 } }, d: { a: { x: 4 } } }`,
+			),
+		).toEqual([
+			"[string]: { a: { x: number }; b: { y: number } } | { a: { x: number }; b?: undefined }",
+		]);
+	});
+
 	it("declines two object literals it cannot read together", () => {
 		for (const literal of [
-			// An object literal inside one is read with those beside it.
+			// Two object literals under one name are read together.
 			`{ [k]: 1, a: { b: { c: 1 } }, z: { b: { c: "s" } } }`,
-			`{ [k]: { b: { n: 1 } }, c: { d: 2 } }`,
+			`{ [k]: { a: { x: 1 } }, c: { a: { y: 2 } } }`,
+			`{ [k]: { a: { x: 1 } }, c: { a: { x: 1, y: 2 } } }`,
+			`{ [k]: { a: { x: 1 } }, 1: { a: { x: "s" } }, c: { z: 1 } }`,
+			// One that holds more than plain values is not listed.
+			`{ [k]: { b: {} }, c: { d: 2 } }`,
+			`{ [k]: { b: { n: undefined } }, c: { d: 2 } }`,
+			`{ [k]: { b: { n: [1] } }, c: { d: 2 } }`,
+			`{ [k]: { b: { m() {} } }, c: { d: 2 } }`,
 			// A member that is `undefined` is told from a missing one.
 			`{ [k]: { b: undefined }, c: { d: 2 } }`,
 			// A string may be a subtype of one of them.

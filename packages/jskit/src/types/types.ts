@@ -8517,6 +8517,40 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
+	 * Whether a type is an object literal's whose every member is a
+	 * property typed as a string, a number, a bigint, a boolean,
+	 * `null`, or another such object: what `#widenedRecords()` lists
+	 * as it is written.
+	 * @param type The type ID.
+	 * @param depth How many objects deep to look.
+	 * @returns `true` when it is.
+	 */
+	#isWidenedRecord(type: number, depth: number): boolean {
+		const buffer = this.#buffer;
+
+		if (!this.#isPlainRecord(type, depth)) {
+			return false;
+		}
+
+		const first = buffer.typeField(type, TY_MEMBER_FIRST);
+		const count = buffer.typeField(type, TY_MEMBER_COUNT);
+
+		for (let member = first; member < first + count; member++) {
+			const held = buffer.memberField(member, TM_TYPE);
+
+			if (
+				held !== TYPE_NULL &&
+				WIDENED_VALUES.indexOf(held) === -1 &&
+				!this.#isWidenedRecord(held, depth - 1)
+			) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
 	 * Whether two objects `#isPlainRecord()` reads are written alike:
 	 * the same names in the same order, each with the same type. A
 	 * union lists two such once.
@@ -8795,13 +8829,20 @@ export class Types<TNode extends number = number> {
 	 * `{ d: number; b?: undefined }` for `{ b: 1 }` and `{ d: 2 }`.
 	 * Two with the same members of the same types in another order are
 	 * one type, the first's.
+	 *
+	 * A member may be an object literal of such values itself, which
+	 * is listed as it is written: the checker reads it together with
+	 * the members of its name in the other literals, and there is
+	 * nothing to read it with where each of those is a primitive or an
+	 * object written just like it.
 	 * @param records The type ID of each, in the order written, no two
 	 *      written alike.
 	 * @returns The type ID of each as it is listed, or `null` where a
 	 *      member is anything but a string, a number, a bigint, a
-	 *      boolean, or `null`: an object literal inside one is read
-	 *      with those beside it in turn, and a member that is
-	 *      `undefined` is one a missing member is told from.
+	 *      boolean, `null`, or an object of those: a member that is
+	 *      `undefined` is one a missing member is told from, and two
+	 *      objects under one name that are written unlike are read
+	 *      together in turn.
 	 */
 	#widenedRecords(records: number[]): number[] | null {
 		const buffer = this.#buffer;
@@ -8821,7 +8862,9 @@ export class Types<TNode extends number = number> {
 
 				if (
 					buffer.memberField(member, TM_FLAGS) !== 0 ||
-					(type !== TYPE_NULL && WIDENED_VALUES.indexOf(type) === -1)
+					(type !== TYPE_NULL &&
+						WIDENED_VALUES.indexOf(type) === -1 &&
+						!this.#isWidenedRecord(type, LOOKUP_DEPTH))
 				) {
 					return null;
 				}
@@ -8829,11 +8872,37 @@ export class Types<TNode extends number = number> {
 				own.set(buffer.string(name), type);
 			}
 
+			// Two objects under one name are written alike, or not read.
+			for (let i = 0; i < members.length; i++) {
+				for (const [name, type] of own) {
+					const other = members[i].get(name);
+
+					if (
+						other !== undefined &&
+						other !== type &&
+						this.#isWidenedRecord(type, LOOKUP_DEPTH) &&
+						this.#isWidenedRecord(other, LOOKUP_DEPTH) &&
+						!this.#isSameRecord(type, other, LOOKUP_DEPTH)
+					) {
+						return null;
+					}
+				}
+			}
+
 			// The same members in another order: the first is listed.
 			const same = members.some(
 				other =>
 					other.size === own.size &&
-					[...own].every(([name, type]) => other.get(name) === type),
+					[...own].every(([name, type]) => {
+						const held = other.get(name);
+
+						return (
+							held === type ||
+							(held !== undefined &&
+								this.#isWidenedRecord(type, LOOKUP_DEPTH) &&
+								this.#isWidenedRecord(held, LOOKUP_DEPTH))
+						);
+					}),
 			);
 
 			if (same) {
