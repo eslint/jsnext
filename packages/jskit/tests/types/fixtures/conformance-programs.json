@@ -1634,5 +1634,25 @@
     "far.ts": "interface V { a: 1 }\nexport = V;\n",
     "other.ts": "import far = require(\"./far\");\nexport { far };\nexport const own = 2;\n",
     "main.ts": "import * as ns from \"./other\";\nns;\n"
+  },
+  {
+    "box.ts": "interface Box { m?(a: string): 1; p?: 1; q: 1; r?: 1 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { m?(a: number): 2; p?: 1; q?: 1; r: 1 } }\ndeclare const b: Box;\nb.m;\nb.m!(1);\nb.m!(\"a\");\nb.m?.(1);\nb.p;\nb.q;\nb.r;\n"
+  },
+  {
+    "box.ts": "interface Box { m?(a: string): 1 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { m(a: number): 2 } }\ndeclare const b: Box;\nb.m;\nb.m!(1);\nb.m!(\"a\");\n"
+  },
+  {
+    "box.ts": "interface Box { m(a: string): 1 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { m?(a: number): 2 } }\ndeclare const b: Box;\nb.m;\nb.m!(1);\nb.m!(\"a\");\n"
+  },
+  {
+    "box.ts": "interface Box<T> { m?(a: T): 1; p?: T }\n",
+    "main.ts": "export {};\ndeclare global { interface Box<T> { m?(a: T[]): 2; p: T[] } }\ndeclare const b: Box<string>;\nb.m;\nb.m!(\"a\");\nb.m!([\"a\"]);\nb.p;\n"
+  },
+  {
+    "box.ts": "interface Box { m?(a: string): 1; n?: () => 1 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { m?: (a: number) => 2; n?(): 2 } }\ndeclare const b: Box;\nb.m;\nb.n;\n"
   }
 ]
