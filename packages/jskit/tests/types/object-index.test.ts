@@ -362,13 +362,79 @@ describe("an object literal's index signature", () => {
 		]);
 	});
 
+	it("reads an object literal with no property as one with every member to lack", () => {
+		// Beside the object literals under its name.
+		expect(indexesOf(`{ [k]: { a: { x: 1 } }, c: { a: {} } }`)).toEqual([
+			"[string]: { a: { x: number } } | { a: { x?: undefined } }",
+		]);
+		expect(indexesOf(`{ [k]: { a: {} }, c: { a: { x: 1 } } }`)).toEqual([
+			"[string]: { a: { x?: undefined } } | { a: { x: number } }",
+		]);
+		expect(
+			indexesOf(
+				`{ [k]: { a: { x: 1 } }, c: { a: {} }, d: { a: { y: "s" } } }`,
+			),
+		).toEqual([
+			"[string]: { a: { x: number; y?: undefined } } | { a: { x?: undefined; y?: undefined } } | { a: { y: string; x?: undefined } }",
+		]);
+		expect(
+			indexesOf(
+				`{ [k]: { a: { x: 1 }, b: {} }, c: { a: {}, b: { y: 2 } } }`,
+			),
+		).toEqual([
+			"[string]: { a: { x: number }; b: { y?: undefined } } | { a: { x?: undefined }; b: { y: number } }",
+		]);
+
+		// Two of them come to one type, listed once.
+		expect(
+			indexesOf(`{ [k]: { a: { x: 1 } }, c: { a: {} }, d: { a: {} } }`),
+		).toEqual([
+			"[string]: { a: { x: number } } | { a: { x?: undefined } }",
+		]);
+		expect(indexesOf(`{ [k]: { a: {} }, c: { a: {} } }`)).toEqual([
+			"[string]: { a: {} }",
+		]);
+		expect(
+			indexesOf(`{ [k]: { a: {}, b: {} }, c: { b: {}, a: {} } }`),
+		).toEqual(["[string]: { a: {}; b: {} }"]);
+
+		// With nothing under its name to be read beside, it is `{}`.
+		expect(indexesOf(`{ [k]: { a: {} } }`)).toEqual([
+			"[string]: { a: {} }",
+		]);
+		expect(indexesOf(`{ [k]: { b: {} }, c: { d: 2 } }`)).toEqual([
+			"[string]: { b: {}; d?: undefined } | { d: number; b?: undefined }",
+		]);
+		expect(indexesOf(`{ [k]: { a: {} }, c: { a: null } }`)).toEqual([
+			"[string]: { a: {} } | { a: null }",
+		]);
+		expect(
+			indexesOf(`{ [k]: { a: {} }, c: { a: 1 }, d: { a: "s" } }`),
+		).toEqual(["[string]: { a: {} } | { a: number } | { a: string }"]);
+
+		// Beside a primitive, and beside `null`.
+		expect(indexesOf(`{ [k]: 1, a: { b: {} } }`)).toEqual([
+			"[string]: number | { b: {} }",
+		]);
+		expect(
+			indexesOf(`{ [k]: "s", c: { a: {} }, d: { a: { x: 1 } } }`),
+		).toEqual([
+			"[string]: string | { a: { x?: undefined } } | { a: { x: number } }",
+		]);
+		expect(indexesOf(`{ [k]: null, c: { a: {} } }`)).toEqual([
+			"[string]: { a: {} } | null",
+		]);
+	});
+
 	it("declines two object literals it cannot read together", () => {
 		for (const literal of [
 			// One that holds more than plain values is not read with one.
 			`{ [k]: { a: { x: 1 } }, c: { a: { y: undefined } } }`,
-			`{ [k]: { a: { x: 1 } }, c: { a: {} } }`,
+			`{ [k]: { a: {} }, c: { a: undefined } }`,
+			`{ [k]: { a: {} }, c: { a: [] } }`,
 			// One that holds more than plain values is not listed.
-			`{ [k]: { b: {} }, c: { d: 2 } }`,
+			`{ [k]: [1], c: { a: {} } }`,
+			`{ [k]: { length: {} }, c: "s" }`,
 			`{ [k]: { b: { n: undefined } }, c: { d: 2 } }`,
 			`{ [k]: { b: { n: [1] } }, c: { d: 2 } }`,
 			`{ [k]: { b: { m() {} } }, c: { d: 2 } }`,
@@ -409,7 +475,6 @@ describe("an object literal's index signature", () => {
 			`{ [k]: 1, a: { b: 1 as const } }`,
 			`{ [k]: 1, a: { [k]: 1 } }`,
 			`{ [k]: 1, a: { ...x } }`,
-			`{ [k]: 1, a: { b: {} } }`,
 			`{ [k]: 1, a: { b: 1, b: 2 } }`,
 			`{ [k]: 1, a: { b: 1 }, c: [1] }`,
 			`{ [k]: 1, a: { b: 1 }, c: () => 1 }`,

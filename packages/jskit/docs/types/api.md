@@ -1056,7 +1056,12 @@ TNext>` for a `Generator<number>`. A base that is an array is
           are read together the same way, at any depth:
           `{ a: { x: number; y?: undefined } } |
 { a: { y: number; x?: undefined } }` for
-          `{ [text]: { a: { x: 1 } }, c: { a: { y: 2 } } }`. It is
+          `{ [text]: { a: { x: 1 } }, c: { a: { y: 2 } } }`. A
+          `{}` inside a literal is one of the object literals under
+          its name, with every member to lack:
+          `{ a: { x: number } } | { a: { x?: undefined } }` for
+          `{ [text]: { a: { x: 1 } }, c: { a: {} } }`, and `{ a: {} }`
+          where nothing under the name is read beside it. It is
           not answered for a literal with
           `undefined` in it; neither is one answered beside `{}`, an array, a
           class, or an interface. The `typeId` is `TYPE_NONE` for a
