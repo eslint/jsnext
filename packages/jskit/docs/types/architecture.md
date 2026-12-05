@@ -2215,7 +2215,8 @@ file that both names a later one and is named has a first-round buffer
 that something reads and a last one that differs, and is inferred
 twice. The host is asked for each file once, since what it hands over
 is kept from the planning to the inference, and so is what it resolves
-each specifier to. A file an earlier turn inferred is not inferred
+each specifier to. That holds where there is no plan too: the two
+rounds infer a file more than once, and read what the planning read. A file an earlier turn inferred is not inferred
 again by a later one that imports it too: every word of it was counted
 in the earlier turn, so it names nothing declared after that.
 

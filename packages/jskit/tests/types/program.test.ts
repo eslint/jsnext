@@ -554,7 +554,7 @@ describe("the globals of a program", () => {
 		}
 	});
 
-	it("are read once where none reads another file, and again only where one that does could name a later file", () => {
+	it("are read once each, however many times a file is inferred", () => {
 		/**
 		 * The files a program's host is asked for.
 		 * @param files Each file's text, by path.
@@ -649,7 +649,7 @@ describe("the globals of a program", () => {
 			),
 		).toEqual(["/i.ts", "/j.ts"]);
 
-		// Two that import each other have no turn to take first.
+		// Two that import each other have no turn to take first: no plan.
 		expect(
 			readsOf(
 				{
@@ -660,7 +660,31 @@ describe("the globals of a program", () => {
 				},
 				["/i.ts", "/j.ts"],
 			),
-		).toEqual(["/i.ts", "/j.ts", "/i.ts", "/j.ts"]);
+		).toEqual(["/i.ts", "/j.ts"]);
+
+		// Two that add to one interface, one importing the other.
+		expect(
+			readsOf(
+				{
+					"/i.ts":
+						"import { b } from './j'; declare global { const x: typeof b; interface Settings { a: 1 } }",
+					"/j.ts":
+						"export const b = 1; declare global { interface Settings { b: 2 } }",
+				},
+				["/i.ts", "/j.ts"],
+			),
+		).toEqual(["/i.ts", "/j.ts"]);
+		expect(
+			readsOf(
+				{
+					"/i.ts":
+						"import { b } from './j'; declare global { const x: typeof b; interface Settings { a: 1 } }",
+					"/j.ts":
+						"export const b = 1; declare global { interface Settings { b: 2 } }",
+				},
+				["/j.ts", "/i.ts"],
+			),
+		).toEqual(["/j.ts", "/i.ts"]);
 
 		// A later file that adds to the library is read by every file.
 		expect(
@@ -684,7 +708,7 @@ describe("the globals of a program", () => {
 				},
 				["/i.ts", "/j.ts"],
 			),
-		).toEqual(["/i.ts", "/pkg.ts", "/j.ts", "/i.ts"]);
+		).toEqual(["/i.ts", "/pkg.ts", "/j.ts"]);
 		expect(
 			readsOf(
 				{
@@ -706,7 +730,7 @@ describe("the globals of a program", () => {
 				},
 				["/i.ts", "/j.ts"],
 			),
-		).toEqual(["/i.ts", "/own.ts", "/j.ts", "/i.ts"]);
+		).toEqual(["/i.ts", "/own.ts", "/j.ts"]);
 
 		// An escape could spell any name.
 		expect(

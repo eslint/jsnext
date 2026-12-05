@@ -381,16 +381,17 @@ options, and where a file lives out of the toolkit:
   the first made of the rest. Only a file that could name what a later
   one declares is inferred again: one whose text, or the text of a
   file it read, holds a global's name as a word or a module's name
-  that a file listed after it declares. `read()` is called twice for
-  each of those, and once for every other, where there is one, and
-  where `cache` has them. Where no file of `globals` writes a module
+  that a file listed after it declares. `read()` is called once for
+  each file all the same, and `resolve()` once for each specifier of
+  each: what the host answers is kept until every file of `globals`
+  is inferred. Where no file of `globals` writes a module
   specifier, which of them names which is settled before any is
-  inferred: `read()` is called once for each, and only a file that
+  inferred, and only a file that
   both names a later one and is named by another is inferred twice.
   What is written is what inferring each twice would write. So it is
   where one file of `globals` imports another, in whatever order the
-  two are listed: the imported one is inferred first, and each is read
-  once, as long as the imported one names nothing a file inferred after
+  two are listed: the imported one is inferred first,
+  as long as the imported one names nothing a file inferred after
   it declares and no two import each other. The buffers every file is
   given stay in the order listed, which is the order declarations of
   one name merge in.
