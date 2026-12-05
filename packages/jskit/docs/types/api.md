@@ -381,7 +381,9 @@ options, and where a file lives out of the toolkit:
   the first made of the rest. Only a file that could name what a later
   one declares is inferred again: one whose text, or the text of a
   file it read, holds a global's name as a word or a module's name
-  that a file listed after it declares. `read()` is called once for
+  that a file listed after it declares. The name an interface is
+  declared with does not count, so two files that add to one
+  interface are each inferred once. `read()` is called once for
   each file all the same, and `resolve()` once for each specifier of
   each: what the host answers is kept until every file of `globals`
   is inferred. Where no file of `globals` writes a module

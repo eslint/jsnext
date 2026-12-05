@@ -973,7 +973,7 @@ describe("the globals of a program", () => {
 				"/a.ts":
 					"import { b } from './b'; declare global { const x: typeof b; interface Settings { a: B } }",
 				"/b.ts":
-					"import { c } from './c'; export const b = c; declare global { interface B { n: C } interface Settings { b: 2 } }",
+					"import { c } from './c'; export const b = c; declare global { interface B { n: C } interface Settings { b: 2 } const s: Settings }",
 				"/c.ts":
 					"export const c = 3; declare global { interface C { m: 1 } interface Settings { c: 3 } }",
 			},
@@ -981,7 +981,7 @@ describe("the globals of a program", () => {
 			// The importing file is, and the imported one is not.
 			{
 				"/a.ts":
-					"import { b } from './b'; declare global { const x: typeof b; interface Settings { a: 1 } }",
+					"import { b } from './b'; declare global { const x: typeof b; interface Settings { a: 1 } const s: Settings }",
 				"/d.ts":
 					"export {}; declare global { interface Settings { d: 4 } }",
 				"/b.ts": first,
@@ -1024,6 +1024,117 @@ describe("the globals of a program", () => {
 				}
 			}
 		}
+	});
+
+	it("are inferred once where they add to one interface, one importing another", () => {
+		/**
+		 * Every order of a list.
+		 * @param list The list.
+		 * @returns Each order.
+		 */
+		function ordersOf(list: string[]): string[][] {
+			return list.length <= 1
+				? [list]
+				: list.flatMap((item, i) =>
+						ordersOf([
+							...list.slice(0, i),
+							...list.slice(i + 1),
+						]).map(rest => [item, ...rest]),
+					);
+		}
+
+		const programs: {
+			sources: Record<string, string>;
+			imports: Record<string, string[]>;
+		}[] = [
+			{
+				sources: {
+					"/a.ts":
+						"export const a = 1; declare global { interface I { x: 1 } }",
+					"/b.ts":
+						"import { a } from './a'; declare global { interface I { y: typeof a } }",
+				},
+				imports: { "/b.ts": ["/a.ts"] },
+			},
+			{
+				sources: {
+					"/a.ts":
+						"import { b } from './b'; declare global { const x: typeof b; interface Settings { a: B } }",
+					"/b.ts":
+						"import { c } from './c'; export const b = c; declare global { interface B { n: C } interface Settings { b: 2 } }",
+					"/c.ts":
+						"export const c = 3; declare global { interface C { m: 1 } interface Settings { c: 3 } }",
+				},
+				imports: { "/a.ts": ["/b.ts"], "/b.ts": ["/c.ts"] },
+			},
+			{
+				sources: {
+					"/a.ts":
+						"import { b } from './b'; declare global { const x: typeof b; interface Settings { a: 1 } }",
+					"/d.ts":
+						"export {}; declare global { interface Settings { d: 4 } }",
+					"/b.ts":
+						"export const b = 1; declare global { interface B { n: 1 } }",
+				},
+				imports: { "/a.ts": ["/b.ts"] },
+			},
+		];
+
+		for (const { sources, imports } of programs) {
+			for (const globals of ordersOf(Object.keys(sources))) {
+				const planned = hostOf(sources, { globals });
+				const files = inferProgramTypes([], planned.host);
+
+				// Each file is asked for once.
+				expect(planned.read.slice().sort(), globals.join()).toEqual(
+					Object.keys(sources).sort(),
+				);
+
+				// The listing with each file after what it imports.
+				const sorted: string[] = [];
+				const visit = (id: string): void => {
+					if (!sorted.includes(id)) {
+						(imports[id] ?? []).forEach(visit);
+						sorted.push(id);
+					}
+				};
+
+				globals.forEach(visit);
+
+				// A module one of them declares leaves no plan.
+				const rounds = hostOf(
+					{
+						...sources,
+						"/mod.ts":
+							"declare module 'unused-zz' { export const v: 1; }",
+					},
+					{ globals: [...sorted, "/mod.ts"] },
+				);
+				const whole = inferProgramTypes([], rounds.host);
+
+				for (const id of Object.keys(sources)) {
+					expect(
+						Array.from(new Uint8Array(files.get(id)!.types)),
+						`${id} of ${globals.join()}`,
+					).toEqual(Array.from(new Uint8Array(whole.get(id)!.types)));
+				}
+			}
+		}
+
+		// What a file reads of the interface is every file's part of it.
+		const { host } = hostOf(
+			{
+				"/a.ts": programs[0].sources["/a.ts"],
+				"/b.ts":
+					"import { a } from './a'; declare global { interface I { y: 2 } const z: typeof a }",
+				"/main.ts": "declare const i: I; i.x; i.y; i;",
+			},
+			{ globals: ["/b.ts", "/a.ts"] },
+		);
+
+		expect(
+			statements(inferProgramTypes(["/main.ts"], host).get("/main.ts")!),
+		).toEqual(["1", "2", "I"]);
 	});
 
 	it("are, for a chain of imports, what listing each after what it imports makes", () => {
@@ -1097,8 +1208,11 @@ describe("the globals of a program", () => {
 			const body = toAST(main.parsed).body;
 			const last = body[body.length - 1];
 
-			// The imported file's turn is first, wherever it is listed.
-			expect([...files.keys()].indexOf("/b.ts"), globals.join()).toBe(0);
+			// The imported file's turn is before the importing one's.
+			expect(
+				[...files.keys()].indexOf("/b.ts"),
+				globals.join(),
+			).toBeLessThan([...files.keys()].indexOf("/a.ts"));
 			expect(statements(main), globals.join()).toEqual([
 				"1",
 				"4",

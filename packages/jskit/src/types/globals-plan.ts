@@ -8,9 +8,21 @@
  * in rounds. Nothing here infers anything. It reads what files write and
  * what they declare, and answers conservatively: a file is taken to name
  * another wherever a word of its text is a name the other declares.
+ *
+ * But for the name an interface is declared with. Declaring one reads
+ * nothing: the buffer of `interface I { a: 1 }` is the same whatever
+ * another file's `interface I` holds, since the two are joined by
+ * whoever reads `I`. So two files that add to one interface name
+ * nothing of each other's by that, unless one writes the name again or
+ * writes `this`, which inside the interface means the whole of it.
  */
 
-import { AstReader } from "../parse/index.js";
+import {
+	AstReader,
+	NODE_A,
+	N_Identifier,
+	N_TSInterfaceDeclaration,
+} from "../parse/index.js";
 import { libTypes } from "./lib-types.js";
 import {
 	declaredNamesOf,
@@ -57,6 +69,32 @@ export interface Written {
  * @param files The files, with their parse buffers.
  * @returns The words, the text, and the specifiers.
  */
+/**
+ * How many times each name is the name an interface is declared with,
+ * in one file: `interface Name`, wherever it is written.
+ * @param reader The file's parse buffer.
+ * @returns Each such name, to the number of declarations.
+ */
+function interfaceNamesOf(reader: AstReader): Map<string, number> {
+	const names = new Map<string, number>();
+
+	for (let node = 1; node < reader.nodeCount; node++) {
+		if (reader.kind(node) !== N_TSInterfaceDeclaration) {
+			continue;
+		}
+
+		const id = reader.field(node, NODE_A);
+
+		if (reader.kind(id) === N_Identifier) {
+			const name = reader.source.slice(reader.start(id), reader.end(id));
+
+			names.set(name, (names.get(name) ?? 0) + 1);
+		}
+	}
+
+	return names;
+}
+
 export function writtenIn(
 	files: Iterable<{ parsed: ArrayBufferLike }>,
 ): Written {
@@ -70,9 +108,11 @@ export function writtenIn(
 
 	for (const file of files) {
 		let text: string;
+		let reader: AstReader;
 
 		try {
-			text = new AstReader(file.parsed).source;
+			reader = new AstReader(file.parsed);
+			text = reader.source;
 		} catch {
 			written.opaque = true;
 			written.escaped = true;
@@ -84,8 +124,27 @@ export function writtenIn(
 		written.escaped ||= text.includes("\\");
 		written.texts.push(text);
 
-		for (const word of text.match(WORD) ?? []) {
-			written.words.add(word);
+		const words: string[] = text.match(WORD) ?? [];
+		const declaring = interfaceNamesOf(reader);
+
+		/*
+		 * A name written only where an interface is declared with it
+		 * is no use of it. `this` could be one that names nothing.
+		 */
+		if (declaring.size === 0 || words.includes("this")) {
+			for (let i = 0; i < words.length; i++) {
+				written.words.add(words[i]);
+			}
+		} else {
+			for (let i = 0; i < words.length; i++) {
+				const left = declaring.get(words[i]);
+
+				if (left === undefined || left === 0) {
+					written.words.add(words[i]);
+				} else {
+					declaring.set(words[i], left - 1);
+				}
+			}
 		}
 
 		for (const specifier of moduleSpecifiersOf(file.parsed)) {
