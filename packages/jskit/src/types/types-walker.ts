@@ -10166,13 +10166,14 @@ export class TypesWalker {
 	/**
 	 * A member read off a class's or an interface's record, with what
 	 * another declaration of the name adds: a class and an interface of
-	 * one name are one type. A member two of them declare is an error
-	 * for a property, which is not read, and a set of overloads for a
-	 * method, the signatures of each in the declarations' order — but
-	 * for an optional method, which may be absent, and for an
-	 * interface declared on both sides of the class, whose record does
-	 * not keep that order. One that a declaration writes and another
-	 * inherits is not read.
+	 * one name are one type. A member two of them declare is the first
+	 * declaration's for a property, as the checker reads it, which
+	 * reports the others, and a set of overloads for a method, the
+	 * signatures of each in the declarations' order — but for an
+	 * optional member, which may be absent, an accessor, a method
+	 * beside a property, and for an interface declared on both sides
+	 * of the class, whose record does not keep that order. One that a
+	 * declaration writes and another inherits is not read.
 	 * @param type The record's type ID.
 	 * @param found What the record itself answered.
 	 * @param name The member's name.
@@ -10195,7 +10196,9 @@ export class TypesWalker {
 		const flags = this.#declaredFlags(type, name);
 		const own = flags !== -1;
 		const parts = own ? [found] : [];
+		const writers = own ? [type] : [];
 		let every = own ? flags : TMF_METHOD;
+		let any = own ? flags : 0;
 
 		for (let i = 0; i < companions.length; i++) {
 			const other = this.#namedMember(companions[i], name, depth - 1);
@@ -10205,6 +10208,8 @@ export class TypesWalker {
 				every =
 					(every & theirs & TMF_METHOD) |
 					((every | theirs) & TMF_OPTIONAL);
+				any |= theirs;
+				writers.push(companions[i]);
 				parts.push(
 					generic ? this.#recast(companions[i], type, other) : other,
 				);
@@ -10230,8 +10235,35 @@ export class TypesWalker {
 			return parts[0];
 		}
 
+		if (this.#interleavedCompanions.has(type)) {
+			return TYPE_NONE;
+		}
+
+		// Properties all: the first written is the one read.
+		if (any === 0) {
+			let first = TYPE_NONE;
+			let start = -1;
+
+			for (let i = 0; i < parts.length; i++) {
+				const node = this.#companionNodes.get(writers[i]);
+
+				if (node === undefined) {
+					return TYPE_NONE;
+				}
+
+				const at = this.#reader.start(node);
+
+				if (start === -1 || at < start) {
+					start = at;
+					first = parts[i];
+				}
+			}
+
+			return first;
+		}
+
 		// Methods all, none of them optional, in the order they are read.
-		return every === TMF_METHOD && !this.#interleavedCompanions.has(type)
+		return every === TMF_METHOD && any === TMF_METHOD
 			? this.#joinedOverloads(parts)
 			: TYPE_NONE;
 	}
@@ -10241,7 +10273,7 @@ export class TypesWalker {
 	 * declaration writes, and nothing a base adds.
 	 * @param type The record's type ID.
 	 * @param name The member's name.
-	 * @returns Whether it is a method and whether it is optional, as
+	 * @returns Whether it is a method, optional, or an accessor, as
 	 *      `TMF_*` flags; `-1` when the declaration writes no such member.
 	 */
 	#declaredFlags(type: number, name: string): number {
@@ -10264,7 +10296,7 @@ export class TypesWalker {
 			) {
 				return (
 					builder.memberField(first + i, TM_FLAGS) &
-					(TMF_METHOD | TMF_OPTIONAL)
+					(TMF_METHOD | TMF_OPTIONAL | TMF_GETTER | TMF_SETTER)
 				);
 			}
 		}
