@@ -396,9 +396,16 @@ describe("tuple positions", () => {
 		expect(typeOf(code, "t[2]")).toBe("boolean");
 	});
 
-	it("claims nothing from a spread tuple on where its name is not yet read", () => {
-		// A name may stand for a tuple the walk has not read yet.
-		const code = `declare const t: [number, ...Later]; type Later = [string, boolean]; t[0]; t[1];`;
+	it("reads a spread tuple whose name is declared after it", () => {
+		const code = `declare const t: [number, ...Later]; type Later = [string, boolean]; t[0]; t[1]; t[2];`;
+
+		expect(typeOf(code, "t[0]")).toBe("number");
+		expect(typeOf(code, "t[1]")).toBe("string");
+		expect(typeOf(code, "t[2]")).toBe("boolean");
+	});
+
+	it("claims nothing from a spread on where its name is no tuple's", () => {
+		const code = `declare const t: [number, ...Later]; interface Later extends Array<string> {} t[0]; t[1];`;
 
 		expect(typeOf(code, "t[0]")).toBe("number");
 		expect(typeOf(code, "t[1]")).toBe("unknown");

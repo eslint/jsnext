@@ -580,10 +580,12 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       A tuple written into another, `[1, ...[2, 3]]`, is the three
       elements the checker flattens it into, with a `length` of `3`.
       So is a tuple spread by its name, `[1, ...Rest]` for a
-      `type Rest = [2, 3]` written before it.
+      `type Rest = [2, 3]`, wherever in the file the alias is
+      written.
       Nothing is answered for a tuple whose rest element spreads
-      anything else but an array — a name declared after it, a name
-      for a union of tuples, or `[...T, 1]`, which is whatever `T`
+      anything else but an array — a name for a union of tuples, an
+      interface that extends an array, an alias that spreads itself,
+      or `[...T, 1]`, which is whatever `T`
       stands for — nor for one
       whose elements the checker has to lay out again,
       `[...[1?], 2]`, nor the names of a

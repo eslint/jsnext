@@ -254,10 +254,10 @@ describe("a tuple's members by type", () => {
 		expect(
 			membersOf(`declare const t: [1?, ...[2, 3]]; t;`, ["length"]),
 		).toEqual([null]);
-		// A name the walk has not read yet, and one for no tuple.
+		// A name that stands for itself, and one for no tuple.
 		expect(
 			membersOf(
-				`declare const t: [1, ...Later]; type Later = [2, 3]; t;`,
+				`declare const t: [1, ...Loop]; type Loop = [2, ...Loop]; t;`,
 				["length", "1"],
 			),
 		).toEqual([null, null]);
@@ -450,9 +450,87 @@ describe("a tuple's members by name", () => {
 		).toEqual(["0", "1", "2", "length"]);
 	});
 
+	it("lists a tuple that spreads a name declared after it", () => {
+		expect(
+			namesOf(
+				`declare const t: [1, ...Later]; type Later = [2, 3]; t;`,
+			)!.slice(0, 4),
+		).toEqual(["0", "1", "2", "length"]);
+		expect(
+			membersOf(
+				`declare const t: [1, ...Later]; type Later = [2, 3]; t;`,
+				["length", "1", "2"],
+			),
+		).toEqual(["3", "2", "3"]);
+		// Through a name for the name, a generic alias, and optional ones.
+		expect(
+			membersOf(
+				`declare const t: [1, ...A]; type A = B; type B = [2, 3]; t;`,
+				["length", "2"],
+			),
+		).toEqual(["3", "3"]);
+		expect(
+			membersOf(
+				`declare const t: [1, ...G<string>]; type G<T> = [T, T]; t;`,
+				["length", "2"],
+			),
+		).toEqual(["3", "string"]);
+		expect(
+			membersOf(`declare const t: [1, ...Opt]; type Opt = [2?, 3?]; t;`, [
+				"length",
+			]),
+		).toEqual(["1 | 2 | 3"]);
+		expect(
+			membersOf(
+				`declare const t: readonly [...RO]; type RO = [1, 2]; t;`,
+				["length"],
+			),
+		).toEqual(["2"]);
+	});
+
+	it("does not flatten a name that spreads itself", () => {
+		const queries = (code: string): string => {
+			const parsed = parse(code);
+			const types = new Types(
+				inferTypes(parsed, analyze(parsed, { sourceType: "module" })),
+				parsed,
+			);
+			const start = code.lastIndexOf("t;");
+
+			return types.typeToString({
+				type: "Identifier",
+				start,
+				end: start + 1,
+			} as never);
+		};
+
+		expect(
+			queries(
+				`declare const t: [0, ...Loop]; type Loop = [1, ...Loop]; t;`,
+			),
+		).toBe("[0, ...Loop]");
+		expect(
+			queries(
+				`type Loop = [1, ...Loop]; declare const t: [0, ...Loop]; t;`,
+			),
+		).toBe("[0, ...Loop]");
+		expect(
+			queries(
+				`declare const t: [0, ...A]; type A = [1, ...B]; type B = [2, ...A]; t;`,
+			),
+		).toBe("[0, ...A]");
+	});
+
 	it("declines a tuple that spreads anything but an array or a tuple", () => {
 		expect(
-			namesOf(`declare const t: [1, ...Later]; type Later = [2, 3]; t;`),
+			namesOf(
+				`declare const t: [1, ...Loop]; type Loop = [2, ...Loop]; t;`,
+			),
+		).toBeNull();
+		expect(
+			namesOf(
+				`declare const t: [1, ...Later]; interface Later extends Array<number> {} t;`,
+			),
 		).toBeNull();
 		expect(
 			namesOf(`function f<T extends unknown[]>(t: [...T, 1]) { t; }`),

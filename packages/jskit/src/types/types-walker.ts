@@ -2318,6 +2318,12 @@ export class TypesWalker {
 	/** The `TSTypeAliasDeclaration` nodes already declared. */
 	readonly #declaredAliases = new Set<number>();
 
+	/**
+	 * The symbols a tuple spread while they had no declared type: an
+	 * alias that spreads itself, which the checker reads as `any`.
+	 */
+	readonly #spreadUndeclared = new Set<number>();
+
 	/** The definition type codes of value declarations a namespace merges with. */
 	readonly #valueMergeCodes = [
 		codeOfDefinitionType(DEF_CLASS_NAME),
@@ -12559,15 +12565,63 @@ export class TypesWalker {
 	/**
 	 * What a rest element spreads, read through a name for a tuple:
 	 * `...Rest`, for `type Rest = [2, 3]`, spreads that tuple, as the
-	 * checker has it. Only a name already known to be one is read
-	 * through; any other spread is left as it is written.
+	 * checker has it. A name the declaration pass has not reached is
+	 * declared first where it is a type alias, which its own syntax
+	 * settles wherever in the file it is written; any spread that is no
+	 * name for a tuple is left as it is written. So is a name that was
+	 * spread while it was being declared, `type Loop = [1, ...Loop]`,
+	 * whose elements are not what it writes.
 	 * @param type The type the rest element spreads.
 	 * @returns The tuple the name stands for, or the type as it was.
 	 */
 	#spreadTuple(type: number): number {
-		const aliased = this.#aliasedType(type);
+		const builder = this.#builder;
+		let named = type;
 
-		return this.#isWrittenTuple(aliased) ? aliased : type;
+		for (let hop = 0; hop < INTERSECTION_NAME_DEPTH; hop++) {
+			if (
+				named < TYPE_INTRINSIC_COUNT ||
+				builder.typeField(named, TY_SHAPE) !== TYS_REFERENCE
+			) {
+				break;
+			}
+
+			// With arguments, only a generic alias is read through.
+			if (builder.typeField(named, TY_DATA0) !== 0) {
+				const applied = builder.typeField(named, TY_DATA1);
+
+				if (applied === TYPE_NONE) {
+					break;
+				}
+
+				named = applied;
+				continue;
+			}
+
+			const target = builder.symbolField(
+				builder.typeField(named, TY_SYMBOL) - 1,
+				SY_TARGET,
+			);
+
+			if (target === 0) {
+				break;
+			}
+
+			const declared = this.#declaredAhead(target - 1);
+
+			if (declared === TYPE_NONE) {
+				this.#spreadUndeclared.add(target - 1);
+				break;
+			}
+
+			if (this.#spreadUndeclared.has(target - 1)) {
+				return type;
+			}
+
+			named = declared;
+		}
+
+		return this.#isWrittenTuple(named) ? named : type;
 	}
 
 	/**

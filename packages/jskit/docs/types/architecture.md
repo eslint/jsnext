@@ -458,12 +458,19 @@ The rules are fixed and conservative. The ones worth knowing:
   `[1, ...[2, 3]]` is recorded as `[1, 2, 3]`, with its own markers
   since its positions are no longer its syntax's, read-only where the
   outer tuple is and not where the one spread is. So it is where the
-  tuple is spread by a name the walk has already read as one,
+  tuple is spread by a name for one,
   `[1, ...Rest]` for `type Rest = [2, 3]`, through a name for the
   name and through a generic alias with its arguments: `#spreadTuple()`
-  follows the name as `#aliasedType()` does. It is left as written,
+  follows the name as `#aliasedType()` does, and where it comes to an
+  alias the declaration pass has not reached it declares it first with
+  `#declaredAhead()`, since an alias is settled by its own syntax
+  wherever in the file it is written. An alias that spreads itself,
+  `type Loop = [1, ...Loop]`, finds itself being declared: it stays a
+  name there and is remembered in `#spreadUndeclared`, so no tuple
+  that spreads it afterwards takes its elements, which are not what it
+  writes — the checker reads the spread as `any`. It is left as written,
   and indexing from the spread on claims nothing, where the name
-  stands for a tuple the walk has not read yet or for anything else,
+  stands for anything but a tuple,
   and where the elements come in an order no tuple is written in — a
   required element after an optional one, a second rest element, an
   optional one after a rest — which the checker lays out again.

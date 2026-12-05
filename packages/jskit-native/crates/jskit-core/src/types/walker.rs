@@ -997,6 +997,10 @@ pub struct TypesWalker<'a, 'b> {
     /// The `TSTypeAliasDeclaration` nodes already declared.
     declared_aliases: HashSet<u32>,
 
+    /// The symbols a tuple spread while they had no declared type: an
+    /// alias that spreads itself, which the checker reads as `any`.
+    spread_undeclared: HashSet<u32>,
+
     /// The enum member types whose value the declaration computes rather
     /// than states. The checker does not reduce such a member against
     /// `number`.
@@ -1658,6 +1662,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             candidates: HashMap::new(),
             declared_enums: HashSet::new(),
             declared_aliases: HashSet::new(),
+            spread_undeclared: HashSet::new(),
             computed_enum_members: HashSet::new(),
             iterators: HashMap::new(),
             async_iterators: HashMap::new(),
@@ -10320,13 +10325,58 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// `TSTupleType` itself, whether or not a `readonly` operator wraps it.
     /// What a rest element spreads, read through a name for a tuple:
     /// `...Rest`, for `type Rest = [2, 3]`, spreads that tuple, as the
-    /// checker has it. Only a name already known to be one is read
-    /// through; any other spread is left as it is written.
-    fn spread_tuple(&self, type_id: u32) -> u32 {
-        let aliased = self.aliased_type(type_id);
+    /// checker has it. A name the declaration pass has not reached is
+    /// declared first where it is a type alias, which its own syntax
+    /// settles wherever in the file it is written; any spread that is no
+    /// name for a tuple is left as it is written. So is a name that was
+    /// spread while it was being declared, `type Loop = [1, ...Loop]`,
+    /// whose elements are not what it writes.
+    fn spread_tuple(&mut self, type_id: u32) -> u32 {
+        let mut named = type_id;
 
-        if self.is_written_tuple(aliased) {
-            aliased
+        for _ in 0..INTERSECTION_NAME_DEPTH {
+            if named < TYPE_INTRINSIC_COUNT
+                || self.builder.type_field(named, TY_SHAPE) != TYS_REFERENCE
+            {
+                break;
+            }
+
+            // With arguments, only a generic alias is read through.
+            if self.builder.type_field(named, TY_DATA0) != 0 {
+                let applied = self.builder.type_field(named, TY_DATA1);
+
+                if applied == TYPE_NONE {
+                    break;
+                }
+
+                named = applied;
+                continue;
+            }
+
+            let target = self
+                .builder
+                .symbol_field(self.builder.type_field(named, TY_SYMBOL) - 1, SY_TARGET);
+
+            if target == 0 {
+                break;
+            }
+
+            let declared = self.declared_ahead(target - 1);
+
+            if declared == TYPE_NONE {
+                self.spread_undeclared.insert(target - 1);
+                break;
+            }
+
+            if self.spread_undeclared.contains(&(target - 1)) {
+                return type_id;
+            }
+
+            named = declared;
+        }
+
+        if self.is_written_tuple(named) {
+            named
         } else {
             type_id
         }
