@@ -1331,6 +1331,10 @@ x; b.d; N.v; L.y; L.z;`,
 			'import far = require("./far");\nexport type { far };\nexport const own = 2;',
 			'import far = require("./gone");\nimport near = require("./far");\nexport { far, near };',
 			'namespace N { export const a = 1; }\nimport al = N;\nimport far = require("./far");\nexport { al, far };',
+			"namespace N { export const a = 1; }\nimport al = N;\nexport { al, al as again };\nexport const own = 1;",
+			"import al = N;\nexport { al };\nnamespace N { export interface I { a: 1 } }",
+			"namespace N { export const a = 1; }\nimport al = N;\nexport type { al };\nexport default al;",
+			"namespace N { export const a = 1; export namespace M { export const b = 1 } }\nimport type al = N;\nimport two = al;\nimport deep = N.M;\nfunction F() {}\nnamespace F { export const x = 1 }\nimport fa = F;\nexport { al, two, deep, fa };",
 		];
 		const code =
 			'import * as ns from "./other";\nimport d, { far } from "./other";\nns; ns.far; far; d;';
