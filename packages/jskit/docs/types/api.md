@@ -179,8 +179,11 @@ package, or imported from a file — the same three-way provenance
     buffer says what they are apart from what it exports. Pass it in
     `globals` as a script's is passed, and those names — and only those,
     never the module's own top-level names — are read from it, merging
-    with what the other buffers declare by the same rules. A name two
-    `declare global` blocks of one module declare is not typed.
+    with what the other buffers declare by the same rules. The
+    `declare global` blocks of one module are the blocks of one
+    namespace: an interface two of them declare is one interface, a
+    class beside it one type with it, and a namespace one namespace.
+    Any other name two of them declare is not typed.
 
     The module reads those names itself, too, with no buffer given: a
     use of `config` beside its own `declare global { const config }` is
@@ -814,7 +817,7 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           class for; for a name with a declaration whose scope is not
           known beside another: one a namespace that is not ambient
           does not export, where `Types` was not told whether the file
-          is a declaration file, and one in `declare global` or
+          is a declaration file, and one in
           `declare module "name"`; for a
           key computed from anything but a literal or a well-known
           symbol, and from that too in a file that writes `Symbol` as

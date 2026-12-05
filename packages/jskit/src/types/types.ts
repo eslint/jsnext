@@ -231,6 +231,9 @@ import {
 /** How deep queries follow references and heritage before giving up. */
 const LOOKUP_DEPTH = 8;
 
+/** The scope every `declare global` block at the top of a file writes into. */
+const GLOBAL_BLOCK = "@global";
+
 /** What replacing type parameters answers for a type it cannot write out. */
 const UNSUBSTITUTED = -1;
 
@@ -9867,9 +9870,10 @@ export class Types<TNode extends number = number> {
 	 * namespace written `declare`, or inside one that is, exports what
 	 * its body declares unasked, and so does every namespace of a
 	 * declaration file, which the file is where `inferTypes()` was
-	 * told so. It is not known in `declare global` or
-	 * `declare module "name"`. A name with such a declaration and any
-	 * other is `null`.
+	 * told so. The `declare global` blocks at the top of a file are
+	 * the blocks of one namespace. The scope is not known in
+	 * `declare module "name"`, and a name with such a declaration and
+	 * any other is `null`.
 	 * @returns The record of each declaration to its type's records.
 	 */
 	#declarationsIn(): Map<number, number[] | null> {
@@ -10000,6 +10004,15 @@ export class Types<TNode extends number = number> {
 				key = null;
 
 				if (
+					top < 0 &&
+					reader.kind(id) === N_Identifier &&
+					(reader.flags(node) & MODULE_KIND_MASK) >>>
+						MODULE_KIND_SHIFT ===
+						MODULE_GLOBAL
+				) {
+					// The file's `declare global` blocks are one namespace.
+					key = GLOBAL_BLOCK;
+				} else if (
 					scope !== null &&
 					(reader.flags(node) & MODULE_KIND_MASK) >>>
 						MODULE_KIND_SHIFT !==
@@ -10033,11 +10046,12 @@ export class Types<TNode extends number = number> {
 
 					this.#declaredNames.add(name);
 
-					if (
+					const global =
 						around >= 0 &&
 						kinds[around] === N_TSModuleBlock &&
-						worldwide[around]
-					) {
+						worldwide[around];
+
+					if (global) {
 						const inside = blocked.get(name) ?? [];
 
 						inside.push(node);
@@ -10051,7 +10065,11 @@ export class Types<TNode extends number = number> {
 						doubted.add(name);
 					}
 
-					if (scope === null || (scope === "" && isScript)) {
+					if (
+						scope === null ||
+						global ||
+						(scope === "" && isScript)
+					) {
 						this.#augmentedNames.add(name);
 					}
 
@@ -10326,7 +10344,7 @@ export class Types<TNode extends number = number> {
 				!this.#globalDeclares(name, this.#scriptGlobals) &&
 				scopes !== undefined &&
 				scopes.size === 1 &&
-				scopes.get("?")?.length === nodes.length;
+				scopes.get(`${GLOBAL_BLOCK}|`)?.length === nodes.length;
 			const parameters = this.#parameterNames(copy);
 			let indexed = 0;
 

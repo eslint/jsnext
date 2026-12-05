@@ -1810,14 +1810,14 @@ new Mine().x;`,
 		).toEqual(["s.theme => string", "s.locale => string"]);
 	});
 
-	it("are not known where two blocks of the module declare one name", () => {
+	it("are one interface where two blocks of the module declare it", () => {
 		expect(
 			statements(`declare const f: Fresh; f.f; f.g;`, {
 				globals: [typesOf(AUGMENT)],
 			}),
-		).toEqual(["f.f => unknown", "f.g => unknown"]);
+		).toEqual(["f.f => boolean", "f.g => 1"]);
 
-		// Nor where another file declares it too: a part says nothing.
+		// And it merges with what another file declares, as any does.
 		expect(
 			statements(`declare const f: Fresh; f.f; f.h;`, {
 				globals: [
@@ -1825,7 +1825,18 @@ new Mine().x;`,
 					typesOf(`interface Fresh { h: 1 }`),
 				],
 			}),
-		).toEqual(["f.f => unknown", "f.h => unknown"]);
+		).toEqual(["f.f => boolean", "f.h => 1"]);
+
+		// A constant two blocks declare is no one thing.
+		expect(
+			statements(`again;`, {
+				globals: [
+					typesOf(
+						`export {};\ndeclare global { const again: 1 }\ndeclare global { const again: 2 }`,
+					),
+				],
+			}),
+		).toEqual(["again => unknown"]);
 	});
 
 	/** A module that uses the globals it declares. */
@@ -1871,7 +1882,7 @@ function f(p: Settings) { return p.locale; } f(s);
 			"m => Many<string>",
 			"inner.v => string",
 			"c => Color",
-			"t.a => unknown",
+			"t.a => 1",
 			"b.value => number",
 			"b.get() => number",
 			"shared => 1",
@@ -1924,7 +1935,7 @@ declare const late: NS.Inner; late.v;`),
 			["load", ["value"]],
 			["Settings", ["type"]],
 			["Once", ["type"]],
-			["Fresh", []],
+			["Fresh", ["type"]],
 			["config", ["value"]],
 			["Point", ["value", "type"]],
 			["NS", ["value", "namespace"]],

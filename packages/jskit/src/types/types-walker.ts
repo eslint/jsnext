@@ -3962,6 +3962,7 @@ export class TypesWalker {
 		const interfaces = new Map<string, number[]>();
 		const first = new Map<string, number>();
 		const namespaces = new Map<number, number[]>();
+		const worldwide: number[] = [];
 
 		for (let i = 0; i < blocks.length; i++) {
 			const list = this.#blockList(blocks[i]);
@@ -4000,9 +4001,23 @@ export class TypesWalker {
 						? this.#declaredSymbol(id)
 						: -1;
 
-				// A block of no namespace the walk reads is read by itself.
+				/*
+				 * A block of no namespace the walk reads is read by itself,
+				 * but for the `declare global` blocks written beside each
+				 * other, which are the blocks of one namespace.
+				 */
 				if (symbol === -1) {
-					if (kind === N_TSModuleDeclaration) {
+					if (kind !== N_TSModuleDeclaration) {
+						continue;
+					}
+
+					if (
+						reader.kind(id) === N_Identifier &&
+						this.#ast.isGlobalModule(statement) &&
+						worldwide.length < 31
+					) {
+						worldwide.push(statement);
+					} else {
 						this.#shareBlocks([statement], inside ? 1 : 0);
 					}
 
@@ -4076,6 +4091,11 @@ export class TypesWalker {
 			}
 
 			this.#shareBlocks(nodes, bits);
+		}
+
+		// Every one of them is ambient.
+		if (worldwide.length !== 0) {
+			this.#shareBlocks(worldwide, 2 ** worldwide.length - 1);
 		}
 	}
 
