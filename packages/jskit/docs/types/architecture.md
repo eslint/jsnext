@@ -1634,15 +1634,16 @@ under its own name: `export const key: unique symbol`, or
 `const key = Symbol(); export { key }`. A file lists a member under a
 symbol it made as `[key]`, the name of the one constant that holds it,
 and that name means a symbol in that file alone. The flag is what lets
-another file use it: a binding `import { key } from "./keys"`, under
-the name the file exports and with that file's buffer given, is the
-same symbol, so the walk types the binding as a `unique symbol` of its
-own (its record's node is the specifier's local name), names it `[key]`
-as it names a constant of its own, and keeps a member `[key]` on a
+another file use it: a binding `import { key } from "./keys"`, with
+that file's buffer given, is the same symbol, so the walk types the
+binding as a `unique symbol` of its own (its record's node is the
+specifier's local name), names it `[key]` — the name the file exports,
+whatever the binding is called, so `import { key as k }` is `[key]`
+too — as it names a constant of its own, and keeps a member `[key]` on a
 type it reads from that same buffer — `#sharesSymbol()` — where it
 drops every other member under a made symbol and marks the list short.
 One name still tells one symbol apart: a constant of this file with
-the import's name leaves both unnamed. Only the file that makes the
+the exported name leaves both unnamed, and so do two imports of it. Only the file that makes the
 symbol sets the flag. A record that exports it under another name,
 `export { key as other }`, does not, since `[other]` names nothing in
 its lists, and a record that exports it again from the file that

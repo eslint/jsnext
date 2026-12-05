@@ -11681,11 +11681,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 // A symbol another file made, imported under its own name.
                 if scope_definition_field(self.scope_words, def, D_TYPE) == DEF_CODE_IMPORT {
+                    // Under the name that file exports it by, whatever
+                    // the import calls it here.
                     if self.shared_symbol_source(symbol).is_some() {
-                        let name = scope_string(
-                            self.scope_words,
-                            scope_symbol_field(self.scope_words, symbol, V_NAME),
-                        );
+                        let named = self.symbol_for(symbol);
+                        let name = self
+                            .builder
+                            .string_at(self.builder.symbol_field(named, SY_NAME))
+                            .to_vec();
 
                         *times.entry(name.clone()).or_insert(0) += 1;
                         made.insert(symbol, name);
@@ -11798,8 +11801,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             if scope_definition_field(self.scope_words, def, D_TYPE) == DEF_CODE_IMPORT {
                 let specifier =
                     self.node_at(scope_definition_field(self.scope_words, def, D_NODE));
-                let local = if ast.kind(specifier) == N_IMPORT_SPECIFIER {
-                    ast.field(specifier, NODE_B)
+                let imported = if ast.kind(specifier) == N_IMPORT_SPECIFIER {
+                    ast.field(specifier, NODE_A)
                 } else {
                     0
                 };
@@ -11810,8 +11813,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     .to_vec();
 
                 // The text of the name is the name, or an escape.
-                if local != 0
-                    && ast.source[ast.start(local) as usize..ast.end(local) as usize]
+                if imported != 0
+                    && ast.source[ast.start(imported) as usize..ast.end(imported) as usize]
                         == exported[..]
                 {
                     if let Some(from) = self.source_of(named) {

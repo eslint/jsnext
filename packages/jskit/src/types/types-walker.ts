@@ -13752,11 +13752,17 @@ export class TypesWalker {
 				continue;
 			}
 
-			// A symbol another file made, imported under its own name.
+			/*
+			 * A symbol another file made, under the name that file
+			 * exports it by, whatever the import calls it here.
+			 */
 			if (scope.definitionField(defs[0], D_TYPE) === this.#importCode) {
 				if (this.#sharedSymbolSource(symbol) !== null) {
-					const name = scope.string(
-						scope.symbolField(symbol, V_NAME),
+					const name = this.#builder.stringAt(
+						this.#builder.symbolField(
+							this.#symbolFor(symbol),
+							SY_NAME,
+						),
 					);
 
 					times.set(name, (times.get(name) ?? 0) + 1);
@@ -13840,10 +13846,10 @@ export class TypesWalker {
 	/**
 	 * The buffer of the file that made the symbol an import binds:
 	 * `import { key } from "./keys"`, where that file's buffer was given
-	 * and flags its export `key` with `EXF_SYMBOL`. The binding has to
-	 * be under the name the file exports, since that file lists a member
-	 * under the symbol as `[key]` and a type read from its buffer is
-	 * listed here the same way.
+	 * and flags its export `key` with `EXF_SYMBOL`. That file lists a
+	 * member under the symbol as `[key]`, the name it exports, and so
+	 * does this one, whatever the import calls the binding here:
+	 * `import { key as k }` names the same symbol.
 	 * @param symbol The binding's scope symbol ID.
 	 * @returns The buffer, or `null` for any other symbol.
 	 */
@@ -13866,9 +13872,9 @@ export class TypesWalker {
 			const specifier = this.#nodeAt(
 				scope.definitionField(defs[0], D_NODE),
 			);
-			const local =
+			const imported =
 				reader.kind(specifier) === N_ImportSpecifier
-					? reader.field(specifier, NODE_B)
+					? reader.field(specifier, NODE_A)
 					: 0;
 			const builder = this.#builder;
 			const named = this.#symbolFor(symbol);
@@ -13878,9 +13884,11 @@ export class TypesWalker {
 
 			// The text of the name is the name, or an escape.
 			if (
-				local !== 0 &&
-				reader.source.slice(reader.start(local), reader.end(local)) ===
-					exported
+				imported !== 0 &&
+				reader.source.slice(
+					reader.start(imported),
+					reader.end(imported),
+				) === exported
 			) {
 				const from = this.#sourceOf(named);
 				const entry =
