@@ -129,6 +129,14 @@ export const TYPES_HEADER_WORDS = 29;
  */
 export const TYPES_F_MODULE = 1;
 
+/**
+ * A bit of the header's flags word: the file was read as a declaration
+ * file, a `.d.ts`, because `inferTypes()` was told it is one. The
+ * buffer's claims hold for the file read that way, so whatever asks it
+ * a question reads the file the same way.
+ */
+export const TYPES_F_DECLARATION = 2;
+
 //-----------------------------------------------------------------------------
 // Records
 //-----------------------------------------------------------------------------

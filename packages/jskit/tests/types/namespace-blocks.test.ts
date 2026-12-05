@@ -134,18 +134,27 @@ x; y; N.v;`;
 		expect(namesIn(code)).toEqual([null, null, ["b"]]);
 	});
 
-	it("is told from the text where the caller says nothing", () => {
+	it("is what inferTypes() was told where the queries are told nothing", () => {
 		/**
 		 * The names of the type a program's last `v` is annotated with,
-		 * with nothing said of the file.
+		 * with nothing said of the file to the queries.
 		 * @param text The source text.
+		 * @param declaration What `inferTypes()` is told of the file.
+		 * @param asked What the queries are told, where they are.
 		 * @returns What `getPropertyNames()` answers.
 		 */
-		function unsaid(text: string): string[] | null {
+		function unsaid(
+			text: string,
+			declaration?: boolean,
+			asked?: boolean,
+		): string[] | null {
 			const parsed = parse(text);
 			const queries = new Types(
-				inferTypes(parsed, analyze(parsed, { sourceType: "module" })),
+				inferTypes(parsed, analyze(parsed, { sourceType: "module" }), {
+					declaration,
+				}),
 				parsed,
+				asked === undefined ? {} : { declaration: asked },
 			);
 			const start = text.lastIndexOf("v: A") + 3;
 
@@ -159,14 +168,19 @@ x; y; N.v;`;
 		const blocks = `export namespace M { interface A { a: 1 } }
 export namespace M { interface A { b: 2 } export declare const v: A; }`;
 
-		// Every statement could be a declaration file's: not known.
-		expect(unsaid(blocks)).toBeNull();
+		// Told nothing, `inferTypes()` reads a file as no declaration file.
+		expect(unsaid(blocks)).toEqual(["b"]);
+		expect(unsaid(blocks, false)).toEqual(["b"]);
 		expect(
 			unsaid(`${blocks}\ninterface I {} type T = 1; declare const c: 1;`),
-		).toBeNull();
-
-		// No declaration file has a statement that says neither.
+		).toEqual(["b"]);
 		expect(unsaid(`${blocks}\nconst top = 1;`)).toEqual(["b"]);
+
+		// Told it is one, the buffer says so, and the queries read it.
+		expect(unsaid(blocks, true)).toEqual(["a", "b"]);
+
+		// What the queries are told themselves comes first.
+		expect(unsaid(blocks, false, true)).toEqual(["a", "b"]);
 		expect(unsaid(`${blocks}\nM.v;`)).toEqual(["b"]);
 		expect(unsaid(`${blocks}\nfunction f() {}`)).toEqual(["b"]);
 		expect(unsaid(`${blocks}\nnamespace Bare {}`)).toEqual(["b"]);

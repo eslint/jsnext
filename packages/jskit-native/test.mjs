@@ -319,6 +319,25 @@ x; b.d; N.v; L.y; L.z;`,
 		}
 	});
 
+	test("inferTypes parity: a declaration file says so in the header", () => {
+		const text =
+			"export namespace M { interface A { a: 1 } }\nexport namespace M { interface A { b: 2 } export const v: A; }";
+
+		for (const declaration of [true, false, undefined]) {
+			const parsed = jskit.parse(text);
+			const scope = jskit.analyze(parsed, { sourceType: "module" });
+			const flags = new Uint32Array(
+				jskit.inferTypes(parsed, scope, { declaration }),
+			)[2];
+
+			assertParity(() =>
+				jskit.inferTypes(parsed, scope, { declaration }),
+			);
+
+			assert.strictEqual((flags & 2) !== 0, declaration === true);
+		}
+	});
+
 	test("inferTypes parity: a class and an interface of one name", () => {
 		const programs = [
 			"declare namespace N { class A { a: 1 } interface A { b: 2 } }\ndeclare const x: N.A; x.a; x.b; x; new N.A().b; N.A;",

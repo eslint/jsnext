@@ -366,6 +366,11 @@ impl TypesBuilder {
         self.flags |= TYPES_F_MODULE;
     }
 
+    /// Notes that the file was read as a declaration file.
+    pub fn mark_declaration(&mut self) {
+        self.flags |= TYPES_F_DECLARATION;
+    }
+
     /// Lists a name the file exports: the string ID of the name, the type
     /// of its value, the type it declares, and the pool handle of a
     /// generic alias's type parameters.
