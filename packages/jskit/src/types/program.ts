@@ -133,7 +133,9 @@ export interface ProgramHost<Id> {
 	 * that names a later file and is named by another is inferred twice.
 	 * So it is where one imports another, wherever each is listed: the
 	 * imported one is inferred first, as long as it names no file
-	 * inferred after it and no two import each other.
+	 * inferred after it. Two that import each other are each inferred
+	 * once too, where neither names a file inferred after them and no
+	 * third file of `globals` imports either.
 	 */
 	globals?: Iterable<Id>;
 
@@ -604,6 +606,8 @@ function sameFiles<Id>(
  * @param ambient The names of the ambient modules those declare, which
  *      no file is looked up for.
  * @param infer `inferTypes()`.
+ * @param made Told of each file as it is inferred, and may answer with
+ *      the globals to give the files inferred after it.
  * @returns Nothing.
  */
 export function inferFile<Id>(
@@ -625,9 +629,14 @@ export function inferFile<Id>(
 			sameFiles?: Record<string, Record<string, string>>;
 		},
 	) => ArrayBuffer,
+	made?: (
+		id: Id,
+		types: ArrayBuffer,
+	) => readonly ArrayBufferLike[] | undefined,
 ): void {
 	const stack: Frame<Id>[] = [];
 	const open = new Set<Id>();
+	let given = globals;
 
 	/**
 	 * Starts on a file, unless it is done or cannot be read.
@@ -719,18 +728,24 @@ export function inferFile<Id>(
 		// Before the buffers are handed over: it adds the files reached.
 		const same = sameFiles(frame, files);
 
+		const types = infer(frame.source.parsed, frame.source.scope, {
+			text: frame.source.text,
+			lib: host.lib,
+			declaration: frame.source.declaration,
+			imports: frame.buffers,
+			globals: given,
+			sameFiles: same,
+		});
+
 		files.set(frame.id, {
 			parsed: frame.source.parsed,
 			scope: frame.source.scope,
-			types: infer(frame.source.parsed, frame.source.scope, {
-				text: frame.source.text,
-				lib: host.lib,
-				declaration: frame.source.declaration,
-				imports: frame.buffers,
-				globals,
-				sameFiles: same,
-			}),
+			types,
 			imports: frame.resolved,
 		});
+
+		if (made !== undefined) {
+			given = made(frame.id, types) ?? given;
+		}
 	}
 }
