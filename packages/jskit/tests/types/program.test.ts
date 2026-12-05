@@ -1124,6 +1124,186 @@ describe("the globals of a program", () => {
 		}
 	});
 
+	it("are, where they import each other in a ring, what two whole rounds make them", () => {
+		/**
+		 * Every order of a list.
+		 * @param list The list.
+		 * @returns Each order.
+		 */
+		function ordersOf(list: string[]): string[][] {
+			return list.length <= 1
+				? [list]
+				: list.flatMap((item, i) =>
+						ordersOf([
+							...list.slice(0, i),
+							...list.slice(i + 1),
+						]).map(rest => [item, ...rest]),
+					);
+		}
+
+		// A file whose name starts with `p` is no file of globals.
+		const programs: Record<string, string>[] = [
+			// Three, each reading what the next exports.
+			{
+				"/a.ts":
+					"import { b } from './b'; export const a = 1; declare global { const x: typeof b; }",
+				"/b.ts":
+					"import { c } from './c'; export const b = c; declare global { const y: 1; }",
+				"/c.ts":
+					"import { a } from './a'; export const c = a; declare global { const z: 1; }",
+			},
+
+			// Each names what the others give, so one turn would not do.
+			{
+				"/a.ts":
+					"import { b } from './b'; export const a = b; declare global { interface A { b: B; c: C; own: typeof b } const viaA: [B, C]; }",
+				"/b.ts":
+					"import { c } from './c'; export const b = c; declare global { interface B { a: A; c: C; own: typeof c } const viaB: [A, C]; }",
+				"/c.ts":
+					"import { a } from './a'; export const c = a; declare global { interface C { a: A; b: B; own: typeof a } const viaC: [A, B]; }",
+			},
+
+			// One names the rest, and takes the turn where it is made last.
+			{
+				"/a.ts":
+					"import { b } from './b'; export const a = b; declare global { interface A { b: B; c: C; own: typeof b } const viaA: [B, C]; }",
+				"/b.ts":
+					"import { c } from './c'; export const b = c; declare global { interface B { own: typeof c } }",
+				"/c.ts":
+					"import { a } from './a'; export const c = a; declare global { interface C { own: typeof a } }",
+			},
+
+			// Three that add to one interface, and read it.
+			{
+				"/a.ts":
+					"import { b } from './b'; export const a = 1; declare global { interface Settings { a: typeof b } const s: Settings; }",
+				"/b.ts":
+					"import { c } from './c'; export const b = 2; declare global { interface Settings { b: typeof c } }",
+				"/c.ts":
+					"import { a } from './a'; export const c = 3; declare global { interface Settings { c: typeof a } }",
+			},
+
+			// One reads a type of the next that names what the next gives.
+			{
+				"/a.ts":
+					"import { b } from './b'; export const a = b; export const q = gb; declare global { interface A { b: B } const ga: B['own']; }",
+				"/b.ts":
+					"import { c } from './c'; export const b = 2; declare global { interface B { own: typeof c } const gb: typeof c; }",
+				"/c.ts":
+					"import { a } from './a'; export const c: GC = null!; export const d: GC['own'] = a; declare global { interface GC { own: typeof a; n: 1 } }",
+			},
+
+			// Through files between, with files of globals apart.
+			{
+				"/a.ts":
+					"import { m } from './pm'; export const a = 1; declare global { const x: typeof m; const early: Early; }",
+				"/b.ts":
+					"import { n } from './pn'; export const b = n; declare global { const y: typeof n; interface B { e: Early } }",
+				"/c.ts":
+					"import { a } from './a'; export const c = 2; declare global { const z: typeof a; interface C { n: 1 } }",
+				"/pm.ts":
+					"import { b } from './b'; export const m = b; export const viaM: [B, C] = null!; export const w = [y, z];",
+				"/pn.ts": "import { c } from './c'; export const n = c;",
+				"/early.ts": "interface Early { e: 1 }",
+				"/user.ts": "declare const u: [typeof x, typeof y, B, C];",
+			},
+
+			// Two of them import a file of globals outside the ring.
+			{
+				"/a.ts":
+					"import { b } from './b'; export const a = 1; declare global { const x: typeof b; const viaBase: Base; }",
+				"/b.ts":
+					"import { c } from './c'; import { base } from './base'; export const b = [base, c]; declare global { const y: typeof c; }",
+				"/c.ts":
+					"import { a } from './a'; import { base } from './base'; export const c = [base, a]; declare global { const z: Base; }",
+				"/base.ts":
+					"export const base = 3; declare global { interface Base { n: 1 } }",
+			},
+
+			// Four, and files that read their globals at every point.
+			{
+				"/a.ts":
+					"import { f } from './pf'; import { b } from './b'; import { h } from './ph'; export const a = [f, h, b, gb, gc, gd]; declare global { const ga: 1; }",
+				"/b.ts":
+					"import { c } from './c'; export const b = [c, ga]; declare global { const gb: 2; }",
+				"/c.ts":
+					"import { g } from './pg'; import { d } from './d'; export const c = [d, g]; declare global { const gc: 3; }",
+				"/d.ts":
+					"import { a } from './a'; export const d = [a, ga]; declare global { const gd: 4; }",
+				"/pf.ts": "export const f = [ga];",
+				"/pg.ts": "export const g = [ga];",
+				"/ph.ts":
+					"export const h = [ga, gb, gc, gd]; export const t: [typeof gb] = null!;",
+			},
+
+			// Two, and a file made before one of them that names its globals.
+			{
+				"/a.ts":
+					"import { f } from './pf'; import { b } from './b'; export const a = [f, b]; declare global { const x: typeof b; }",
+				"/b.ts":
+					"import { a } from './a'; export const b = a; declare global { interface Y { n: 1 } const y: Y; }",
+				"/pf.ts":
+					"export const f: [Y, Y] = null!; export const g = [y]; export let h: Y['n'];",
+			},
+
+			// Two, one of which reads its own globals.
+			{
+				"/a.ts":
+					"import { b } from './b'; export const a = b; declare global { const x: typeof b; }",
+				"/b.ts":
+					"import { a } from './a'; export const b: [Y, Y] = null!; export const g = [y, a]; export let h: Y['n']; declare global { interface Y { n: 1 } const y: Y; }",
+			},
+		];
+
+		for (const sources of programs) {
+			const listed = Object.keys(sources).filter(
+				id => !id.startsWith("/p"),
+			);
+
+			for (const globals of ordersOf(listed)) {
+				const files = inferProgramTypes(
+					[],
+					hostOf(sources, { globals }).host,
+				);
+
+				// A module one of them declares leaves no plan.
+				const rounds = hostOf(
+					{
+						...sources,
+						"/mod.ts":
+							"declare module 'unused-zz' { export const v: 1; }",
+					},
+					{ globals: [...globals, "/mod.ts"] },
+				);
+				const whole = inferProgramTypes([], rounds.host);
+
+				for (const id of Object.keys(sources)) {
+					expect(
+						Array.from(new Uint8Array(files.get(id)!.types)),
+						`${id} of ${globals.join()}`,
+					).toEqual(Array.from(new Uint8Array(whole.get(id)!.types)));
+				}
+			}
+		}
+
+		/*
+		 * What the ring's globals are to a file that reads them. The
+		 * first is the type of what a file exports that was made
+		 * without the buffer of the one it imports, as in any ring.
+		 */
+		const { host } = hostOf(
+			{
+				...programs[0],
+				"/main.ts": "x; y; z;",
+			},
+			{ globals: ["/c.ts", "/a.ts", "/b.ts"] },
+		);
+
+		expect(
+			statements(inferProgramTypes(["/main.ts"], host).get("/main.ts")!),
+		).toEqual(["?", "1", "1"]);
+	});
+
 	it("are inferred once where they add to one interface, one importing another", () => {
 		/**
 		 * Every order of a list.
