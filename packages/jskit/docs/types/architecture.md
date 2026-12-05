@@ -1437,8 +1437,8 @@ was told the file is a declaration file, whose namespaces are all
 ambient; `Types` reads the file the same way unless it is told
 otherwise, since the buffer's claims hold for the file read that way.
 `TYPES_F_TYPE_EXPORTS`: the module may export a name as a type alone
-that its export record calls a value, which is said under
-[Exports](#exports).
+that its export record calls a value and does not mark
+`EXF_TYPE_ONLY`, which is said under [Exports](#exports).
 
 ```text
 header          29 words                  TYPES_H_*
@@ -1558,12 +1558,20 @@ that is not always what the file exports of it: `export type { C }` of
 a class exports the type and no value, and the record of `C` says both.
 Nothing that imports the name by name is misled, since a value read of
 it is an error the checker reports. The list of a namespace import's
-names is the one reader that has to know, so the header says it for the
-whole file, `TYPES_F_TYPE_EXPORTS`, where it may be so: the module
-writes `export type` on a statement or a name; it exports, in a list
-or by default, a name it imported with `import type`, by `import =`,
-or from a file whose buffer has the bit; or it exports again, by name or
-with `export *`, from such a file. The names are matched as written,
+names is the reader that has to know, with the object `export * as ns`
+makes of a module. A name written so in a list, `export type { C }` or
+`export { type C }`, with a source or without, says it on its own
+record: `EXF_TYPE_ONLY`, beside the bits that say what the name is. A
+record copied from another file's buffer keeps the bit, so it passes
+through `export { C } from`, `export *`, and an import exported again.
+Both readers leave such a name out. Where no record can say, the
+header says it for the whole file, `TYPES_F_TYPE_EXPORTS`: the module
+writes `export type *`; it exports, in a list or by default, a name it
+imported with `import type`, by `import =`, or from a file whose
+buffer has the bit; it exports again, by name or with `export *`, from
+such a file; or it writes `export type` of a name already listed, which
+has no record of its own. With the bit, the list of names is `null` and
+the object is inexact. The names are matched as written,
 which is exact at the top level of a module, where nothing shadows an
 import. `export * as ns` passes nothing on: the namespace is a value
 whatever is in it. Without the bit, a record that says value exports
@@ -2954,7 +2962,8 @@ So the list is read straight from the buffer `Types` is given under
 the specifier in its `imports` option, each record with `EXF_VALUE`
 by its name. It is `null` wherever the buffer may not be the whole
 answer: none was given; the file is no module, or declares one by name;
-its header has `TYPES_F_TYPE_EXPORTS`; a record has no meaning bit,
+its header has `TYPES_F_TYPE_EXPORTS`; a record has no meaning bit
+and no `EXF_TYPE_ONLY`, which is skipped whatever else it says,
 which says "not known" — a name exported again from a file no buffer
 was given for, or `export import`; an `export *` leads to a file it
 was not given; or this file, or one of the `globals`, declares a

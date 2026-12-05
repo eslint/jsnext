@@ -164,6 +164,13 @@ pub const EXF_GLOBAL: u32 = 32;
 /// so: a record that exports it again, or under another name, does not.
 pub const EXF_SYMBOL: u32 = 64;
 
+/// The name is exported as a type alone, `export type { C }` or
+/// `export { type C }`, whatever the bits beside this one say the name
+/// is: a class exported so is still a value and a type, and can be
+/// named in a type query, but is no value an importing file can use and
+/// no member of the module as an object.
+pub const EXF_TYPE_ONLY: u32 = 128;
+
 /// Words per type record.
 pub const TYPE_WORDS: usize = 8;
 pub const TY_FLAGS: usize = 0;

@@ -1426,6 +1426,10 @@ pub struct TypesWalker<'a, 'b> {
     /// The names already listed as exports.
     exported: HashSet<Vec<u16>>,
 
+    /// `EXF_TYPE_ONLY` while the export being listed is written
+    /// `export type`, on its statement or its name, and `0` otherwise.
+    type_only: u32,
+
     /// Each name the file exports from a symbol of its own, to where its
     /// export is listed and to that symbol.
     exported_at: HashMap<Vec<u16>, (u32, u32)>,
@@ -1766,6 +1770,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             fixed: None,
             default_export: TYPE_NONE,
             exported: HashSet::new(),
+            type_only: 0,
             returns: None,
             returns_bare: false,
             return_value: 0,
@@ -2431,7 +2436,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         ast.literal_string(exported).to_vec()
                     };
 
+                    self.mark_type_only(statement, specifier, &name);
                     self.export(name, symbol as u32, PART_WHOLE);
+                    self.type_only = 0;
                 }
             }
         } else {
@@ -2461,6 +2468,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 };
                 let name = self.builder.intern(&there) + 1;
 
+                self.mark_type_only(statement, specifier, &here);
+
                 match (source, found) {
                     (Some(source), Some(entry)) => {
                         self.reexport(here, source, entry, module, name);
@@ -2468,6 +2477,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     // The other file's to describe, and not described.
                     _ => self.export_foreign(here, module, name, 0),
                 }
+
+                self.type_only = 0;
             }
         }
     }
@@ -2612,6 +2623,24 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.export_stars(&stars, &star_specifiers);
     }
 
+    /// Notes, for the export about to be listed, whether it is written
+    /// `export type`: on the statement, or on the one name. A name
+    /// already listed gets no record to say so on, and the file as a
+    /// whole says it instead.
+    fn mark_type_only(&mut self, statement: u32, specifier: u32, name: &[u16]) {
+        let ast = self.ast;
+
+        if (ast.flags(statement) | ast.flags(specifier)) & NF_TYPE_ONLY == 0 {
+            return;
+        }
+
+        if self.exported.contains(name) {
+            self.builder.mark_type_exports();
+        } else {
+            self.type_only = EXF_TYPE_ONLY;
+        }
+    }
+
     /// Lists a name another file exports and no buffer here describes: the
     /// name, where it comes from, and what is certain of it all the same.
     fn export_foreign(&mut self, name: Vec<u16>, source: u32, source_name: u32, flags: u32) {
@@ -2622,8 +2651,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let id = self.builder.intern(&name);
 
         self.exported.insert(name);
-        self.builder
-            .add_export(id, TYPE_NONE, TYPE_NONE, 0, flags, source, source_name);
+        self.builder.add_export(
+            id,
+            TYPE_NONE,
+            TYPE_NONE,
+            0,
+            flags | self.type_only,
+            source,
+            source_name,
+        );
     }
 
     /// Lists an `export * from` whose names this buffer does not hold: a
@@ -3856,6 +3892,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         } else {
             0
         } | if made { EXF_SYMBOL } else { 0 }
+            | self.type_only
             | meaning;
         let index = self
             .builder
@@ -17883,10 +17920,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         source
     }
 
-    /// Whether the module may export a name as a type alone: it writes
-    /// `export type`, on a statement or on one name; it exports a name
-    /// it imported with `import type`, by `import =`, or from a file
-    /// that may do the same; or it exports again from such a file. The
+    /// Whether the module may export a name as a type alone that its
+    /// record does not say so of: it writes `export type *`; it exports
+    /// a name it imported with `import type`, by `import =`, or from a
+    /// file that may do the same; or it exports again from such a file.
+    /// A name written `export type` in a list, on the statement or on
+    /// the one name, has `EXF_TYPE_ONLY` on its record instead. The
     /// names are matched as written, which is exact at the top level of
     /// a module: nothing there shadows an import.
     fn exports_types(&self, list: u32, size: u32) -> bool {
@@ -17954,9 +17993,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 N_EXPORT_NAMED_DECLARATION if declaration == 0 => {
                     let from = ast.field(statement, NODE_C);
 
-                    if (ast.flags(statement) & NF_TYPE_ONLY) != 0
-                        || (from != 0 && self.source_exports_types(from))
-                    {
+                    if from != 0 && self.source_exports_types(from) {
                         return true;
                     }
 
@@ -17966,10 +18003,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         let specifier = ast.raw_list_item(specifiers, j);
                         let local = ast.field(specifier, NODE_A);
 
-                        if (ast.flags(specifier) & NF_TYPE_ONLY) != 0
-                            || (from == 0
-                                && ast.kind(local) == N_IDENTIFIER
-                                && typed.contains(&ast.name(local).to_vec()))
+                        if from == 0
+                            && ast.kind(local) == N_IDENTIFIER
+                            && typed.contains(&ast.name(local).to_vec())
                         {
                             return true;
                         }
@@ -18078,7 +18114,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             value,
             declared,
             pool,
-            if carries { flags } else { flags & !EXF_SYMBOL },
+            (if carries { flags } else { flags & !EXF_SYMBOL }) | self.type_only,
             module,
             source_name,
         );
@@ -18097,20 +18133,29 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let entered = self.enter_copy(source);
         let mut names: Vec<u32> = Vec::new();
         let mut values: Vec<u32> = Vec::new();
-        let mut inexact = false;
+
+        // A name may be exported as a type alone and not say so.
+        let mut inexact = types.exports_types();
 
         self.copying = true;
 
         // Every member's type first, so that the run is contiguous. A
         // name that is a value is a member whatever is known of its
-        // type, and one that is a type or a namespace of types is none.
-        // The object does not hold every member where the module assigns
-        // what it exports, exports all of a file no buffer was given
-        // for, or exports a name that is not known to be either.
+        // type, and one that is a type or a namespace of types is none,
+        // as is one exported as a type alone. The object does not hold
+        // every member where the module assigns what it exports, exports
+        // all of a file no buffer was given for, or exports a name that
+        // is not known to be either.
         for &i in types.entries() {
             let exported = types.string(types.export_field(i, EX_NAME));
             let meaning =
                 types.export_field(i, EX_FLAGS) & (EXF_VALUE | EXF_TYPE | EXF_NAMESPACE);
+
+            if (types.export_field(i, EX_FLAGS) & EXF_TYPE_ONLY) != 0
+                && !is_ascii_name(exported, EXPORT_STAR)
+            {
+                continue;
+            }
 
             if is_ascii_name(exported, EXPORT_ASSIGN)
                 || is_ascii_name(exported, EXPORT_STAR)

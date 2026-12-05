@@ -1082,5 +1082,41 @@
     "main.ts": "import { theirs, I } from \"./mid\";\ndeclare const i: I;\ni[theirs];",
     "mid.ts": "export * from \"./made\";\nexport const theirs = \"a\";",
     "made.ts": "export const theirs: unique symbol = Symbol();\nexport interface I { [theirs]: 1; a: 2 }"
+  },
+  {
+    "main.ts": "import * as ns from './other';\nns;\nns.a;\nns.f;",
+    "other.ts": "export class C { c = 1 }\nexport const a = 1;\nclass D {}\nexport type { D };\nexport function f() {}\nexport const z = 2;"
+  },
+  {
+    "main.ts": "import * as ns from './other';\nns;\nns.E;",
+    "other.ts": "export const a = 1;\nclass D {}\nenum E { x }\nexport { type D, E, type E as T };\nexport { D as Made };\nexport const z = 2;"
+  },
+  {
+    "main.ts": "import * as ns from './other';\nns;\nns.M;",
+    "other.ts": "export type { K } from './far';\nexport { type L, M } from './far';\nexport const z = 2;",
+    "far.ts": "export class K {}\nexport class L {}\nexport class M {}"
+  },
+  {
+    "main.ts": "import * as ns from './mid';\nns;\nns.a;",
+    "mid.ts": "export * from './other';\nexport const m = 1;",
+    "other.ts": "export const a = 1;\nclass D {}\nexport type { D };"
+  },
+  {
+    "main.ts": "import * as ns from './mid';\nns;",
+    "mid.ts": "import { D, a } from './other';\nexport { D, a };\nexport { D as D2 } from './other';",
+    "other.ts": "export const a = 1;\nclass D {}\nexport type { D };"
+  },
+  {
+    "main.ts": "import { inner } from './mid';\ninner;\ninner.a;",
+    "mid.ts": "export * as inner from './other';",
+    "other.ts": "export const a = 1;\nclass D {}\nexport type { D };"
+  },
+  {
+    "main.ts": "import * as ns from './other';\nns;\nns.z;",
+    "other.ts": "namespace N { export const v = 1 }\nenum E { x }\nfunction f() {}\nconst c = 1;\ninterface I { a: 1 }\nexport type { N, E, f, c, I };\nclass D {}\nexport type { D as default };\nexport const z = 2;"
+  },
+  {
+    "main.ts": "import { D, a } from './other';\ndeclare const d: D;\nd;\nd.k;\na;",
+    "other.ts": "export const a = 1;\nclass D { k = 1 }\nexport type { D };"
   }
 ]

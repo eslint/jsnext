@@ -283,6 +283,7 @@ import {
 	EXPORT_ASSIGN,
 	EXF_GLOBAL,
 	EXF_SYMBOL,
+	EXF_TYPE_ONLY,
 	EXF_MODULE,
 	EXF_TYPE,
 	EXF_VALUE,
@@ -2082,6 +2083,12 @@ export class TypesWalker {
 	#exported = new Set<string>();
 
 	/**
+	 * `EXF_TYPE_ONLY` while the export being listed is written
+	 * `export type`, on its statement or its name, and `0` otherwise.
+	 */
+	#typeOnly = 0;
+
+	/**
 	 * Each name the file exports from a symbol of its own, to where its
 	 * export is listed and to that symbol.
 	 */
@@ -3148,13 +3155,14 @@ export class TypesWalker {
 				const symbol = this.#resolvedSymbol(local, RF_VALUE);
 
 				if (symbol !== -1) {
-					this.#export(
+					const name =
 						reader.kind(exported) === N_Identifier
 							? this.#ast.name(exported)
-							: this.#ast.literalString(exported),
-						symbol,
-						PART_WHOLE,
-					);
+							: this.#ast.literalString(exported);
+
+					this.#markTypeOnly(statement, specifier, name);
+					this.#export(name, symbol, PART_WHOLE);
+					this.#typeOnly = 0;
 				}
 			}
 		} else {
@@ -3181,13 +3189,45 @@ export class TypesWalker {
 					source === null ? -1 : source.types.exportOf(there);
 				const name = this.#builder.intern(there) + 1;
 
+				this.#markTypeOnly(statement, specifier, here);
+
 				if (source !== null && entry !== -1) {
 					this.#reexport(here, source, entry, module, name);
 				} else {
 					// The other file's to describe, and not described.
 					this.#exportForeign(here, module, name, 0);
 				}
+
+				this.#typeOnly = 0;
 			}
+		}
+	}
+
+	/**
+	 * Notes, for the export about to be listed, whether it is written
+	 * `export type`: on the statement, or on the one name. A name
+	 * already listed gets no record to say so on, and the file as a
+	 * whole says it instead.
+	 * @param statement The `ExportNamedDeclaration` node.
+	 * @param specifier The `ExportSpecifier` node.
+	 * @param name The name it is exported under.
+	 * @returns Nothing.
+	 */
+	#markTypeOnly(statement: number, specifier: number, name: string): void {
+		const reader = this.#reader;
+
+		if (
+			((reader.flags(statement) | reader.flags(specifier)) &
+				NF_TYPE_ONLY) ===
+			0
+		) {
+			return;
+		}
+
+		if (this.#exported.has(name)) {
+			this.#builder.markTypeExports();
+		} else {
+			this.#typeOnly = EXF_TYPE_ONLY;
 		}
 	}
 
@@ -3362,10 +3402,12 @@ export class TypesWalker {
 	}
 
 	/**
-	 * Whether the module may export a name as a type alone: it writes
-	 * `export type`, on a statement or on one name; it exports a name
-	 * it imported with `import type`, by `import =`, or from a file
-	 * that may do the same; or it exports again from such a file. The
+	 * Whether the module may export a name as a type alone that its
+	 * record does not say so of: it writes `export type *`; it exports
+	 * a name it imported with `import type`, by `import =`, or from a
+	 * file that may do the same; or it exports again from such a file.
+	 * A name written `export type` in a list, on the statement or on
+	 * the one name, has `EXF_TYPE_ONLY` on its record instead. The
 	 * names are matched as written, which is exact at the top level of
 	 * a module: nothing there shadows an import.
 	 * @param list The program's statement list.
@@ -3452,10 +3494,7 @@ export class TypesWalker {
 
 					const from = reader.field(statement, NODE_C);
 
-					if (
-						(reader.flags(statement) & NF_TYPE_ONLY) !== 0 ||
-						(from !== 0 && this.#sourceExportsTypes(from))
-					) {
+					if (from !== 0 && this.#sourceExportsTypes(from)) {
 						return true;
 					}
 
@@ -3467,10 +3506,9 @@ export class TypesWalker {
 						const local = reader.field(specifier, NODE_A);
 
 						if (
-							(reader.flags(specifier) & NF_TYPE_ONLY) !== 0 ||
-							(from === 0 &&
-								reader.kind(local) === N_Identifier &&
-								typed.has(this.#ast.name(local)))
+							from === 0 &&
+							reader.kind(local) === N_Identifier &&
+							typed.has(this.#ast.name(local))
 						) {
 							return true;
 						}
@@ -3526,7 +3564,7 @@ export class TypesWalker {
 			TYPE_NONE,
 			TYPE_NONE,
 			0,
-			flags,
+			flags | this.#typeOnly,
 			source,
 			sourceName,
 		);
@@ -4859,6 +4897,7 @@ export class TypesWalker {
 					this.#madeSymbolNames().get(symbol) === name
 						? EXF_SYMBOL
 						: 0) |
+					this.#typeOnly |
 					meaning,
 				source,
 				sourceName,
@@ -21161,7 +21200,7 @@ export class TypesWalker {
 			value,
 			type,
 			parameters.length === 0 ? 0 : builder.poolList(parameters),
-			carries ? flags : flags & ~EXF_SYMBOL,
+			(carries ? flags : flags & ~EXF_SYMBOL) | this.#typeOnly,
 			module,
 			sourceName,
 		);
@@ -21192,7 +21231,9 @@ export class TypesWalker {
 		const known = source.known;
 		const names: number[] = [];
 		const types: number[] = [];
-		let inexact = false;
+
+		// A name may be exported as a type alone and not say so.
+		let inexact = source.types.exportsTypes;
 
 		source.known = source.rewritten;
 		this.#copying = true;
@@ -21200,10 +21241,11 @@ export class TypesWalker {
 		/*
 		 * Every member's type first, so that the run is contiguous. A
 		 * name that is a value is a member whatever is known of its
-		 * type, and one that is a type or a namespace of types is none.
-		 * The object does not hold every member where the module assigns
-		 * what it exports, exports all of a file no buffer was given
-		 * for, or exports a name that is not known to be either.
+		 * type, and one that is a type or a namespace of types is none,
+		 * as is one exported as a type alone. The object does not hold
+		 * every member where the module assigns what it exports, exports
+		 * all of a file no buffer was given for, or exports a name that
+		 * is not known to be either.
 		 */
 		const entries = source.types.entries;
 
@@ -21214,6 +21256,14 @@ export class TypesWalker {
 			const meaning =
 				foreign.exportField(entries[i], EX_FLAGS) &
 				(EXF_VALUE | EXF_TYPE | EXF_NAMESPACE);
+
+			if (
+				(foreign.exportField(entries[i], EX_FLAGS) & EXF_TYPE_ONLY) !==
+					0 &&
+				exported !== EXPORT_STAR
+			) {
+				continue;
+			}
 
 			if (
 				exported === EXPORT_ASSIGN ||
