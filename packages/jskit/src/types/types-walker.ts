@@ -10390,13 +10390,14 @@ export class TypesWalker {
 	 * A member read off a class's or an interface's record, with what
 	 * another declaration of the name adds: a class and an interface of
 	 * one name are one type. A member two of them declare is the first
-	 * declaration's for a property, as the checker reads it, which
-	 * reports the others, and a set of overloads for a method, the
-	 * signatures of each in the declarations' order — but for an
-	 * optional member, which may be absent, an accessor, a method
-	 * beside a property, and for an interface declared on both sides
-	 * of the class, whose record does not keep that order. One that a
-	 * declaration writes and another inherits is not read.
+	 * declaration's where that one writes a property, optional or not,
+	 * as the checker reads it, which reports the others, and a set of
+	 * overloads for a method, the signatures of each in the
+	 * declarations' order — but for an optional method, which may be
+	 * absent, an accessor, a method before a property, and for an
+	 * interface declared on both sides of the class, whose record does
+	 * not keep that order. One that a declaration writes and another
+	 * inherits is not read.
 	 * @param type The record's type ID.
 	 * @param found What the record itself answered.
 	 * @param name The member's name.
@@ -10420,6 +10421,7 @@ export class TypesWalker {
 		const own = flags !== -1;
 		const parts = own ? [found] : [];
 		const writers = own ? [type] : [];
+		const kinds = own ? [flags] : [];
 		let every = own ? flags : TMF_METHOD;
 		let any = own ? flags : 0;
 
@@ -10433,6 +10435,7 @@ export class TypesWalker {
 					((every | theirs) & TMF_OPTIONAL);
 				any |= theirs;
 				writers.push(companions[i]);
+				kinds.push(theirs);
 				parts.push(
 					generic ? this.#recast(companions[i], type, other) : other,
 				);
@@ -10462,9 +10465,10 @@ export class TypesWalker {
 			return TYPE_NONE;
 		}
 
-		// Properties all: the first written is the one read.
-		if (any === 0) {
+		// The first written is the one read, where it is a property.
+		if ((any & (TMF_GETTER | TMF_SETTER)) === 0) {
 			let first = TYPE_NONE;
+			let kind = 0;
 			let start = -1;
 
 			for (let i = 0; i < parts.length; i++) {
@@ -10479,10 +10483,13 @@ export class TypesWalker {
 				if (start === -1 || at < start) {
 					start = at;
 					first = parts[i];
+					kind = kinds[i];
 				}
 			}
 
-			return first;
+			if ((kind & TMF_METHOD) === 0) {
+				return first;
+			}
 		}
 
 		// Methods all, none of them optional, in the order they are read.

@@ -3473,13 +3473,15 @@ together, outermost first.
   an interface extends. A member two of them declare is an error for a
   property, which the checker reads as the first declaration's — so
   `#withCompanions()` answers the one whose declaration,
-  `#companionNodes`, starts first — and a set of overloads for a method:
+  `#companionNodes`, starts first, where that one writes a property,
+  whatever the others write and whether or not any is optional — and
+  a set of overloads for a method:
   `#joinedOverloads()` makes one function of each record's signatures
   in the declarations' order, a later declaration's tried first, and
   declines where a parameter is typed as a literal. Only what the
   records themselves list counts — a member one writes and another
-  inherits is not answered — and neither is a method beside a property,
-  an optional member or an accessor beside another, nor any member of
+  inherits is not answered — and neither is a method before a property,
+  an optional method or an accessor beside another, nor any member of
   an interface declared on both sides of the class, whose one record
   does not keep the order the checker lists the signatures in. The
   queries make the same function for `getPropertyTypeId()`, beside

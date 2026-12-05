@@ -237,7 +237,7 @@ package, or imported from a file — the same three-way provenance
     first — `{ (number): number; (string): string; }` for
     `m(a: string): string` in the block beside a script's
     `m(a: number): number`. It is `TYPE_NONE` where the overloads are
-    not all known: an optional method, a method beside a property, a
+    not all known: an optional method, a method before a property, a
     parameter typed as a literal, a name with type parameters, and a
     global two scripts declare, whose copy holds what the first of
     them writes.
@@ -928,10 +928,15 @@ mixin(Base)`, answers with the instance type of the class
           an `A<string>`. A property both declare is an error the checker
           reads as the first declaration's, and so is it read:
           `1` for `x.a` with `class A { a: 1 = 1 }` before
-          `interface A { a: number }`. `getPropertyTypeId()` answers the same
+          `interface A { a: number }`. The first declaration's property
+          is the one read whatever the others write under the name,
+          a property or a method, optional or not, and it may be
+          absent where it is optional itself: `number | undefined`
+          for `x.a` with `class X { a?: number }` before
+          `interface X { a: number }`. `getPropertyTypeId()` answers the same
           for each, but for a method both declare under a name with
-          type parameters, which is `TYPE_NONE`. Neither answers for a method beside a property, an
-          optional member or an accessor beside another, one a declaration writes and another
+          type parameters, which is `TYPE_NONE`. Neither answers for a method before a property, an
+          optional method or an accessor beside another, one a declaration writes and another
           inherits, overloads with a parameter typed as a literal, or
           anything across declarations whose type parameters differ.
           A method both declare is not answered, and the names are

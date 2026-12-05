@@ -8152,6 +8152,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let own = flags != -1;
         let mut parts: Vec<u32> = if own { vec![found] } else { Vec::new() };
         let mut writers: Vec<u32> = if own { vec![type_id] } else { Vec::new() };
+        let mut kinds: Vec<i64> = if own { vec![flags] } else { Vec::new() };
         let mut every = if own { flags } else { i64::from(TMF_METHOD) };
         let mut any = if own { flags } else { 0 };
         let mut found = found;
@@ -8165,6 +8166,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     | ((every | theirs) & i64::from(TMF_OPTIONAL));
                 any |= theirs;
                 writers.push(companion);
+                kinds.push(theirs);
                 parts.push(if generic {
                     self.recast(companion, type_id, other)
                 } else {
@@ -8196,9 +8198,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return TYPE_NONE;
         }
 
-        // Properties all: the first written is the one read.
-        if any == 0 {
+        // The first written is the one read, where it is a property.
+        if (any & i64::from(TMF_GETTER | TMF_SETTER)) == 0 {
             let mut first = TYPE_NONE;
+            let mut kind: i64 = 0;
             let mut start: Option<u32> = None;
 
             for (i, part) in parts.iter().enumerate() {
@@ -8210,10 +8213,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 if start.is_none_or(|known| at < known) {
                     start = Some(at);
                     first = *part;
+                    kind = kinds[i];
                 }
             }
 
-            return first;
+            if (kind & i64::from(TMF_METHOD)) == 0 {
+                return first;
+            }
         }
 
         // Methods all, none of them optional, in the order they are read.
