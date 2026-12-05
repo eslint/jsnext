@@ -1691,5 +1691,9 @@
   {
     "lib.ts": "interface Shared { m?(a: number): number; n(a: number): number }\n",
     "main.ts": "declare global { interface Shared { m(a: string): string; n?(a: string): string } }\ndeclare const s: Shared;\ns;\ns.m;\ns.n;\nexport {};\n"
+  },
+  {
+    "pkg.d.ts": "declare module \"pkg\" {\n\texport function f(a: 1): 1;\n\texport function h(a: \"x\"): 1;\n\texport function k(a: 1 | 2): 1;\n\texport function on(e: string): 1;\n\texport function n(a: null): 1;\n\texport function m(a: string, b: true): 1;\n}\ndeclare module \"pkg\" {\n\texport function f(a: 2): 2;\n\texport function h(a: string): 2;\n\texport function k(a: number): 2;\n\texport function on(e: \"close\"): 2;\n\texport function on(e: \"open\"): 3;\n\texport function n(a?: 1): 2;\n\texport function m(a: number, b: boolean): 2;\n}\ndeclare module \"pkg\" {\n\texport function on(e: number): 4;\n\texport function f(a: string): 3;\n}\n",
+    "main.ts": "import { f, h, k, on, n, m } from \"pkg\";\nf;\nh;\nk;\non;\nn;\nm;\nk(1);\nk(3);\non(1);\nm(1, false);\nf(\"s\");\n"
   }
 ]

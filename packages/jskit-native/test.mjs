@@ -400,6 +400,23 @@ x; b.d; N.v; L.y; L.z;`,
 		}
 	});
 
+	test("inferTypes parity: functions two blocks declare with a literal parameter", () => {
+		const scripts = [
+			'declare module "pkg" { function lit(a: 1): 1; function on(e: string): 1; function k(a: 1 | 2): 1; function n(a: null): 1; }\ndeclare module "pkg" { function lit(a: 2): 2; function on(e: "close"): 2; function on(e: "open"): 3; function k(a: number): 2; function n(a?: 1): 2; }\ndeclare module "pkg" { function on(e: number): 4; function lit(a: string): 3; }',
+		];
+
+		for (const code of scripts) {
+			const parsed = jskit.parse(code);
+
+			assertParity(() =>
+				jskit.inferTypes(
+					parsed,
+					jskit.analyze(parsed, { sourceType: "script" }),
+				),
+			);
+		}
+	});
+
 	test("inferTypes parity: a tuple that only spreads", () => {
 		const programs = [
 			"declare const a: [1, ...Later]; type Later = [2, 3]; a.length; a[1]; a; declare const b: [1, ...A]; type A = B; type B = [2, 3]; b.length; b[2]; b; declare const c: [...Cyc]; type Cyc = [1, ...Cyc]; c; declare const g: [1, ...G<string>]; type G<T> = [T, T]; g.length; g; declare const r: readonly [...RO]; type RO = [1, 2]; r.length; r; declare const s: [...Arr, 1]; type Arr = string[]; s; s.length; declare const o: [1, ...Opt]; type Opt = [2?, 3?]; o.length; o;",

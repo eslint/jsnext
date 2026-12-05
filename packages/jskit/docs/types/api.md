@@ -445,8 +445,12 @@ What to know before reaching for it:
   is one that two blocks of one script both declare, in the blocks'
   order, unless a block lists what it exports, `export { f }`. A
   variable or a class two declare is not joined, and neither is a
-  function with a parameter typed as a literal, a deprecated one, or
-  one a block also declares a namespace or a type under.
+  deprecated function, one a block also declares a namespace or a
+  type under, or one with a parameter typed as a literal that two
+  scripts declare: the checker tries such a signature first, and
+  only the script that writes it can say which those are. Two blocks
+  of one script are read by that script, so there the function is
+  joined.
 - **A package that declares itself with `declare module "name"`** has no
   file a specifier resolves to, and is not read. `@types/node` is the
   common case.
