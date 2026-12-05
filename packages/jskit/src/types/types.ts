@@ -3076,11 +3076,12 @@ export class Types<TNode extends number = number> {
 	 * declarations are written, and a call tries a later declaration's
 	 * first. A member the first declaration writes as a property is
 	 * that property, as the checker reads it, which reports the others.
+	 * A method any of them writes as optional may be absent, whatever
+	 * the others write: the overloads, or `undefined`.
 	 * @param parts The records of the type's declarations.
 	 * @param name The member's name.
 	 * @returns The member's type ID, or `TYPE_NONE`: for a method before
-	 *      a property, in another declaration or its own, an optional
-	 *      method, which may be absent, an
+	 *      a property, in another declaration or its own, an
 	 *      accessor, a signature with a parameter typed as a literal,
 	 *      which a call tries before the others, and declarations whose
 	 *      order is not the records'.
@@ -3146,7 +3147,7 @@ export class Types<TNode extends number = number> {
 			return buffer.memberField(found[0].member, TM_TYPE);
 		}
 
-		if (every !== TMF_METHOD || any !== TMF_METHOD) {
+		if (every !== TMF_METHOD || (any & ~TMF_OPTIONAL) !== TMF_METHOD) {
 			return TYPE_NONE;
 		}
 
@@ -3231,7 +3232,11 @@ export class Types<TNode extends number = number> {
 			}
 		}
 
-		return buffer.overloaded(signatures, ordered, returns);
+		const overloads = buffer.overloaded(signatures, ordered, returns);
+
+		return (any & TMF_OPTIONAL) === 0
+			? overloads
+			: buffer.union([overloads, TYPE_UNDEFINED]);
 	}
 
 	/**

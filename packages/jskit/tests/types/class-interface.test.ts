@@ -281,18 +281,9 @@ declare class Q { q(): 1 } interface Q { q: 1 }
 declare const q: Q; q.q;
 declare class R { get v(): number } interface R { v: string }
 declare const r: R; r.v;
-declare class O { a?(): number } interface O { a(): number }
-declare const o: O; o.a;
 declare class P { m(x: string): string } interface P { m: () => void }
 declare const p: P; p.m; export {};`).map(text => text.split(" / ")[1]),
-		).toEqual([
-			"unknown",
-			"unknown",
-			"unknown",
-			"unknown",
-			"unknown",
-			"unknown",
-		]);
+		).toEqual(["unknown", "unknown", "unknown", "unknown", "unknown"]);
 	});
 
 	it("declines an interface declared on both sides of the class", () => {
@@ -432,15 +423,39 @@ class C { m(): 1 { return 1; } m?: string } declare const c: C; c.m; export {};`
 		]);
 	});
 
-	it("leaves them unanswered by name", () => {
+	it("answers by name for an optional method both declare", () => {
 		expect(
 			typed(`declare class O { m?(x: number): number } interface O { m(x: string): string }
 declare const o: O; o.m;
-declare class Q { q(): 1; q: 2 } interface Q { q(x: string): 3 }
-declare const q: Q; q.q; export {};`),
+class N { m(): 1 { return 1; } } interface N { m?(): 3 }
+declare const n: N; n.m;
+declare class B { m?(): 1 } interface B { m?(): 3 }
+declare const b: B; b.m;
+interface W { m(): 3 } declare class W { m?(): 1 }
+declare const w: W; w.m;
+declare class V { m?(a: string): 1; m?(a: number): 2 } interface V { m(): 3 }
+declare const v: V; v.m; export {};`),
 		).toEqual([
-			"{ (number): number; (string): string; } | undefined / unknown",
+			"{ (number): number; (string): string; } | undefined / { (number): number; (string): string; } | undefined",
+			"{ (): 1; (): 3; } | undefined / { (): 1; (): 3; } | undefined",
+			"{ (): 1; (): 3; } | undefined / { (): 1; (): 3; } | undefined",
+			"{ (): 3; (): 1; } | undefined / { (): 3; (): 1; } | undefined",
+			"{ (string): 1; (number): 2; (): 3; } | undefined / { (string): 1; (number): 2; (): 3; } | undefined",
+		]);
+	});
+
+	it("leaves a method before a property unanswered by name", () => {
+		expect(
+			typed(`declare class Q { q(): 1; q: 2 } interface Q { q(x: string): 3 }
+declare const q: Q; q.q;
+declare class G<T> { m?(x: T): 1 } interface G<T> { m(): T }
+declare const g: G<string>; g.m;
+declare class S { v?(): string } interface S { get v(): number }
+declare const s: S; s.v; export {};`),
+		).toEqual([
 			"() => 1 / unknown",
+			"{ (string): 1; (): string; } | undefined / unknown",
+			"unknown / unknown",
 		]);
 	});
 
