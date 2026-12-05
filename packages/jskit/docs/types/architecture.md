@@ -2470,10 +2470,25 @@ and that is decided per body, as the checker decides it. The names listed
 so far are kept per module, so two modules can export one name.
 
 A script that declares a module twice has two bodies and two scopes, and
-the module is listed once from both. A name both bodies declare is two
-scope symbols whose declarations the checker merges; no record here
+the module is listed once from both. The bodies are the blocks of one
+module as the blocks of a namespace are, so `#shareBlocks()` is handed
+the declarations of each name together, as it is the `declare global`
+blocks: an interface two of them declare is given one scope symbol and
+is one record with every body's members, a class one declares beside
+it is one type with it, and a namespace is one namespace. Each body
+decides by itself what it exports, so a body with a list of exports
+keeps what the list leaves out to itself. Any other name both bodies
+declare — a function, a variable, a class in each — is still two scope
+symbols whose declarations the checker merges; no record here
 describes the result, so the name is listed with no meaning bit and no
 type: "not known".
+
+An interface several blocks share has a list of type parameters for
+each declaration, in blocks whose scope symbols differ, so
+`#nameDeclaredParameters()` names them from `#sharedInterfaces` and
+not from the first symbol's definitions: a file that imports the
+interface replaces every declaration's `T`, where it once left the
+later blocks' standing.
 
 The reading side is `ForeignTypes.modules`: for each `EXF_MODULE` record,
 an index of its own over the same buffer, whose `entries` are the

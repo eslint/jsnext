@@ -1148,5 +1148,29 @@
   {
     "main.ts": "export {};\ndeclare global { interface Settings { m: (a: string) => string } }\ndeclare const s: Settings;\ns;\ns.m;",
     "g.ts": "interface Settings { m(a: number): number }"
+  },
+  {
+    "main.ts": "import { x, use, A, f, K } from \"pkg\";\nx; x.a; x.b; use(x); declare const a: A; a; a.b; a.a; f; new K().k; new K().j;",
+    "decl.d.ts": "declare module \"pkg\" { interface A { a: 1 } const x: A; function use(a: A): A; function f(a: 1): 1; class K { k: 1 } }\ndeclare module \"pkg\" { interface A { b: 2 } function f(a: 2): 2; interface K { j: 2 } }"
+  },
+  {
+    "main.ts": "import { x, G, n, w } from \"pkg\";\nx; x.c; declare const g: G<string>; g; g.v; g.w; n; n.p; n.q; w; w.d;",
+    "decl.d.ts": "declare module \"pkg\" { interface A { a: 1 } const x: A; interface G<T> { v: T } namespace NS { interface P { p: 1 } } const n: NS.P; }\ndeclare module \"pkg\" { interface A { b: 2 } interface G<T> { w: T[] } namespace NS { interface P { q: 2 } } }\ndeclare module \"pkg\" { interface A { c: 3 } }\ndeclare module \"other\" { interface A { d: 4 } const w: A; export { w }; }"
+  },
+  {
+    "main.ts": "import { x, A, y } from \"pkg\";\nx; x.a; x.b; declare const a: A; a; a.a; a.b; y; y.b;",
+    "decl.d.ts": "declare module \"pkg\" { interface A { a: 1 } const x: A; export { x, A }; }\ndeclare module \"pkg\" { interface A { b: 2 } const y: A; }"
+  },
+  {
+    "main.ts": "import { g, y } from \"pkg\";\ng; g.v; g.w; y.w;",
+    "decl.d.ts": "declare module \"pkg\" { interface G<T> { v: T } const y: G<2>; const g: G<string>; }\ndeclare module \"pkg\" { interface G<T> { w: T[] } }"
+  },
+  {
+    "main.ts": "import { G } from \"pkg\";\ndeclare const g: G<string>; g; g.v; g.w;",
+    "decl.d.ts": "declare module \"pkg\" { interface G<T> { v: T } }\ndeclare module \"pkg\" { interface G<T> { w: T[] } }"
+  },
+  {
+    "main.ts": "import { N, H } from \"./lib\";\ndeclare const g: N.G<string>; g; g.v; g.w; declare const h: H<string>; h.v; h.w;",
+    "lib.ts": "export declare namespace N { interface G<T> { v: T } }\nexport declare namespace N { interface G<T> { w: T[] } }\nexport interface H<T> { v: T }\nexport interface H<T> { w: T[] }"
   }
 ]

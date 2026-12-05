@@ -3146,6 +3146,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut first: HashMap<(bool, Vec<u16>), u32> = HashMap::new();
         let mut namespaces: Vec<(u32, Vec<u32>)> = Vec::new();
         let mut worldwide: Vec<u32> = Vec::new();
+        let mut modules: Vec<(Vec<u16>, Vec<u32>)> = Vec::new();
 
         for (i, &block) in blocks.iter().enumerate() {
             let list = self.block_list(block);
@@ -3187,17 +3188,35 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 // A block of no namespace the walk reads is read by itself,
                 // but for the `declare global` blocks written beside each
-                // other, which are the blocks of one namespace.
+                // other, which are the blocks of one namespace, and the
+                // declarations of one ambient module, `declare module
+                // "name"` written twice, which are the blocks of one
+                // module.
                 if found == -1 {
                     if kind != N_TS_MODULE_DECLARATION {
                         continue;
                     }
+
+                    let named = if ast.kind(id) == N_LITERAL
+                        && (ast.flags(statement) & NF_DECLARE) != 0
+                    {
+                        Some(ast.literal_string(id).to_vec())
+                    } else {
+                        None
+                    };
+                    let group = named
+                        .as_ref()
+                        .and_then(|name| modules.iter().position(|(known, _)| known == name));
 
                     if ast.kind(id) == N_IDENTIFIER
                         && ast.is_global_module(statement)
                         && worldwide.len() < 31
                     {
                         worldwide.push(statement);
+                    } else if let Some(at) = group.filter(|&at| modules[at].1.len() < 31) {
+                        modules[at].1.push(statement);
+                    } else if let (Some(name), None) = (named, group) {
+                        modules.push((name, vec![statement]));
                     } else {
                         self.share_blocks(&[statement], u32::from(inside));
                     }
@@ -3281,6 +3300,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // Every one of them is ambient.
         if !worldwide.is_empty() {
             self.share_blocks(&worldwide, (1u32 << worldwide.len()) - 1);
+        }
+
+        for (_, group) in modules {
+            self.share_blocks(&group, (1u32 << group.len()) - 1);
         }
     }
 
@@ -11485,9 +11508,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let count = scope_list_count(self.scope_words, defs_pool);
             let mut groups: Vec<Vec<u32>> = Vec::new();
 
-            for i in 0..count {
-                let def = scope_list_item(self.scope_words, defs_pool, i);
-                let node = self.node_at(scope_definition_field(self.scope_words, def, D_NODE));
+            // Every block's declaration, for an interface several share.
+            let shared = self.shared_interfaces.get(&symbol).cloned();
+            let lists = shared.as_ref().map_or(count, |nodes| nodes.len() as u32);
+
+            for i in 0..lists {
+                let node = match &shared {
+                    Some(nodes) => nodes[i as usize],
+                    None => {
+                        let def = scope_list_item(self.scope_words, defs_pool, i);
+
+                        self.node_at(scope_definition_field(self.scope_words, def, D_NODE))
+                    }
+                };
                 let kind = ast.kind(node);
 
                 if kind == N_CLASS_DECLARATION || kind == N_TS_INTERFACE_DECLARATION {

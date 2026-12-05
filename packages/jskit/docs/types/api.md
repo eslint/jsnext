@@ -183,7 +183,10 @@ package, or imported from a file — the same three-way provenance
     `declare global` blocks of one module are the blocks of one
     namespace: an interface two of them declare is one interface, a
     class beside it one type with it, and a namespace one namespace.
-    Any other name two of them declare is not typed.
+    Any other name two of them declare is not typed. So are the
+    declarations of one ambient module, `declare module "pkg"` written
+    twice in one script: an `A` both declare is read through an import
+    of `"pkg"` with the members of each.
 
     The module reads those names itself, too, with no buffer given: a
     use of `config` beside its own `declare global { const config }` is

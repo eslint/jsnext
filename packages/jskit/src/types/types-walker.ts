@@ -4017,6 +4017,7 @@ export class TypesWalker {
 		const first = new Map<string, number>();
 		const namespaces = new Map<number, number[]>();
 		const worldwide: number[] = [];
+		const modules = new Map<string, number[]>();
 
 		for (let i = 0; i < blocks.length; i++) {
 			const list = this.#blockList(blocks[i]);
@@ -4058,12 +4059,23 @@ export class TypesWalker {
 				/*
 				 * A block of no namespace the walk reads is read by itself,
 				 * but for the `declare global` blocks written beside each
-				 * other, which are the blocks of one namespace.
+				 * other, which are the blocks of one namespace, and the
+				 * declarations of one ambient module, `declare module
+				 * "name"` written twice, which are the blocks of one
+				 * module.
 				 */
 				if (symbol === -1) {
 					if (kind !== N_TSModuleDeclaration) {
 						continue;
 					}
+
+					const named =
+						reader.kind(id) === N_Literal &&
+						(reader.flags(statement) & NF_DECLARE) !== 0
+							? this.#ast.literalString(id)
+							: null;
+					const group =
+						named === null ? undefined : modules.get(named);
 
 					if (
 						reader.kind(id) === N_Identifier &&
@@ -4071,6 +4083,10 @@ export class TypesWalker {
 						worldwide.length < 31
 					) {
 						worldwide.push(statement);
+					} else if (group !== undefined && group.length < 31) {
+						group.push(statement);
+					} else if (named !== null && group === undefined) {
+						modules.set(named, [statement]);
 					} else {
 						this.#shareBlocks([statement], inside ? 1 : 0);
 					}
@@ -4150,6 +4166,10 @@ export class TypesWalker {
 		// Every one of them is ambient.
 		if (worldwide.length !== 0) {
 			this.#shareBlocks(worldwide, 2 ** worldwide.length - 1);
+		}
+
+		for (const group of modules.values()) {
+			this.#shareBlocks(group, 2 ** group.length - 1);
 		}
 	}
 
@@ -13685,10 +13705,15 @@ export class TypesWalker {
 			);
 			const groups: number[][] = [];
 
-			for (let i = 0; i < defs.length; i++) {
-				const node = this.#nodeAt(
-					scope.definitionField(defs[i], D_NODE),
-				);
+			// Every block's declaration, for an interface several share.
+			const shared = this.#sharedInterfaces.get(symbol);
+			const lists = shared === undefined ? defs.length : shared.length;
+
+			for (let i = 0; i < lists; i++) {
+				const node =
+					shared === undefined
+						? this.#nodeAt(scope.definitionField(defs[i], D_NODE))
+						: shared[i];
 				const kind = reader.kind(node);
 
 				if (
