@@ -145,6 +145,46 @@ a; a.length; a[0]; a[1]; b; b.length; b[0]; e; e.length;`),
 		]);
 	});
 
+	it("reads an array of the union as a rest of it", () => {
+		expect(
+			statements(`type U = [2, 3] | boolean[];
+declare const a: [1, ...([2] | string[])];
+declare const b: [0, ...U];
+declare const c: readonly [1, ...([4] | Date[])];
+declare const d: [1, ...([5] | readonly bigint[])];
+declare const e: [1, ...([6] | Array<symbol>)];
+declare const f: [1, ...(RegExp[] | Error[])];
+a; a[0]; a[1]; a.length; b; b[1]; c; d; e; f; f[1];`),
+		).toEqual([
+			"[1, 2] | [1, ...string[]]",
+			"1",
+			"string | 2",
+			"number",
+			"[0, 2, 3] | [0, ...boolean[]]",
+			"boolean | 2",
+			"readonly [1, 4] | readonly [1, ...Date[]]",
+			"[1, 5] | [1, ...bigint[]]",
+			"[1, 6] | [1, ...symbol[]]",
+			"[1, ...RegExp[]] | [1, ...Error[]]",
+			"RegExp | Error",
+		]);
+	});
+
+	it("leaves a union that holds anything else as it is written", () => {
+		expect(
+			statements(`interface Strs extends Array<string> {}
+type A = string[];
+declare const a: [1, ...([2] | Strs)];
+declare const b: [1, ...([2] | A)];
+declare const c: [...([2] | string[]), 1];
+a; b; c;`),
+		).toEqual([
+			"[1, ...[2] | Strs]",
+			"[1, ...[2] | A]",
+			"[...[2] | string[], 1]",
+		]);
+	});
+
 	it("turns the first union slowest where two are spread", () => {
 		expect(
 			statements(`type U = [2] | [3, 4];
@@ -192,9 +232,9 @@ h(1, 2);`),
 		).toEqual(["[1, 2] | [1, 3, 4]"]);
 	});
 
-	it("is left as written where a constituent is no tuple", () => {
+	it("is left as written where a constituent is no tuple or array", () => {
 		expect(
-			statements(`type W = [2] | string[];
+			statements(`type W = [2] | Arr;
 interface Arr extends Array<number> {}
 declare const f: [1, ...W];
 declare const g: [1, ...([2] | Arr)];
