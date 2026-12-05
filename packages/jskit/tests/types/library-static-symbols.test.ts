@@ -40,6 +40,91 @@ function statements(code: string, options: InferTypesOptions = {}): string[] {
 	return found;
 }
 
+describe("a name read off a class that extends a library class", () => {
+	it("is what the library's constructor declares", () => {
+		expect(
+			statements(`class Arr extends Array<number> { own = 1; static mine = 2 }
+class P extends Promise<number> {}
+class D extends Date {}
+class O extends Object {}
+class U extends Uint8Array {}
+class R extends RegExp {}
+Arr.isArray; Arr.of; Arr.mine; Arr.isArray(1); Arr.of(1, 2);
+P.resolve(1); D.now; D.now(); D.parse; O.keys({}); U.BYTES_PER_ELEMENT; R.lastMatch;`),
+		).toEqual([
+			"(any) => boolean",
+			"(T[]) => T[]",
+			"number",
+			"boolean",
+			"number[]",
+			"Promise<number>",
+			"() => number",
+			"number",
+			"(string) => number",
+			"string[]",
+			"number",
+			"string",
+		]);
+	});
+
+	it("is the same as it is off the library's class", () => {
+		const read = statements(`class Arr extends Array<number> {}
+class M extends Map<string, number> {}
+class P extends Promise<number> {}
+Arr.from; Array.from; M.groupBy; Map.groupBy; P.all; Promise.all; P.resolve; Promise.resolve;`);
+
+		for (let i = 0; i < read.length; i += 2) {
+			expect(read[i]).not.toBe("unknown");
+			expect(read[i]).toBe(read[i + 1]);
+		}
+	});
+
+	it("is the class's own where it declares the name", () => {
+		expect(
+			statements(`class Arr extends Array<number> { static from(): 1 { return 1; } static isArray = 5 }
+Arr.from; Arr.isArray; Arr.of;`),
+		).toEqual(["() => 1", "number", "(T[]) => T[]"]);
+	});
+
+	it("is found through a class of the file in between", () => {
+		expect(
+			statements(`class A extends Array<string> { static a = 1 }
+class B extends A { static b = 2 }
+B.of; B.a; B.b; B.isArray(1);`),
+		).toEqual(["(T[]) => T[]", "number", "number", "boolean"]);
+	});
+
+	it("is what a script adds to the library's constructor", () => {
+		const parsed = parse(
+			"interface ArrayConstructor { extra(): 7 }\ninterface Array<T> { last(): T }",
+			{ source: true },
+		);
+		const globals = [inferTypes(parsed, analyze(parsed))];
+
+		expect(
+			statements(
+				"export {};\nclass Arr extends Array<number> {}\nArr.extra(); Array.extra(); Arr.isArray(1);",
+				{ globals },
+			),
+		).toEqual(["7", "7", "boolean"]);
+	});
+
+	it("is not known for prototype, a member no one declares, or without the library", () => {
+		expect(
+			statements(`class Arr extends Array<number> {}
+class Plain {}
+class Sub extends Plain {}
+Arr.prototype; Arr.nothing; Plain.name; Sub.prototype;`),
+		).toEqual(["unknown", "unknown", "unknown", "unknown"]);
+		expect(
+			statements(
+				"class Arr extends Array<number> {}\nArr.isArray; Arr.of;",
+				{ lib: false },
+			),
+		).toEqual(["unknown", "unknown"]);
+	});
+});
+
 describe("a symbol read off a class that extends a library class", () => {
 	it("is what the library's constructor declares", () => {
 		expect(
