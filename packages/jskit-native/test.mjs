@@ -1121,6 +1121,7 @@ x; b.d; N.v; L.y; L.z;`,
 			"export {};\ndeclare global { interface Box<U> { m(a: string): U; p: U } interface Box2<T> { p: T } }\ndeclare const b: Box<1>; b.m; b.p; b.q;",
 			'export {};\ndeclare global { interface Box<T = string> { m<V>(a: V, b: V): T; p: T; q: T } }\ndeclare const b: Box; declare const c: Box<number>; b.m(1, 2); b.m(1); c.m("a"); b.p; c.p; b.q; c.q;',
 			'export {};\ndeclare global { interface Settings { m?(a: string): 2; n(a: string): 2; p?: 1; own?: 2; only?(): 3 } interface Box<T> { m?(a: T[]): 2; p: T; q?: T; r?: () => T } }\ndeclare const s: Settings; declare const b: Box<string>; s.m; s.m!(1); s.m?.("a"); s.n; s.n!("a"); s.p; s.own; s.only; b.m; b.m!(["a"]); b.p; b.q; b.r;',
+			'export {};\ndeclare global { interface Settings { m: number; n?: (a: string) => 2; p(): 1; own?(): 2; only?: 3; get q(): 1 } interface Box<T> { m?: T; p(): T; q?(): T; r: T; r(): T } }\ndeclare const s: Settings; declare const b: Box<string>; s.m; s.m!(1); s.n; s.n!("a"); s.p; s.own; s.only; s.q; b.m; b.m!("a"); b.p; b.q; b.r;',
 		];
 
 		for (const code of sources) {

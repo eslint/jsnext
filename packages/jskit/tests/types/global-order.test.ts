@@ -554,31 +554,98 @@ describe("what a file itself adds to a global other files declare", () => {
 		]);
 	});
 
+	it("reads the script's where one side writes a method and the other a property", () => {
+		const types = (code: string, scripts: string[]): string[] =>
+			answers(code, scripts).map(answer => answer.type);
+		const block = (members: string, uses: string): string =>
+			`export {};\ndeclare global { interface Settings { ${members} } }\ndeclare const s: Settings; ${uses}`;
+
+		// A method of the script's, which a property here adds nothing to.
+		expect(
+			types(
+				block(
+					"m: number; n: (a: number) => 2; o?: string; q?: () => 1",
+					's.m; s.n; s.n("a"); s.o; s.q;',
+				),
+				[
+					"interface Settings { m?(a: string): 1; n(a: string): 1; o?(a: string): 1; o?(a: number): 2; q?(): 2 }",
+				],
+			),
+		).toEqual([
+			"((string) => 1) | undefined",
+			"(string) => 1",
+			"1",
+			"{ (string): 1; (number): 2; } | undefined",
+			"(() => 2) | undefined",
+		]);
+
+		// Optional here, the method may be absent, as the checker has it.
+		expect(
+			types(block("m?: number; n?: 1", "s.m; s.n;"), [
+				"interface Settings { m(a: string): 1; n(): 1; n(a: 1): 2 }",
+			]),
+		).toEqual([
+			"((string) => 1) | undefined",
+			"{ (): 1; (1): 2; } | undefined",
+		]);
+
+		// A property of the script's, optional as the script writes it.
+		expect(
+			types(
+				block(
+					"m(a: string): 1; n?(a: string): 1; o?(): 2; r?(): 1",
+					"s.m; s.n; s.o; s.r;",
+				),
+				[
+					"interface Settings { m?: number; n: number; o: () => 1; r?: () => 2 }",
+				],
+			),
+		).toEqual([
+			"number | undefined",
+			"number",
+			"() => 1",
+			"(() => 2) | undefined",
+		]);
+
+		// For the type arguments.
+		expect(
+			types(
+				"export {};\ndeclare global { interface Box<T> { m: T; n?: T; p(): T } }\ndeclare const b: Box<string>; b.m; b.n; b.p;",
+				["interface Box<T> { m?(a: T): 1; n(a: T): T; p: T[] }"],
+			),
+		).toEqual([
+			"((string) => 1) | undefined",
+			"((string) => string) | undefined",
+			"string[]",
+		]);
+	});
+
 	it("does not type a read of a member the two sides write another way", () => {
 		const types = (code: string, scripts: string[]): string[] =>
 			answers(code, scripts).map(answer => answer.type);
 		const block = (members: string, uses: string): string =>
 			`export {};\ndeclare global { interface Settings { ${members} } }\ndeclare const s: Settings; ${uses}`;
 
-		// A property beside a method, optional or not, and an accessor.
+		// An accessor on either side, and a method and a property here.
 		expect(
 			types(
 				block(
-					"m: (a: string) => 2; n(a: string): 2; p: 1; q?: () => 1; r?(): 1; g?: 1",
-					"s.m; s.n; s.p; s.q; s.r; s.g;",
+					"p: 1; g?: 1; get n(): number; m: number; m(a: string): 2; q: 1; q(): 2",
+					"s.p; s.g; s.n; s.m; s.q;",
 				),
 				[
-					"interface Settings { m(a: number): 1; n: (a: number) => 1; get p(): 1; q?(): 2; r?: () => 2; get g(): 1 }",
+					"interface Settings { get p(): 1; get g(): 1; n(): 1; m(a: number): 1; q: 3 }",
 				],
 			),
-		).toEqual([
-			"unknown",
-			"unknown",
-			"unknown",
-			"unknown",
-			"unknown",
-			"unknown",
-		]);
+		).toEqual(["unknown", "unknown", "unknown", "unknown", "unknown"]);
+
+		// A method two scripts write, beside a property here.
+		expect(
+			types(block("m: number", "s.m;"), [
+				"interface Settings { m?(a: string): 1 }",
+				"interface Settings { m?(a: number): 2 }",
+			]),
+		).toEqual(["unknown"]);
 
 		// A property the script's interface inherits.
 		expect(
