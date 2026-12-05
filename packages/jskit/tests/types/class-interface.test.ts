@@ -144,13 +144,101 @@ class A { top = 1 } declare const y: A; y.top; y.b; export {};`),
 		).toEqual(["2 / 2", "number / number", "unknown / unknown"]);
 	});
 
-	it("declines a property both declare", () => {
-		// An error, whatever the two say of it.
+	it("answers a property both declare by the first, and no expression", () => {
+		// An error, which the checker reads as the first declaration.
 		expect(
 			typed(`class A { a = 1; f = () => 1 }
 interface A { a: number; f: () => 2; z: 1 }
 declare const x: A; x.a; x.f; x.z; export {};`),
-		).toEqual(["unknown / unknown", "unknown / unknown", "1 / 1"]);
+		).toEqual(["unknown / number", "unknown / () => number", "1 / 1"]);
+		expect(
+			typed(`interface B { a: string } class B { readonly a: number = 1 }
+declare const b: B; b.a;
+interface C { a: number } interface C { a: number; b: string }
+declare const c: C; c.a; c.b; export {};`),
+		).toEqual(["unknown / string", "number / number", "string / string"]);
+	});
+
+	it("answers a method both declare by name as it types the expression", () => {
+		expect(
+			typed(`class A { m(x: number): number { return 1; } }
+interface A { m(x: string): string }
+declare const x: A; x.m;
+interface B { m(x: string): void }
+declare class B { m(x: number): void; m(x: bigint): void }
+declare const b: B; b.m; export {};`),
+		).toEqual([
+			"{ (number): number; (string): string; } / { (number): number; (string): string; }",
+			"{ (string): void; (number): void; (bigint): void; } / { (string): void; (number): void; (bigint): void; }",
+		]);
+
+		// Asked twice, it is one type.
+		const code = `class A { m(x: number): number { return 1; } }
+interface A { m(x: string): string }
+declare const x: A; x; export {};`;
+		const parsed = parse(code, { source: true });
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" })),
+			parsed,
+		);
+		const start = code.lastIndexOf("x;");
+		const node = { type: "Identifier", start, end: start + 1 };
+
+		expect(queries.getPropertyTypeId(node, "m")).toBe(
+			queries.getPropertyTypeId(node, "m"),
+		);
+		expect(queries.getPropertyTypeId(node, "m")).not.toBe(0);
+	});
+
+	it("answers a member of a name with type parameters by name", () => {
+		expect(
+			typed(`class X<T, U> { a!: T }
+interface X<T, U> { c: U; e: [T, U] }
+declare const x: X<boolean, string>; x.a; x.c; x.e;
+interface Y<T = number> { c: T } class Y<T = number> { a!: T }
+declare const y: Y; y.a; y.c; export {};`),
+		).toEqual([
+			"boolean / boolean",
+			"string / string",
+			"[boolean, string] / [boolean, string]",
+			"number / number",
+			"number / number",
+		]);
+	});
+
+	it("declines by name what two declarations do not settle", () => {
+		expect(
+			typed(`declare class T2<T> { m(x: T): void }
+interface T2<T> { m(x: T, y: T): T }
+declare const t: T2<string>; t.m;
+declare class L { m(x: number): 1 } interface L { m(x: 1 | 2): 2 }
+declare const l: L; l.m;
+declare class Q { q: 1 } interface Q { q(): 1 }
+declare const q: Q; q.q;
+declare class R { get v(): number } interface R { v: string }
+declare const r: R; r.v;
+declare class O { a?: number } interface O { a: number }
+declare const o: O; o.a;
+declare class P { m: () => void } interface P { m(x: string): string }
+declare const p: P; p.m; export {};`).map(text => text.split(" / ")[1]),
+		).toEqual([
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+		]);
+	});
+
+	it("declines an interface declared on both sides of the class", () => {
+		// The checker lists each declaration's signatures in turn.
+		expect(
+			typed(`interface X { m(a: number): number; z: 1 }
+class X { m(a: string): string { return a; } }
+interface X { m(a: boolean): boolean }
+declare const x: X; x.m; x.z; export {};`),
+		).toEqual(["unknown / unknown", "1 / 1"]);
 	});
 
 	it("reads a method both declare as overloads, in the declarations' order", () => {

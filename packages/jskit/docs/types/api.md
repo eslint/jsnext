@@ -863,13 +863,17 @@ mixin(Base)`, answers with the instance type of the class
           tried first, and a member of a name with type parameters is
           read for the arguments given, `string[]` for `x.b` with
           `class A<T> {}` beside `interface A<T> { b: T[] }` and
-          an `A<string>`. Both are what an expression is typed as:
-          `getPropertyTypeId()` answers `TYPE_NONE` for either.
-          Not a property both declare, a method beside a property or
+          an `A<string>`. `getPropertyTypeId()` answers the same
+          for each, but for a method both declare under a name with
+          type parameters, which is `TYPE_NONE`; and it answers for
+          a property both declare, which is an error the checker
+          reads as the first declaration's, where an expression is
+          not typed. Neither answers for a method beside a property or
           an optional method, one a declaration writes and another
           inherits, overloads with a parameter typed as a literal, or
-          anything across declarations whose type parameters differ;
-          and the names are `null` where a class is
+          anything across declarations whose type parameters differ.
+          A method both declare is not answered, and the names are
+          `null`, where a class is
           written between two declarations of the interface, whose
           members the checker lists in the order of the declarations. An empty list is "extends nothing". `null` for a
           type that is neither, for a class whose `extends` the walk

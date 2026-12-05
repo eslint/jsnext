@@ -792,5 +792,95 @@
   },
   {
     "main.ts": "export {};\ndeclare const text: string;\nconst o = { [text]: { a: 1 }, p: { b: 1 }, q: { a: 2, b: 3 }, r: { c: \"s\", a: 1 } };\no;"
+  },
+  {
+    "main.ts": "export {};\nclass X { m(a: string): string { return a; } }\ninterface X { m(a: number): number }\ndeclare const x: X;\nx.m;"
+  },
+  {
+    "main.ts": "export {};\ninterface X { m(a: number): number }\nclass X { m(a: string): string { return a; } }\ndeclare const x: X;\nx.m;"
+  },
+  {
+    "main.ts": "export {};\nclass X { a: number = 1; }\ninterface X { a: number }\ndeclare const x: X;\nx.a;"
+  },
+  {
+    "main.ts": "export {};\nclass X { a: number = 1; }\ninterface X { a: string }\ndeclare const x: X;\nx.a;"
+  },
+  {
+    "main.ts": "export {};\ninterface X { a: string }\nclass X { a: number = 1; }\ndeclare const x: X;\nx.a;"
+  },
+  {
+    "main.ts": "export {};\nclass X<T> { a!: T; b = 1; }\ninterface X<T> { c: T; d: string }\ndeclare const x: X<boolean>;\nx.a;\nx.b;\nx.c;\nx.d;"
+  },
+  {
+    "main.ts": "export {};\nclass X<T> { m(a: T): T { return a; } }\ninterface X<T> { m(a: number): number }\ndeclare const x: X<boolean>;\nx.m;"
+  },
+  {
+    "main.ts": "export {};\nclass X { m(a: string): string { return a; } }\ninterface X { m?(a: number): number }\ndeclare const x: X;\nx.m;"
+  },
+  {
+    "main.ts": "export {};\nclass B { m(a: boolean): boolean { return a; } }\nclass X extends B {}\ninterface X { m(a: number): number }\ndeclare const x: X;\nx.m;"
+  },
+  {
+    "main.ts": "export {};\nclass X { m(a: string): string { return a; } }\ninterface X { m(a: number): number }\ninterface X { m(a: boolean): boolean }\ndeclare const x: X;\nx.m;"
+  },
+  {
+    "main.ts": "export {};\nclass X { m(a: string): string { return a; } }\ninterface X { m(a: \"lit\"): number }\ndeclare const x: X;\nx.m;"
+  },
+  {
+    "main.ts": "export {};\nclass X { m(a: string): string; m(a: bigint): bigint; m(a: any): any { return a; } }\ninterface X { m(a: number): number }\ndeclare const x: X;\nx.m;"
+  },
+  {
+    "main.ts": "export {};\nclass X { m = 1; }\ninterface X { m(a: number): number }\ndeclare const x: X;\nx.m;"
+  },
+  {
+    "main.ts": "export {};\ninterface X { a: number }\ninterface X { a: number; b: string }\ndeclare const x: X;\nx.a;\nx.b;"
+  },
+  {
+    "main.ts": "export {};\ninterface X { m(a: number): number }\nclass X { m(a: string): string { return a; } }\ninterface X { m(a: boolean): boolean }\ndeclare const x: X;\nx.m;"
+  },
+  {
+    "main.ts": "export {};\ninterface X<T> { c: T; d: T[] }\nclass X<T> { a!: T; }\ndeclare const x: X<boolean>;\nx.a;\nx.c;\nx.d;"
+  },
+  {
+    "main.ts": "export {};\nclass X<T, U> { a!: T; }\ninterface X<T, U> { c: U; e: [T, U] }\ndeclare const x: X<boolean, string>;\nx.a;\nx.c;\nx.e;"
+  },
+  {
+    "main.ts": "export {};\nclass X<T = number> { a!: T; }\ninterface X<T = number> { c: T }\ndeclare const x: X;\nx.a;\nx.c;"
+  },
+  {
+    "main.ts": "export {};\nclass X<T> { a!: T; f() { this.c; this.a; } }\ninterface X<T> { c: T }"
+  },
+  {
+    "main.ts": "export {};\nclass X { readonly a: number = 1; }\ninterface X { a: string }\ndeclare const x: X;\nx.a;"
+  },
+  {
+    "main.ts": "export {};\nclass X { a = 1; }\ninterface X { a: string }\ndeclare const x: X;\nx.a;"
+  },
+  {
+    "main.ts": "export {};\ninterface X { m(a: number): number }\nclass X { m = 1; }\ndeclare const x: X;\nx.m;"
+  },
+  {
+    "main.ts": "export {};\nclass X { m = (a: string) => a; }\ninterface X { m(a: number): number }\ndeclare const x: X;\nx.m;"
+  },
+  {
+    "main.ts": "export {};\nclass X { a?: number; }\ninterface X { a: number }\ndeclare const x: X;\nx.a;"
+  },
+  {
+    "main.ts": "export {};\nclass X { get a() { return 1; } }\ninterface X { a: string }\ndeclare const x: X;\nx.a;"
+  },
+  {
+    "main.ts": "export {};\ninterface B { m(a: boolean): boolean; z: 1 }\nclass X { m(a: string): string { return a; } }\ninterface X extends B { m(a: number): number }\ndeclare const x: X;\nx.m;\nx.z;"
+  },
+  {
+    "main.ts": "export {};\nnamespace N { export class X { m(a: string): string { return a; } } }\nnamespace N { export interface X { m(a: number): number; a: 1 } }\ndeclare const x: N.X;\nx.m;\nx.a;"
+  },
+  {
+    "main.ts": "export {};\nclass X { static m(a: string): string { return a; } }\ninterface X { m(a: number): number }\ndeclare const x: X;\nx.m;\nX.m;"
+  },
+  {
+    "main.ts": "export {};\nclass X { private m(a: string): string { return a; } f() { return this.m; } }\ninterface X { m(a: number): number }\ndeclare const x: X;\nx.f;"
+  },
+  {
+    "main.ts": "export {};\nclass X { m(a: string): void {} }\ninterface X { m(a: number): void }\ndeclare const x: X;\nx.m;\nx.m(1);"
   }
 ]
