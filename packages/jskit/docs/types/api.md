@@ -844,8 +844,18 @@ mixin(Base)`, answers with the instance type of the class
           and the interfaces its other blocks do: a member either
           declares is read off a value of the type, `2` for `x.b`
           with `class A { a = 1 }` beside `interface A { b: 2 }`.
-          Not a member both declare, nor one of a name with type
-          parameters; and the names are `null` where a class is
+          A method both declare is its overloads, each declaration's
+          signatures in the order written and a later declaration's
+          tried first, and a member of a name with type parameters is
+          read for the arguments given, `string[]` for `x.b` with
+          `class A<T> {}` beside `interface A<T> { b: T[] }` and
+          an `A<string>`. Both are what an expression is typed as:
+          `getPropertyTypeId()` answers `TYPE_NONE` for either.
+          Not a property both declare, a method beside a property or
+          an optional method, one a declaration writes and another
+          inherits, overloads with a parameter typed as a literal, or
+          anything across declarations whose type parameters differ;
+          and the names are `null` where a class is
           written between two declarations of the interface, whose
           members the checker lists in the order of the declarations. An empty list is "extends nothing". `null` for a
           type that is neither, for a class whose `extends` the walk
