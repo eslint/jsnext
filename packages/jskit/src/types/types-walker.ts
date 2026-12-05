@@ -1961,6 +1961,16 @@ export class TypesWalker {
 	#assignedMembers: Set<string> | null | undefined = undefined;
 
 	/**
+	 * The identifier nodes read where nothing narrows the name they
+	 * read: the name of a type query, the object of a member read, and
+	 * what a spread spreads. `undefined` until first asked.
+	 */
+	#plainReads: Set<number> | undefined = undefined;
+
+	/** The tuple each constant queried by a spread was written as. */
+	readonly #constTuples = new Map<number, number>();
+
+	/**
 	 * The parameters written with a default and no annotation — each
 	 * `AssignmentPattern` node — whose default has yet to be typed, and
 	 * whether the parameter is a parameter property.
@@ -12901,7 +12911,7 @@ export class TypesWalker {
 			reader.kind(reader.listItem(list, 0)) === N_TSRestType
 		) {
 			const spread = this.#spreadTuple(
-				this.#convert(this.#restSpread(reader.listItem(list, 0))),
+				this.#restType(reader.listItem(list, 0)),
 			);
 
 			if (builder.typeField(spread, TY_FLAGS) === TYF_TYPE_PARAMETER) {
@@ -13325,7 +13335,7 @@ export class TypesWalker {
 		}
 
 		if (kind === N_TSRestType) {
-			return this.#convert(this.#restSpread(element));
+			return this.#restType(element);
 		}
 
 		if (kind === N_TSOptionalType) {
@@ -13333,6 +13343,199 @@ export class TypesWalker {
 		}
 
 		return this.#convert(element);
+	}
+
+	/**
+	 * The type a rest element spreads. A query of a constant written as
+	 * a tuple of literals is that tuple, which no other query is read
+	 * as: `...typeof t`, for a `const t = [1, 2] as const`.
+	 * @param rest The `TSRestType` node's index.
+	 * @returns The type ID.
+	 */
+	#restType(rest: number): number {
+		const spread = this.#restSpread(rest);
+
+		if (this.#reader.kind(spread) === N_TSTypeQuery) {
+			const tuple = this.#constTuple(spread);
+
+			if (tuple !== TYPE_NONE) {
+				return tuple;
+			}
+		}
+
+		return this.#convert(spread);
+	}
+
+	/**
+	 * The tuple `typeof t` denotes for a constant the file writes as a
+	 * tuple of literals, `const t = [1, "a"] as const`: what its own
+	 * syntax says, with no need of the expression pass. A query has the
+	 * type the name is narrowed to where it stands, so this answers
+	 * only for a name nothing narrows: one read nowhere but in a type
+	 * query, as the object of a member read, or in a spread.
+	 * @param query The `TSTypeQuery` node's index.
+	 * @returns The read-only tuple's type ID, `TYPE_NONE` for any other
+	 *      query.
+	 */
+	#constTuple(query: number): number {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const scope = this.#scope;
+		const name = reader.field(query, NODE_A);
+
+		if (
+			name === 0 ||
+			reader.kind(name) !== N_Identifier ||
+			reader.field(query, NODE_B) !== 0
+		) {
+			return TYPE_NONE;
+		}
+
+		const symbol = this.#resolvedSymbol(name, RF_VALUE);
+
+		if (symbol === -1) {
+			return TYPE_NONE;
+		}
+
+		const known = this.#constTuples.get(symbol);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		let type = TYPE_NONE;
+		const defs = scope.listItems(scope.symbolField(symbol, V_DEFINITIONS));
+		const declarator =
+			this.#isConstant(symbol) &&
+			scope.definitionField(defs[0], D_TYPE) === this.#variableCode
+				? this.#nodeAt(scope.definitionField(defs[0], D_NODE))
+				: 0;
+
+		if (
+			declarator !== 0 &&
+			reader.kind(declarator) === N_VariableDeclarator
+		) {
+			const id = reader.field(declarator, NODE_A);
+			const init = reader.field(declarator, NODE_B);
+			const array =
+				reader.kind(id) === N_Identifier &&
+				reader.field(id, NODE_B) === 0 &&
+				init !== 0 &&
+				reader.kind(init) === N_TSAsExpression &&
+				this.#isConstAssertion(reader.field(init, NODE_B))
+					? reader.field(init, NODE_A)
+					: 0;
+
+			if (array !== 0 && reader.kind(array) === N_ArrayExpression) {
+				const elements = this.#literalElements(array);
+				const refs = scope.listItems(
+					scope.symbolField(symbol, V_REFERENCES),
+				);
+				let plain = elements !== null;
+
+				for (let i = 0; i < refs.length && plain; i++) {
+					const read = this.#nodeAt(
+						scope.referenceField(refs[i], R_IDENTIFIER),
+					);
+
+					plain = read === id || this.#isPlainRead(read);
+				}
+
+				if (plain && elements !== null) {
+					type = builder.addType(
+						TYF_OBJECT,
+						TYS_TUPLE | TYS_READONLY,
+						0,
+						builder.poolList(elements),
+						0,
+						0,
+						0,
+						this.#handle(array),
+					);
+				}
+			}
+		}
+
+		this.#constTuples.set(symbol, type);
+
+		return type;
+	}
+
+	/**
+	 * The literal type of each element of an array literal that writes
+	 * nothing but literals: a string, a whole number written in decimal
+	 * digits, `true`, `false`, or `null`.
+	 * @param array The `ArrayExpression` node's index.
+	 * @returns The type IDs, `null` for an empty literal and for one
+	 *      with any other element.
+	 */
+	#literalElements(array: number): number[] | null {
+		const reader = this.#reader;
+		const list = reader.field(array, NODE_A);
+		const size = reader.listSize(list);
+		const elements: number[] = [];
+
+		for (let i = 0; i < size; i++) {
+			const element = reader.listItem(list, i);
+
+			if (element === 0 || reader.kind(element) !== N_Literal) {
+				return null;
+			}
+
+			const subtype = reader.field(element, NODE_A);
+
+			if (
+				subtype === LIT_NUMBER
+					? !/^(?:0|[1-9][0-9]*)$/u.test(reader.text(element))
+					: subtype !== LIT_STRING &&
+						subtype !== LIT_BOOLEAN &&
+						subtype !== LIT_NULL
+			) {
+				return null;
+			}
+
+			elements.push(this.#literalValueType(element));
+		}
+
+		return size === 0 ? null : elements;
+	}
+
+	/**
+	 * Whether an identifier is read where nothing narrows the name: as
+	 * the name of a type query or the first name of one, as the object
+	 * of a member read, or as what a spread spreads.
+	 * @param ident The identifier node's index.
+	 * @returns `true` when it is.
+	 */
+	#isPlainRead(ident: number): boolean {
+		let reads = this.#plainReads;
+
+		if (reads === undefined) {
+			const reader = this.#reader;
+
+			reads = new Set<number>();
+
+			for (let node = 1; node < reader.nodeCount; node++) {
+				const kind = reader.kind(node);
+
+				if (
+					kind === N_TSTypeQuery ||
+					kind === N_TSQualifiedName ||
+					kind === N_MemberExpression ||
+					kind === N_SpreadElement
+				) {
+					const read = reader.field(node, NODE_A);
+
+					if (read !== 0 && reader.kind(read) === N_Identifier) {
+						reads.add(read);
+					}
+				}
+			}
+
+			this.#plainReads = reads;
+		}
+
+		return reads.has(ident);
 	}
 
 	/**

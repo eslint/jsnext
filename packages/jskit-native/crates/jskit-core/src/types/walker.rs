@@ -1033,6 +1033,14 @@ pub struct TypesWalker<'a, 'b> {
     /// is assigned under a key that is not a plain name. `None` until
     /// first asked.
     assigned_members: Option<(HashSet<Vec<u16>>, bool)>,
+
+    /// The identifier nodes read where nothing narrows the name they
+    /// read: the name of a type query, the object of a member read, and
+    /// what a spread spreads. `None` until first asked.
+    plain_reads: Option<HashSet<u32>>,
+
+    /// The tuple each constant queried by a spread was written as.
+    const_tuples: HashMap<u32, u32>,
     unknown_enum_members: HashSet<u32>,
 
     /// Enum member type ID to the value it folds to, for the members whose
@@ -1694,6 +1702,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             constructors: HashMap::new(),
             open_statics: HashSet::new(),
             assigned_members: None,
+            plain_reads: None,
+            const_tuples: HashMap::new(),
             unknown_enum_members: HashSet::new(),
             enum_member_values: HashMap::new(),
             templates: HashMap::new(),
@@ -10807,8 +10817,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // tuple's spread is that tuple, `[...[1, 2]]`, read-only where
         // this one is and not where the one spread is.
         if size == 1 && ast.kind(ast.raw_list_item(list, 0)) == N_TS_REST_TYPE {
-            let argument = self.rest_spread(ast.raw_list_item(list, 0));
-            let converted = self.convert(argument);
+            let converted = self.rest_type(ast.raw_list_item(list, 0));
             let spread = self.spread_tuple(converted);
 
             if self.builder.type_field(spread, TY_FLAGS) == TYF_TYPE_PARAMETER {
@@ -11040,9 +11049,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         if kind == N_TS_REST_TYPE {
-            let spread = self.rest_spread(element);
-
-            return self.convert(spread);
+            return self.rest_type(element);
         }
 
         if kind == N_TS_OPTIONAL_TYPE {
@@ -11050,6 +11057,200 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         self.convert(element)
+    }
+
+    /// The type a rest element spreads. A query of a constant written as
+    /// a tuple of literals is that tuple, which no other query is read as:
+    /// `...typeof t`, for a `const t = [1, 2] as const`.
+    fn rest_type(&mut self, rest: u32) -> u32 {
+        let spread = self.rest_spread(rest);
+
+        if self.ast.kind(spread) == N_TS_TYPE_QUERY {
+            let tuple = self.const_tuple(spread);
+
+            if tuple != TYPE_NONE {
+                return tuple;
+            }
+        }
+
+        self.convert(spread)
+    }
+
+    /// The tuple `typeof t` denotes for a constant the file writes as a
+    /// tuple of literals, `const t = [1, "a"] as const`: what its own
+    /// syntax says, with no need of the expression pass. A query has the
+    /// type the name is narrowed to where it stands, so this answers only
+    /// for a name nothing narrows: one read nowhere but in a type query,
+    /// as the object of a member read, or in a spread. `TYPE_NONE` for any
+    /// other query.
+    fn const_tuple(&mut self, query: u32) -> u32 {
+        let ast = self.ast;
+        let name = ast.field(query, NODE_A);
+
+        if name == 0 || ast.kind(name) != N_IDENTIFIER || ast.field(query, NODE_B) != 0 {
+            return TYPE_NONE;
+        }
+
+        let resolved = self.resolved_symbol(name, RF_VALUE);
+
+        if resolved < 0 {
+            return TYPE_NONE;
+        }
+
+        let symbol = resolved as u32;
+
+        if let Some(&known) = self.const_tuples.get(&symbol) {
+            return known;
+        }
+
+        let found = self.const_tuple_of(symbol);
+
+        self.const_tuples.insert(symbol, found);
+
+        found
+    }
+
+    /// `const_tuple()`, for a symbol not asked about before.
+    fn const_tuple_of(&mut self, symbol: u32) -> u32 {
+        let ast = self.ast;
+
+        if !self.is_constant(symbol) {
+            return TYPE_NONE;
+        }
+
+        let defs = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
+        let def = scope_list_item(self.scope_words, defs, 0);
+
+        if scope_definition_field(self.scope_words, def, D_TYPE) != DEF_CODE_VARIABLE {
+            return TYPE_NONE;
+        }
+
+        let declarator = self.node_at(scope_definition_field(self.scope_words, def, D_NODE));
+
+        if ast.kind(declarator) != N_VARIABLE_DECLARATOR {
+            return TYPE_NONE;
+        }
+
+        let id = ast.field(declarator, NODE_A);
+        let init = ast.field(declarator, NODE_B);
+
+        if ast.kind(id) != N_IDENTIFIER
+            || ast.field(id, NODE_B) != 0
+            || init == 0
+            || ast.kind(init) != N_TS_AS_EXPRESSION
+            || !self.is_const_assertion(ast.field(init, NODE_B))
+        {
+            return TYPE_NONE;
+        }
+
+        let array = ast.field(init, NODE_A);
+
+        if array == 0 || ast.kind(array) != N_ARRAY_EXPRESSION {
+            return TYPE_NONE;
+        }
+
+        let Some(elements) = self.literal_elements(array) else {
+            return TYPE_NONE;
+        };
+        let pool = scope_symbol_field(self.scope_words, symbol, V_REFERENCES);
+        let count = scope_list_count(self.scope_words, pool);
+
+        for i in 0..count {
+            let reference = scope_list_item(self.scope_words, pool, i);
+            let read = self.node_at(self.reference_field(reference, R_IDENTIFIER));
+
+            if read != id && !self.is_plain_read(read) {
+                return TYPE_NONE;
+            }
+        }
+
+        let list = self.builder.pool_list(&elements);
+        let handle = self.handle(array);
+
+        self.builder.add_type(
+            TYF_OBJECT,
+            TYS_TUPLE | TYS_READONLY,
+            0,
+            list,
+            0,
+            0,
+            0,
+            handle,
+        )
+    }
+
+    /// The literal type of each element of an array literal that writes
+    /// nothing but literals: a string, a whole number written in decimal
+    /// digits, `true`, `false`, or `null`. `None` for an empty literal
+    /// and for one with any other element.
+    fn literal_elements(&mut self, array: u32) -> Option<Vec<u32>> {
+        let ast = self.ast;
+        let list = ast.field(array, NODE_A);
+        let size = ast.raw_list_size(list);
+        let mut elements: Vec<u32> = Vec::new();
+
+        for i in 0..size {
+            let element = ast.raw_list_item(list, i);
+
+            if element == 0 || ast.kind(element) != N_LITERAL {
+                return None;
+            }
+
+            let subtype = ast.field(element, NODE_A);
+
+            if subtype == LIT_NUMBER {
+                let text = &ast.source[ast.start(element) as usize..ast.end(element) as usize];
+                let digits = text
+                    .iter()
+                    .all(|&unit| (0x30..=0x39).contains(&unit));
+
+                if text.is_empty() || !digits || (text.len() > 1 && text[0] == 0x30) {
+                    return None;
+                }
+            } else if subtype != LIT_STRING && subtype != LIT_BOOLEAN && subtype != LIT_NULL {
+                return None;
+            }
+
+            elements.push(self.literal_value_type(element));
+        }
+
+        if size == 0 {
+            None
+        } else {
+            Some(elements)
+        }
+    }
+
+    /// Whether an identifier is read where nothing narrows the name: as
+    /// the name of a type query or the first name of one, as the object of
+    /// a member read, or as what a spread spreads.
+    fn is_plain_read(&mut self, ident: u32) -> bool {
+        if self.plain_reads.is_none() {
+            let ast = self.ast;
+            let mut reads: HashSet<u32> = HashSet::new();
+
+            for node in 1..ast.node_count() {
+                let kind = ast.kind(node);
+
+                if kind == N_TS_TYPE_QUERY
+                    || kind == N_TS_QUALIFIED_NAME
+                    || kind == N_MEMBER_EXPRESSION
+                    || kind == N_SPREAD_ELEMENT
+                {
+                    let read = ast.field(node, NODE_A);
+
+                    if read != 0 && ast.kind(read) == N_IDENTIFIER {
+                        reads.insert(read);
+                    }
+                }
+            }
+
+            self.plain_reads = Some(reads);
+        }
+
+        self.plain_reads
+            .as_ref()
+            .is_some_and(|reads| reads.contains(&ident))
     }
 
     /// The type node a rest element spreads: `...T[]`, or the `T[]` of a

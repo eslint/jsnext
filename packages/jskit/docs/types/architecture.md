@@ -488,7 +488,22 @@ The rules are fixed and conservative. The ones worth knowing:
   optional one after a rest — which the checker lays out again. A
   position past the end of a tuple is not read at all, on the tuple
   or in a union with a longer one, where the checker has
-  `undefined`.
+  `undefined`. A rest element that spreads a type query is read
+  where the query names a constant the file writes as a tuple of
+  literals, `[0, ...typeof t]` for a `const t = [1, 2] as const`:
+  `#constTuple()` makes the read-only tuple from the declaration's
+  own syntax, since a tuple type is converted before the expression
+  pass has typed any initializer, and `#restType()` hands it to the
+  spread in place of the deferred query. The elements have to be
+  strings, whole numbers written in decimal digits, `true`, `false`,
+  or `null`, with no annotation on the constant. A query has the
+  type its name is narrowed to where the query stands, so the
+  constant has to be one nothing narrows: `#isPlainRead()` scans the
+  node records once for the identifiers that are the name of a type
+  query, the object of a member read, or what a spread spreads, and
+  a constant read anywhere else, as an argument or an operand, is
+  left as written. No other query is read as its type this way, in
+  a spread or out of one.
 - **Optionality admits `undefined`**: `x?: T` on a parameter binds
   `T | undefined` — the argument may simply be absent — and reading an
   optional member or an optional tuple element produces `T | undefined`
