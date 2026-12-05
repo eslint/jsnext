@@ -180,7 +180,8 @@ declare const mix: Mix; mix.a; export {};`),
 			"unknown / unknown",
 			"unknown / unknown",
 			"unknown / unknown",
-			"unknown / unknown",
+			// A method before a property is the method, read off the value.
+			"() => number / unknown",
 		]);
 	});
 
@@ -352,17 +353,95 @@ declare const l: L; l.m; l.m(1); export {};`),
 		).toEqual(["unknown", "unknown"]);
 	});
 
-	it("declines a method before a property, an accessor, or an optional method", () => {
+	it("declines a method beside an accessor", () => {
+		expect(
+			types(`declare class R { get v(): number } interface R { v(): string }
+declare const r: R; r.v;
+declare class S { v?(): string } interface S { get v(): number }
+declare const s: S; s.v; export {};`),
+		).toEqual(["unknown", "unknown"]);
+	});
+
+	it("reads an optional method both declare as the overloads or undefined", () => {
+		expect(
+			types(`declare class O { m?(x: number): number } interface O { m(x: string): string }
+declare const o: O; o.m; o.m?.("s"); o.m!(1);
+interface P { m?(x: string): string } declare class P { m(x: number): number }
+declare const p: P; p.m;
+declare class B { m?(): 1 } interface B { m?(): 3 }
+declare const b: B; b.m;
+declare class G<T> { m?(x: T): 1 } interface G<T> { m(): T }
+declare const g: G<string>; g.m; g.m?.(); export {};`),
+		).toEqual([
+			"{ (number): number; (string): string; } | undefined",
+			"string | undefined",
+			"number",
+			"{ (string): string; (number): number; } | undefined",
+			"{ (): 1; (): 3; } | undefined",
+			"{ (string): 1; (): string; } | undefined",
+			"string | undefined",
+		]);
+	});
+
+	it("reads a method before a property as the methods before it", () => {
 		expect(
 			types(`declare class Q { q(): 1 } interface Q { q: 1 }
 declare const q: Q; q.q;
-declare class R { get v(): number } interface R { v(): string }
-declare const r: R; r.v;
-declare class O { m?(x: number): number } interface O { m(x: string): string }
+declare class R { m(): 1 } interface R { m(x: string): 4 } interface R { m: string }
+declare const r: R; r.m;
+declare class S { m(): 1 } interface S { m: string } interface S { m(x: string): 4 }
+declare const s: S; s.m;
+interface T { m(x: string): 4; m: string } declare class T { m(): 1 }
+declare const t: T; t.m; export {};`),
+		).toEqual([
+			"() => 1",
+			"{ (): 1; (string): 4; }",
+			"() => 1",
+			"(string) => 4",
+		]);
+	});
+
+	it("adds undefined for an optional property of the name, or a method before it", () => {
+		expect(
+			types(`declare class U { m(): 1 } interface U { m?: string }
+declare const u: U; u.m;
+declare class V { m?(): 1 } interface V { m: string }
+declare const v: V; v.m;
+declare class W { m(): 1 } interface W { m: string; m?(x: string): 4 }
+declare const w: W; w.m; export {};`),
+		).toEqual([
+			"(() => 1) | undefined",
+			"(() => 1) | undefined",
+			"() => 1",
+		]);
+	});
+
+	it("ends one declaration's own methods at a property of the name", () => {
+		expect(
+			types(`interface X { m(): 3; m: string; m(x: string): 4 } declare const x: X; x.m;
+interface Y { m(): 3; m(x: number): 5 } interface Y { m?: string } declare const y: Y; y.m;
+interface Z { m(): 3; m: string; m?(x: string): 4 } declare const z: Z; z.m;
+declare const l: { m(): 3; m?: string }; l.m;
+class C { m(): 1 { return 1; } m?: string } declare const c: C; c.m; export {};`),
+		).toEqual([
+			"() => 3",
+			"{ (): 3; (number): 5; } | undefined",
+			"() => 3",
+			"(() => 3) | undefined",
+			"(() => 1) | undefined",
+		]);
+	});
+
+	it("leaves them unanswered by name", () => {
+		expect(
+			typed(`declare class O { m?(x: number): number } interface O { m(x: string): string }
 declare const o: O; o.m;
-interface P { m?(x: string): string } declare class P { m(x: number): number }
-declare const p: P; p.m; export {};`),
-		).toEqual(["unknown", "unknown", "unknown", "unknown"]);
+declare class Q { q(): 1; q: 2 } interface Q { q(x: string): 3 }
+declare const q: Q; q.q; export {};`),
+		).toEqual([
+			"{ (number): number; (string): string; } | undefined / unknown",
+			"() => 1 / unknown",
+		]);
 	});
 
 	it("declines a method one declares and another inherits", () => {
