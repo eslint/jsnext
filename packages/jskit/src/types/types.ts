@@ -4078,6 +4078,40 @@ export class Types<TNode extends number = number> {
 					return found;
 				}
 			}
+
+			/*
+			 * And so is what each other declaration of the type extends:
+			 * two bases that both declare a member have to declare it
+			 * alike. Not for a name with type parameters, as above.
+			 */
+			const parts =
+				map === null && buffer.typeParameters(type) === 0
+					? this.#declarationsOf(type)
+					: null;
+
+			for (let i = 0; parts !== null && i < parts.length; i++) {
+				if (
+					parts[i] === type ||
+					buffer.typeParameters(parts[i]) !== 0
+				) {
+					continue;
+				}
+
+				const others = buffer.typeField(parts[i], TY_DATA0);
+
+				for (let j = 0; j < buffer.listCount(others); j++) {
+					found = this.#propertyType(
+						buffer.listItem(others, j),
+						name,
+						depth - 1,
+						null,
+					);
+
+					if (found !== TYPE_NONE) {
+						return found;
+					}
+				}
+			}
 		}
 
 		if (map === null || found === TYPE_NONE) {
@@ -9931,10 +9965,12 @@ export class Types<TNode extends number = number> {
 	 * script, so the copy the walk made from the scripts and then the
 	 * block's interfaces are the type, in that order — where the block's
 	 * are all the file says of the name, each writes the type
-	 * parameters the copy has under the same names and none has a
-	 * base, no member is written on both sides, and no other module's
+	 * parameters the copy has under the same names, no member and no
+	 * index signature is written by two of them, and no other module's
 	 * block adds to the name, since which module comes first is again
-	 * the program's order. The queries have to be given the globals the
+	 * the program's order. What a block's interface extends is listed
+	 * after what the copy does, as the structure of any type of
+	 * several declarations is. The queries have to be given the globals the
 	 * walk was to know that.
 	 * @param found The record of each declaration to its type's records,
 	 *      added to.
@@ -10021,6 +10057,7 @@ export class Types<TNode extends number = number> {
 				scopes.size === 1 &&
 				scopes.get("?")?.length === nodes.length;
 			const parameters = this.#parameterNames(copy);
+			let indexed = 0;
 
 			for (let i = 0; i < records.length && known; i++) {
 				// The copy's members, then those of each block's interface.
@@ -10033,10 +10070,7 @@ export class Types<TNode extends number = number> {
 							(buffer.typeField(record, TY_SHAPE) &
 								~TYS_INEXACT) !==
 								TYS_INTERFACE ||
-							this.#parameterNames(record) !== parameters ||
-							buffer.listCount(
-								buffer.typeField(record, TY_DATA0),
-							) !== 0
+							this.#parameterNames(record) !== parameters
 						) {
 							known = false;
 						} else if (records.indexOf(record) === -1) {
@@ -10048,14 +10082,17 @@ export class Types<TNode extends number = number> {
 				const first = buffer.typeField(records[i], TY_MEMBER_FIRST);
 				const count = buffer.typeField(records[i], TY_MEMBER_COUNT);
 
+				let keys = 0;
+
 				for (let member = first; member < first + count; member++) {
-					if (
-						(buffer.memberField(member, TM_FLAGS) &
-							(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !==
-						0
-					) {
+					const key =
+						buffer.memberField(member, TM_FLAGS) &
+						(TMF_INDEX_STRING | TMF_INDEX_NUMBER);
+
+					if (key !== 0) {
 						// Two index signatures may be for one key.
-						known &&= i === 0;
+						known &&= (indexed & key) === 0;
+						keys |= key;
 						continue;
 					}
 
@@ -10068,8 +10105,32 @@ export class Types<TNode extends number = number> {
 					taken.add(written);
 				}
 
+				indexed |= keys;
+
 				// And so may a member under a symbol be, beside the run.
-				known &&= i === 0 || buffer.extraMembers(records[i]) === 0;
+				const extra = buffer.extraMembers(records[i]);
+
+				for (
+					let at = 1;
+					at < buffer.listCount(extra);
+					at += MEMBER_WORDS
+				) {
+					// An index signature by a symbol or a pattern is no name.
+					if (
+						(buffer.listItem(extra, at + TM_FLAGS) & TMF_SYMBOL) ===
+						0
+					) {
+						known &&= i === 0;
+						continue;
+					}
+
+					const written = buffer.string(
+						buffer.listItem(extra, at + TM_NAME),
+					);
+
+					known &&= !taken.has(written);
+					taken.add(written);
+				}
 			}
 
 			for (let i = 0; i < nodes.length; i++) {

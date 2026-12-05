@@ -557,5 +557,134 @@
     "main.ts": "import * as ns from \"./two\";\nns.inner; ns.again; ns.N;",
     "two.ts": "export * as inner from \"./other\";\nimport * as again from \"./other\";\nexport { again };\nexport namespace N { export const z = 1; export function y() {} }",
     "other.ts": "export const a = 2;\nexport function f() {}\nexport default 1;"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { mine: 1 } }\ndeclare global { interface Settings { more: 2 } }\ndeclare const s: Settings;\ns;",
+    "script.ts": "interface Base { b: 1 }\ninterface Settings extends Base { theirs: 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { mine: 1 } }\ndeclare const s: Settings;\ns;",
+    "script.ts": "interface Base { b: 1 }\ninterface Settings extends Base { theirs: 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { mine: 1 } }\ndeclare global { interface Settings { more: 2 } }\ndeclare const s: Settings;\ns;",
+    "script.ts": "interface Settings { theirs: 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Box<T> { mine: T } }\ndeclare global { interface Box<T> { more: T } }\ndeclare const s: Box<1>;\ns; s.mine; s.more; s.theirs;",
+    "script.ts": "interface Box<T> { theirs: T }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { mine: 1 } interface Settings { more: 2 } }\ndeclare const s: Settings;\ns;",
+    "script.ts": "interface Settings { theirs: 1 }"
+  },
+  {
+    "main.ts": "export {};\ninterface Local { l: 1 }\ndeclare global { interface Settings extends Local { mine: 1 } }\ndeclare const s: Settings;\ns;",
+    "script.ts": "interface Base { b: 1 }\ninterface Settings extends Base { theirs: 1 }"
+  },
+  {
+    "main.ts": "export {};\ninterface Local { l: 1 }\ndeclare global { interface Settings extends Local { mine: 1 } }\ndeclare const s: Settings;\ns;",
+    "script.ts": "interface Settings { theirs: 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { [k: string]: number; mine: 1 } }\ndeclare const s: Settings;\ns;",
+    "script.ts": "interface Settings { theirs: 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { [Symbol.iterator](): void; mine: 1 } }\ndeclare const s: Settings;\ns;",
+    "script.ts": "interface Settings { theirs: 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { m(a: string): void; mine: 1 } }\ndeclare const s: Settings;\ns; s.m;",
+    "script.ts": "interface Settings { theirs: 1; m(a: number): void }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { theirs: 1; mine: 1 } }\ndeclare const s: Settings;\ns;",
+    "script.ts": "interface Settings { theirs: 1; last: 2 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { mine: 1 } }\ndeclare const s: Settings;\ns;",
+    "script.ts": "interface Base { b: 1 }\ninterface Settings extends Base { theirs: 1 }",
+    "script2.ts": "interface Settings { second: 1 }"
+  },
+  {
+    "main.ts": "export {};\ninterface Local { l: 1 }\ndeclare global { interface Settings extends Local { mine: 1 } }\ndeclare const s: Settings;\ns; s.l; s.b; s.mine; s.theirs;",
+    "script.ts": "interface Base { b: 1 }\ninterface Settings extends Base { theirs: 1 }"
+  },
+  {
+    "main.ts": "export {};\ninterface Local { l: 1 }\ndeclare global { interface Settings extends Local { mine: 1 } }\ndeclare const s: Settings;\ns; s.l;",
+    "script.ts": "interface Settings { theirs: 1 }"
+  },
+  {
+    "main.ts": "export {};\ninterface Local { l: 1; theirs: 1; b: 1 }\ndeclare global { interface Settings extends Local { mine: 1 } }\ndeclare const s: Settings;\ns; s.b;",
+    "script.ts": "interface Base { b: 1; z: 2 }\ninterface Settings extends Base { theirs: 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings extends Other, Base { mine: 1 } }\ndeclare const s: Settings;\ns; s.o;",
+    "script.ts": "interface Base { b: 1; z: 2 }\ninterface Other { o: 1 }\ninterface Settings extends Base { theirs: 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings extends Error { mine: 1 } }\ndeclare const s: Settings;\ns; s.message;",
+    "script.ts": "interface Settings { theirs: 1 }"
+  },
+  {
+    "main.ts": "export {};\ninterface L1 { l1: 1 } interface L2 { l2: 1 }\ndeclare global { interface Settings extends L1 { mine: 1 } }\ndeclare global { interface Settings extends L2 { more: 1 } }\ndeclare const s: Settings;\ns; s.l2;",
+    "script.ts": "interface Base { b: 1 }\ninterface Settings extends Base { theirs: 1 }"
+  },
+  {
+    "main.ts": "export {};\ninterface Local<U> { l: U }\ndeclare global { interface Box<T> extends Local<T> { mine: T } }\ndeclare const s: Box<1>;\ns; s.l; s.mine; s.theirs;",
+    "script.ts": "interface Box<T> { theirs: T }"
+  },
+  {
+    "main.ts": "export {};\ninterface Local<U> { l: U }\ndeclare global { interface Settings extends Local<string> { mine: 1 } }\ndeclare const s: Settings;\ns; s.l;",
+    "script.ts": "interface Settings { theirs: 1 }"
+  },
+  {
+    "main.ts": "export {};\nclass K { k = 1; m() {} }\ndeclare global { interface Settings extends K { mine: 1 } }\ndeclare const s: Settings;\ns; s.k;",
+    "script.ts": "interface Settings { theirs: 1 }"
+  },
+  {
+    "main.ts": "export {};\ninterface Local { [k: string]: number }\ndeclare global { interface Settings extends Local { mine: 1 } }\ndeclare const s: Settings;\ns;",
+    "script.ts": "interface Settings { theirs: 1 }"
+  },
+  {
+    "main.ts": "export {};\ninterface Local { mine: number; theirs: number }\ndeclare global { interface Settings extends Local { mine: 1 } }\ndeclare const s: Settings;\ns; s.mine; s.theirs;",
+    "script.ts": "interface Settings { theirs: 1 }"
+  },
+  {
+    "main.ts": "export {};\ninterface Local { l: 1 }\ndeclare global { interface Kls extends Local { mine: 1 } }\ndeclare const s: Kls;\ns; s.l; s.k;",
+    "script.ts": "declare class Base { b: 1 }\ndeclare class Kls extends Base { k: 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { [k: string]: number; mine: 1 } }\ndeclare const s: Settings;\ns; s.other; s.mine;",
+    "script.ts": "interface Settings { theirs: 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { [k: number]: 2; mine: 1 } }\ndeclare const s: Settings;\ns; s[0];",
+    "script.ts": "interface Settings { [k: string]: number; theirs: 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { [k: number]: 2; mine: 1 } }\ndeclare global { interface Settings { [k: string]: number; more: 1 } }\ndeclare const s: Settings;\ns;",
+    "script.ts": "interface Settings { theirs: 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { [k: symbol]: 2; mine: 1 } }\ndeclare const s: Settings;\ns;",
+    "script.ts": "interface Settings { [k: string]: number; theirs: 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { [k: `data-${string}`]: 2; mine: 1 } }\ndeclare const s: Settings;\ns;",
+    "script.ts": "interface Settings { [k: `aria-${string}`]: 3; theirs: 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { [Symbol.iterator](): void; mine: 1 } }\ndeclare const s: Settings;\ns;",
+    "script.ts": "interface Settings { [Symbol.toPrimitive](): void; theirs: 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { [Symbol.iterator](): void; mine: 1 } }\ndeclare global { interface Settings { [Symbol.toPrimitive](): void; more: 1 } }\ndeclare const s: Settings;\ns;",
+    "script.ts": "interface Settings { theirs: 1 }"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Settings { mine: 1 } }\ndeclare const s: Settings;\ns;",
+    "script.ts": "interface Settings { [Symbol.toPrimitive](): void; theirs: 1; [k: string]: unknown }"
   }
 ]

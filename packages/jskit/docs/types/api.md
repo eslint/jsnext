@@ -199,10 +199,13 @@ package, or imported from a file — the same three-way provenance
     the checker merges them. It answers `null` for the list where it
     is not given them, where another module's block adds to the name
     too — which module comes first is the order of the program's files
-    — and where the block's part is more than names of its own: a
-    member the others have, a member under a symbol, an index signature,
-    a base, type parameters written under other names than the
-    scripts write, or a declaration of the name elsewhere in the file:
+    — and where the block's part may say again what another says: a
+    member the others have, under a name or a symbol, an index
+    signature for a key the others index by, one by a symbol or a
+    pattern, type parameters written under other names than the
+    scripts write, or a declaration of the name elsewhere in the file.
+    What the block's interface extends is listed after what the
+    scripts' does, and `getPropertyTypeId()` reads a member of it:
     `interface Settings<T> { mine: T }` beside a script's
     `Settings<T>` is listed. A script's own class or interface under a name a buffer
     in `globals` declares is `null` for the same reason of order. A
