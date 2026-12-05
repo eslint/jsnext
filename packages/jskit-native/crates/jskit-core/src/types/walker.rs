@@ -377,6 +377,9 @@ const INTERSECTION_ALTERNATIVES: usize = 16;
 /// How many names an intersection's constituent is followed through.
 const INTERSECTION_NAME_DEPTH: u32 = 8;
 
+/// The most tuples a tuple that spreads unions of tuples is read as.
+const TUPLE_SPREAD_ROWS: usize = 16;
+
 /// An intersection constituent nothing is reduced against.
 const IK_OPAQUE: u32 = 0;
 
@@ -8105,9 +8108,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // through its target, index signatures and all; a callable has
         // `Function`'s members, which no record holds — but they are few,
         // so a class's constructor still answers for every other name
-        // through a static index signature.
+        // through a static index signature. A position of a tuple is read
+        // as a position or not at all: one past its end is no element of
+        // it.
         if found != TYPE_NONE
             || (shape & (TYS_REFERENCE | TYS_CALLABLE)) != 0
+            || ((shape & TYS_TUPLE) != 0 && index_of_name(name) != -1)
             || OBJECT_MEMBER_NAMES
                 .iter()
                 .any(|known| is_ascii_name(name, known))
@@ -10597,6 +10603,122 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
     }
 
+    /// The tuples a rest element spreads where it spreads a union of
+    /// them, written in its place or behind a name: `...U`, for
+    /// `type U = [2] | [3, 4]`. `None` where the type is no union or a
+    /// constituent is no tuple.
+    fn spread_tuples(&mut self, type_id: u32) -> Option<Vec<u32>> {
+        let mut flat: Vec<u32> = Vec::new();
+        let mut groups: Vec<u32> = Vec::new();
+
+        self.spread(type_id, &mut flat, &mut groups, INTERSECTION_NAME_DEPTH);
+
+        if flat.len() < 2 {
+            return None;
+        }
+
+        for i in 0..flat.len() {
+            flat[i] = self.spread_tuple(flat[i]);
+
+            if !self.is_written_tuple(flat[i]) {
+                return None;
+            }
+        }
+
+        Some(flat)
+    }
+
+    /// Every tuple a tuple that spreads unions of tuples stands for: one
+    /// for each choice of a tuple from each union, the first union's
+    /// turning slowest, as the checker lists them. `None` where there are
+    /// too many, or one comes in an order the checker lays out again.
+    fn spread_rows(
+        &self,
+        elements: &[u32],
+        markers: &[u32],
+        holes: &[usize],
+        choices: &[Vec<u32>],
+    ) -> Option<Vec<(Vec<u32>, Vec<u32>)>> {
+        let mut rows: Vec<(Vec<u32>, Vec<u32>)> = vec![(Vec::new(), Vec::new())];
+        let mut from = 0;
+
+        for hole in 0..=holes.len() {
+            let to = if hole == holes.len() {
+                elements.len()
+            } else {
+                holes[hole]
+            };
+
+            for row in &mut rows {
+                row.0.extend_from_slice(&elements[from..to]);
+                row.1.extend_from_slice(&markers[from..to]);
+            }
+
+            from = to;
+
+            if hole == holes.len() {
+                break;
+            }
+
+            let tuples = &choices[hole];
+
+            if rows.len() * tuples.len() > TUPLE_SPREAD_ROWS {
+                return None;
+            }
+
+            let mut next: Vec<(Vec<u32>, Vec<u32>)> = Vec::with_capacity(rows.len() * tuples.len());
+
+            for row in &rows {
+                for &tuple in tuples {
+                    let inner = self.builder.type_field(tuple, TY_DATA0);
+                    let marked = self.builder.type_field(tuple, TY_DATA1);
+                    let mut all = row.0.clone();
+                    let mut kinds = row.1.clone();
+
+                    for j in 0..self.builder.pool_count(inner) {
+                        all.push(self.builder.pool_item(inner, j));
+                        kinds.push(if marked == 0 {
+                            TUPLE_ELEMENT_FIXED
+                        } else {
+                            self.builder.pool_item(marked, j)
+                        });
+                    }
+
+                    next.push((all, kinds));
+                }
+            }
+
+            rows = next;
+        }
+
+        let mut kept: Vec<(Vec<u32>, Vec<u32>)> = Vec::with_capacity(rows.len());
+
+        for row in rows {
+            let mut optional = false;
+            let mut rest = false;
+
+            for &kind in &row.1 {
+                if if kind == TUPLE_ELEMENT_FIXED {
+                    optional || rest
+                } else {
+                    rest
+                } {
+                    return None;
+                }
+
+                optional |= kind == TUPLE_ELEMENT_OPTIONAL;
+                rest |= kind == TUPLE_ELEMENT_REST;
+            }
+
+            // Two choices may make one tuple, which is in the union once.
+            if !kept.contains(&row) {
+                kept.push(row);
+            }
+        }
+
+        Some(kept)
+    }
+
     /// Whether a type is a tuple's own record, with its elements and
     /// their markers to read, and no name that stands for one.
     fn is_written_tuple(&self, type_id: u32) -> bool {
@@ -10685,6 +10807,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut written_markers: Vec<u32> = Vec::new();
         let mut spreads = false;
 
+        // Where a union of tuples is spread, and the tuples of each.
+        let mut holes: Vec<usize> = Vec::new();
+        let mut choices: Vec<Vec<u32>> = Vec::new();
+
         for i in 0..size {
             let item = ast.raw_list_item(list, i);
             let kind = ast.kind(item);
@@ -10709,8 +10835,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 type_id
             };
 
-            // A tuple spread in is its elements, where it was written.
-            if marker == TUPLE_ELEMENT_REST && self.is_written_tuple(spread) {
+            let several = if marker == TUPLE_ELEMENT_REST && !self.is_written_tuple(spread) {
+                self.spread_tuples(type_id)
+            } else {
+                None
+            };
+
+            if let Some(several) = several {
+                // A union of tuples spread in is a tuple for each.
+                holes.push(elements.len());
+                choices.push(several);
+                spreads = true;
+            } else if marker == TUPLE_ELEMENT_REST && self.is_written_tuple(spread) {
+                // A tuple spread in is its elements, where it was written.
                 let inner = self.builder.type_field(spread, TY_DATA0);
                 let marked = self.builder.type_field(spread, TY_DATA1);
                 let count = self.builder.pool_count(inner);
@@ -10728,6 +10865,49 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             } else {
                 markers.push(marker);
                 elements.push(type_id);
+            }
+        }
+
+        if !holes.is_empty() {
+            match self.spread_rows(&elements, &markers, &holes, &choices) {
+                None => {
+                    elements = std::mem::take(&mut written);
+                    markers = std::mem::take(&mut written_markers);
+                    spreads = false;
+                }
+                Some(mut rows) if rows.len() == 1 => {
+                    let (all, kinds) = rows.remove(0);
+
+                    elements = all;
+                    markers = kinds;
+                }
+                Some(rows) => {
+                    let mut tuples: Vec<u32> = Vec::with_capacity(rows.len());
+
+                    // `[1, 2] | [1, 3, 4]`, for a `[1, ...([2] | [3, 4])]`.
+                    for (all, kinds) in &rows {
+                        let pool = self.builder.pool_list(all);
+                        let marked = self.builder.pool_list(kinds);
+                        let handle = self.handle(node);
+
+                        tuples.push(self.builder.add_type(
+                            TYF_OBJECT,
+                            if readonly {
+                                TYS_TUPLE | TYS_READONLY
+                            } else {
+                                TYS_TUPLE
+                            },
+                            0,
+                            pool,
+                            marked,
+                            0,
+                            0,
+                            handle,
+                        ));
+                    }
+
+                    return self.union(&tuples, node);
+                }
             }
         }
 

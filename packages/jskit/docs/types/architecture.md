@@ -468,12 +468,27 @@ The rules are fixed and conservative. The ones worth knowing:
   `type Loop = [1, ...Loop]`, finds itself being declared: it stays a
   name there and is remembered in `#spreadUndeclared`, so no tuple
   that spreads it afterwards takes its elements, which are not what it
-  writes — the checker reads the spread as `any`. It is left as written,
+  writes — the checker reads the spread as `any`. A union of tuples
+  spread in, written there or behind a name, makes a tuple for each
+  tuple it holds: `[1, ...U]`, for `type U = [2] | [3, 4]`, is the
+  union `[1, 2] | [1, 3, 4]`, each a record of its own on the
+  tuple's node, and two unions make a tuple for each pair, the first
+  union's turning slowest, with a tuple two pairs make held once.
+  `#spreadTuples()` reads the union's constituents as `#union()`
+  does and each through `#spreadTuple()`, and `#spreadRows()` lays
+  the tuples out, up to `TUPLE_SPREAD_ROWS` of them. The union lists
+  them in the order they are written in, where the checker lists them
+  in the order it first made each, so a tuple the program writes
+  earlier on its own comes first there. It is left as written,
   and indexing from the spread on claims nothing, where the name
-  stands for anything but a tuple,
+  stands for anything but a tuple or a union of them, where there
+  would be more tuples than that,
   and where the elements come in an order no tuple is written in — a
   required element after an optional one, a second rest element, an
-  optional one after a rest — which the checker lays out again.
+  optional one after a rest — which the checker lays out again. A
+  position past the end of a tuple is not read at all, on the tuple
+  or in a union with a longer one, where the checker has
+  `undefined`.
 - **Optionality admits `undefined`**: `x?: T` on a parameter binds
   `T | undefined` — the argument may simply be absent — and reading an
   optional member or an optional tuple element produces `T | undefined`

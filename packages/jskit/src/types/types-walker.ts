@@ -1074,6 +1074,9 @@ const INTERSECTION_ALTERNATIVES = 16;
 /** How many names an intersection's constituent is followed through. */
 const INTERSECTION_NAME_DEPTH = 8;
 
+/** The most tuples a tuple that spreads unions of tuples is read as. */
+const TUPLE_SPREAD_ROWS = 16;
+
 /** An intersection constituent nothing is reduced against. */
 const IK_OPAQUE = 0;
 
@@ -9813,11 +9816,14 @@ export class TypesWalker {
 		 * A reference was asked through its target, index signatures and
 		 * all; a callable has `Function`'s members, which no record holds
 		 * — but they are few, so a class's constructor still answers for
-		 * every other name through a static index signature.
+		 * every other name through a static index signature. A position
+		 * of a tuple is read as a position or not at all: one past its
+		 * end is no element of it.
 		 */
 		if (
 			found !== TYPE_NONE ||
 			(shape & (TYS_REFERENCE | TYS_CALLABLE)) !== 0 ||
+			((shape & TYS_TUPLE) !== 0 && indexOfName(name) !== -1) ||
 			OBJECT_MEMBER_NAMES.includes(name) ||
 			((shape & TYS_FUNCTION) !== 0 &&
 				(FUNCTION_MEMBER_NAMES.includes(name) ||
@@ -12754,6 +12760,10 @@ export class TypesWalker {
 		const writtenMarkers: number[] = [];
 		let spreads = false;
 
+		// Where a union of tuples is spread, and the tuples of each.
+		const holes: number[] = [];
+		const choices: number[][] = [];
+
 		for (let i = 0; i < size; i++) {
 			const element = reader.listItem(list, i);
 			const kind = reader.kind(element);
@@ -12776,9 +12786,21 @@ export class TypesWalker {
 
 			const spread =
 				marker === TUPLE_ELEMENT_REST ? this.#spreadTuple(type) : type;
+			const several =
+				marker === TUPLE_ELEMENT_REST && !this.#isWrittenTuple(spread)
+					? this.#spreadTuples(type)
+					: null;
 
-			// A tuple spread in is its elements, where it was written.
-			if (marker === TUPLE_ELEMENT_REST && this.#isWrittenTuple(spread)) {
+			if (several !== null) {
+				// A union of tuples spread in is a tuple for each.
+				holes.push(elements.length);
+				choices.push(several);
+				spreads = true;
+			} else if (
+				marker === TUPLE_ELEMENT_REST &&
+				this.#isWrittenTuple(spread)
+			) {
+				// A tuple spread in is its elements, where it was written.
 				const inner = builder.typeField(spread, TY_DATA0);
 				const marked = builder.typeField(spread, TY_DATA1);
 				const count = builder.poolCount(inner);
@@ -12796,6 +12818,39 @@ export class TypesWalker {
 			} else {
 				markers.push(marker);
 				elements.push(type);
+			}
+		}
+
+		if (holes.length > 0) {
+			const rows = this.#spreadRows(elements, markers, holes, choices);
+
+			if (rows === null) {
+				elements = written;
+				markers = writtenMarkers;
+				spreads = false;
+			} else if (rows.length === 2) {
+				elements = rows[0];
+				markers = rows[1];
+			} else {
+				const tuples: number[] = [];
+
+				// `[1, 2] | [1, 3, 4]`, for a `[1, ...([2] | [3, 4])]`.
+				for (let i = 0; i < rows.length; i += 2) {
+					tuples.push(
+						builder.addType(
+							TYF_OBJECT,
+							readonly ? TYS_TUPLE | TYS_READONLY : TYS_TUPLE,
+							0,
+							builder.poolList(rows[i]),
+							builder.poolList(rows[i + 1]),
+							0,
+							0,
+							this.#handle(node),
+						),
+					);
+				}
+
+				return this.#union(tuples, node);
 			}
 		}
 
@@ -12902,6 +12957,140 @@ export class TypesWalker {
 		}
 
 		return this.#isWrittenTuple(named) ? named : type;
+	}
+
+	/**
+	 * The tuples a rest element spreads where it spreads a union of
+	 * them, written in its place or behind a name: `...U`, for
+	 * `type U = [2] | [3, 4]`.
+	 * @param type The type the rest element spreads.
+	 * @returns Each tuple in the union's order, or `null` where the
+	 *      type is no union or a constituent is no tuple.
+	 */
+	#spreadTuples(type: number): number[] | null {
+		const flat: number[] = [];
+
+		this.#spread(type, flat, [], INTERSECTION_NAME_DEPTH);
+
+		if (flat.length < 2) {
+			return null;
+		}
+
+		for (let i = 0; i < flat.length; i++) {
+			flat[i] = this.#spreadTuple(flat[i]);
+
+			if (!this.#isWrittenTuple(flat[i])) {
+				return null;
+			}
+		}
+
+		return flat;
+	}
+
+	/**
+	 * Every tuple a tuple that spreads unions of tuples stands for: one
+	 * for each choice of a tuple from each union, the first union's
+	 * turning slowest, as the checker lists them.
+	 * @param elements The elements written around the unions.
+	 * @param markers Each element's marker.
+	 * @param holes Where in the elements each union is spread.
+	 * @param choices The tuples of each union.
+	 * @returns The elements and then the markers of each tuple, or
+	 *      `null` where there are too many, or one comes in an order
+	 *      the checker lays out again.
+	 */
+	#spreadRows(
+		elements: number[],
+		markers: number[],
+		holes: number[],
+		choices: number[][],
+	): number[][] | null {
+		const builder = this.#builder;
+		let rows: number[][] = [[], []];
+		let from = 0;
+
+		for (let hole = 0; hole <= holes.length; hole++) {
+			const to = hole === holes.length ? elements.length : holes[hole];
+
+			for (let row = 0; row < rows.length; row += 2) {
+				for (let i = from; i < to; i++) {
+					rows[row].push(elements[i]);
+					rows[row + 1].push(markers[i]);
+				}
+			}
+
+			from = to;
+
+			if (hole === holes.length) {
+				break;
+			}
+
+			const tuples = choices[hole];
+
+			if ((rows.length / 2) * tuples.length > TUPLE_SPREAD_ROWS) {
+				return null;
+			}
+
+			const next: number[][] = [];
+
+			for (let row = 0; row < rows.length; row += 2) {
+				for (let i = 0; i < tuples.length; i++) {
+					const inner = builder.typeField(tuples[i], TY_DATA0);
+					const marked = builder.typeField(tuples[i], TY_DATA1);
+					const count = builder.poolCount(inner);
+					const all = rows[row].slice();
+					const kinds = rows[row + 1].slice();
+
+					for (let j = 0; j < count; j++) {
+						all.push(builder.poolItem(inner, j));
+						kinds.push(
+							marked === 0
+								? TUPLE_ELEMENT_FIXED
+								: builder.poolItem(marked, j),
+						);
+					}
+
+					next.push(all, kinds);
+				}
+			}
+
+			rows = next;
+		}
+
+		const kept: number[][] = [];
+
+		for (let row = 0; row < rows.length; row += 2) {
+			const kinds = rows[row + 1];
+			let optional = false;
+			let rest = false;
+
+			for (let i = 0; i < kinds.length; i++) {
+				if (
+					kinds[i] === TUPLE_ELEMENT_FIXED ? optional || rest : rest
+				) {
+					return null;
+				}
+
+				optional ||= kinds[i] === TUPLE_ELEMENT_OPTIONAL;
+				rest ||= kinds[i] === TUPLE_ELEMENT_REST;
+			}
+
+			let known = false;
+
+			// Two choices may make one tuple, which is in the union once.
+			for (let other = 0; other < kept.length && !known; other += 2) {
+				known =
+					kept[other].length === kinds.length &&
+					kept[other].every((id, i) => id === rows[row][i]) &&
+					kept[other + 1].every((kind, i) => kind === kinds[i]);
+			}
+
+			if (!known) {
+				kept.push(rows[row], kinds);
+			}
+		}
+
+		return kept;
 	}
 
 	/**

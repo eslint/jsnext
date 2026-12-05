@@ -525,5 +525,14 @@
   "class Plain { x = 1 }\nclass Base { static toString(): 7 { return 7; } }\nclass Kid extends Base {}\nclass Grand extends Kid {}\nclass Gen<T> { v!: T }\nclass GenKid extends Gen<string> {}\nPlain.toString; Plain.toString(); Plain[\"toString\"](); Plain.caller; Plain.arguments; Kid.toString(); Grand.toString(); Grand.arguments; GenKid.toString(); Plain.bind; Plain.call; Plain.apply; Plain.hasOwnProperty;\nexport {};\n",
   "declare function mix<T>(b: T): T;\ndeclare const k: string;\nclass Arr extends Array<number> {}\nclass M extends mix(Object) {}\nclass N {}\nnamespace N { export const toString = 1 }\nclass O { static [k] = 1 }\nclass P extends O {}\nArr.toString(); M.toString(); N.toString; O.toString; P.toString;\nexport {};\n",
   "export {};\nclass C { a = 1 }\ndeclare global { interface Function { toString(): 5 } interface String { charAt(): 5 } }\nC.toString(); \"a\".charAt(); (1).toFixed();\n",
-  "export class Box<T> { v!: T }\nexport default class Def<T> { v!: T }\nBox.prototype; Def.prototype; Box.toString();\n"
+  "export class Box<T> { v!: T }\nexport default class Def<T> { v!: T }\nBox.prototype; Def.prototype; Box.toString();\n",
+  "type U = [2] | [3, 4];\ndeclare const a: [1, ...U];\ndeclare const b: [...U, 1];\ndeclare const e: [0, ...([2] | [3, 4])];\na; a.length; a[0]; a[1]; b; b.length; b[0]; e; e.length;\nexport {};\n",
+  "type U = [2] | [3, 4];\ntype V = [5] | [6];\ndeclare const d: [...U, ...V];\nd; d.length;\nexport {};\n",
+  "type U = [1] | [1, 1];\ndeclare const d: [...U, ...U];\nd; d.length;\nexport {};\n",
+  "declare const a: [1, ...Later];\ntype Later = Inner | [9];\ntype Inner = [2] | readonly [3, 4];\ndeclare const r: readonly [1, ...Later];\na; r; r.length;\nexport {};\n",
+  "type U = [2?] | [3, ...string[]];\ndeclare const a: [1, ...U];\na; a.length;\nexport {};\n",
+  "type U = [2] | [3, 4];\nfunction h(...args: [1, ...U]) { return args; }\nh(1, 2); h;\nexport {};\n",
+  "type W = [2] | string[];\ninterface Arr extends Array<number> {}\ndeclare const f: [1, ...W];\ndeclare const g: [1, ...([2] | Arr)];\nf; f.length; g;\ntype U = [2] | [3?];\ndeclare const a: [...U, 1];\na; a.length;\nexport {};\n",
+  "type U = [1] | [2] | [3] | [4] | [5];\ndeclare const a: [...U, ...U];\ndeclare const b: [...U, 0, ...U];\na.length; b.length; b;\ndeclare const u: [2] | [3, 4];\nu[0]; u.length;\nexport {};\n",
+  "type U = [2] | [3, 4];\ntype G<T> = [T, ...U];\ndeclare const g: G<5>;\ng; g.length; g[0];\nfunction f<T>(x: [T, ...U]) { return x.length; }\nf(1);\nclass C { p!: [1, ...U]; m() { return this.p.length; } }\nnew C().p; new C().m();\nconst [first, ...others] = new C().p;\nfirst; others;\nexport {};\n"
 ]
