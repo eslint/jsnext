@@ -780,9 +780,11 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           a module by name, which may add to it. A name the file
           exports as a type alone, `export type { C }` or
           `export { type C }`, is left out, through any number of
-          files that export it again; the list is `null` where the
-          file exports such a name another way: one it imported with
-          `import type`, or `export type *`. A base may be
+          files that export it again, and so is a name the file
+          imported with `import type` and lists among its exports; the
+          list is `null` where the file exports such a name another
+          way: one it imported by `import =`, a default it imported
+          with `import type`, or `export type *`. A base may be
           a class or an interface of the standard library — `code`,
           `name`, `message`, `stack`, `cause` for
           `class MyError extends Error { code = 1 }` — and what the

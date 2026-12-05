@@ -252,10 +252,7 @@ export function late() {}`,
 		for (const other of [
 			'export type * from "./base";\nexport const own = 1;',
 			'export type * as all from "./base";\nexport const own = 1;',
-			'import type { K } from "./base";\nexport { K };',
-			'import { type K } from "./base";\nexport { K as L };',
 			'import type D from "./base";\nexport default D;',
-			'import type * as all from "./base";\nexport { all };',
 			'import r = require("./base");\nexport { r };',
 		]) {
 			expect(
@@ -265,6 +262,45 @@ export function late() {}`,
 				}),
 			).toEqual([null]);
 		}
+	});
+
+	it("leaves out a name the file imported as a type alone", () => {
+		for (const [other, listed] of [
+			['import type { K } from "./base";\nexport { K };', []],
+			[
+				'import { type K } from "./base";\nexport { K as L };\nexport const own = 1;',
+				["own"],
+			],
+			[
+				'import type D from "./base";\nexport { D };\nexport function f() {}',
+				["f"],
+			],
+			['import type * as all from "./base";\nexport { all };', []],
+			[
+				'import type { K } from "./base";\nimport { K as R } from "./base";\nexport { R as K, K as L };',
+				["K"],
+			],
+			[
+				'import type { K } from "./base";\nexport { K as default };\nexport const own = 1;',
+				["own"],
+			],
+		] as const) {
+			expect(
+				names(MAIN, {
+					"./base": "export class K {}\nexport default class {}",
+					"./other": other,
+				}),
+				other,
+			).toEqual([listed]);
+		}
+
+		// A file that was given no buffer for the import.
+		expect(
+			names(MAIN, {
+				"./other":
+					'import type { K } from "./gone";\nexport { K };\nexport const own = 1;',
+			}),
+		).toEqual([["own"]]);
 	});
 
 	it("leaves out a name a file it exports from writes as a type alone", () => {
@@ -295,9 +331,30 @@ export function late() {}`,
 		).toEqual([["own", "v"]]);
 	});
 
-	it("is null where a file it exports from may do the same and no record says", () => {
-		const unsaid =
+	it("leaves out a name a file it exports from imported as a type alone", () => {
+		const said =
 			'import type { K } from "./far";\nexport { K };\nexport const v = 1;';
+
+		for (const [other, listed] of [
+			['export { K } from "./base";', []],
+			['export * from "./base";', ["v"]],
+			['import { K } from "./base";\nexport { K };', []],
+			['import { K, v } from "./base";\nexport { K, v };', ["v"]],
+		] as const) {
+			expect(
+				names(MAIN, {
+					"./far": "export class K {}",
+					"./base": said,
+					"./other": other,
+				}),
+				other,
+			).toEqual([listed]);
+		}
+	});
+
+	it("is null where a file it exports from may export a type alone and no record says", () => {
+		const unsaid =
+			'import K = require("./far");\nexport { K };\nexport const v = 1;';
 
 		for (const other of [
 			'export { K } from "./base";',
@@ -399,10 +456,13 @@ export function late() {}`,
 });
 
 describe("the flag for a type exported alone", () => {
-	it("is set by export type * and by a name imported as a type", () => {
+	it("is set by export type *, by import =, and by a default imported as a type", () => {
 		expect(exportsTypes('export type * from "./a";')).toBe(true);
 		expect(
-			exportsTypes('import type { A } from "./a";\nexport { A };'),
+			exportsTypes('import type { A } from "./a";\nexport default A;'),
+		).toBe(true);
+		expect(
+			exportsTypes('import { type A } from "./a";\nexport default A;'),
 		).toBe(true);
 		expect(exportsTypes('import a = require("./a");\nexport { a };')).toBe(
 			true,
@@ -422,6 +482,14 @@ describe("the flag for a type exported alone", () => {
 	});
 
 	it("is not set by a name whose record says it is a type alone", () => {
+		expect(
+			exportsTypes('import type { A } from "./a";\nexport { A };'),
+		).toBe(false);
+		expect(
+			exportsTypes(
+				'import { type A } from "./a";\nimport type D from "./a";\nimport type * as N from "./a";\nexport { A as B, D, N };',
+			),
+		).toBe(false);
 		expect(exportsTypes("class A {}\nexport type { A };")).toBe(false);
 		expect(exportsTypes("class A {}\nexport { type A };")).toBe(false);
 		expect(exportsTypes('export type { A } from "./a";')).toBe(false);
@@ -440,10 +508,15 @@ describe("the flag for a type exported alone", () => {
 				"class A {}\nfunction A2() {}\nexport { A2 as B };\nexport type { A as B };",
 			),
 		).toBe(true);
+		expect(
+			exportsTypes(
+				'import type { A } from "./a";\nfunction A2() {}\nexport { A2 as B };\nexport { A as B };',
+			),
+		).toBe(true);
 	});
 
 	it("passes from a file to one that exports from it", () => {
-		const a = infer('import type { A } from "./far";\nexport { A };').types;
+		const a = infer('import A = require("./far");\nexport { A };').types;
 
 		expect(exportsTypes('export * from "./a";', { "./a": a })).toBe(true);
 		expect(exportsTypes('export { A } from "./a";', { "./a": a })).toBe(

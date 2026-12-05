@@ -531,10 +531,17 @@ export const [p, q] = [1, 2];`),
 			),
 		).toEqual(["a", "E"]);
 
-		// No record says which name it is, so the names are not all known.
+		// A name imported as a type alone is exported as one.
 		expect(
 			wholeOf(
 				'import type { K } from "./far.js"; export { K }; export const a = 1;',
+			),
+		).toEqual(["a"]);
+
+		// No record says which name it is, so the names are not all known.
+		expect(
+			wholeOf(
+				'import K = require("./far.js"); export { K }; export const a = 1;',
 			),
 		).toBeNull();
 	});
