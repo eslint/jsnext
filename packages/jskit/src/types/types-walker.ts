@@ -2608,6 +2608,10 @@ export class TypesWalker {
 			this.#builder.markModule();
 		}
 
+		if (this.#declarationFile) {
+			this.#builder.markDeclaration();
+		}
+
 		// Each `export * from` with a buffer, to list after the named exports.
 		const stars: ForeignSource[] = [];
 

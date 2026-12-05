@@ -19,6 +19,12 @@ pub const TYPES_H_FLAGS: usize = 2;
 /// section lists is what it exports; what a script's lists is the globals
 /// it declares, which is why only a script's buffer is read for globals.
 pub const TYPES_F_MODULE: u32 = 1;
+
+/// A bit of the header's flags word: the file was read as a declaration
+/// file, a `.d.ts`, because `inferTypes()` was told it is one. The
+/// buffer's claims hold for the file read that way, so whatever asks it
+/// a question reads the file the same way.
+pub const TYPES_F_DECLARATION: u32 = 2;
 pub const TYPES_H_TYPE_COUNT: usize = 3;
 pub const TYPES_H_MEMBER_COUNT: usize = 4;
 pub const TYPES_H_SYMBOL_COUNT: usize = 5;

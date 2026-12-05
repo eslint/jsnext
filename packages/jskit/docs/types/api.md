@@ -37,14 +37,11 @@ package, or imported from a file — the same three-way provenance
   `export namespace N { interface A {} }` is `N.A` there, and a name
   of the block's own in any other file. A file is a declaration file by
   its name, which the text does not say, so the caller does. `false` by
-  default. `new Types(types, parsed, { declaration })` takes the same
-  answer, for the questions below that turn on it. Where it is given
-  neither `true` nor `false`, `Types` reads what the text does say:
-  every statement at the top of a declaration file begins with
-  `declare` or `export`, or is an interface, a type alias, or an
-  import, so a file with any other — `const top = 1`, a call,
-  `namespace N {}` — is none. A file with no such statement may be
-  either, and a question that turns on it is `null`.
+  default. The buffer records the answer (`TYPES_F_DECLARATION` in
+  the header's flags word), so `new Types(types, parsed)` reads the
+  file as `inferTypes()` did, for the questions below that turn on
+  it, and nothing has to be said twice. `Types` takes a `declaration`
+  option of its own all the same, which comes first where it is given.
 - **`imports`** — the type buffers of the files the program imports, keyed
   by module specifier exactly as the program writes it. A name imported
   from one of them is typed by what that file exports under it:

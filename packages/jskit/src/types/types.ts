@@ -222,6 +222,8 @@ import {
 	EXPORT_STAR,
 	EX_SOURCE,
 	EX_SOURCE_NAME,
+	TYPES_F_DECLARATION,
+	TYPES_H_FLAGS,
 } from "./types-buffer.js";
 
 /** How deep queries follow references and heritage before giving up. */
@@ -989,13 +991,12 @@ export interface TypesOptions {
 	globals?: ArrayBufferLike[];
 
 	/**
-	 * Whether the program is a declaration file, as `inferTypes()` was
-	 * told. A namespace of one exports what it declares whether or not it
-	 * says `declare`, which decides whether two declarations of a name in
-	 * two blocks of a namespace are one type. Left out, a declaration such
-	 * a namespace does not export is in doubt, and a question about its
-	 * members that turns on it is not answered; `false` says it is the
-	 * block's own.
+	 * Whether the program is a declaration file. A namespace of one
+	 * exports what it declares whether or not it says `declare`, which
+	 * decides whether two declarations of a name in two blocks of a
+	 * namespace are one type. Left out, it is what `inferTypes()` was
+	 * told, which the buffer records, so there is no need to say it
+	 * twice.
 	 */
 	declaration?: boolean;
 }
@@ -1236,10 +1237,10 @@ export class Types<TNode extends number = number> {
 	readonly #tupleElements = new Map<number, number>();
 
 	/** The `declaration` option: `true`, `false`, or not said. */
-	readonly #declarationFile: boolean | undefined;
+	readonly #declarationFile: boolean;
 
 	/** Each namespace's node to whether it is ambient, once asked for. */
-	#ambience: Map<number, boolean | undefined> | null = null;
+	#ambience: Map<number, boolean> | null = null;
 
 	/**
 	 * The names of each namespace read as a value, by the symbol its
@@ -1365,7 +1366,9 @@ export class Types<TNode extends number = number> {
 
 		this.#buffer = new TypesOverlay(types);
 		this.#reader = new AstReader(parsed);
-		this.#declarationFile = options.declaration;
+		this.#declarationFile =
+			options.declaration ??
+			(this.#buffer.words[TYPES_H_FLAGS] & TYPES_F_DECLARATION) !== 0;
 
 		const globals = options.globals ?? [];
 		const blocks: ForeignTypes[] = [];
@@ -6801,61 +6804,18 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
-	 * Whether the file is a declaration file: what the caller said, and
-	 * where it said nothing, what the text says. Every statement at the
-	 * top of one begins with `declare` or `export`, or is an interface,
-	 * a type alias, or an import, so a file with any other is none:
-	 * `namespace N { }` with no `declare` is a namespace of a file that
-	 * runs.
-	 * @returns `true` or `false`, or `undefined` where neither says.
-	 */
-	#isDeclarationFile(): boolean | undefined {
-		const reader = this.#reader;
-		const statements = reader.field(reader.root, NODE_A);
-		let declarationFile = this.#declarationFile;
-
-		for (
-			let i = 0;
-			i < reader.listSize(statements) && declarationFile === undefined;
-			i++
-		) {
-			const statement = reader.listItem(statements, i);
-			const kind = reader.kind(statement);
-
-			if (
-				kind !== N_ImportDeclaration &&
-				kind !== N_ExportNamedDeclaration &&
-				kind !== N_ExportDefaultDeclaration &&
-				kind !== N_ExportAllDeclaration &&
-				kind !== N_TSExportAssignment &&
-				kind !== N_TSImportEqualsDeclaration &&
-				kind !== N_TSNamespaceExportDeclaration &&
-				kind !== N_TSInterfaceDeclaration &&
-				kind !== N_TSTypeAliasDeclaration &&
-				kind !== N_EmptyStatement &&
-				(reader.flags(statement) & NF_DECLARE) === 0
-			) {
-				declarationFile = false;
-			}
-		}
-
-		return declarationFile;
-	}
-
-	/**
 	 * Every namespace the file declares under a plain name, at its top
 	 * or inside another, to whether it is ambient: written `declare`,
 	 * inside one that is, or in a declaration file. An ambient namespace
 	 * exports what its body declares unasked.
 	 * @returns Each `TSModuleDeclaration` node's index to `true` or
-	 *      `false`, or to `undefined` where the file may or may not be a
-	 *      declaration file. A namespace inside `declare global` or
+	 *      `false`. A namespace inside `declare global` or
 	 *      `declare module "name"`, or written `namespace A.B`, is not
 	 *      among them, and neither is one at the top of a script under
 	 *      a name the standard library or a global declares, nor any
 	 *      inside it: that is one namespace with theirs.
 	 */
-	#namespaceAmbience(): Map<number, boolean | undefined> {
+	#namespaceAmbience(): Map<number, boolean> {
 		let found = this.#ambience;
 
 		if (found !== null) {
@@ -6863,9 +6823,9 @@ export class Types<TNode extends number = number> {
 		}
 
 		const reader = this.#reader;
-		const all = new Map<number, boolean | undefined>();
+		const all = new Map<number, boolean>();
 		const lists = [reader.field(reader.root, NODE_A)];
-		const ambient = [this.#isDeclarationFile()];
+		const ambient = [this.#declarationFile];
 		let isScript = true;
 
 		found = all;
@@ -7130,7 +7090,6 @@ export class Types<TNode extends number = number> {
 
 					// What a block does not export is its own.
 					if (declaration === statement && ambient !== true) {
-						whole = ambient === false;
 						continue;
 					}
 
@@ -9423,11 +9382,9 @@ export class Types<TNode extends number = number> {
 	 * syntax tree: the block, the `switch`, or the namespace body a
 	 * declaration is written in, or none for the top of the file. A
 	 * namespace written `declare`, or inside one that is, exports what
-	 * its body declares unasked. It is not known for a declaration that
-	 * any other namespace does not export where the file may be a
-	 * declaration file, whose namespaces are all ambient: one the caller
-	 * said nothing of, with no statement at its top that such a file
-	 * cannot have. Nor is it known in `declare global` or
+	 * its body declares unasked, and so does every namespace of a
+	 * declaration file, which the file is where `inferTypes()` was
+	 * told so. It is not known in `declare global` or
 	 * `declare module "name"`. A name with such a declaration and any
 	 * other is `null`.
 	 * @returns The record of each declaration to its type's records.
@@ -9459,14 +9416,7 @@ export class Types<TNode extends number = number> {
 				kind !== N_TSImportEqualsDeclaration;
 		}
 
-		/*
-		 * Whether the file is a declaration file, where the caller did
-		 * not say. Every statement at the top of one begins with
-		 * `declare` or `export`, or is an interface, a type alias, or an
-		 * import, so a file with any other is none: `namespace N { }`
-		 * with no `declare` is a namespace of a file that runs.
-		 */
-		const declarationFile = this.#isDeclarationFile();
+		const declarationFile = this.#declarationFile;
 
 		for (let node = 1; node < reader.nodeCount; node++) {
 			const kind = reader.kind(node);
@@ -9538,10 +9488,9 @@ export class Types<TNode extends number = number> {
 			 * The scope the node is declared in: none at the top of the
 			 * file, a namespace's by its name where the node is exported
 			 * from it, and any other block's by the block. A namespace's
-			 * block is one too for what it does not export, where that is
-			 * known: in an ambient one with an export of its own that is
-			 * no declaration, and in one that is not ambient where the file
-			 * is said to be no declaration file.
+			 * block is one too for what it does not export: in an ambient
+			 * one with an export of its own that is no declaration, and in
+			 * one that is not ambient.
 			 */
 			let scope: string | null = "";
 
@@ -9551,10 +9500,7 @@ export class Types<TNode extends number = number> {
 				} else if (exported || implicit[around]) {
 					scope = keys[around] === null ? null : `${keys[around]}|`;
 				} else {
-					scope =
-						ambient[around] || declarationFile === false
-							? `#${opened[around]}`
-							: null;
+					scope = `#${opened[around]}`;
 				}
 			}
 
@@ -9650,8 +9596,7 @@ export class Types<TNode extends number = number> {
 			 * body unless the body has an export of its own that is no
 			 * declaration: `export {}`, `export =`.
 			 */
-			let isAmbient =
-				declarationFile === true || (top >= 0 && ambient[top]);
+			let isAmbient = declarationFile || (top >= 0 && ambient[top]);
 			let isImplicit = top >= 0 && implicit[top];
 
 			if (kind === N_TSModuleDeclaration) {

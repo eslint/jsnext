@@ -185,7 +185,7 @@ Intl;`),
 		).toEqual([null]);
 	});
 
-	it("has no list for what a declaration file may not export", () => {
+	it("lists what a file told to be no declaration file exports", () => {
 		const listed = [
 			`export namespace D { const a: 1; export const b: 2; }`,
 			`declare namespace D { const a: 1; export const b: 2; }`,
@@ -208,6 +208,6 @@ Intl;`),
 			);
 		});
 
-		expect(listed).toEqual([null, ["a", "b"], ["b"]]);
+		expect(listed).toEqual([["b"], ["a", "b"], ["b"]]);
 	});
 });

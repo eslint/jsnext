@@ -1418,10 +1418,13 @@ indexes into their own record sections; optional ID fields store `id + 1` so
 
 Little-endian 32-bit words throughout. The header is 29 words
 (`TYPES_H_*`); two words are reserved for a future imports section (see
-[Future affordances](#future-affordances)). The flags word has one bit,
+[Future affordances](#future-affordances)). The flags word has two bits.
 `TYPES_F_MODULE`: the file has an `import` or an `export` at its top
 level, so its exports section lists what it exports and not
-[globals](#globals-from-other-files).
+[globals](#globals-from-other-files). `TYPES_F_DECLARATION`: the walk
+was told the file is a declaration file, whose namespaces are all
+ambient; `Types` reads the file the same way unless it is told
+otherwise, since the buffer's claims hold for the file read that way.
 
 ```text
 header          29 words                  TYPES_H_*

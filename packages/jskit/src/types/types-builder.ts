@@ -48,6 +48,7 @@ import {
 	TYPES_H_CALL_COUNT,
 	TYPES_H_DEPRECATED_BASE,
 	TYPES_H_DEPRECATED_COUNT,
+	TYPES_F_DECLARATION,
 	TYPES_F_MODULE,
 	TYPES_H_FLAGS,
 	TYPES_H_IMPORTS_BASE,
@@ -725,6 +726,14 @@ export class TypesBuilder {
 	 */
 	markModule(): void {
 		this.#flags |= TYPES_F_MODULE;
+	}
+
+	/**
+	 * Notes that the file was read as a declaration file.
+	 * @returns Nothing.
+	 */
+	markDeclaration(): void {
+		this.#flags |= TYPES_F_DECLARATION;
 	}
 
 	/**

@@ -1942,6 +1942,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.builder.mark_module();
         }
 
+        if self.declaration_file {
+            self.builder.mark_declaration();
+        }
+
         // Each `export * from` with a buffer, to list after the named exports.
         let mut stars: Vec<usize> = Vec::new();
 
