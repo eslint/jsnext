@@ -2337,11 +2337,24 @@ which is more than the two rounds make of them as listed: there the
 first round has not made a buffer by the time a later-listed file's
 draft is read, and a name two files away is left unfollowed.
 
+Two files of `globals` that import each other cannot each go before
+the other, and take one turn between them: the turn of the one listed
+first, which is one `inferFile()` call. That call infers the other
+first, without the first's buffer, as it does for any two files that
+import each other, and from there on the files of the turn are given
+the other's buffer among their globals, in its listed place. The plan
+names the two in `pair` and lists only the first in `order`. The two
+count as one file for what the turn could name and for what could name
+it, and what they write is what the two rounds write, where the first
+is given the other's draft and the other is never given the first's.
+
 There is no plan, and the two rounds run as described above, where a
 turn is not known ahead: an import leads to a file of `globals` that
 is itself inferred again, since it could name what a file inferred after
-it declares, the importing file among them, or two files of `globals`
-import each other, or an import leads to a cached file, whose
+it declares, the importing file among them, or three or more files of
+`globals` import each other in a ring, or two do and either could name
+what a file inferred after them declares, or a third file of `globals`
+imports either of the two, or an import leads to a cached file, whose
 buffer was made with globals nothing here knows; or one file of
 `globals` declares a module while any of them imports, since a
 declared module stands in for the file a specifier means once its

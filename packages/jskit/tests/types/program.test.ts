@@ -649,7 +649,7 @@ describe("the globals of a program", () => {
 			),
 		).toEqual(["/i.ts", "/j.ts"]);
 
-		// Two that import each other have no turn to take first: no plan.
+		// Two that import each other take one turn between them.
 		expect(
 			readsOf(
 				{
@@ -1006,6 +1006,104 @@ describe("the globals of a program", () => {
 				 * A module one of them declares leaves no plan, and the two
 				 * whole rounds are what a plan has to make.
 				 */
+				const rounds = hostOf(
+					{
+						...sources,
+						"/mod.ts":
+							"declare module 'unused-zz' { export const v: 1; }",
+					},
+					{ globals: [...globals, "/mod.ts"] },
+				);
+				const whole = inferProgramTypes([], rounds.host);
+
+				for (const id of Object.keys(sources)) {
+					expect(
+						Array.from(new Uint8Array(files.get(id)!.types)),
+						`${id} of ${globals.join()}`,
+					).toEqual(Array.from(new Uint8Array(whole.get(id)!.types)));
+				}
+			}
+		}
+	});
+
+	it("are inferred once where two import each other, as two whole rounds make them", () => {
+		/**
+		 * Every order of a list.
+		 * @param list The list.
+		 * @returns Each order.
+		 */
+		function ordersOf(list: string[]): string[][] {
+			return list.length <= 1
+				? [list]
+				: list.flatMap((item, i) =>
+						ordersOf([
+							...list.slice(0, i),
+							...list.slice(i + 1),
+						]).map(rest => [item, ...rest]),
+					);
+		}
+
+		const programs: Record<string, string>[] = [
+			// Each reads a name the other exports.
+			{
+				"/a.ts":
+					"import { b } from './b'; export const a = 1; declare global { const x: typeof b; }",
+				"/b.ts":
+					"import { a } from './a'; export const b = 2; declare global { const y: typeof a; }",
+			},
+
+			// Each names a global the other declares, and one of its own.
+			{
+				"/a.ts":
+					"import { b } from './b'; export const a = 1; declare global { interface A { b: B; own: typeof b } const viaA: B; }",
+				"/b.ts":
+					"import { a } from './a'; export const b = 2; declare global { interface B { a: A; own: typeof a } const viaB: A; const mine: B; }",
+			},
+
+			// Two that add to one interface, and read it.
+			{
+				"/a.ts":
+					"import { b } from './b'; export const a = 1; declare global { interface Settings { a: typeof b } const s: Settings; }",
+				"/b.ts":
+					"import { a } from './a'; export const b = 2; declare global { interface Settings { b: typeof a } const t: Settings['a']; }",
+			},
+
+			// Through a file between, with files of globals apart.
+			{
+				"/a.ts":
+					"import { m } from './m'; export const a = 1; declare global { const x: typeof m; const early: Early; }",
+				"/b.ts":
+					"import { a } from './a'; export const b = 2; declare global { const y: typeof a; interface B { e: Early } }",
+				"/m.ts":
+					"import { b } from './b'; export const m = b; export const viaM: B = null!;",
+				"/early.ts": "interface Early { e: 1 }",
+				"/user.ts": "declare const u: [typeof x, typeof y, B];",
+			},
+
+			// One of the two imports a file of globals outside them.
+			{
+				"/a.ts":
+					"import { b } from './b'; export const a = 1; declare global { const x: typeof b; const viaBase: Base; }",
+				"/b.ts":
+					"import { a } from './a'; import { base } from './base'; export const b = base; declare global { const y: typeof a; }",
+				"/base.ts":
+					"export const base = 3; declare global { interface Base { n: 1 } }",
+			},
+		];
+
+		for (const sources of programs) {
+			const listed = Object.keys(sources).filter(id => id !== "/m.ts");
+
+			for (const globals of ordersOf(listed)) {
+				const planned = hostOf(sources, { globals });
+				const files = inferProgramTypes([], planned.host);
+
+				// Each file is asked for once.
+				expect(planned.read.slice().sort(), globals.join()).toEqual(
+					Object.keys(sources).sort(),
+				);
+
+				// A module one of them declares leaves no plan.
 				const rounds = hostOf(
 					{
 						...sources,

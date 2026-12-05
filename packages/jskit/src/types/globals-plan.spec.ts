@@ -37,18 +37,24 @@ function hostOf(sources: Record<string, string>): ProgramHost<string> {
  * @param sources Each file's text, by path.
  * @param cached The files a cache holds.
  * @param more Files that are not of `globals`, for those to import.
- * @returns The plan.
+ * @returns The plan, without its pairs where no two import each other.
  */
 function planOf(
 	sources: Record<string, string>,
 	cached: string[] = [],
 	more: Record<string, string> = {},
-): GlobalsPlan | null {
-	return planGlobals(
+): Partial<GlobalsPlan> | null {
+	const plan = planGlobals(
 		Object.keys(sources),
 		hostOf({ ...sources, ...more }),
 		new Map(cached.map(id => [id, {} as ProgramFile<string>])),
 	);
+
+	if (plan === null || plan.pair.some(other => other !== -1)) {
+		return plan;
+	}
+
+	return { order: plan.order, late: plan.late, named: plan.named };
 }
 
 /**
@@ -56,8 +62,8 @@ function planOf(
  * @param plan The plan.
  * @returns `2` for a file with a first-round buffer and a last, else `1`.
  */
-function timesOf(plan: GlobalsPlan | null): number[] {
-	return plan!.late.map((late, i) => (late && plan!.named[i] ? 2 : 1));
+function timesOf(plan: Partial<GlobalsPlan> | null): number[] {
+	return plan!.late!.map((late, i) => (late && plan!.named![i] ? 2 : 1));
 }
 
 describe("declaredNamesOf()", () => {
@@ -516,24 +522,105 @@ describe("planGlobals()", () => {
 				"/b.ts": "export const b = 1; declare global { const a: A }",
 			}),
 		).toBeNull();
+	});
 
-		// Two that import each other, and one that leads to them.
+	it("gives two files of globals that import each other one turn", () => {
+		const a =
+			"import { b } from './b'; export const a = 1; declare global { const x: typeof b }";
+		const b =
+			"import { a } from './a'; export const b = 1; declare global { const y: typeof a }";
+
+		// The turn is the first listed one's, whichever that is.
+		expect(planOf({ "/a.ts": a, "/b.ts": b })).toEqual({
+			order: [0],
+			pair: [1, 0],
+			late: [false, false],
+			named: [false, false],
+		});
+		expect(timesOf(planOf({ "/b.ts": b, "/a.ts": a }))).toEqual([1, 1]);
+
+		// Among others: one they import, one that names them, one apart.
 		expect(
 			planOf({
-				"/a.ts":
-					"import { b } from './b'; export const a = 1; declare global { const x: typeof b }",
+				"/user.ts": "declare const u: typeof y;",
+				"/a.ts": a,
+				"/lone.ts": "interface Lone { l: 1 }",
 				"/b.ts":
-					"import { a } from './a'; export const b = 1; declare global { const y: typeof a }",
+					"import { a } from './a'; import { base } from './base'; export const b = base; declare global { const y: typeof a }",
+				"/base.ts":
+					"export const base = 1; declare global { interface Base { n: 1 } }",
+			}),
+		).toEqual({
+			order: [0, 4, 1, 2],
+			pair: [-1, 3, -1, 1, -1],
+			late: [true, false, false, false, false],
+			named: [false, true, false, true, true],
+		});
+
+		// Through a file between, which is part of the one turn.
+		expect(
+			planOf(
+				{
+					"/a.ts":
+						"import { m } from './m'; export const a = 1; declare global { const x: typeof m }",
+					"/b.ts": b,
+				},
+				[],
+				{ "/m.ts": "import { b } from './b'; export const m = b;" },
+			),
+		).toEqual({
+			order: [0],
+			pair: [1, 0],
+			late: [false, false],
+			named: [false, false],
+		});
+
+		// Either names what a file inferred after the two declares.
+		expect(
+			planOf({
+				"/a.ts": a,
+				"/b.ts":
+					"import { a } from './a'; export const b = 1; declare global { const y: typeof a; const l: Later }",
+				"/c.ts": "interface Later { s: 1 }",
 			}),
 		).toBeNull();
+
+		// A third file of globals enters the two by another way.
 		expect(
 			planOf({
 				"/lead.ts":
 					"import { a } from './a'; declare global { const l: typeof a }",
-				"/a.ts":
-					"import { b } from './b'; export const a = 1; declare global { const x: typeof b }",
+				"/a.ts": a,
+				"/b.ts": b,
+			}),
+		).toBeNull();
+
+		// A ring of three, and a file in two pairs.
+		expect(
+			planOf({
+				"/a.ts": a,
 				"/b.ts":
-					"import { a } from './a'; export const b = 1; declare global { const y: typeof a }",
+					"import { c } from './c'; export const b = c; declare global { const y: 1 }",
+				"/c.ts":
+					"import { a } from './a'; export const c = a; declare global { const z: 1 }",
+			}),
+		).toBeNull();
+		expect(
+			planOf({
+				"/a.ts":
+					"import { b } from './b'; import { c } from './c'; export const a = 1; declare global { const x: [typeof b, typeof c] }",
+				"/b.ts": b,
+				"/c.ts":
+					"import { a } from './a'; export const c = 1; declare global { const z: typeof a }",
+			}),
+		).toBeNull();
+		expect(
+			planOf({
+				"/a.ts": a,
+				"/b.ts":
+					"import { a } from './a'; import { c } from './c'; export const b = 1; declare global { const y: [typeof a, typeof c] }",
+				"/c.ts":
+					"import { b } from './b'; export const c = 1; declare global { const z: typeof b }",
 			}),
 		).toBeNull();
 	});

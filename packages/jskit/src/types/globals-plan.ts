@@ -227,9 +227,17 @@ export interface GlobalsPlan {
 	/**
 	 * Where each file to infer is listed, in the order to infer them
 	 * in: a file of `globals` that another imports comes before it,
-	 * and the rest are in the order listed.
+	 * and the rest are in the order listed. Of two that import each
+	 * other only the one listed first is here, and inferring it infers
+	 * the other.
 	 */
 	order: number[];
+
+	/**
+	 * Where the file each imports and is imported by is listed, `-1`
+	 * for a file with none.
+	 */
+	pair: number[];
 
 	/** Whether each could name what a file inferred after it declares. */
 	late: boolean[];
@@ -329,15 +337,22 @@ function turnOf<Id>(
  * file is listed, so its buffer is made by then and is the one it
  * keeps, and the importing turn reads it as it reads any file's, and
  * names what that file's turn names. Inferred again, the import would
- * read a buffer that is not the last, and two that import each other
- * cannot both go first.
+ * read a buffer that is not the last.
+ *
+ * Two that import each other cannot both go first, and need not: they
+ * take one turn between them, the turn of the one listed first, in
+ * which the other is inferred before it without its buffer, as any two
+ * files that import each other are. That is known where the two name
+ * nothing a file inferred after them declares, so that each keeps the
+ * one buffer made, and where no third file of `globals` imports
+ * either, which would enter the two by another file.
  * @param ids The files of `globals`, two or more.
  * @param host The host, which is asked to read each, and to resolve
  *      and read what each imports.
  * @param files The files inferred so far.
  * @returns The plan, or `null` where a file is cached, listed twice,
- *      or unreadable, a turn is not known, or two files of `globals`
- *      import each other.
+ *      or unreadable, a turn is not known, or three or more files of
+ *      `globals` import each other in a ring.
  */
 export function planGlobals<Id>(
 	ids: readonly Id[],
@@ -395,10 +410,12 @@ export function planGlobals<Id>(
 	const sequence: number[] = [];
 	const rank: number[] = [];
 	const state: number[] = [];
+	const pair: number[] = [];
 
 	for (let i = 0; i < count; i++) {
 		state.push(0);
 		rank.push(-1);
+		pair.push(-1);
 	}
 
 	for (let start = 0; start < count; start++) {
@@ -426,15 +443,41 @@ export function planGlobals<Id>(
 
 			const target = leads[next[next.length - 1]++];
 
-			// Two that import each other cannot both go first.
+			/*
+			 * A file on the way here imports this one back. Two that
+			 * import each other take one turn; a ring of more has no
+			 * plan, and every ring of more shows here as a file that is
+			 * not the one before, or as a file in two such pairs.
+			 */
 			if (state[target] === 1) {
-				return null;
+				if (
+					path[path.length - 2] !== target ||
+					pair[at] !== -1 ||
+					pair[target] !== -1
+				) {
+					return null;
+				}
+
+				pair[at] = target;
+				pair[target] = at;
+				continue;
 			}
 
 			if (state[target] === 0) {
 				state[target] = 1;
 				path.push(target);
 				next.push(0);
+			}
+		}
+	}
+
+	// A third file would enter two that import each other by another way.
+	for (let i = 0; i < count; i++) {
+		for (let b = 0; b < imported[i].length; b++) {
+			const other = pair[imported[i][b]];
+
+			if (other !== -1 && other !== i) {
+				return null;
 			}
 		}
 	}
@@ -467,6 +510,25 @@ export function planGlobals<Id>(
 		written[sequence[s]] = own;
 	}
 
+	/*
+	 * Two that import each other are one turn, at the place of the one
+	 * that came second, which read what the first wrote.
+	 */
+	const turnsIn: number[] = [];
+
+	for (let s = 0; s < count; s++) {
+		const at = sequence[s];
+		const other = pair[at];
+
+		if (other === -1) {
+			turnsIn.push(at);
+		} else if (rank[other] < rank[at]) {
+			written[other] = written[at];
+			rank[other] = rank[at];
+			turnsIn.push(Math.min(at, other));
+		}
+	}
+
 	// Which file each names, and then through any number of others.
 	const reach: boolean[][] = [];
 
@@ -474,7 +536,9 @@ export function planGlobals<Id>(
 		const row: boolean[] = [];
 
 		for (let j = 0; j < count; j++) {
-			row.push(i !== j && couldName(written[i], declared[j]));
+			row.push(
+				i !== j && pair[i] !== j && couldName(written[i], declared[j]),
+			);
 		}
 
 		reach.push(row);
@@ -497,11 +561,25 @@ export function planGlobals<Id>(
 
 		for (let j = 0; j < count; j++) {
 			after ||= rank[j] > rank[i] && reach[i][j];
-			read ||= j !== i && reach[j][i];
+			read ||= j !== i && j !== pair[i] && reach[j][i];
 		}
 
 		late.push(after);
 		named.push(read);
+	}
+
+	for (let i = 0; i < count; i++) {
+		const other = pair[i];
+
+		if (other > i) {
+			// Each of the two would be read before it is the one it keeps.
+			if (late[i] || late[other]) {
+				return null;
+			}
+
+			named[i] ||= named[other];
+			named[other] = named[i];
+		}
 	}
 
 	// An imported file of `globals` has to keep the buffer that was read.
@@ -513,5 +591,5 @@ export function planGlobals<Id>(
 		}
 	}
 
-	return { order: sequence, late, named };
+	return { order: turnsIn, pair, late, named };
 }
