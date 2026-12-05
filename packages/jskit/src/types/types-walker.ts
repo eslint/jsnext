@@ -2122,6 +2122,15 @@ export class TypesWalker {
 	/** The property read last typed. */
 	#memberNode = 0;
 
+	/** The type of the object that read is off, `TYPE_NONE` when unknown. */
+	#memberObject = TYPE_NONE;
+
+	/** Function type ID to the copy of it that `bind()` of it returns. */
+	readonly #boundCopies = new Map<number, number>();
+
+	/** Every such copy: a signature no declaration writes. */
+	readonly #boundTypes = new Set<number>();
+
 	/**
 	 * The type that read has by its object's type alone, before any test
 	 * of the read narrowed it: what the property is declared to hold.
@@ -30376,6 +30385,14 @@ export class TypesWalker {
 				(reader.flags(node) & NF_OPTIONAL) !== 0,
 			),
 		);
+
+		// What a member the call is made through is read off.
+		const through =
+			callee === TYPE_NONE &&
+			reader.kind(reader.field(node, NODE_A)) === N_MemberExpression &&
+			this.#memberNode === reader.field(node, NODE_A)
+				? this.#memberObject
+				: TYPE_NONE;
 		const args = reader.field(node, NODE_B);
 		const size = reader.listSize(args);
 		let type = TYPE_NONE;
@@ -30576,7 +30593,11 @@ export class TypesWalker {
 			named = this.#resolveOverload(callee, node, given);
 		}
 
-		this.#builder.setResolvedCall(this.#handle(node), named);
+		// A bound function's signature is the library's to name.
+		this.#builder.setResolvedCall(
+			this.#handle(node),
+			this.#boundTypes.has(named) ? TYPE_NONE : named,
+		);
 		this.#calledNode = node;
 		this.#calledPredicate = TYPE_NONE;
 
@@ -30601,6 +30622,10 @@ export class TypesWalker {
 
 		if (type !== TYPE_NONE && this.#chainShort) {
 			type = this.#union([type, TYPE_UNDEFINED], node);
+		}
+
+		if (type === TYPE_NONE && through !== TYPE_NONE) {
+			type = this.#throughFunction(node, through);
 		}
 
 		/*
@@ -30646,6 +30671,115 @@ export class TypesWalker {
 		this.#record(node, type);
 
 		return type;
+	}
+
+	/**
+	 * The type of `f.call()`, `f.apply()`, or `f.bind()` for a
+	 * function the file writes, as the checker types the three under
+	 * `strictBindCallApply`: `call` and `apply` are what the function
+	 * returns, and `bind` with the one argument, the `this` to bind,
+	 * is the function again.
+	 *
+	 * It answers for a function with one signature, no type parameters,
+	 * and no `this` parameter, whose return type is in hand, and only
+	 * where the three are the library's: not for a function a namespace
+	 * merges with or the file assigns such a member of, and not where a
+	 * script or the file adds to `Function` or `CallableFunction`.
+	 * @param node The `CallExpression` node's index, whose callee is a
+	 *      `MemberExpression`.
+	 * @param fn The type ID of what the member is read off.
+	 * @returns The type ID, `TYPE_NONE` when unknown.
+	 */
+	#throughFunction(node: number, fn: number): number {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const member = reader.field(node, NODE_A);
+		const property = reader.field(member, NODE_B);
+
+		if (
+			(reader.flags(member) & (NF_COMPUTED | NF_OPTIONAL)) !== 0 ||
+			(reader.flags(node) & NF_OPTIONAL) !== 0 ||
+			reader.field(node, NODE_C) !== 0 ||
+			this.#chainShort ||
+			reader.kind(property) !== N_Identifier
+		) {
+			return TYPE_NONE;
+		}
+
+		const name = this.#ast.name(property);
+
+		if (
+			(name !== "call" && name !== "apply" && name !== "bind") ||
+			this.#library === null ||
+			this.#globalNamed("Function") !== null ||
+			this.#globalNamed("Object") !== null ||
+			this.#globalNamed("CallableFunction") !== null ||
+			this.#addsToGlobal("Function") ||
+			this.#addsToGlobal("CallableFunction")
+		) {
+			return TYPE_NONE;
+		}
+
+		if (
+			builder.typeField(fn, TY_SHAPE) !== TYS_FUNCTION ||
+			builder.typeField(fn, TY_NODE) === 0 ||
+			this.#mergesNamespace(fn) ||
+			this.#assignsMember(name) ||
+			this.#ownParameters(fn).length !== 0 ||
+			this.#parameterMarker(fn, 0) === PARAMETER_THIS
+		) {
+			return TYPE_NONE;
+		}
+
+		const returned = builder.typeField(fn, TY_DATA1);
+
+		if (
+			returned === TYPE_NONE ||
+			(builder.typeField(returned, TY_SHAPE) & TYS_PREDICATE) !== 0
+		) {
+			return TYPE_NONE;
+		}
+
+		if (name !== "bind") {
+			return returned;
+		}
+
+		// With arguments bound as well, it takes fewer.
+		const args = reader.field(node, NODE_B);
+
+		if (
+			reader.listSize(args) !== 1 ||
+			reader.kind(reader.listItem(args, 0)) === N_SpreadElement
+		) {
+			return TYPE_NONE;
+		}
+
+		let copy = this.#boundCopies.get(fn);
+
+		// A function of its own: no name, and no declaration to read off.
+		if (copy === undefined) {
+			const markers = builder.parameterMarkers(fn);
+
+			copy = builder.addType(
+				builder.typeField(fn, TY_FLAGS),
+				TYS_FUNCTION,
+				0,
+				builder.typeField(fn, TY_DATA0),
+				returned,
+				0,
+				0,
+				0,
+			);
+
+			if (markers !== 0) {
+				builder.setParameterMarkers(copy, markers);
+			}
+
+			this.#boundCopies.set(fn, copy);
+			this.#boundTypes.add(copy);
+		}
+
+		return copy;
 	}
 
 	/**
@@ -33547,6 +33681,7 @@ export class TypesWalker {
 		}
 
 		this.#memberNode = node;
+		this.#memberObject = object;
 		this.#memberDeclared = type;
 
 		// A test of this very read may have narrowed it.

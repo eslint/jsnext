@@ -1209,6 +1209,15 @@ pub struct TypesWalker<'a, 'b> {
     /// The property read last typed.
     member_node: u32,
 
+    /// The type of the object that read is off, `TYPE_NONE` when unknown.
+    member_object: u32,
+
+    /// Function type ID to the copy of it that `bind()` of it returns.
+    bound_copies: HashMap<u32, u32>,
+
+    /// Every such copy: a signature no declaration writes.
+    bound_types: HashSet<u32>,
+
     /// The type that read has by its object's type alone, before any test
     /// of the read narrowed it: what the property is declared to hold.
     member_declared: u32,
@@ -1751,6 +1760,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             marked_name: None,
             member_marks: 0,
             member_node: 0,
+            member_object: TYPE_NONE,
+            bound_copies: HashMap::new(),
+            bound_types: HashSet::new(),
             member_declared: TYPE_NONE,
             initialized: Vec::new(),
             called_node: 0,
@@ -18688,6 +18700,93 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
     }
 
+    /// The type of `f.call()`, `f.apply()`, or `f.bind()` for a function
+    /// the file writes, as the checker types the three under
+    /// `strictBindCallApply`: `call` and `apply` are what the function
+    /// returns, and `bind` with the one argument is the function again.
+    fn through_function(&mut self, node: u32, function: u32) -> u32 {
+        let ast = self.ast;
+        let member = ast.field(node, NODE_A);
+        let property = ast.field(member, NODE_B);
+
+        if (ast.flags(member) & (NF_COMPUTED | NF_OPTIONAL)) != 0
+            || (ast.flags(node) & NF_OPTIONAL) != 0
+            || ast.field(node, NODE_C) != 0
+            || self.chain_short
+            || ast.kind(property) != N_IDENTIFIER
+        {
+            return TYPE_NONE;
+        }
+
+        let name = ast.name(property).to_vec();
+        let binds = is_ascii_name(&name, "bind");
+        let named: Vec<u16> = "Function".encode_utf16().collect();
+        let object: Vec<u16> = "Object".encode_utf16().collect();
+        let callable: Vec<u16> = "CallableFunction".encode_utf16().collect();
+
+        if !(binds || is_ascii_name(&name, "call") || is_ascii_name(&name, "apply"))
+            || self.library.is_none()
+            || self.global_named(&named).is_some()
+            || self.global_named(&object).is_some()
+            || self.global_named(&callable).is_some()
+            || self.adds_to_global(&named)
+            || self.adds_to_global(&callable)
+        {
+            return TYPE_NONE;
+        }
+
+        if self.builder.type_field(function, TY_SHAPE) != TYS_FUNCTION
+            || self.builder.type_field(function, TY_NODE) == 0
+            || self.merges_namespace(function)
+            || self.assigns_member(&name)
+            || !self.own_parameters(function).is_empty()
+            || self.parameter_marker(function, 0) == PARAMETER_THIS
+        {
+            return TYPE_NONE;
+        }
+
+        let returned = self.builder.type_field(function, TY_DATA1);
+
+        if returned == TYPE_NONE
+            || (self.builder.type_field(returned, TY_SHAPE) & TYS_PREDICATE) != 0
+        {
+            return TYPE_NONE;
+        }
+
+        if !binds {
+            return returned;
+        }
+
+        // With arguments bound as well, it takes fewer.
+        let args = ast.field(node, NODE_B);
+
+        if ast.raw_list_size(args) != 1 || ast.kind(ast.raw_list_item(args, 0)) == N_SPREAD_ELEMENT
+        {
+            return TYPE_NONE;
+        }
+
+        if let Some(&copy) = self.bound_copies.get(&function) {
+            return copy;
+        }
+
+        // A function of its own: no name, and no declaration to read off.
+        let markers = self.builder.parameter_markers(function);
+        let flags = self.builder.type_field(function, TY_FLAGS);
+        let parameters = self.builder.type_field(function, TY_DATA0);
+        let copy = self
+            .builder
+            .add_type(flags, TYS_FUNCTION, 0, parameters, returned, 0, 0, 0);
+
+        if markers != 0 {
+            self.builder.set_parameter_markers(copy, markers);
+        }
+
+        self.bound_copies.insert(function, copy);
+        self.bound_types.insert(copy);
+
+        copy
+    }
+
     /// A member every function has: what the library's `Function`
     /// declares, and for a name it does not, what `Object` does, which is
     /// where the checker looks next. Not `call`, `bind`, or `apply`, which
@@ -25821,6 +25920,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let callee = self.express(ast.field(node, NODE_A));
         let callee = self.chain_link(callee, (ast.flags(node) & NF_OPTIONAL) != 0);
         let callee = self.callee_type(callee);
+
+        // What a member the call is made through is read off.
+        let through = if callee == TYPE_NONE
+            && ast.kind(ast.field(node, NODE_A)) == N_MEMBER_EXPRESSION
+            && self.member_node == ast.field(node, NODE_A)
+        {
+            self.member_object
+        } else {
+            TYPE_NONE
+        };
         let args = ast.field(node, NODE_B);
         let size = ast.raw_list_size(args);
         let mut type_id = TYPE_NONE;
@@ -25991,7 +26100,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         let call_handle = self.handle(node);
 
-        self.builder.set_resolved_call(call_handle, named);
+        // A bound function's signature is the library's to name.
+        let named_call = if self.bound_types.contains(&named) {
+            TYPE_NONE
+        } else {
+            named
+        };
+
+        self.builder.set_resolved_call(call_handle, named_call);
         self.called_node = node;
         self.called_predicate = TYPE_NONE;
 
@@ -26013,6 +26129,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         if type_id != TYPE_NONE && self.chain_short {
             type_id = self.union(&[type_id, TYPE_UNDEFINED], node);
+        }
+
+        if type_id == TYPE_NONE && through != TYPE_NONE {
+            type_id = self.through_function(node, through);
         }
 
         // A function whose return type is worked out from its body has
@@ -28431,6 +28551,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         self.member_node = node;
+        self.member_object = object;
         self.member_declared = type_id;
 
         // A test of this very read may have narrowed it.

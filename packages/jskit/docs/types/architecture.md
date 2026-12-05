@@ -1112,7 +1112,18 @@ x: string)` adds `x` to the class's member run where the constructor
   `Plain.constructor`. `#functionMember()` reads both, and reads
   neither where a script given declares `Function` or `Object`.
   Not `bind`, `call`, or `apply`, which the checker types by
-  whether it was asked to be strict about them. A function is read
+  whether it was asked to be strict about them: a read of one has no
+  type. A call of one has, off a function the file writes, as the
+  checker types it under `strictBindCallApply`, the way an optional
+  member is typed as it is under `strictNullChecks`.
+  `#throughFunction()` answers what the function returns for
+  `f.call()` and `f.apply()`, whatever they are passed, and a copy of
+  the function for `f.bind(thisArg)`, which has no name and no
+  declaration to read members off. It answers for a function with one
+  signature, no type parameters, no `this` parameter, and no type
+  predicate, whose return type is in hand, under the conditions a
+  function's other members are read by, and not where a script or the
+  file adds to `CallableFunction`. A function is read
   the same way, `f.name`, `f.length`, `f.toString()`,
   `f.hasOwnProperty("a")`: a function type with a node in this file,
   which is a declaration, an expression, an arrow, a method, or a
@@ -3450,7 +3461,8 @@ working as designed.
     - `new` of a library class whose construct signatures the arguments
       do not settle — `new Uint8Array(names)`, `new WeakSet(null)` —
       which is the bare reference, `Uint8Array`, with no type arguments;
-    - `bind`, `call`, and `apply` of a function, any member a
+    - `bind`, `call`, and `apply` of a function with overloads,
+      type parameters, or a `this` parameter, any member a
       function read from another file has from `Function`, a member
       an object type has from `Function` or `Object` and not from its
       own declaration, and a character read from a string by index;

@@ -1654,5 +1654,29 @@
   {
     "box.ts": "interface Box { m?(a: string): 1; n?: () => 1 }\n",
     "main.ts": "export {};\ndeclare global { interface Box { m?: (a: number) => 2; n?(): 2 } }\ndeclare const b: Box;\nb.m;\nb.n;\n"
+  },
+  {
+    "main.ts": "function f(a: string): number { return 1; }\nf.bind;\nf.call;\nf.apply;\nf.bind(null);\nf.call(null, \"a\");\nf.apply(null, [\"a\"]);\nf.bind(null, \"a\");\nf.bind(null)(\"a\");\nf.toString();\nf.length;\nf.name;\n"
+  },
+  {
+    "main.ts": "function none(): void {}\nfunction two(a: string, b?: number): boolean { return true; }\nfunction rest(...a: number[]): string { return \"\"; }\nfunction gen<T>(a: T): T { return a; }\nfunction over(a: string): 1;\nfunction over(a: number): 2;\nfunction over(a: any): any { return a; }\nfunction mine(this: { x: 1 }, a: string): number { return 1; }\nconst arrow = (a: string): number => 1;\ndeclare const typed: (a: string) => number;\nnone.call(null);\nnone.bind(null);\nnone.apply(null);\ntwo.call(null, \"a\");\ntwo.call(null, \"a\", 1);\ntwo.bind(null);\ntwo.apply(null, [\"a\"]);\nrest.call(null, 1, 2);\nrest.bind(null);\ngen.call(null, 1);\ngen.bind(null);\nover.call(null, \"a\");\nover.bind(null);\nmine.call({ x: 1 }, \"a\");\nmine.bind({ x: 1 });\narrow.call(null, \"a\");\narrow.bind(null);\ntyped.call(null, \"a\");\ntyped.bind(null);\nf2.call(null);\nfunction f2() { return 1; }\n"
+  },
+  {
+    "main.ts": "class C { constructor(a: string) {} m(a: string): number { return 1; } static s(a: number): string { return \"\"; } }\nC.bind(null);\nC.call;\nC.s.call(null, 1);\nC.s.bind(null);\nnew C(\"a\").m.call(null, \"a\");\nnew C(\"a\").m.bind(null);\nconst o = { m(a: string): number { return 1; } };\no.m.call(o, \"a\");\no.m.bind(o);\n"
+  },
+  {
+    "main.ts": "class C { m(): this { return this; } n(): C { return this; } }\nclass D extends C { d = 1 }\nconst d = new D();\nd.m.call(d);\nd.m.bind(d);\nd.n.call(d);\nd.m.apply(d);\ninterface I { self(): this }\ndeclare const i: I;\ni.self.call(i);\n"
+  },
+  {
+    "main.ts": "class Box<T> { constructor(public v: T) {} get(): T { return this.v; } map(f: (a: T) => T): T[] { return []; } }\nconst b = new Box(\"a\");\nb.get.call(b);\nb.get.bind(b);\nb.map.call(b, x => x);\ndeclare const n: Box<number>;\nn.get.apply(n);\n"
+  },
+  {
+    "main.ts": "function f(a: string): number { return 1; }\nf.call = (): string => \"\";\nf.call(null, \"a\");\nfunction g(): number { return 1; }\nnamespace g { export function apply(): string { return \"\"; } }\ng.apply();\ng.call(null);\nconst o = { call(): string { return \"\"; }, bind: (a: number) => a };\no.call();\no.bind(1);\ndeclare const h: { (a: string): number; call(): string };\nh.call();\n"
+  },
+  {
+    "main.ts": "async function a(): Promise<number> { return 1; }\nfunction* gen(): Generator<number> { yield 1; }\nfunction pred(x: unknown): x is string { return true; }\nfunction asserts(x: unknown): asserts x is string {}\nfunction inferred() { return \"s\"; }\nconst fe = function (a: number) { return a; };\ndeclare const u: (() => 1) | (() => 2);\ndeclare const opt: { m?(): number };\ndeclare function never(): never;\na.call(null);\ngen.call(null);\npred.call(null, 1);\nasserts.call(null, 1);\ninferred.call(null);\nfe.call(null, 1);\nfe.bind(null);\nu.call(null);\nopt.m?.call(opt);\nopt.m!.call(opt);\nnever.call(null);\na.bind(null);\npred.bind(null);\n"
+  },
+  {
+    "main.ts": "function outer<T>(cb: (a: T) => T, x: T) {\n\tcb.call(null, x);\n\tcb.bind(null);\n}\nfunction f(a: string): number { return 1; }\nconst r = f.call(null, \"a\");\nr;\nconst bound = f.bind(null);\nbound;\nbound(\"a\");\nbound.length;\nf.call(...[null, \"a\"] as const);\nf[\"call\"](null, \"a\");\nconst { call } = f;\ntype Fn = (a: string) => number;\ndeclare const aliased: Fn;\naliased.call(null, \"a\");\nlet lf = (a: string) => 1;\nlf.call(null, \"a\");\n"
   }
 ]
