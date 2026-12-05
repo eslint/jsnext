@@ -1933,7 +1933,7 @@ S.name; S.prototype; S.call; S.toString; f.x;`);
 			"S.name": "string",
 			"S.prototype": "S",
 			"S.call": "unknown",
-			"S.toString": "unknown",
+			"S.toString": "() => string",
 			"f.x": "unknown",
 		});
 	});
