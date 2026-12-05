@@ -2222,14 +2222,41 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             _ => return Some(TYPE_NONE),
         }
 
-        // One the others have as well is not this declaration's alone.
-        if self.foreign_reference_member(reference, symbol, name, depth) != TYPE_NONE {
-            return Some(TYPE_NONE);
+        let others = self.foreign_reference_member(reference, symbol, name, depth);
+        let found = self.member_type(declared, name, depth - 1);
+        let mine = self.applied(reference, part, found);
+
+        if others == TYPE_NONE {
+            return Some(mine);
         }
 
-        let found = self.member_type(declared, name, depth - 1);
+        // One the others have as well is not this declaration's alone.
+        // A method of the one script that declares the name, written
+        // there and not inherited, is overloaded by a method here: one
+        // method with the signatures of both, the script's first, since
+        // every script is bound before any block.
+        let methods = TMF_METHOD | TMF_OPTIONAL | TMF_GETTER | TMF_SETTER;
+        let single = self
+            .global_named(&global)
+            .is_some_and(|named| named.types.len() == 1);
+        let theirs_method = self.sources[source]
+            .types
+            .member_of(theirs, name)
+            .is_some_and(|member| {
+                (self.sources[source].types.member_field(member, TM_FLAGS) & methods)
+                    == TMF_METHOD
+            });
 
-        Some(self.applied(reference, part, found))
+        if origin == TYO_GLOBAL
+            && parameters.is_empty()
+            && single
+            && theirs_method
+            && self.declared_flags(declared, name) == i64::from(TMF_METHOD)
+        {
+            return Some(self.joined_overloads(&[others, mine]));
+        }
+
+        Some(TYPE_NONE)
     }
 
     /// The identifier node of each name a statement declares at its own

@@ -2849,8 +2849,10 @@ export class TypesWalker {
 	 * The type of a member the file's own `declare global` block adds to
 	 * an interface the standard library or a script given declares. The
 	 * declarations merge, so a member the block alone declares is the
-	 * block's, and one the others have too is an overload or a repeat
-	 * and is not read.
+	 * block's. One the others have too is a repeat, and not read, or an
+	 * overload: a method one script and the block both write, neither
+	 * optional, is one method with the signatures of both, the script's
+	 * first, since every script is bound before any block.
 	 * @param reference The type ID of the reference the member is read
 	 *      through.
 	 * @param symbol Our symbol ID for the name it references.
@@ -2947,19 +2949,39 @@ export class TypesWalker {
 			}
 		}
 
-		// One the others have as well is not this declaration's alone.
-		if (
-			this.#foreignReferenceMember(reference, symbol, name, depth) !==
-			TYPE_NONE
-		) {
-			return TYPE_NONE;
-		}
-
-		return this.#applied(
+		const others = this.#foreignReferenceMember(
+			reference,
+			symbol,
+			name,
+			depth,
+		);
+		const mine = this.#applied(
 			reference,
 			part,
 			this.#memberType(declared, name, depth - 1),
 		);
+
+		if (others === TYPE_NONE) {
+			return mine;
+		}
+
+		/*
+		 * One the others have as well is not this declaration's alone.
+		 * A method of the one script that declares the name, written
+		 * there and not inherited, is overloaded by a method here.
+		 */
+		const member = source.types.memberOf(theirs, name);
+		const methods = TMF_METHOD | TMF_OPTIONAL | TMF_GETTER | TMF_SETTER;
+
+		return origin === TYO_GLOBAL &&
+			parameters.length === 0 &&
+			this.#globalNamed(global)?.types.length === 1 &&
+			member !== -1 &&
+			(source.types.reader.memberField(member, TM_FLAGS) & methods) ===
+				TMF_METHOD &&
+			this.#declaredFlags(declared, name) === TMF_METHOD
+			? this.#joinedOverloads([others, mine])
+			: TYPE_NONE;
 	}
 
 	/**
