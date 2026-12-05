@@ -18939,6 +18939,73 @@ export class TypesWalker {
 	}
 
 	/**
+	 * The function that several buffers of one module declare under a
+	 * name between them: two scripts that each write
+	 * `declare module "pkg" { export function f(a: string): string }`
+	 * declare one `f`, with the signatures of each in the buffers'
+	 * order.
+	 * @param named Our symbol ID for the import binding.
+	 * @param exported The name the module exports it under.
+	 * @returns The type ID, `TYPE_NONE` where fewer than two of them
+	 *      declare the name, where one declares more than a value under
+	 *      it, and where a signature is not read.
+	 */
+	#moduleFunction(named: number, exported: string): number {
+		const builder = this.#builder;
+		const origin = builder.symbolField(named, SY_ORIGIN);
+		const specifier = builder.symbolField(named, SY_SPECIFIER);
+
+		if (
+			specifier === 0 ||
+			(origin !== TYO_FILE && origin !== TYO_PACKAGE) ||
+			(this.#ambients.length === 0 && this.#augments.length === 0)
+		) {
+			return TYPE_NONE;
+		}
+
+		const parts = this.#partsOf(builder.stringAt(specifier - 1)).parts;
+		const entries: number[] = [];
+		const writers: ForeignTypes[] = [];
+
+		for (let i = 0; i < parts.length; i++) {
+			const entry = parts[i].exportOf(exported);
+
+			if (entry === -1) {
+				continue;
+			}
+
+			if (
+				(parts[i].reader.exportField(entry, EX_FLAGS) &
+					(EXF_TYPE | EXF_NAMESPACE | EXF_TYPE_ONLY)) !==
+				0
+			) {
+				return TYPE_NONE;
+			}
+
+			entries.push(entry);
+			writers.push(parts[i]);
+		}
+
+		if (entries.length < 2) {
+			return TYPE_NONE;
+		}
+
+		const declared: number[] = [];
+
+		for (let i = 0; i < entries.length; i++) {
+			declared.push(
+				this.#importType(
+					this.#partSource(writers[i], origin, specifier),
+					writers[i].reader.exportField(entries[i], EX_VALUE),
+					FOREIGN_DEPTH,
+				),
+			);
+		}
+
+		return this.#joinedOverloads(declared);
+	}
+
+	/**
 	 * Declares one binding of an import as a foreign type, and as what
 	 * the module exports under a name where its buffer was given.
 	 * @param local The identifier node that declares the binding.
@@ -19037,6 +19104,15 @@ export class TypesWalker {
 						),
 					);
 				}
+			}
+		}
+
+		// A function several buffers of the module declare between them.
+		if (exported !== null) {
+			const joined = this.#moduleFunction(named, exported);
+
+			if (joined !== TYPE_NONE) {
+				value = joined;
 			}
 		}
 

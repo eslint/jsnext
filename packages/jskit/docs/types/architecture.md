@@ -2544,6 +2544,18 @@ symbols whose declarations the checker merges; no record here
 describes the result, so the name is listed with no meaning bit and no
 type: "not known".
 
+A function that several **buffers** declare in one module is joined
+where it is imported: two scripts that each write
+`declare module "pkg" { function f(…): … }`, or a module that adds a
+signature to one a script or a file declares. `#declareBinding()` asks
+`#moduleFunction()`, which reads the name's value from every buffer
+`#partsOf()` lists for the specifier and hands them to
+`#joinedOverloads()` in that order — the scripts' and then what adds
+to them, which is the order the checker lists the signatures in. It is
+not joined where a buffer declares a type or a namespace under the
+name too, or a parameter is typed as a literal, and a read through a
+namespace import does not ask.
+
 An interface several blocks share has a list of type parameters for
 each declaration, in blocks whose scope symbols differ, so
 `#nameDeclaredParameters()` names them from `#sharedInterfaces` and

@@ -16020,6 +16020,53 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// Declares one binding of an import as a foreign type, and as what
     /// the module exports under a name where its buffer was given:
     /// `exported`, `None` for the module as a whole.
+    fn module_function(&mut self, named: u32, exported: &[u16]) -> u32 {
+        let origin = self.builder.symbol_field(named, SY_ORIGIN);
+        let specifier = self.builder.symbol_field(named, SY_SPECIFIER);
+
+        if specifier == 0
+            || (origin != TYO_FILE && origin != TYO_PACKAGE)
+            || (self.ambients.is_empty() && self.augments.is_empty())
+        {
+            return TYPE_NONE;
+        }
+
+        let parts = self.parts_of(self.builder.string_at(specifier - 1)).parts;
+        let mut writers: Vec<(&'b ForeignTypes, u32)> = Vec::new();
+
+        for types in parts {
+            let Some(entry) = types.export_of(exported) else {
+                continue;
+            };
+
+            if (types.export_field(entry, EX_FLAGS) & (EXF_TYPE | EXF_NAMESPACE | EXF_TYPE_ONLY))
+                != 0
+            {
+                return TYPE_NONE;
+            }
+
+            writers.push((types, entry));
+        }
+
+        if writers.len() < 2 {
+            return TYPE_NONE;
+        }
+
+        let mut declared: Vec<u32> = Vec::with_capacity(writers.len());
+
+        for (types, entry) in writers {
+            let source = self.part_source(types, origin, specifier);
+
+            declared.push(self.import_type(
+                source,
+                types.export_field(entry, EX_VALUE),
+                FOREIGN_DEPTH,
+            ));
+        }
+
+        self.joined_overloads(&declared)
+    }
+
     fn declare_binding(&mut self, local: u32, symbol: u32, exported: Option<&[u16]>) {
         {
             let named = self.symbol_for(symbol);
@@ -16083,6 +16130,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         declared = target;
                         self.imported_aliases.insert(symbol, parameters);
                     }
+                }
+            }
+
+            // A function several buffers of the module declare between them.
+            if let Some(name) = exported {
+                let joined = self.module_function(named, name);
+
+                if joined != TYPE_NONE {
+                    value = joined;
                 }
             }
 
