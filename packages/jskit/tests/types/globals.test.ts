@@ -1200,13 +1200,16 @@ declare module "twice" { export const second: 2; interface Shared { b: 2 } funct
 			statements(
 				`import { first, second, Shared, over } from "twice";
 declare const shared: Shared;
-first; second; shared.a; over;`,
+first; second; shared.a; shared.b; over;`,
 				{ globals: [twice] },
 			),
 		).toEqual([
 			"first => 1",
 			"second => 2",
-			"shared.a => unknown",
+			// An interface both declare is one interface.
+			"shared.a => 1",
+			"shared.b => 2",
+			// A function both declare is not typed.
 			"over => over",
 		]);
 	});

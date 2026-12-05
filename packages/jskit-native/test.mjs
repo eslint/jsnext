@@ -338,6 +338,21 @@ x; b.d; N.v; L.y; L.z;`,
 		}
 	});
 
+	test("inferTypes parity: an ambient module declared more than once", () => {
+		const programs = [
+			'declare module "pkg" { interface A { a: 1 } const x: A; function use(a: A): A; function f(a: 1): 1; class K { k: 1 } }\ndeclare module "pkg" { interface A { b: 2 } function f(a: 2): 2; interface K { j: 2 } }',
+			'declare module "pkg" { interface A { a: 1 } const x: A; interface G<T> { v: T } namespace NS { interface P { p: 1 } } const n: NS.P; const g: G<1>; }\ndeclare module "pkg" { interface A { b: 2 } interface G<T> { w: T[] } namespace NS { interface P { q: 2 } } }\ndeclare module "pkg" { interface A { c: 3 } }\ndeclare module "other" { interface A { d: 4 } const w: A; export { w }; }',
+			'declare module "pkg" { interface A { a: 1 } const x: A; export { x, A }; }\ndeclare module "pkg" { interface A { b: 2 } const y: A; }\ndeclare module "pkg" { interface D<T> { t: T } const z: D<1>; }\ndeclare module "pkg" { interface D<U> { u: U } }\ndeclare module "*.css" { const s: string; export default s; }\ndeclare module "*.css" { interface Sheet { a: 1 } }',
+			'export {};\ndeclare module "./lib" { interface B { b: 2 } }\ndeclare module "./lib" { interface B { c: 3 } const v: B; }\ndeclare namespace N { interface G<T> { v: T } }\ndeclare namespace N { interface G<T> { w: T[] } const y: G<2>; }\nN.y.w;',
+		];
+
+		for (const code of programs) {
+			const parsed = jskit.parse(code);
+
+			assertParity(() => jskit.inferTypes(parsed, jskit.analyze(parsed)));
+		}
+	});
+
 	test("inferTypes parity: a class and an interface of one name", () => {
 		const programs = [
 			"class X { a: number = 1; own = 's'; m(a: number): number { return a; } } interface X { a: number; b: boolean; m(a: string): string } declare const x: X; x.a; x.own; x.b; x.m; const y = new X(); y.a; class Y { a = 1; f() { return this.a; } } interface Y { a: number; b: 2 } new Y().f(); interface Z { a: string } class Z { a = 's' } declare const z: Z; z.a; class W { a: 1 = 1 } interface W { a: number } declare const w: W; w.a; export {};",
