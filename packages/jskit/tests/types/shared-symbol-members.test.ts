@@ -322,8 +322,11 @@ declare const i: I; i[t]; i;`,
 declare const i: I; i[pub]; i;`,
 				"/mid.ts": `export { theirs as pub, I } from "./other";`,
 				"/other.ts": other,
-			}),
-		).toEqual(unknown);
+			}).map(answer => [answer.type, answer.names?.at(-1)]),
+		).toEqual([
+			["1", "toLocaleString"],
+			["I", "[theirs]"],
+		]);
 
 		// A file between that makes a symbol of the name itself.
 		expect(

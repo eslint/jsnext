@@ -1807,7 +1807,15 @@ reads those statements, and counts the name where one statement alone
 exports it and the file makes or imports no symbol of the name. Its
 `[key]` is then that one symbol, in the types it copies from that
 buffer and in its own, and a file that imports the symbol from it
-shares it with what it reads from the same buffer.
+shares it with what it reads from the same buffer. A symbol exported
+again under another name, `export { key as again } from "./keys"`,
+is counted too where it is the one symbol named `key` the file has to
+do with — it makes none, imports none, and passes none on by that
+name or twice — and that buffer lists a member under it as `[key]`:
+`#passedSymbols`. The types the file copies from that buffer keep
+the member, and a reader finds the symbol `[key]` means there as it
+does for a file that imports and exports it, by the one export record
+that leads back to a symbol of the name.
 
 **A symbol is told apart by the record that made it**, a buffer and a
 name there, which `#exportedSymbol()` finds from an export record. The

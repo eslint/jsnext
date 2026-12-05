@@ -1288,6 +1288,12 @@ pub struct TypesWalker<'a, 'b> {
     /// is exported from: `None` until one is asked for.
     carried: Option<HashMap<Vec<u16>, usize>>,
 
+    /// Name of a made symbol the file exports again from a buffer under
+    /// another name and names in no other way, to that buffer:
+    /// `export { key as again } from "./keys"`. Less each name
+    /// `carries_symbol()` finds exported again as it is.
+    passed_symbols: HashMap<Vec<u16>, usize>,
+
     /// Scope symbol ID of an import binding, to the buffer of the file
     /// that made the symbol it binds, `None` for any other binding.
     symbol_sources: HashMap<u32, Option<usize>>,
@@ -1788,6 +1794,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             made_by_name: HashMap::new(),
             made_names: HashSet::new(),
             carried: None,
+            passed_symbols: HashMap::new(),
             symbol_sources: HashMap::new(),
             symbol_origins: HashMap::new(),
             origin_ids: Vec::new(),
@@ -12881,6 +12888,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             // name, unless it is the one imported.
             let list = ast.field(ast.root, NODE_A);
 
+            // Each name one export passes on under another, `None` for two.
+            let mut renamed: Vec<(Vec<u16>, Option<(usize, &'b ForeignTypes)>)> = Vec::new();
+
             for i in 0..ast.raw_list_size(list) {
                 let statement = ast.raw_list_item(list, i);
 
@@ -12916,8 +12926,34 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         .get(&origin.1)
                         .is_some_and(|first| std::ptr::eq(*first, origin.0))
                     {
+                        match renamed.iter_mut().find(|known| known.0 == origin.1) {
+                            Some(known) => known.1 = None,
+                            None => renamed.push((origin.1.clone(), Some((from, origin.0)))),
+                        }
+
                         *times.entry(origin.1).or_insert(0) += 1;
                     }
+                }
+            }
+
+            // A symbol passed on that is the one symbol of its name here
+            // is what the name means in a type copied from that buffer,
+            // where the buffer lists a member under it by that name.
+            for (name, once) in renamed {
+                let Some((from, origin)) = once else {
+                    continue;
+                };
+
+                if times.get(&name) != Some(&1) {
+                    continue;
+                }
+
+                let theirs = self
+                    .exported_symbol(from, &name, true)
+                    .or_else(|| self.renamed_symbol(from, &name));
+
+                if theirs.is_some_and(|theirs| std::ptr::eq(theirs.0, origin) && theirs.1 == name) {
+                    self.passed_symbols.insert(name, from);
                 }
             }
 
@@ -13064,6 +13100,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         continue;
                     }
 
+                    // Passed on under another name too: two of the name.
+                    self.passed_symbols.remove(&name);
+
                     if found.contains_key(&name) {
                         twice.push(name);
                     } else {
@@ -13083,10 +13122,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.carried = Some(found);
         }
 
-        match self.carried.as_ref().and_then(|carried| carried.get(key)) {
-            Some(&from) => std::ptr::eq(self.sources[from].types, self.sources[source].types),
-            None => false,
-        }
+        let carried = self.carried.as_ref().and_then(|carried| carried.get(key));
+
+        [carried, self.passed_symbols.get(key)]
+            .into_iter()
+            .flatten()
+            .any(|&from| std::ptr::eq(self.sources[from].types, self.sources[source].types))
     }
 
     /// Whether a made symbol's name is the name of one symbol here and in
@@ -22796,7 +22837,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return TYPE_NONE;
         }
 
-        let passed = self.passed_on(left, operator);
+        let passed = self.passed_symbols(left, operator);
         let type_id = self.union(&[passed, right], node);
 
         self.record(node, type_id);
@@ -22809,7 +22850,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// passes on no `null` or `undefined`, `||` nothing that is never
     /// true, and `&&` nothing that is never false. A constituent whose
     /// values may go either way stays whole.
-    fn passed_on(&mut self, left: u32, operator: u32) -> u32 {
+    fn passed_symbols(&mut self, left: u32, operator: u32) -> u32 {
         if operator != T_AMPAMP && operator != T_PIPEPIPE {
             return self.non_nullable(left);
         }
@@ -25941,7 +25982,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 T_PIPEPIPE
             };
             let fitted = self.assigned_guard(0, declared, right);
-            let passed = self.passed_on(left, logical);
+            let passed = self.passed_symbols(left, logical);
             let value = if fitted.is_empty() { right } else { fitted[1] };
 
             return self.union(&[passed, value], node);

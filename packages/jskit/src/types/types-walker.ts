@@ -1577,6 +1577,14 @@ export class TypesWalker {
 	#carried: Map<string, ForeignSource> | undefined = undefined;
 
 	/**
+	 * Name of a made symbol the file exports again from a buffer under
+	 * another name and names in no other way, to that buffer:
+	 * `export { key as again } from "./keys"`. Less each name
+	 * `#carriesSymbol()` finds exported again as it is.
+	 */
+	readonly #passedSymbols = new Map<string, ForeignSource>();
+
+	/**
 	 * Scope symbol ID of an import binding, to the buffer of the file
 	 * that made the symbol it binds, `null` for any other binding.
 	 */
@@ -15260,6 +15268,12 @@ export class TypesWalker {
 		// The buffer of the first symbol imported under each name.
 		const imported = new Map<string, ForeignTypes>();
 
+		// Each name one export passes on under another, `null` for two.
+		const renamed = new Map<
+			string,
+			[ForeignSource, [ForeignTypes, string]] | null
+		>();
+
 		made = new Map<number, string>();
 		this.#madeSymbols = made;
 
@@ -15408,7 +15422,34 @@ export class TypesWalker {
 
 				if (origin !== null && imported.get(origin[1]) !== origin[0]) {
 					times.set(origin[1], (times.get(origin[1]) ?? 0) + 1);
+					renamed.set(
+						origin[1],
+						renamed.has(origin[1]) ? null : [from, origin],
+					);
 				}
+			}
+		}
+
+		/*
+		 * A symbol passed on that is the one symbol of its name here is
+		 * what the name means in a type copied from that buffer, where
+		 * the buffer lists a member under it by that name.
+		 */
+		for (const [name, once] of renamed) {
+			if (once === null || times.get(name) !== 1) {
+				continue;
+			}
+
+			const theirs =
+				this.#exportedSymbol(once[0], name, true) ??
+				this.#renamedSymbol(once[0], name);
+
+			if (
+				theirs !== null &&
+				theirs[0] === once[1][0] &&
+				theirs[1] === once[1][1]
+			) {
+				this.#passedSymbols.set(name, once[0]);
 			}
 		}
 
@@ -15437,7 +15478,10 @@ export class TypesWalker {
 	 *
 	 * Only where the name is the same on both sides, where one statement
 	 * alone exports it, and where the file makes or imports no symbol of
-	 * the name, in any scope: `[key]` is then one symbol here.
+	 * the name, in any scope: `[key]` is then one symbol here. So it is
+	 * for a symbol exported again under another name,
+	 * `export { key as again } from "./keys"`, where that is the one
+	 * symbol of the name the file has to do with: `#passedSymbols`.
 	 * @param source The buffer.
 	 * @param key The symbol's name.
 	 * @returns `true` when the file exports that buffer's symbol again.
@@ -15517,6 +15561,9 @@ export class TypesWalker {
 						continue;
 					}
 
+					// Passed on under another name too: two of the name.
+					this.#passedSymbols.delete(names[j]);
+
 					if (found.has(names[j])) {
 						twice.add(names[j]);
 					} else {
@@ -15534,7 +15581,10 @@ export class TypesWalker {
 			}
 		}
 
-		return carried.get(key)?.types === source.types;
+		return (
+			carried.get(key)?.types === source.types ||
+			this.#passedSymbols.get(key)?.types === source.types
+		);
 	}
 
 	/**
