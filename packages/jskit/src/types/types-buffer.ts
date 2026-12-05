@@ -213,6 +213,10 @@ export const TY_NODE = 7; // node handle the type was read from, 0 for none
  *   of the text parts around the placeholders, escapes resolved, and
  *   `TY_DATA1` the pool handle of the placeholders' type IDs — one fewer.
  *   One pattern written twice is one record.
+ * - a unique symbol an import binds: `TY_DATA0` is the string ID, plus one,
+ *   of the name the symbol has in the file that made it, and `TY_DATA1` a
+ *   number for that file's buffer, from `1`, so two bindings that agree on
+ *   both bind one symbol. Both are `0` for a symbol the file made.
  * - type predicates (`TYS_PREDICATE`): `TY_DATA0` is the one-based position
  *   of the parameter tested, `0` for `this`, and `TY_DATA1` the asserted
  *   type ID, `TYPE_NONE` for a bare `asserts x`.
@@ -334,7 +338,7 @@ export const EX_TYPE = 2; // type ID the name declares, TYPE_NONE for none
 export const EX_PARAMETERS = 3; // pool handle: a generic alias's type parameters
 export const EX_FLAGS = 4; // EXF_* bitfield
 export const EX_SOURCE = 5; // string ID + 1 of the module it comes from, 0 for none
-export const EX_SOURCE_NAME = 6; // string ID + 1 of its name there, 0 for none
+export const EX_SOURCE_NAME = 6; // string ID + 1 of its name there, 0 for none; alone, the constant of a made symbol exported under another name
 
 /** The name of the record that stands for an `export * from`. */
 export const EXPORT_STAR = "*";

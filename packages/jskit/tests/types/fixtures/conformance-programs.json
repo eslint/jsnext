@@ -1467,5 +1467,31 @@
     "a.d.ts": "declare module \"pkg\" { export function f(a: string): string; export default function d(a: 1): void; }\n",
     "b.d.ts": "declare module \"pkg\" { export function f(a: number): number; }\n",
     "c.d.ts": "declare module \"pkg\" { export function f(a: boolean): boolean; }\n"
+  },
+  {
+    "main.ts": "import { pub, I, o } from \"./keys\";\ndeclare const i: I;\ni[pub];\no[pub];\npub;\ni;\ninterface J { [pub]: 4 }\ndeclare const j: J;\nj[pub];\nj;\nclass C { [pub] = 1; }\nnew C()[pub];\n",
+    "keys.ts": "const key = Symbol();\nexport { key as pub };\nexport interface I { [key]: 1; a: 2 }\nexport const o = { [key]: 3 };\n"
+  },
+  {
+    "main.ts": "import pub, { I, o } from \"./keys\";\ndeclare const i: I;\ni[pub];\no[pub];\npub;\ni;\n",
+    "keys.ts": "const key = Symbol();\nexport default key;\nexport interface I { [key]: 1; a: 2 }\nexport const o = { [key]: 3 };\n"
+  },
+  {
+    "main.ts": "import d, { pub, key, I } from \"./keys\";\ndeclare const i: I;\ni[pub];\ni[key];\ni[d];\ni;\n",
+    "keys.ts": "const key = Symbol();\nconst other: unique symbol = Symbol();\nconst inner = Symbol();\nexport { key as pub, other as key, inner as default };\nexport interface I { [key]: 1; [other]: 2; [inner]: 3 }\n"
+  },
+  {
+    "main.ts": "import { a, b, key, I } from \"./keys\";\ndeclare const i: I;\ni[a];\ni[b];\ni[key];\nclass C { [a] = 1; static [b] = \"s\"; }\nnew C()[a];\nnew C()[b];\nC[b];\n",
+    "keys.ts": "export const key: unique symbol = Symbol();\nexport { key as a, key as b };\nexport interface I { [key]: 1 }\n"
+  },
+  {
+    "main.ts": "import { pub, I } from \"pkg\";\nimport d from \"pkg\";\ndeclare const i: I;\ni[pub];\ni[d];\ni;\n",
+    "a.d.ts": "declare module \"pkg\" {\n\tconst key: unique symbol;\n\texport { key as pub };\n\texport default key;\n\texport interface I { [key]: 1 }\n}\n"
+  },
+  {
+    "main.ts": "import { pub, I } from \"./keys\";\nimport { b, J } from \"./more\";\nimport { again, M } from \"./mid\";\ndeclare const i: I;\ndeclare const j: J;\ndeclare const m: M;\ni[pub];\nj[b];\ni[b];\ni[again];\nm[again];\n",
+    "keys.ts": "const key = Symbol();\nexport { key as pub };\nexport interface I { [key]: 1; a: 2 }\n",
+    "more.ts": "const key = Symbol();\nexport { key as b };\nexport interface J { [key]: 2 }\n",
+    "mid.ts": "import { pub } from \"./keys\";\nexport { pub as again };\nexport interface M { [pub]: 5 }\n"
   }
 ]

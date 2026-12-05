@@ -285,7 +285,7 @@ const theirs: unique symbol = Symbol(); declare const t: T; t[theirs];`,
 		).toEqual(["unknown"]);
 	});
 
-	it("is not known through another file, or under a name the file exports it by besides its own", () => {
+	it("is not known through another file, though it is under a name the file exports it by besides its own", () => {
 		const other = `${KEYS}
 export interface I { [theirs]: 1; plain: 2 }`;
 		const unknown = [
@@ -300,7 +300,20 @@ export interface I { [theirs]: 1; plain: 2 }`;
 declare const i: I; i[t]; i;`,
 				"/other.ts": `${other}\nexport { theirs as pub };`,
 			}),
-		).toEqual(unknown);
+		).toEqual([
+			{
+				type: "1",
+				names: [
+					"toString",
+					"toFixed",
+					"toExponential",
+					"toPrecision",
+					"valueOf",
+					"toLocaleString",
+				],
+			},
+			{ type: "I", names: ["plain", "[theirs]"] },
+		]);
 
 		// Exported again under another name by a file between.
 		expect(
@@ -371,7 +384,7 @@ export interface I { [key]: 1; [k: symbol]: 1 | 2 }`,
 		]);
 	});
 
-	it("is not named by an export of another symbol under its name", () => {
+	it("is named for its constant by an export under another symbol's name", () => {
 		expect(
 			answers({
 				"/main.ts": `import { theirs, I } from "./other";
@@ -382,8 +395,18 @@ export { hidden as theirs };
 export interface I { [hidden]: 1 }`,
 			}),
 		).toEqual([
-			{ type: "unknown", names: null },
-			{ type: "I", names: null },
+			{
+				type: "1",
+				names: [
+					"toString",
+					"toFixed",
+					"toExponential",
+					"toPrecision",
+					"valueOf",
+					"toLocaleString",
+				],
+			},
+			{ type: "I", names: ["[hidden]"] },
 		]);
 	});
 });
