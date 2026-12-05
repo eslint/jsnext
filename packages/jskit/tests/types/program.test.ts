@@ -864,6 +864,74 @@ describe("the globals of a program", () => {
 		}
 	});
 
+	it("are read once where one imports another listed before it", () => {
+		const first =
+			"export const b = 1; declare global { interface B { n: 1 } }";
+		const programs: Record<string, string>[] = [
+			{
+				"/b.ts": first,
+				"/a.ts":
+					"import { b } from './b'; declare global { const x: typeof b; const y: B }",
+			},
+
+			// The importing file names a later one, and is named by it.
+			{
+				"/b.ts": first,
+				"/a.ts":
+					"import { b } from './b'; declare global { const x: typeof b; const l: Later }",
+				"/c.ts": "interface Later { s: 1 } declare const z: typeof x;",
+			},
+
+			// It names a later one, and nothing names it.
+			{
+				"/b.ts": first,
+				"/a.ts":
+					"import { b } from './b'; declare global { const lone: [typeof b, Later] }",
+				"/c.ts": "interface Later { s: 1 }",
+			},
+
+			// Through a file between.
+			{
+				"/b.ts": first,
+				"/a.ts":
+					"import { m } from './m'; declare global { const x: typeof m; const y: B }",
+				"/m.ts": "import { b } from './b'; export const m = b;",
+			},
+		];
+
+		for (const sources of programs) {
+			const globals = Object.keys(sources).filter(id => id !== "/m.ts");
+			const planned = hostOf(sources, { globals });
+			const files = inferProgramTypes([], planned.host);
+
+			// Each file is asked for once.
+			expect(planned.read.slice().sort()).toEqual(
+				Object.keys(sources).sort(),
+			);
+
+			/*
+			 * A module one of them declares leaves no plan, and the two
+			 * whole rounds are what a plan has to make.
+			 */
+			const rounds = hostOf(
+				{
+					...sources,
+					"/mod.ts":
+						"declare module 'unused-zz' { export const v: 1; }",
+				},
+				{ globals: [...globals, "/mod.ts"] },
+			);
+			const whole = inferProgramTypes([], rounds.host);
+
+			for (const id of Object.keys(sources)) {
+				expect(
+					Array.from(new Uint8Array(files.get(id)!.types)),
+					id,
+				).toEqual(Array.from(new Uint8Array(whole.get(id)!.types)));
+			}
+		}
+	});
+
 	it("are read once where there is one, and once where they are kept", () => {
 		const one = hostOf(sources, { globals: ["/ambient.ts"] });
 

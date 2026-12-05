@@ -417,6 +417,19 @@ export function inferProgramTypes<Id>(
 
 			const into = plan.late[i] ? scratch : files;
 
+			/*
+			 * A file of `globals` listed before, where an import leads
+			 * to it, is read and not inferred again: the plan holds only
+			 * where such a file's buffer is already the one it keeps.
+			 */
+			for (let j = 0; plan.late[i] && j < i; j++) {
+				const done = files.get(ids[j]);
+
+				if (done !== undefined) {
+					scratch.set(ids[j], done);
+				}
+			}
+
 			inferFile(
 				ids[i],
 				reading,

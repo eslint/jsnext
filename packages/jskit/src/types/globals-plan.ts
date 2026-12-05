@@ -181,18 +181,25 @@ export interface GlobalsPlan {
  * @param source Its buffers.
  * @param host The host, which is asked to resolve and to read.
  * @param files The files inferred so far.
- * @param globals Every file of `globals`.
+ * @param order Every file of `globals`, to where it is listed.
+ * @param before Where to list each file of `globals` listed before
+ *      this one that an import leads to. Its turn has made its buffer
+ *      by then, so it is no part of this one.
  * @returns The buffers of each, the file's own first, or `null` where
- *      an import leads to a file of `globals` or to one already
- *      inferred, whose buffer was made with globals not known here.
+ *      an import leads to a file of `globals` listed after this one,
+ *      which this turn would infer ahead of its own, or to a file
+ *      already inferred, whose buffer was made with globals not known
+ *      here.
  */
 function turnOf<Id>(
 	root: Id,
 	source: ProgramSource,
 	host: ProgramHost<Id>,
 	files: ReadonlyMap<Id, ProgramFile<Id>>,
-	globals: ReadonlySet<Id>,
+	order: ReadonlyMap<Id, number>,
+	before: number[],
 ): ProgramSource[] | null {
+	const own = order.get(root)!;
 	const turn = [source];
 	const seen = new Set<Id>([root]);
 	const ids = [root];
@@ -211,7 +218,15 @@ function turnOf<Id>(
 				continue;
 			}
 
-			if (globals.has(target) || files.has(target)) {
+			const listed = order.get(target);
+
+			if (listed !== undefined && listed < own) {
+				seen.add(target);
+				before.push(listed);
+				continue;
+			}
+
+			if (listed !== undefined || files.has(target)) {
 				return null;
 			}
 
@@ -241,10 +256,18 @@ function turnOf<Id>(
  * declarations refer to.
  *
  * It answers only where each turn is known before anything is
- * inferred. An import that leads to a file of `globals`, or to a file
- * already inferred, is not: nor is any import where a file of
- * `globals` declares a module, `declare module "name"`, which stands
- * in for the file a specifier would mean once its buffer is made.
+ * inferred. An import that leads to a file already inferred is not,
+ * nor is any import where a file of `globals` declares a module,
+ * `declare module "name"`, which stands in for the file a specifier
+ * would mean once its buffer is made.
+ *
+ * An import that leads to another file of `globals` is known where
+ * that file is listed first and is inferred once, in its place: its
+ * buffer is made by then and is the one it keeps, so the importing
+ * turn reads it as it reads any file's, and names what that file's
+ * turn names. Listed after, the importing turn would infer it ahead
+ * of its own turn, and listed before but inferred again, the import
+ * would read a buffer that is not the last.
  * @param ids The files of `globals`, two or more.
  * @param host The host, which is asked to read each, and to resolve
  *      and read what each imports.
@@ -259,11 +282,16 @@ export function planGlobals<Id>(
 ): GlobalsPlan | null {
 	const written: Written[] = [];
 	const declared: DeclaredNames[] = [];
-	const globals = new Set(ids);
+	const order = new Map<Id, number>();
+	const imported: number[][] = [];
 	let modules = false;
 	let imports = false;
 
-	if (globals.size !== ids.length) {
+	for (let i = 0; i < ids.length; i++) {
+		order.set(ids[i], i);
+	}
+
+	if (order.size !== ids.length) {
 		return null;
 	}
 
@@ -284,14 +312,35 @@ export function planGlobals<Id>(
 			return null;
 		}
 
-		const turn = turnOf(ids[i], source, host, files, globals);
+		const before: number[] = [];
+		const turn = turnOf(ids[i], source, host, files, order, before);
 
 		if (turn === null) {
 			return null;
 		}
 
-		written.push(writtenIn(turn));
+		const own = writtenIn(turn);
+
+		// What an imported file of `globals` names, this one may through it.
+		for (let b = 0; b < before.length; b++) {
+			const theirs = written[before[b]];
+
+			for (const word of theirs.words) {
+				own.words.add(word);
+			}
+
+			for (const specifier of theirs.specifiers) {
+				own.specifiers.add(specifier);
+			}
+
+			own.texts.push(...theirs.texts);
+			own.opaque ||= theirs.opaque;
+			own.escaped ||= theirs.escaped;
+		}
+
+		written.push(own);
 		declared.push(names);
+		imported.push(before);
 	}
 
 	// Which file each names, and then through any number of others.
@@ -330,6 +379,15 @@ export function planGlobals<Id>(
 
 		late.push(after);
 		named.push(read);
+	}
+
+	// An imported file of `globals` has to keep the buffer that was read.
+	for (let i = 0; i < count; i++) {
+		for (let b = 0; b < imported[i].length; b++) {
+			if (late[imported[i][b]]) {
+				return null;
+			}
+		}
 	}
 
 	return { late, named };

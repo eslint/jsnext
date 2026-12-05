@@ -2116,7 +2116,8 @@ mean. A script of declarations writes no specifier and is the whole of
 its turn. `declaredNamesOf()` lists what a file could declare off its
 syntax: the name of every declaration at any depth, which holds its
 globals and is more than them on purpose, and every `declare module`
-by name. A file names another where a word in the text of its turn is
+by name. `declare global` is a block and names nothing, or every two
+modules that add globals would each name the other. A file names another where a word in the text of its turn is
 one of those names, and names whatever that file names in turn, since a
 buffer brings in what its own declarations refer to. Three cases follow from
 what the two rounds would do. A file that names nothing listed after it
@@ -2131,9 +2132,18 @@ each specifier to. A file an earlier turn inferred is not inferred
 again by a later one that imports it too: every word of it was counted
 in the earlier turn, so it names nothing declared after that.
 
+An import may lead to another file of `globals`. Listed before the
+importing file and inferred once, that file has the buffer it keeps by
+the time it is read, so the turn reads it as any file an earlier turn
+inferred, and counts the words of that file's turn with its own. Where
+the importing file is inferred twice, its first inference is handed the
+buffers of the files of `globals` before it, which it would otherwise
+infer again for itself.
+
 There is no plan, and the two rounds run as described above, where a
-turn is not known ahead: an import leads to another file of `globals`,
-which would be inferred inside the turn, or to a cached file, whose
+turn is not known ahead: an import leads to a file of `globals` listed
+after the importing one, which would be inferred inside the turn, or to
+one listed before that is itself inferred again, or to a cached file, whose
 buffer was made with globals nothing here knows; or one file of
 `globals` declares a module while any of them imports, since a
 declared module stands in for the file a specifier means once its

@@ -16,6 +16,9 @@
 
 import {
 	AstReader,
+	MODULE_GLOBAL,
+	MODULE_KIND_MASK,
+	MODULE_KIND_SHIFT,
 	NODE_A,
 	NODE_B,
 	NODE_C,
@@ -126,6 +129,9 @@ export interface ProgramHost<Id> {
 	 * what a file listed after it declares. Where none of them writes a
 	 * module specifier the host is asked for each once, and only one
 	 * that names a later file and is named by another is inferred twice.
+	 * So it is where one imports another listed before it, as long as
+	 * that one names no later file: list a file of `globals` before the
+	 * files that import it.
 	 */
 	globals?: Iterable<Id>;
 
@@ -371,6 +377,13 @@ export function declaredNamesOf(parsed: ArrayBufferLike): DeclaredNames {
 
 				if (id === 0) {
 					// `export default function () {}` names nothing.
+				} else if (
+					reader.kind(node) === N_TSModuleDeclaration &&
+					(reader.flags(node) & MODULE_KIND_MASK) >>>
+						MODULE_KIND_SHIFT ===
+						MODULE_GLOBAL
+				) {
+					// `declare global { }` is a block, and names nothing.
 				} else if (reader.kind(id) === N_Identifier) {
 					names.add(ast.name(id));
 				} else if (
