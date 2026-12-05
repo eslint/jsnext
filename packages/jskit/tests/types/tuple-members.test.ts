@@ -254,10 +254,23 @@ describe("a tuple's members by type", () => {
 		expect(
 			membersOf(`declare const t: [1?, ...[2, 3]]; t;`, ["length"]),
 		).toEqual([null]);
+		// A name the walk has not read yet, and one for no tuple.
 		expect(
-			membersOf(`type Rest = [2, 3]; declare const t: [1, ...Rest]; t;`, [
+			membersOf(
+				`declare const t: [1, ...Later]; type Later = [2, 3]; t;`,
+				["length", "1"],
+			),
+		).toEqual([null, null]);
+		expect(
+			membersOf(`type U = [1, 2] | [3]; declare const t: [0, ...U]; t;`, [
 				"length",
 				"1",
+			]),
+		).toEqual([null, null]);
+		expect(
+			membersOf(`type Opt = [a?: 1]; declare const t: [...Opt, 4]; t;`, [
+				"length",
+				"0",
 			]),
 		).toEqual([null, null]);
 		expect(
@@ -265,6 +278,70 @@ describe("a tuple's members by type", () => {
 				"length",
 			]),
 		).toEqual([null]);
+	});
+
+	it("reads a tuple that spreads one by its name as one tuple", () => {
+		expect(
+			membersOf(`type Rest = [2, 3]; declare const t: [1, ...Rest]; t;`, [
+				"length",
+				"1",
+				"2",
+			]),
+		).toEqual(["3", "2", "3"]);
+		expect(
+			membersOf(
+				`type Rest = [2, 3]; declare const t: [0, ...Rest, ...Rest, 4]; t;`,
+				["length", "4", "5"],
+			),
+		).toEqual(["6", "3", "4"]);
+
+		// Through a name for the name, and a generic one.
+		expect(
+			membersOf(
+				`type A = [2, 3]; type B = A; type C = [1, ...B]; declare const t: [0, ...C]; t;`,
+				["length", "3"],
+			),
+		).toEqual(["4", "3"]);
+		expect(
+			membersOf(
+				`type Pair<T> = [T, T]; declare const t: [0, ...Pair<string>]; t;`,
+				["length", "2"],
+			),
+		).toEqual(["3", "string"]);
+		expect(
+			membersOf(
+				`namespace N { export type T2 = [1, 2]; } declare const t: [0, ...N.T2]; t;`,
+				["length"],
+			),
+		).toEqual(["3"]);
+
+		// With the optional and rest elements it has.
+		expect(
+			membersOf(
+				`type Opt = [a?: 1, b?: 2]; declare const t: [0, ...Opt]; t;`,
+				["length"],
+			),
+		).toEqual(["1 | 2 | 3"]);
+		expect(
+			membersOf(
+				`type Var = [1, ...string[]]; declare const t: [0, ...Var]; t;`,
+				["length", "1"],
+			),
+		).toEqual(["number", "1"]);
+
+		// Read-only where the outer tuple is, not where the name's is.
+		expect(
+			membersOf(
+				`type RO = readonly [7, 8]; declare const t: [0, ...RO]; t;`,
+				["length", "push"],
+			),
+		).toEqual(["3", "((0 | 7 | 8)[]) => number"]);
+		expect(
+			membersOf(
+				`type Rest = [2, 3]; declare const t: readonly [...Rest]; t;`,
+				["length", "push"],
+			),
+		).toEqual(["2", null]);
 	});
 
 	it("does not read a type parameter's spread as the parameter", () => {
@@ -365,9 +442,17 @@ describe("a tuple's members by name", () => {
 		).toEqual(["0", "1", "2", "length"]);
 	});
 
+	it("lists a tuple that spreads one by its name by its positions", () => {
+		expect(
+			namesOf(
+				`type Rest = [2, 3]; declare const t: [1, ...Rest]; t;`,
+			)!.slice(0, 4),
+		).toEqual(["0", "1", "2", "length"]);
+	});
+
 	it("declines a tuple that spreads anything but an array or a tuple", () => {
 		expect(
-			namesOf(`type Rest = [2, 3]; declare const t: [1, ...Rest]; t;`),
+			namesOf(`declare const t: [1, ...Later]; type Later = [2, 3]; t;`),
 		).toBeNull();
 		expect(
 			namesOf(`function f<T extends unknown[]>(t: [...T, 1]) { t; }`),
