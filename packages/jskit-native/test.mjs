@@ -1265,6 +1265,10 @@ x; b.d; N.v; L.y; L.z;`,
 			'import { key as k, I } from "./made";\nexport { k as again, I };',
 			'import { key } from "./made";\nexport { key as again } from "./other";\nexport interface J { [key]: 1; x: 2 }',
 			'export { key as again, I } from "./made";\nconst key = Symbol();\nexport interface J { [key]: 1; x: 2 }',
+			'export { key as again, I } from "./made";',
+			'export { key as again, key as more, I } from "./made";',
+			'export { key as again, I } from "./made";\nexport { key } from "./other";',
+			'export { key as again, I } from "./made";\nexport { key as more } from "./other";',
 			'import { key } from "./made";\nimport { key as q } from "./other";\nexport { q as again };\nexport interface J { [key]: 1; x: 2 }',
 		];
 		const code =

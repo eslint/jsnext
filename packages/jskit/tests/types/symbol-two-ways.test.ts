@@ -285,7 +285,7 @@ export interface J { [key]: 1; x: 2 }`,
 		).toEqual(["unknown"]);
 	});
 
-	it("is not known through a file that exports it again without binding it", () => {
+	it("is known through a file that exports it again without binding it", () => {
 		expect(
 			typesOf({
 				"/main.ts": `import { theirs, I } from "./between";
@@ -293,7 +293,43 @@ declare const i: I; i[theirs];`,
 				"/between.ts": `export { key as theirs, I } from "./made";`,
 				"/made.ts": MADE,
 			}),
-		).toEqual(["unknown"]);
+		).toEqual(["1"]);
+
+		// Through two such files, each under a name of its own.
+		expect(
+			typesOf({
+				"/main.ts": `import { third, J } from "./further";
+declare const j: J; j[third];`,
+				"/further.ts": `export { theirs as third, I as J } from "./between";`,
+				"/between.ts": `export { key as theirs, I } from "./made";`,
+				"/made.ts": MADE,
+			}),
+		).toEqual(["1"]);
+	});
+
+	it("is not known where the file between has two symbols of the name", () => {
+		const main = `import { theirs, I } from "./between";
+declare const i: I; i[theirs];`;
+
+		for (const between of [
+			// Passed on twice.
+			`export { key as theirs, key as more, I } from "./made";`,
+			// Another file's symbol of the name, passed on as it is.
+			`export { key as theirs, I } from "./made"; export { key } from "./other";`,
+			// And under another name.
+			`export { key as theirs, I } from "./made"; export { key as more } from "./other";`,
+			// One the file makes itself.
+			`export { key as theirs, I } from "./made"; const key = Symbol(); export interface L { [key]: 7 }`,
+		]) {
+			expect(
+				typesOf({
+					"/main.ts": main,
+					"/between.ts": between,
+					"/other.ts": `export const key = Symbol("o");`,
+					"/made.ts": MADE,
+				}),
+			).toEqual(["unknown"]);
+		}
 	});
 
 	it("is not another file's symbol of the name", () => {

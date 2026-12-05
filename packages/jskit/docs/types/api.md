@@ -915,7 +915,10 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           `export { key as again }`: `i[again]` reads the member
           `[key]` of a type from that file or from the one that made
           the symbol, whether or not the program imports that one
-          itself. And a member
+          itself. And so does a file that passes both on without
+          binding either, `export { key as again, I } from "./keys"`,
+          where that is the one symbol named `key` it has to do
+          with. And a member
           is read off a type alias of the file the symbol came from
           as off an interface.
           A type is `null` where two

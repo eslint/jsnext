@@ -1695,5 +1695,49 @@
   {
     "pkg.d.ts": "declare module \"pkg\" {\n\texport function f(a: 1): 1;\n\texport function h(a: \"x\"): 1;\n\texport function k(a: 1 | 2): 1;\n\texport function on(e: string): 1;\n\texport function n(a: null): 1;\n\texport function m(a: string, b: true): 1;\n}\ndeclare module \"pkg\" {\n\texport function f(a: 2): 2;\n\texport function h(a: string): 2;\n\texport function k(a: number): 2;\n\texport function on(e: \"close\"): 2;\n\texport function on(e: \"open\"): 3;\n\texport function n(a?: 1): 2;\n\texport function m(a: number, b: boolean): 2;\n}\ndeclare module \"pkg\" {\n\texport function on(e: number): 4;\n\texport function f(a: string): 3;\n}\n",
     "main.ts": "import { f, h, k, on, n, m } from \"pkg\";\nf;\nh;\nk;\non;\nn;\nm;\nk(1);\nk(3);\non(1);\nm(1, false);\nf(\"s\");\n"
+  },
+  {
+    "keys.ts": "export const pub: unique symbol = Symbol();\nexport interface I { [pub]: 1; plain: 2 }\n",
+    "mid.ts": "export { pub as again, I } from \"./keys\";\n",
+    "main.ts": "import { again, I } from \"./mid\";\ndeclare const i: I;\ni[again];\ni.plain;\nagain;\n"
+  },
+  {
+    "keys.ts": "export const pub: unique symbol = Symbol();\nexport interface I { [pub]: 1; plain: 2 }\n",
+    "mid.ts": "export { pub as again, I } from \"./keys\";\n",
+    "mid2.ts": "export { again as third, I as J } from \"./mid\";\n",
+    "main.ts": "import { third, J } from \"./mid2\";\ndeclare const i: J;\ni[third];\n"
+  },
+  {
+    "keys.ts": "export const pub: unique symbol = Symbol();\nexport interface I { [pub]: 1; plain: 2 }\n",
+    "other.ts": "export const pub: unique symbol = Symbol();\nexport interface O { [pub]: 5 }\n",
+    "mid.ts": "export { pub as again, I } from \"./keys\";\nexport { pub as second, O } from \"./other\";\n",
+    "main.ts": "import { again, second, I, O } from \"./mid\";\ndeclare const i: I;\ndeclare const o: O;\ni[again];\ni[second];\no[again];\no[second];\n"
+  },
+  {
+    "keys.ts": "export const pub: unique symbol = Symbol();\nexport interface I { [pub]: 1; plain: 2 }\n",
+    "other.ts": "export const pub: unique symbol = Symbol();\nexport interface O { [pub]: 5 }\n",
+    "mid.ts": "export { pub as again, I } from \"./keys\";\nexport { pub, O } from \"./other\";\n",
+    "main.ts": "import { again, pub, I, O } from \"./mid\";\ndeclare const i: I;\ndeclare const o: O;\ni[again];\ni[pub];\no[again];\no[pub];\n"
+  },
+  {
+    "keys.ts": "export const pub: unique symbol = Symbol();\nexport interface I { [pub]: 1; plain: 2 }\n",
+    "mid.ts": "export { pub as again, I } from \"./keys\";\nconst pub: unique symbol = Symbol();\nexport interface L { [pub]: 7 }\nexport { pub as mine };\n",
+    "main.ts": "import { again, mine, I, L } from \"./mid\";\ndeclare const i: I;\ndeclare const l: L;\ni[again];\ni[mine];\nl[again];\nl[mine];\n"
+  },
+  {
+    "keys.ts": "export const pub: unique symbol = Symbol();\nexport interface I { [pub]: 1; plain: 2 }\n",
+    "other.ts": "export const pub: unique symbol = Symbol();\n",
+    "mid.ts": "export { pub as again, I } from \"./keys\";\n",
+    "main.ts": "import { I, again } from \"./mid\";\nimport { pub } from \"./keys\";\nimport { pub as wrong } from \"./other\";\ndeclare const i: I;\ni[pub];\ni[again];\ni[wrong];\n"
+  },
+  {
+    "keys.ts": "export const pub: unique symbol = Symbol();\nexport type T = { [pub]: 1; plain: 2 };\nexport class C { [pub] = 3; static [pub] = 4; }\n",
+    "mid.ts": "export { pub as again, T, C } from \"./keys\";\n",
+    "main.ts": "import { again, T, C } from \"./mid\";\ndeclare const t: T;\ndeclare const c: C;\nt[again];\nc[again];\nC[again];\n"
+  },
+  {
+    "keys.ts": "export const pub: unique symbol = Symbol();\nexport interface I { [pub]: 1; plain: 2 }\n",
+    "mid.ts": "export { pub as again, pub as more, I } from \"./keys\";\n",
+    "main.ts": "import { again, more, I } from \"./mid\";\ndeclare const i: I;\ni[again];\ni[more];\n"
   }
 ]
