@@ -8444,7 +8444,8 @@ export class Types<TNode extends number = number> {
 	 * besides `null` and `undefined` — but for an object literal of
 	 * plain values, `{ b: 1 }`, which stands beside a primitive that
 	 * lacks one of its members, and beside another written alike,
-	 * which is the same type.
+	 * which is the same type. Two written unlike are each listed, as
+	 * `#widenedRecords()` has them.
 	 *
 	 * The one comparison that needs no structure is with `{}`: every
 	 * type here but `null` and `undefined` is a subtype of it, so where
@@ -8459,6 +8460,7 @@ export class Types<TNode extends number = number> {
 		}
 
 		let ordered = WIDENED_VALUES.filter(type => types.indexOf(type) !== -1);
+		const records: number[] = [];
 		let object = TYPE_NONE;
 		let array = TYPE_NONE;
 		let empty = TYPE_NONE;
@@ -8503,10 +8505,17 @@ export class Types<TNode extends number = number> {
 						this.#standsApart(record, primitive),
 					) &&
 					(object === TYPE_NONE ||
-						(this.#isPlainRecord(object, LOOKUP_DEPTH) &&
-							this.#isSameRecord(object, record, LOOKUP_DEPTH)));
+						this.#isPlainRecord(object, LOOKUP_DEPTH));
 
 				plain = true;
+
+				if (
+					!records.some(known =>
+						this.#isSameRecord(known, record, LOOKUP_DEPTH),
+					)
+				) {
+					records.push(record);
+				}
 
 				// The first of two written alike is the one listed.
 				if (object === TYPE_NONE) {
@@ -8523,6 +8532,16 @@ export class Types<TNode extends number = number> {
 			object = record;
 		}
 
+		// Object literals written unlike are read together.
+		const widened =
+			reduced && records.length > 1
+				? this.#widenedRecords(records)
+				: null;
+
+		if (records.length > 1 && widened === null) {
+			return null;
+		}
+
 		// An object literal beside `{}` is read with it, member by member.
 		if (empty !== TYPE_NONE && plain) {
 			return null;
@@ -8532,6 +8551,10 @@ export class Types<TNode extends number = number> {
 			ordered = [empty];
 		} else if (!reduced || (array !== TYPE_NONE && object !== TYPE_NONE)) {
 			return null;
+		} else if (widened !== null) {
+			for (let i = 0; i < widened.length; i++) {
+				ordered.push(widened[i]);
+			}
 		} else if (object !== TYPE_NONE) {
 			ordered.push(object);
 		} else if (array !== TYPE_NONE) {
@@ -8547,6 +8570,93 @@ export class Types<TNode extends number = number> {
 		}
 
 		return ordered;
+	}
+
+	/**
+	 * What the checker makes of object literals of plain values that an
+	 * index signature is typed by together, where they are written
+	 * unlike: each gets the members the others have and it lacks, after
+	 * its own and in the order the literals first write them, optional
+	 * and `undefined` — `{ b: number; d?: undefined }` and
+	 * `{ d: number; b?: undefined }` for `{ b: 1 }` and `{ d: 2 }`.
+	 * Two with the same members of the same types in another order are
+	 * one type, the first's.
+	 * @param records The type ID of each, in the order written, no two
+	 *      written alike.
+	 * @returns The type ID of each as it is listed, or `null` where a
+	 *      member is anything but a string, a number, a bigint, a
+	 *      boolean, or `null`: an object literal inside one is read
+	 *      with those beside it in turn, and a member that is
+	 *      `undefined` is one a missing member is told from.
+	 */
+	#widenedRecords(records: number[]): number[] | null {
+		const buffer = this.#buffer;
+		const names: number[] = [];
+		const texts: string[] = [];
+		const members: Map<string, number>[] = [];
+		const kept: number[] = [];
+
+		for (let i = 0; i < records.length; i++) {
+			const first = buffer.typeField(records[i], TY_MEMBER_FIRST);
+			const count = buffer.typeField(records[i], TY_MEMBER_COUNT);
+			const own = new Map<string, number>();
+
+			for (let member = first; member < first + count; member++) {
+				const type = buffer.memberField(member, TM_TYPE);
+				const name = buffer.memberField(member, TM_NAME);
+
+				if (
+					buffer.memberField(member, TM_FLAGS) !== 0 ||
+					(type !== TYPE_NULL && WIDENED_VALUES.indexOf(type) === -1)
+				) {
+					return null;
+				}
+
+				own.set(buffer.string(name), type);
+			}
+
+			// The same members in another order: the first is listed.
+			const same = members.some(
+				other =>
+					other.size === own.size &&
+					[...own].every(([name, type]) => other.get(name) === type),
+			);
+
+			if (same) {
+				continue;
+			}
+
+			for (let member = first; member < first + count; member++) {
+				const name = buffer.memberField(member, TM_NAME);
+				const text = buffer.string(name);
+
+				if (texts.indexOf(text) === -1) {
+					texts.push(text);
+					names.push(name);
+				}
+			}
+
+			members.push(own);
+			kept.push(records[i]);
+		}
+
+		if (kept.length === 1) {
+			return kept;
+		}
+
+		return kept.map((record, at) => {
+			const missing: number[] = [];
+
+			for (let i = 0; i < names.length; i++) {
+				if (!members[at].has(texts[i])) {
+					missing.push(names[i]);
+				}
+			}
+
+			return missing.length === 0
+				? record
+				: buffer.widenedObject(record, missing);
+		});
 	}
 
 	/**

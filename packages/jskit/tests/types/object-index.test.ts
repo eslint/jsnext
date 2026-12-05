@@ -165,15 +165,88 @@ describe("an object literal's index signature", () => {
 		).toEqual(["[string]: number | { b: { c: number } }"]);
 	});
 
-	it("declines two object literals the checker reads together", () => {
-		// Each is given the other's members, as `d?: undefined`.
+	it("gives each of two object literals the members the other has", () => {
+		expect(indexesOf(`{ [k]: 1, a: { b: 1 }, c: { d: "x" } }`)).toEqual([
+			"[string]: number | { b: number; d?: undefined } | { d: string; b?: undefined }",
+		]);
+		expect(indexesOf(`{ [k]: { b: 1 }, c: { d: 2 } }`)).toEqual([
+			"[string]: { b: number; d?: undefined } | { d: number; b?: undefined }",
+		]);
+		expect(
+			indexesOf(`{ [n]: { b: 1 }, 0: { d: 2 }, c: { e: 1 } }`),
+		).toEqual([
+			"[number]: { b: number; d?: undefined } | { d: number; b?: undefined }",
+		]);
+		expect(
+			indexesOf(`{ [s]: { b: 1 }, [Symbol.iterator]: { d: 2 } }`),
+		).toEqual([
+			"[symbol]: { b: number; d?: undefined } | { d: number; b?: undefined }",
+		]);
+
+		// One that has every member is listed as written.
+		expect(indexesOf(`{ [k]: 1, a: { b: 1 }, c: { b: 1, d: 2 } }`)).toEqual(
+			[
+				"[string]: number | { b: number; d?: undefined } | { b: number; d: number }",
+			],
+		);
+		expect(indexesOf(`{ [k]: { b: null }, c: { d: 1n } }`)).toEqual([
+			"[string]: { b: null; d?: undefined } | { d: bigint; b?: undefined }",
+		]);
+	});
+
+	it("adds the members in the order the literals first write them", () => {
+		expect(
+			indexesOf(
+				`{ [k]: 1, a: { x: 1 }, b: { y: "s" }, c: { z: true, x: 2 } }`,
+			),
+		).toEqual([
+			"[string]: number | { x: number; y?: undefined; z?: undefined } | " +
+				"{ y: string; x?: undefined; z?: undefined } | " +
+				"{ z: boolean; x: number; y?: undefined }",
+		]);
+		expect(
+			indexesOf(
+				`{ [k]: { b: 1 }, c: { d: 2 }, e: { b: 5 }, f: "s", g: null }`,
+			),
+		).toEqual([
+			"[string]: string | { b: number; d?: undefined } | { d: number; b?: undefined } | null",
+		]);
+	});
+
+	it("lists two object literals with the same members as they are written", () => {
+		expect(indexesOf(`{ [k]: 1, a: { b: 1 }, c: { b: "s" } }`)).toEqual([
+			"[string]: number | { b: number } | { b: string }",
+		]);
+		expect(
+			indexesOf(`{ [k]: { a: 1, b: "s" }, c: { b: 1, a: "s" } }`),
+		).toEqual([
+			"[string]: { a: number; b: string } | { b: number; a: string }",
+		]);
+
+		// The same members of the same types in another order are one type.
+		expect(
+			indexesOf(`{ [k]: 1, a: { b: 1, c: 2 }, z: { c: 2, b: 1 } }`),
+		).toEqual(["[string]: number | { b: number; c: number }"]);
+		expect(
+			indexesOf(
+				`{ [k]: { a: 1, b: "s" }, c: { b: "t", a: 2 }, e: { z: 1 } }`,
+			),
+		).toEqual([
+			"[string]: { a: number; b: string; z?: undefined } | { z: number; a?: undefined; b?: undefined }",
+		]);
+	});
+
+	it("declines two object literals it cannot read together", () => {
 		for (const literal of [
-			`{ [k]: 1, a: { b: 1 }, c: { d: "x" } }`,
-			`{ [k]: 1, a: { b: 1 }, c: { b: "s" } }`,
-			`{ [k]: 1, a: { b: 1 }, c: { b: 1, d: 2 } }`,
-			`{ [k]: 1, a: { b: 1, c: 2 }, z: { c: 2, b: 1 } }`,
+			// An object literal inside one is read with those beside it.
 			`{ [k]: 1, a: { b: { c: 1 } }, z: { b: { c: "s" } } }`,
+			`{ [k]: { b: { n: 1 } }, c: { d: 2 } }`,
+			// A member that is `undefined` is told from a missing one.
+			`{ [k]: { b: undefined }, c: { d: 2 } }`,
+			// A string may be a subtype of one of them.
+			`{ [k]: "s", a: { length: 1 }, c: { d: 2 } }`,
 			`{ [k]: 1, a: { b: 1 }, c: x }`,
+			`{ [k]: {}, c: { d: 2 } }`,
 		]) {
 			expect(indexesOf(literal)).toEqual(["[string]: ?"]);
 		}
