@@ -1015,10 +1015,13 @@ TNext>` for a `Generator<number>`. A base that is an array is
           an object literal of those, which is listed as it is
           written: `{ b: { n: number }; d?: undefined } |
 { d: number; b?: undefined }` for
-          `{ [text]: { b: { n: 1 } }, c: { d: 2 } }`. It is not
-          answered where two of the literals hold object literals
-          under one name that are written unlike, which the checker
-          reads together in turn, nor for a literal with
+          `{ [text]: { b: { n: 1 } }, c: { d: 2 } }`. Where two of
+          the literals hold object literals under one name, those
+          are read together the same way, at any depth:
+          `{ a: { x: number; y?: undefined } } |
+{ a: { y: number; x?: undefined } }` for
+          `{ [text]: { a: { x: 1 } }, c: { a: { y: 2 } } }`. It is
+          not answered for a literal with
           `undefined` in it; neither is one answered beside `{}`, an array, a
           class, or an interface. The `typeId` is `TYPE_NONE` for a
           literal with any other property — any other array, a tuple,

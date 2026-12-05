@@ -8830,26 +8830,60 @@ export class Types<TNode extends number = number> {
 	 * Two with the same members of the same types in another order are
 	 * one type, the first's.
 	 *
-	 * A member may be an object literal of such values itself, which
-	 * is listed as it is written: the checker reads it together with
-	 * the members of its name in the other literals, and there is
-	 * nothing to read it with where each of those is a primitive or an
-	 * object written just like it.
+	 * A member may be an object literal of such values itself, and the
+	 * checker reads it together with the object literals under its name
+	 * in the others, the same way and at any depth:
+	 * `{ a: { x: number; y?: undefined } }` for the `{ a: { x: 1 } }`
+	 * beside `{ a: { y: 2 } }`.
 	 * @param records The type ID of each, in the order written, no two
 	 *      written alike.
 	 * @returns The type ID of each as it is listed, or `null` where a
 	 *      member is anything but a string, a number, a bigint, a
 	 *      boolean, `null`, or an object of those: a member that is
-	 *      `undefined` is one a missing member is told from, and two
-	 *      objects under one name that are written unlike are read
-	 *      together in turn.
+	 *      `undefined` is one a missing member is told from.
 	 */
 	#widenedRecords(records: number[]): number[] | null {
+		const together = this.#readTogether(records, LOOKUP_DEPTH);
+
+		if (together === null) {
+			return null;
+		}
+
+		const kept: number[] = [];
+
+		// The same members in another order: the first is listed.
+		for (let i = 0; i < together.length; i++) {
+			if (
+				!kept.some(known =>
+					this.#isSameShape(known, together[i], LOOKUP_DEPTH),
+				)
+			) {
+				kept.push(together[i]);
+			}
+		}
+
+		return kept;
+	}
+
+	/**
+	 * Each of several object literals of plain values as the checker
+	 * reads it beside the others: with the members it lacks, and with
+	 * each member that is such an object read beside those under its
+	 * name in the others.
+	 * @param records The type ID of each, in the order written.
+	 * @param depth How many objects deep to read.
+	 * @returns The type ID of each, in the same order, or `null` where
+	 *      a member is not one `#widenedRecords()` reads.
+	 */
+	#readTogether(records: number[], depth: number): number[] | null {
 		const buffer = this.#buffer;
 		const names: number[] = [];
 		const texts: string[] = [];
 		const members: Map<string, number>[] = [];
-		const kept: number[] = [];
+
+		if (depth === 0) {
+			return null;
+		}
 
 		for (let i = 0; i < records.length; i++) {
 			const first = buffer.typeField(records[i], TY_MEMBER_FIRST);
@@ -8859,59 +8893,18 @@ export class Types<TNode extends number = number> {
 			for (let member = first; member < first + count; member++) {
 				const type = buffer.memberField(member, TM_TYPE);
 				const name = buffer.memberField(member, TM_NAME);
+				const text = buffer.string(name);
 
 				if (
 					buffer.memberField(member, TM_FLAGS) !== 0 ||
 					(type !== TYPE_NULL &&
 						WIDENED_VALUES.indexOf(type) === -1 &&
-						!this.#isWidenedRecord(type, LOOKUP_DEPTH))
+						!this.#isWidenedRecord(type, depth))
 				) {
 					return null;
 				}
 
-				own.set(buffer.string(name), type);
-			}
-
-			// Two objects under one name are written alike, or not read.
-			for (let i = 0; i < members.length; i++) {
-				for (const [name, type] of own) {
-					const other = members[i].get(name);
-
-					if (
-						other !== undefined &&
-						other !== type &&
-						this.#isWidenedRecord(type, LOOKUP_DEPTH) &&
-						this.#isWidenedRecord(other, LOOKUP_DEPTH) &&
-						!this.#isSameRecord(type, other, LOOKUP_DEPTH)
-					) {
-						return null;
-					}
-				}
-			}
-
-			// The same members in another order: the first is listed.
-			const same = members.some(
-				other =>
-					other.size === own.size &&
-					[...own].every(([name, type]) => {
-						const held = other.get(name);
-
-						return (
-							held === type ||
-							(held !== undefined &&
-								this.#isWidenedRecord(type, LOOKUP_DEPTH) &&
-								this.#isWidenedRecord(held, LOOKUP_DEPTH))
-						);
-					}),
-			);
-
-			if (same) {
-				continue;
-			}
-
-			for (let member = first; member < first + count; member++) {
-				const name = buffer.memberField(member, TM_NAME);
-				const text = buffer.string(name);
+				own.set(text, type);
 
 				if (texts.indexOf(text) === -1) {
 					texts.push(text);
@@ -8920,15 +8913,56 @@ export class Types<TNode extends number = number> {
 			}
 
 			members.push(own);
-			kept.push(records[i]);
 		}
 
-		if (kept.length === 1) {
-			return kept;
+		// The objects under one name are read together in turn.
+		for (let i = 0; i < texts.length; i++) {
+			const held: number[] = [];
+			const owners: number[] = [];
+
+			for (let at = 0; at < members.length; at++) {
+				const type = members[at].get(texts[i]);
+
+				if (
+					type !== undefined &&
+					type !== TYPE_NULL &&
+					WIDENED_VALUES.indexOf(type) === -1
+				) {
+					held.push(type);
+					owners.push(at);
+				}
+			}
+
+			if (held.length < 2) {
+				continue;
+			}
+
+			const together = this.#readTogether(held, depth - 1);
+
+			if (together === null) {
+				return null;
+			}
+
+			for (let at = 0; at < owners.length; at++) {
+				members[owners[at]].set(texts[i], together[at]);
+			}
 		}
 
-		return kept.map((record, at) => {
+		return records.map((record, at) => {
+			const first = buffer.typeField(record, TY_MEMBER_FIRST);
+			const count = buffer.typeField(record, TY_MEMBER_COUNT);
+			const types: number[] = [];
 			const missing: number[] = [];
+			let changed = false;
+
+			for (let member = first; member < first + count; member++) {
+				const type = members[at].get(
+					buffer.string(buffer.memberField(member, TM_NAME)),
+				)!;
+
+				changed ||= type !== buffer.memberField(member, TM_TYPE);
+				types.push(type);
+			}
 
 			for (let i = 0; i < names.length; i++) {
 				if (!members[at].has(texts[i])) {
@@ -8936,10 +8970,72 @@ export class Types<TNode extends number = number> {
 				}
 			}
 
+			const own = changed ? buffer.derivedObject(record, types) : record;
+
 			return missing.length === 0
-				? record
-				: buffer.widenedObject(record, missing);
+				? own
+				: buffer.widenedObject(own, missing);
 		});
+	}
+
+	/**
+	 * Whether two objects `#readTogether()` made are one type: the
+	 * same names, in any order, each with the same flags and the same
+	 * type.
+	 * @param first One type ID.
+	 * @param second The other.
+	 * @param depth How many objects deep to compare.
+	 * @returns `true` when they are.
+	 */
+	#isSameShape(first: number, second: number, depth: number): boolean {
+		const buffer = this.#buffer;
+
+		if (first === second) {
+			return true;
+		}
+
+		if (
+			depth === 0 ||
+			first < TYPE_INTRINSIC_COUNT ||
+			second < TYPE_INTRINSIC_COUNT
+		) {
+			return false;
+		}
+
+		const count = buffer.typeField(first, TY_MEMBER_COUNT);
+		const ours = buffer.typeField(first, TY_MEMBER_FIRST);
+		const theirs = buffer.typeField(second, TY_MEMBER_FIRST);
+
+		if (count !== buffer.typeField(second, TY_MEMBER_COUNT)) {
+			return false;
+		}
+
+		for (let i = 0; i < count; i++) {
+			const name = buffer.string(buffer.memberField(ours + i, TM_NAME));
+			let found = false;
+
+			for (let other = theirs; other < theirs + count; other++) {
+				if (
+					buffer.string(buffer.memberField(other, TM_NAME)) === name
+				) {
+					found =
+						buffer.memberField(other, TM_FLAGS) ===
+							buffer.memberField(ours + i, TM_FLAGS) &&
+						this.#isSameShape(
+							buffer.memberField(ours + i, TM_TYPE),
+							buffer.memberField(other, TM_TYPE),
+							depth - 1,
+						);
+					break;
+				}
+			}
+
+			if (!found) {
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	/**
