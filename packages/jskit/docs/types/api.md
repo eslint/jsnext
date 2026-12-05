@@ -907,9 +907,18 @@ TNext>` for a `Generator<number>`. A base that is an array is
           primitive as a property's is. Two such arrays of different
           primitives are not answered, since the checker lists them
           in the order it made them in, nor one beside a class or an
-          interface. The `typeId` is `TYPE_NONE` for a literal with
-          any other property — any other array, a tuple, an object
-          literal with properties, an accessor, a function with no
+          interface. An object literal whose properties are all
+          plain values — a primitive, `null`, `undefined`, or
+          another such literal — stands beside the primitives too,
+          `number | { b: number }` for `{ [text]: 1, a: { b: 1 } }`,
+          where it has a property each of them lacks: a string is a
+          subtype of `{ length: number }`. Two written alike are
+          listed once, and two that differ are not answered, since
+          the checker gives each the other's properties as
+          `undefined`; neither is one beside `{}`, an array, a
+          class, or an interface. The `typeId` is `TYPE_NONE` for a
+          literal with any other property — any other array, a tuple,
+          any other object literal, an accessor, a function with no
           `{}` beside it — or a name whose type is a literal. A number's is made of the properties under a
           number alone — a key computed from a number, and a name a
           number reads back as, `5`, `"5"`, `0x10`, `Infinity`, and

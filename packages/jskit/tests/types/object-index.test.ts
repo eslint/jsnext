@@ -12,6 +12,7 @@ const KEYS = `declare const k: string; declare const n: number; declare const s:
 interface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }
 declare const x: A; declare const y: A; declare const e: E; declare const p: C;
 declare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;
+declare const lit: 1;
 `;
 
 /**
@@ -130,6 +131,87 @@ describe("an object literal's index signature", () => {
 		expect(indexesOf(`{ [k]: {}, z: undefined, y: null }`)).toEqual([
 			"[string]: {} | null | undefined",
 		]);
+	});
+
+	it("lists an object literal of plain values beside the primitives", () => {
+		expect(indexesOf(`{ [k]: 1, a: { b: 1 } }`)).toEqual([
+			"[string]: number | { b: number }",
+		]);
+		expect(indexesOf(`{ [k]: "s", z: 1, a: { b: 1 } }`)).toEqual([
+			"[string]: string | number | { b: number }",
+		]);
+		expect(
+			indexesOf(`{ [k]: "s", a: { b: 1, c: { d: true, e: null } } }`),
+		).toEqual([
+			"[string]: string | { b: number; c: { d: boolean; e: null } }",
+		]);
+		expect(indexesOf(`{ [n]: 1, 0: { b: 2 } }`)).toEqual([
+			"[number]: number | { b: number }",
+		]);
+		expect(indexesOf(`{ [k]: null, a: { b: k } }`)).toEqual([
+			"[string]: { b: string } | null",
+		]);
+	});
+
+	it("lists two object literals written alike once", () => {
+		expect(indexesOf(`{ [k]: 1, a: { b: 1 }, c: { b: 2 } }`)).toEqual([
+			"[string]: number | { b: number }",
+		]);
+		expect(indexesOf(`{ [k]: { x: 1 }, a: { x: 2 } }`)).toEqual([
+			"[string]: { x: number }",
+		]);
+		expect(
+			indexesOf(`{ [k]: 1, a: { b: { c: 1 } }, z: { b: { c: 2 } } }`),
+		).toEqual(["[string]: number | { b: { c: number } }"]);
+	});
+
+	it("declines two object literals the checker reads together", () => {
+		// Each is given the other's members, as `d?: undefined`.
+		for (const literal of [
+			`{ [k]: 1, a: { b: 1 }, c: { d: "x" } }`,
+			`{ [k]: 1, a: { b: 1 }, c: { b: "s" } }`,
+			`{ [k]: 1, a: { b: 1 }, c: { b: 1, d: 2 } }`,
+			`{ [k]: 1, a: { b: 1, c: 2 }, z: { c: 2, b: 1 } }`,
+			`{ [k]: 1, a: { b: { c: 1 } }, z: { b: { c: "s" } } }`,
+			`{ [k]: 1, a: { b: 1 }, c: x }`,
+		]) {
+			expect(indexesOf(literal)).toEqual(["[string]: ?"]);
+		}
+	});
+
+	it("declines an object literal a primitive may be a subtype of", () => {
+		// A string has a `length`, and every value a `valueOf`.
+		for (const literal of [
+			`{ [k]: "s", a: { length: 1 } }`,
+			`{ [k]: 1, a: { toFixed: 1 } }`,
+			`{ [k]: true, a: { valueOf: 1 } }`,
+			`{ [k]: "s", a: { toString: 1, charAt: 2 } }`,
+		]) {
+			expect(indexesOf(literal)).toEqual(["[string]: ?"]);
+		}
+
+		expect(indexesOf(`{ [k]: "s", a: { length: 1, extra: 2 } }`)).toEqual([
+			"[string]: string | { length: number; extra: number }",
+		]);
+	});
+
+	it("declines an object literal with more than plain values in it", () => {
+		for (const literal of [
+			// A name whose type is a literal may be widened or kept.
+			`{ [k]: 1, a: { b: lit } }`,
+			`{ [k]: 1, a: { b: [1] } }`,
+			`{ [k]: 1, a: { m() {} } }`,
+			`{ [k]: 1, a: { get b() { return 1; } } }`,
+			`{ [k]: 1, a: { b: 1 as const } }`,
+			`{ [k]: 1, a: { [k]: 1 } }`,
+			`{ [k]: 1, a: { ...x } }`,
+			`{ [k]: 1, a: { b: {} } }`,
+			`{ [k]: 1, a: { b: 1, b: 2 } }`,
+			`{ [k]: 1, a: { b: 1 }, c: [1] }`,
+			`{ [k]: 1, a: { b: 1 }, c: () => 1 }`,
+		]) {
+			expect(indexesOf(literal)).toEqual(["[string]: ?"]);
+		}
 	});
 
 	it("declines beside a property that may not be a subtype of it", () => {
