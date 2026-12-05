@@ -240,7 +240,11 @@ package, or imported from a file — the same three-way provenance
     not all known: an optional method, a method before a property, a
     parameter typed as a literal, a name with type parameters, and a
     global two scripts declare, whose copy holds what the first of
-    them writes.
+    them writes. A property both sides write, neither optional, is
+    not said again either: it is listed where the scripts write it,
+    and is the scripts', the first declaration, which is the one the
+    checker reads — `string` for `p: number` in the block beside a
+    script's `p: string`.
     What the block's interface extends is listed after what the
     scripts' does, and `getPropertyTypeId()` reads a member of it:
     `interface Settings<T> { mine: T }` beside a script's

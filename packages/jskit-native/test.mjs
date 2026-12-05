@@ -1084,6 +1084,8 @@ x; b.d; N.v; L.y; L.z;`,
 			"interface Settings { m?(a: number): 1; n: (a: number) => 1 }",
 			"declare class Settings { m(a: number): 1 }",
 			"interface Base { m(a: number): 1 }\ninterface Settings extends Base { q: 1 }\ninterface Box<T> { m(a: number): T[] }",
+			"interface Settings { p: string; own?: 1; n: 1; readonly m: 2 }\ninterface Box<T> { m(a: T): T; p: T; q: T[]; r?: T }\ninterface Base { a: 1 }",
+			"declare class Settings { p: 1; get own(): 9 }\ndeclare class Box<T = string> { m<U>(a: U): [T, U]; p: T; q: this }",
 		].map(code => typesOf(code));
 		const other = typesOf(
 			"export {};\ndeclare global { interface Settings { m(a: boolean): 3 } }",
@@ -1092,6 +1094,9 @@ x; b.d; N.v; L.y; L.z;`,
 			'export {};\ndeclare global { interface Settings { m(a: string): 2; own: 9; n(a: string): 2 } }\ndeclare const s: Settings; s.m; s.m(1); s.m("a"); s.p; s.own; s.n; s.only(1); s;',
 			"export {};\ndeclare global { interface Settings { m(a: string): 2 } }\ndeclare global { interface Settings { m(a: boolean): 3; m(a: number): 6 } }\ndeclare const s: Settings; s.m; s.m(1); s.m(true);",
 			'export {};\ndeclare global { interface Settings { m(a: "x"): 2; m?(b: 1): 1 } interface Box<T> { m(a: string): T } interface Array<T> { at(a: string): 2 } }\ndeclare const s: Settings; declare const b: Box<5>; declare const a: number[]; s.m; b.m; b.m(1); a.at; a.at("x");',
+			'export {};\ndeclare global { interface Settings { p: number; own: 9; n: 1; m: 2 } interface Box<T> { m(a: string): T[]; p: T; q: T; r: T } }\ndeclare const s: Settings; declare const b: Box<boolean>; declare const l: Box<"x">; s.p; s.own; s.n; s.m; b.m; b.m(true); b.m("a"); b.p; b.q; b.r; l.m("x"); l.p; const { p, q } = b; p; q; s; b;',
+			"export {};\ndeclare global { interface Box<U> { m(a: string): U; p: U } interface Box2<T> { p: T } }\ndeclare const b: Box<1>; b.m; b.p; b.q;",
+			'export {};\ndeclare global { interface Box<T = string> { m<V>(a: V, b: V): T; p: T; q: T } }\ndeclare const b: Box; declare const c: Box<number>; b.m(1, 2); b.m(1); c.m("a"); b.p; c.p; b.q; c.q;',
 		];
 
 		for (const code of sources) {

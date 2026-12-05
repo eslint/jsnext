@@ -1531,5 +1531,30 @@
     "main.ts": "import * as ns from \"./mid\";\nns;\n",
     "mid.ts": "export type * from \"./far\";\nexport * from \"./far\";\n",
     "far.ts": "export const far = 2;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Box<T> { m(a: number): T[]; w: T } }\ndeclare const b: Box<boolean>;\nb;\nb.m(1);\nb.m(\"s\");\nb.v;\nb.w;\n",
+    "script.ts": "interface Box<T> { m(a: string): T; v: T }\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Box<T = string> { m<V>(a: V, b: number): T | V; n(a: number): T } }\ndeclare const b: Box<boolean>;\ndeclare const d: Box;\nb.m(1, 2);\nb.m(1, \"s\");\nb.n(1);\nb.n(\"s\");\nd.n(1);\n",
+    "script.ts": "interface Box<T = string> { m<U>(a: U, b: string): [T, U]; n(a: T | string): this }\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Box { p: 1; q: number; r: 2; c: () => 2 } }\ndeclare const b: Box;\nb;\nb.p;\nb.q;\nb.r;\nb.s;\nb.c();\n",
+    "script.ts": "interface Box { s: 0; readonly p: 1; q: string; c: () => 1 }\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Box<T> { p: T; q: T[]; r: 2 } }\ndeclare const b: Box<boolean>;\nb;\nb.p;\nb.q;\nb.r;\nconst { p, q } = b;\np;\nq;\n",
+    "script.ts": "interface Box<T> { readonly p: T; q: T }\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Box<T> { p: number; m(a: number): T[] } }\ndeclare const b: Box<boolean>;\nb;\nb.p;\nb.m(1);\nb.m(\"s\");\n",
+    "script.ts": "declare class Box<T> { p: string; m(a: string): T }\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { interface Box { p: 3; q: 4 } }\ndeclare const b: Box;\nb.p;\nb.q;\n",
+    "script.ts": "interface Box { p: 1 }\n",
+    "second.ts": "interface Box { p: 2 }\n"
   }
 ]
