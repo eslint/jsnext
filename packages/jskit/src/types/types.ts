@@ -8644,8 +8644,8 @@ export class Types<TNode extends number = number> {
 	/**
 	 * Whether a type is an object literal's whose every member is a
 	 * property typed as a string, a number, a bigint, a boolean,
-	 * `null`, another such object, or `{}`: what `#widenedRecords()`
-	 * lists as it is written.
+	 * `null`, `undefined`, another such object, or `{}`: what
+	 * `#widenedRecords()` lists as it is written.
 	 * @param type The type ID.
 	 * @param depth How many objects deep to look.
 	 * @returns `true` when it is.
@@ -8665,6 +8665,7 @@ export class Types<TNode extends number = number> {
 
 			if (
 				held !== TYPE_NULL &&
+				held !== TYPE_UNDEFINED &&
 				WIDENED_VALUES.indexOf(held) === -1 &&
 				!this.#isEmptyObject(held) &&
 				!this.#isWidenedRecord(held, depth - 1)
@@ -8826,7 +8827,11 @@ export class Types<TNode extends number = number> {
 	 *
 	 * The one comparison that needs no structure is with `{}`: every
 	 * type here but `null` and `undefined` is a subtype of it, so where
-	 * a property is `{}` that is all the union keeps of them.
+	 * a property is `{}` that is all the union keeps of them. Beside
+	 * object literals of plain values, though, the checker reads a `{}`
+	 * as one of them, with every member to lack: `{ a?: undefined }`
+	 * beside an `{ a: 1 }`. That is answered where nothing else stands
+	 * with them but `null` and `undefined`.
 	 * @param types The types, `null` when not known.
 	 * @returns The same types in order, `null` as it was given and where
 	 *      the union is not one this can reduce.
@@ -8838,6 +8843,9 @@ export class Types<TNode extends number = number> {
 
 		let ordered = WIDENED_VALUES.filter(type => types.indexOf(type) !== -1);
 		const records: number[] = [];
+
+		// The object literals and the first `{}`, in the order written.
+		const literals: number[] = [];
 		let object = TYPE_NONE;
 		let array = TYPE_NONE;
 		let empty = TYPE_NONE;
@@ -8870,6 +8878,10 @@ export class Types<TNode extends number = number> {
 			}
 
 			if (this.#isEmptyObject(types[i])) {
+				if (empty === TYPE_NONE) {
+					literals.push(types[i]);
+				}
+
 				empty = types[i];
 				continue;
 			}
@@ -8892,6 +8904,7 @@ export class Types<TNode extends number = number> {
 					)
 				) {
 					records.push(record);
+					literals.push(record);
 				}
 
 				// The first of two written alike is the one listed.
@@ -8921,10 +8934,17 @@ export class Types<TNode extends number = number> {
 
 		// An object literal beside `{}` is read with it, member by member.
 		if (empty !== TYPE_NONE && plain) {
-			return null;
-		}
+			const together =
+				reduced && ordered.length === 0 && array === TYPE_NONE
+					? this.#widenedRecords(literals)
+					: null;
 
-		if (empty !== TYPE_NONE) {
+			if (together === null) {
+				return null;
+			}
+
+			ordered = together;
+		} else if (empty !== TYPE_NONE) {
 			ordered = [empty];
 		} else if (!reduced || (array !== TYPE_NONE && object !== TYPE_NONE)) {
 			return null;
@@ -8970,8 +8990,9 @@ export class Types<TNode extends number = number> {
 	 *      written alike.
 	 * @returns The type ID of each as it is listed, or `null` where a
 	 *      member is anything but a string, a number, a bigint, a
-	 *      boolean, `null`, or an object of those: a member that is
-	 *      `undefined` is one a missing member is told from.
+	 *      boolean, `null`, `undefined`, or an object of those. A member
+	 *      that is `undefined` is told from a missing one by not being
+	 *      optional.
 	 */
 	#widenedRecords(records: number[]): number[] | null {
 		const together = this.#readTogether(records, LOOKUP_DEPTH);
@@ -9029,6 +9050,7 @@ export class Types<TNode extends number = number> {
 				if (
 					buffer.memberField(member, TM_FLAGS) !== 0 ||
 					(type !== TYPE_NULL &&
+						type !== TYPE_UNDEFINED &&
 						WIDENED_VALUES.indexOf(type) === -1 &&
 						!this.#isEmptyObject(type) &&
 						!this.#isWidenedRecord(type, depth))
@@ -9058,6 +9080,7 @@ export class Types<TNode extends number = number> {
 				if (
 					type !== undefined &&
 					type !== TYPE_NULL &&
+					type !== TYPE_UNDEFINED &&
 					WIDENED_VALUES.indexOf(type) === -1
 				) {
 					held.push(type);

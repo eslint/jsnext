@@ -429,21 +429,72 @@ describe("an object literal's index signature", () => {
 	it("declines two object literals it cannot read together", () => {
 		for (const literal of [
 			// One that holds more than plain values is not read with one.
-			`{ [k]: { a: { x: 1 } }, c: { a: { y: undefined } } }`,
-			`{ [k]: { a: {} }, c: { a: undefined } }`,
 			`{ [k]: { a: {} }, c: { a: [] } }`,
 			// One that holds more than plain values is not listed.
 			`{ [k]: [1], c: { a: {} } }`,
 			`{ [k]: { length: {} }, c: "s" }`,
-			`{ [k]: { b: { n: undefined } }, c: { d: 2 } }`,
 			`{ [k]: { b: { n: [1] } }, c: { d: 2 } }`,
 			`{ [k]: { b: { m() {} } }, c: { d: 2 } }`,
-			// A member that is `undefined` is told from a missing one.
-			`{ [k]: { b: undefined }, c: { d: 2 } }`,
 			// A string may be a subtype of one of them.
 			`{ [k]: "s", a: { length: 1 }, c: { d: 2 } }`,
 			`{ [k]: 1, a: { b: 1 }, c: x }`,
-			`{ [k]: {}, c: { d: 2 } }`,
+		]) {
+			expect(indexesOf(literal)).toEqual(["[string]: ?"]);
+		}
+	});
+
+	it("tells a member that is undefined from a missing one", () => {
+		expect(indexesOf(`{ [k]: { b: undefined }, c: { d: 2 } }`)).toEqual([
+			"[string]: { b: undefined; d?: undefined } | { d: number; b?: undefined }",
+		]);
+		expect(indexesOf(`{ [k]: { a: {} }, c: { a: undefined } }`)).toEqual([
+			"[string]: { a: {} } | { a: undefined }",
+		]);
+		expect(
+			indexesOf(`{ [k]: { a: undefined, b: 1 }, c: { b: 1 } }`),
+		).toEqual([
+			"[string]: { a: undefined; b: number } | { b: number; a?: undefined }",
+		]);
+		expect(
+			indexesOf(`{ [k]: { a: { x: 1 } }, c: { a: { y: undefined } } }`),
+		).toEqual([
+			"[string]: { a: { x: number; y?: undefined } } | { a: { y: undefined; x?: undefined } }",
+		]);
+		expect(
+			indexesOf(
+				`{ [k]: { a: undefined }, c: { a: {} }, d: { a: { b: 1 } } }`,
+			),
+		).toEqual([
+			"[string]: { a: undefined } | { a: { b?: undefined } } | { a: { b: number } }",
+		]);
+	});
+
+	it("reads {} beside object literals as one with every member to lack", () => {
+		expect(indexesOf(`{ [k]: {}, z: { a: 1 } }`)).toEqual([
+			"[string]: { a?: undefined } | { a: number }",
+		]);
+		expect(indexesOf(`{ [k]: { a: 1 }, z: {}, y: {} }`)).toEqual([
+			"[string]: { a: number } | { a?: undefined }",
+		]);
+		expect(indexesOf(`{ [k]: { a: undefined }, z: {} }`)).toEqual([
+			"[string]: { a: undefined } | { a?: undefined }",
+		]);
+		expect(
+			indexesOf(`{ [k]: {}, z: { a: 1 }, y: null, w: undefined }`),
+		).toEqual([
+			"[string]: { a?: undefined } | { a: number } | null | undefined",
+		]);
+		expect(indexesOf(`{ [k]: { a: 1 }, z: {}, y: { b: "s" } }`)).toEqual([
+			"[string]: { a: number; b?: undefined } | { a?: undefined; b?: undefined } | { b: string; a?: undefined }",
+		]);
+
+		// Anything else beside them is compared by the checker.
+		for (const literal of [
+			`{ [k]: {}, z: { a: 1 }, y: 1 }`,
+			`{ [k]: {}, z: { a: 1 }, y: [1] }`,
+			`{ [k]: {}, z: { a: 1 }, y: x }`,
+			`{ [k]: {}, z: { a: 1 }, y: () => 1 }`,
+			`{ [k]: {}, z: { a: 1 }, y: { m() {} } }`,
 		]) {
 			expect(indexesOf(literal)).toEqual(["[string]: ?"]);
 		}
@@ -484,9 +535,6 @@ describe("an object literal's index signature", () => {
 	});
 
 	it("declines beside a property that may not be a subtype of it", () => {
-		// Another object literal is read with this one, member by member.
-		expect(indexesOf(`{ [k]: {}, z: { a: 1 } }`)).toEqual(["[string]: ?"]);
-
 		// An accessor's value is what it returns.
 		expect(indexesOf(`{ [k]: {}, get g() { return 1; } }`)).toEqual([
 			"[string]: ?",

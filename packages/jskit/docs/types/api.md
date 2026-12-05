@@ -1090,10 +1090,15 @@ TNext>` for a `Generator<number>`. A base that is an array is
           its name, with every member to lack:
           `{ a: { x: number } } | { a: { x?: undefined } }` for
           `{ [text]: { a: { x: 1 } }, c: { a: {} } }`, and `{ a: {} }`
-          where nothing under the name is read beside it. It is
-          not answered for a literal with
-          `undefined` in it; neither is one answered beside `{}`, an array, a
-          class, or an interface. The `typeId` is `TYPE_NONE` for a
+          where nothing under the name is read beside it. So is a
+          `{}` that is a property itself beside object literals:
+          `{ a?: undefined } | { a: number }` for
+          `{ [text]: {}, c: { a: 1 } }`, where nothing stands with
+          them but `null` and `undefined`. A member that is
+          `undefined` is told from a missing one by not being
+          optional: `{ a: undefined } | { a: number }`. An object
+          literal is not answered beside an array, a
+          class, or an interface, nor beside `{}` with a primitive. The `typeId` is `TYPE_NONE` for a
           literal with any other property — any other array, a tuple,
           any other object literal, an accessor, a function with no
           `{}` beside it — or a name whose type is a literal. A number's is made of the properties under a
