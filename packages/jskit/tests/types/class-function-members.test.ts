@@ -206,11 +206,11 @@ Arr.name; Arr.length; E.name; E.length; M.name; M.prototype; U.name; U.prototype
 		]);
 	});
 
-	it("is not answered for bind, call, and apply", () => {
+	it("is not answered for bind, call, and apply read and not called", () => {
 		expect(
 			statements(`class Sub {}
 function f() {}
-Sub.bind; Sub.call; Sub.apply; f.bind; f.call(null); f.apply;`),
+Sub.bind; Sub.call; Sub.apply; f.bind; f.call; f.apply; Sub.call(null); Sub.bind(null);`),
 		).toEqual([
 			"unknown",
 			"unknown",
@@ -218,7 +218,99 @@ Sub.bind; Sub.call; Sub.apply; f.bind; f.call(null); f.apply;`),
 			"unknown",
 			"unknown",
 			"unknown",
+			"unknown",
+			"unknown",
 		]);
+	});
+
+	it("is what the function returns for a call of call or apply", () => {
+		expect(
+			statements(`function f(a: string): number { return 1; }
+function none(): void {}
+const arrow = (a: string): boolean => true;
+declare const typed: (...a: number[]) => string;
+class C { m(a: string): this { return this; } static s(a: number): string { return ""; } }
+class Box<T> { v!: T; get(): T { return this.v; } }
+const o = { m(a: string) { return 1; } };
+declare const b: Box<string>;
+function outer<T>(cb: (a: T) => T, x: T) { return cb.call(null, x); }
+f.call(null, "a"); f.apply(null, ["a"]); none.call(null); none.apply(null); arrow.call(null, "a");
+typed.call(null, 1, 2); C.s.call(null, 1); new C().m.call(new C(), "a"); b.get.call(b); o.m.apply(o, ["a"]);
+outer(f as never, 1 as never); f.call(...([null, "a"] as const));`),
+		).toEqual([
+			"number",
+			"number",
+			"void",
+			"void",
+			"boolean",
+			"string",
+			"string",
+			"C",
+			"string",
+			"number",
+			"unknown",
+			"number",
+		]);
+	});
+
+	it("is the function again for bind of the this alone", () => {
+		expect(
+			statements(`function f(a: string, b?: number): number { return 1; }
+class C { m(a: string): this { return this; } }
+declare const typed: (...a: number[]) => string;
+const bound = f.bind(null);
+f.bind(null); bound; bound("a"); f.bind(null)("a", 1); new C().m.bind(new C()); typed.bind(null);
+f.bind(null, "a"); f.bind(); f.bind(...[null]); bound.length;`),
+		).toEqual([
+			"(string, number | undefined) => number",
+			"(string, number | undefined) => number",
+			"number",
+			"number",
+			"(string) => C",
+			"(number[]) => string",
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+		]);
+	});
+
+	it("is not answered for a function that is more than the one signature", () => {
+		expect(
+			statements(`function gen<T>(a: T): T { return a; }
+function over(a: string): 1;
+function over(a: number): 2;
+function over(a: any): any { return a; }
+function self(this: { x: 1 }, a: string): number { return 1; }
+function pred(x: unknown): x is string { return true; }
+function own(): number { return 1; }
+function merged(): number { return 1; }
+namespace merged { export const v = 1; }
+type Fn = (a: string) => number;
+declare const aliased: Fn;
+declare const called: { (a: string): number };
+declare const either: (() => 1) | (() => 2);
+declare const opt: { m?(): number };
+own.call = (): string => "";
+gen.call(null, 1); gen.bind(null); over.call(null, "a"); over.bind(null); self.call({ x: 1 }, "a"); self.bind({ x: 1 });
+pred.call(null, 1); pred.bind(null); own.call(null); merged.call(null); aliased.call(null, "a"); called.call(null, "a");
+either.call(null); opt.m?.call(opt); f2["call"](null); f2.call<null, [], number>(null);
+function f2(): number { return 1; }`).slice(1),
+		).toEqual(new Array(16).fill("unknown"));
+	});
+
+	it("is not answered where Function is added to", () => {
+		for (const added of [
+			"interface Function { extra: 1 }",
+			"interface CallableFunction { extra: 1 }",
+		]) {
+			expect(
+				statements(
+					`function f(a: string): number { return 1; }\n${added}\nf.call(null, "a"); f.bind(null);`,
+				),
+				added,
+			).toEqual(["unknown", "unknown"]);
+		}
 	});
 
 	it("is Object's where Function declares no such name", () => {
