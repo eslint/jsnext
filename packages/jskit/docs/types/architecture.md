@@ -3262,9 +3262,17 @@ together, outermost first.
   `#memberType()` reads a member the record lacks off the others'
   records, `#companions`, for the record itself and for one a class or
   an interface extends. A member two of them declare is an error for a
-  property and a set of overloads for a method, so it is not answered;
-  nor is anything read across where a declaration has type parameters,
-  which are each declaration's own.
+  property, which is not answered, and a set of overloads for a method:
+  `#joinedOverloads()` makes one function of each record's signatures
+  in the declarations' order, a later declaration's tried first, and
+  declines where a parameter is typed as a literal. Only what the
+  records themselves list counts — a member one writes and another
+  inherits is not answered — and neither is a method beside a property
+  or beside an optional method, which may be absent. Type parameters
+  are each declaration's own, so what is read off another's record is
+  rewritten by `#recast()` for the first's, position by position, where
+  the two lists are as long and name the same parameters. A class's
+  `m?()` is listed optional as an interface's is.
 - **A name read in one block may be what another exports.** Where a
   reference sits inside a block of a namespace with several, and what it
   resolves to is not declared inside that block, the walk looks the name

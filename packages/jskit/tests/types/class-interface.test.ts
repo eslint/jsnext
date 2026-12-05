@@ -77,6 +77,15 @@ function typed(code: string): string[] {
 	return found;
 }
 
+/**
+ * The type of each expression statement of a program, as text.
+ * @param code The source text.
+ * @returns The types, in source order.
+ */
+function types(code: string): string[] {
+	return typed(code).map(text => text.split(" / ")[0]);
+}
+
 //-----------------------------------------------------------------------------
 // Tests
 //-----------------------------------------------------------------------------
@@ -135,21 +144,155 @@ class A { top = 1 } declare const y: A; y.top; y.b; export {};`),
 		).toEqual(["2 / 2", "number / number", "unknown / unknown"]);
 	});
 
-	it("declines a member both declare", () => {
-		// An error for a property, and overloads for a method.
+	it("declines a property both declare", () => {
+		// An error, whatever the two say of it.
 		expect(
-			typed(`class A { a = 1; m(x: number): number { return 1; } }
-interface A { a: number; m(x: string): string; z: 1 }
-declare const x: A; x.a; x.m; x.z; export {};`),
+			typed(`class A { a = 1; f = () => 1 }
+interface A { a: number; f: () => 2; z: 1 }
+declare const x: A; x.a; x.f; x.z; export {};`),
 		).toEqual(["unknown / unknown", "unknown / unknown", "1 / 1"]);
 	});
 
-	it("declines a name with type parameters", () => {
-		// Each declaration's are its own.
+	it("reads a method both declare as overloads, in the declarations' order", () => {
 		expect(
-			typed(`class A<T> { a!: T } interface A<T> { b: T }
-declare const x: A<string>; x.a; x.b; export {};`),
-		).toEqual(["string / string", "unknown / unknown"]);
+			types(`class A { m(x: number): number { return 1; } }
+interface A { m(x: string): string }
+declare const x: A; x.m; x.m(1); x.m("s"); export {};`),
+		).toEqual([
+			"{ (number): number; (string): string; }",
+			"number",
+			"string",
+		]);
+		expect(
+			types(`interface B { m(x: string): string }
+declare class B { m(x: number): number }
+declare const b: B; b.m; b.m(1); new B(); export {};`),
+		).toEqual(["{ (string): string; (number): number; }", "number", "B"]);
+	});
+
+	it("tries a later declaration's signatures first", () => {
+		expect(
+			types(`declare class C { m(x: number): 1; m(x: string): 2 }
+interface C { m(x: number): 3; m(x: boolean): 4 }
+interface C { m(x: number): 5 }
+declare const c: C; c.m; c.m(1); c.m(true); c.m("s"); export {};`),
+		).toEqual([
+			"{ (number): 1; (string): 2; (number): 3; (boolean): 4; (number): 5; }",
+			"5",
+			"4",
+			"2",
+		]);
+	});
+
+	it("reads the overloads through a class that extends the name", () => {
+		expect(
+			types(`declare class A { m(x: number): number }
+interface A { m(x: string): string }
+class D extends A {} declare const d: D; d.m; d.m("s"); export {};`),
+		).toEqual(["{ (number): number; (string): string; }", "string"]);
+	});
+
+	it("declines overloads the checker orders by what is written", () => {
+		// A parameter typed as a literal is tried before the others.
+		expect(
+			types(`declare class L { m(x: number): 1 }
+interface L { m(x: 1): 2 }
+declare const l: L; l.m; l.m(1); export {};`),
+		).toEqual(["unknown", "unknown"]);
+	});
+
+	it("declines a method beside a property, an accessor, or an optional method", () => {
+		expect(
+			types(`declare class Q { q: 1 } interface Q { q(): 1 }
+declare const q: Q; q.q;
+declare class R { get v(): number } interface R { v(): string }
+declare const r: R; r.v;
+declare class O { m?(x: number): number } interface O { m(x: string): string }
+declare const o: O; o.m;
+interface P { m?(x: string): string } declare class P { m(x: number): number }
+declare const p: P; p.m; export {};`),
+		).toEqual(["unknown", "unknown", "unknown", "unknown"]);
+	});
+
+	it("declines a method one declares and another inherits", () => {
+		expect(
+			types(`class Base { m(x: number): number { return x; } }
+class D extends Base {} interface D { m(x: string): string }
+declare const d: D; d.m;
+interface I { m(x: boolean): boolean }
+class F { m(x: number): number { return x; } } interface F extends I {}
+declare const f: F; f.m; export {};`),
+		).toEqual(["unknown", "unknown"]);
+	});
+
+	it("reads a member across declarations with type parameters", () => {
+		expect(
+			types(`class A<T> { a!: T } interface A<T> { b: T[]; n(): A<T> }
+declare const x: A<string>; x.a; x.b; x.n(); x.n().b; export {};`),
+		).toEqual(["string", "string[]", "A<string>", "string[]"]);
+		expect(
+			types(`interface H<T> { b: T } declare class H<T> { a: T[] }
+declare const h: H<number>; h.a; h.b;
+declare class K<T, U> { a: T } interface K<T, U> { b: U; c: [T, U] }
+declare const k: K<1, 2>; k.b; k.c;
+declare class D<T = string> { a: T } interface D<T = string> { b: T }
+declare const d: D; d.b; export {};`),
+		).toEqual(["number[]", "number", "2", "[1, 2]", "string"]);
+	});
+
+	it("reads it for the class's own type parameters inside the class", () => {
+		expect(
+			types(`class G<T> { a!: T; m(x: T): T { return x; }
+	read() { this.b; this.m; return this.b; } }
+interface G<T> { b: T[]; m(x: T[]): T[] }
+new G<number>().read(); class E<T> extends G<T[]> {}
+declare const e: E<string>; e.b; e.m; export {};`),
+		).toEqual([
+			"T[]",
+			"{ (T): T; (T[]): T[]; }",
+			"number[]",
+			"string[][]",
+			"{ (string[]): string[]; (string[][]): string[][]; }",
+		]);
+	});
+
+	it("reads a generic method both declare as overloads", () => {
+		expect(
+			types(`declare class T2<T> { m(x: T): void }
+interface T2<T> { m(x: T, y: T): T }
+declare const t: T2<string>; t.m; t.m("a", "b");
+declare class W { m<U>(x: U): U } interface W { m(x: string, y: number): string }
+declare const w: W; w.m(1); w.m("a", 1); export {};`),
+		).toEqual([
+			"{ (string): void; (string, string): string; }",
+			"string",
+			"1",
+			"string",
+		]);
+	});
+
+	it("declines declarations whose type parameters differ", () => {
+		// An error, and each declaration's list is its own.
+		expect(
+			types(`declare class M<T, U> { a: T } interface M<U, T> { b: U }
+declare const m: M<1, 2>; m.a; m.b;
+declare class N<T> { a: T } interface N<T, U> { b: U }
+declare const n: N<1>; n.b; export {};`),
+		).toEqual(["1", "unknown", "unknown"]);
+	});
+
+	it("adds undefined to a class's optional method", () => {
+		expect(
+			types(`class A { m?(): 1; static s?(): 2; n?(x: number): number; n?(x: string): string }
+declare const a: A; a.m; A.s; a.n; a.m?.();
+abstract class B { abstract m?(): 1 } declare const b: B; b.m; export {};`),
+		).toEqual([
+			"(() => 1) | undefined",
+			"(() => 2) | undefined",
+			"{ (number): number; (string): string; } | undefined",
+			"1 | undefined",
+			"(() => 1) | undefined",
+		]);
 	});
 
 	it("leaves the class's own members to the class", () => {

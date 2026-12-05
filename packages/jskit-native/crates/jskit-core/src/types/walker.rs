@@ -952,8 +952,13 @@ pub struct TypesWalker<'a, 'b> {
 
     /// The type IDs among `companions` whose name some declaration gives
     /// type parameters. Each declaration's are its own, so a member read
-    /// off another's record would keep that one's.
+    /// off another's record is rewritten for the first's.
     generic_companions: HashSet<u32>,
+
+    /// Type ID of a record `companions` holds or is keyed by, to the
+    /// declaration it was made for: the node whose type parameters its
+    /// members mention.
+    companion_nodes: HashMap<u32, u32>,
 
     /// Scope symbol ID to every declaration of an interface that several
     /// blocks of one namespace export: the `TSInterfaceDeclaration` nodes,
@@ -1624,6 +1629,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             interface_of: HashMap::new(),
             companions: HashMap::new(),
             generic_companions: HashSet::new(),
+            companion_nodes: HashMap::new(),
             shared_interfaces: HashMap::new(),
             shared_symbols: HashMap::new(),
             shared_blocks: Vec::new(),
@@ -7946,22 +7952,38 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// A member read off a class's or an interface's record, with what
     /// another declaration of the name adds: a class and an interface of
     /// one name are one type. A member two of them declare is an error
-    /// for a property and a set of overloads for a method, and neither is
-    /// read here.
+    /// for a property, which is not read, and a set of overloads for a
+    /// method, the signatures of each in the declarations' order — but
+    /// for an optional method, which may be absent. One that a
+    /// declaration writes and another inherits is not read.
     fn with_companions(&mut self, type_id: u32, found: u32, name: &[u16], depth: u32) -> u32 {
-        if depth <= 1 || self.generic_companions.contains(&type_id) {
+        if depth <= 1 {
             return found;
         }
 
         let Some(companions) = self.companions.get(&type_id).cloned() else {
             return found;
         };
+        let generic = self.generic_companions.contains(&type_id);
+        let flags = self.declared_flags(type_id, name);
+        let own = flags != -1;
+        let mut parts: Vec<u32> = if own { vec![found] } else { Vec::new() };
+        let mut every = if own { flags } else { i64::from(TMF_METHOD) };
         let mut found = found;
 
         for companion in companions {
             let other = self.named_member(companion, name, depth - 1);
+            let theirs = self.declared_flags(companion, name);
 
-            if other != TYPE_NONE {
+            if theirs != -1 {
+                every = (every & theirs & i64::from(TMF_METHOD))
+                    | ((every | theirs) & i64::from(TMF_OPTIONAL));
+                parts.push(if generic {
+                    self.recast(companion, type_id, other)
+                } else {
+                    other
+                });
+            } else if other != TYPE_NONE && !generic {
                 if found != TYPE_NONE {
                     return TYPE_NONE;
                 }
@@ -7970,7 +7992,97 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
-        found
+        if parts.is_empty() {
+            return found;
+        }
+
+        // One a declaration writes, beside one another inherits.
+        if !own && found != TYPE_NONE {
+            return TYPE_NONE;
+        }
+
+        if parts.len() == 1 {
+            return parts[0];
+        }
+
+        // Methods all, and none of them optional.
+        if every == i64::from(TMF_METHOD) {
+            self.joined_overloads(&parts)
+        } else {
+            TYPE_NONE
+        }
+    }
+
+    /// The flags of the member of a name among a record's own — whether
+    /// it is a method and whether it is optional, as `TMF_*` flags — and
+    /// `-1` when the declaration writes no such member: what it writes,
+    /// and nothing a base adds.
+    fn declared_flags(&self, type_id: u32, name: &[u16]) -> i64 {
+        let name_id = self.builder.string_id(name);
+
+        if name_id == -1 {
+            return -1;
+        }
+
+        let first = self.builder.type_field(type_id, TY_MEMBER_FIRST);
+        let count = self.builder.type_field(type_id, TY_MEMBER_COUNT);
+
+        for i in 0..count {
+            if i64::from(self.builder.member_field(first + i, TM_NAME)) == name_id
+                && (self.builder.member_field(first + i, TM_FLAGS)
+                    & (TMF_INDEX_STRING | TMF_INDEX_NUMBER))
+                    == 0
+            {
+                return i64::from(
+                    self.builder.member_field(first + i, TM_FLAGS) & (TMF_METHOD | TMF_OPTIONAL),
+                );
+            }
+        }
+
+        -1
+    }
+
+    /// Rewrites a member's type read off one declaration of a generic
+    /// name for another's type parameters: the `T` of `class Box<T>` and
+    /// of `interface Box<T>` are two records and one parameter. The
+    /// checker asks that every declaration write the same list, and the
+    /// type is `TYPE_NONE` where the two differ.
+    fn recast(&mut self, companion: u32, type_id: u32, found: u32) -> u32 {
+        if found < TYPE_INTRINSIC_COUNT {
+            return found;
+        }
+
+        let from = self.companion_parameters(companion);
+        let to = self.companion_parameters(type_id);
+
+        if from.len() != to.len() {
+            return TYPE_NONE;
+        }
+
+        for i in 0..from.len() {
+            if from[i] == TYPE_NONE
+                || to[i] == TYPE_NONE
+                || self
+                    .builder
+                    .symbol_field(self.builder.type_field(from[i], TY_SYMBOL) - 1, SY_NAME)
+                    != self
+                        .builder
+                        .symbol_field(self.builder.type_field(to[i], TY_SYMBOL) - 1, SY_NAME)
+            {
+                return TYPE_NONE;
+            }
+        }
+
+        self.instantiate(found, &from, &to, MEMBER_LOOKUP_DEPTH)
+    }
+
+    /// The type parameters of the declaration a companion record was made
+    /// for: none for a record of no note.
+    fn companion_parameters(&self, type_id: u32) -> Vec<u32> {
+        match self.companion_nodes.get(&type_id) {
+            Some(&node) => self.parameter_types(self.type_parameters(node)),
+            None => Vec::new(),
+        }
     }
 
     /// A value a namespace exports, read off the function, class, or enum
@@ -13664,7 +13776,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         if scope_symbol != -1 {
             self.builder.set_symbol_type(scope_symbol as u32, constructor);
             self.builder.set_declared_type(scope_symbol as u32, instance);
-            self.accompany(scope_symbol as u32, instance, ast.field(node, NODE_D) != 0);
+            self.accompany(scope_symbol as u32, instance, node);
         }
 
         self.node_type_memo.insert(node, constructor);
@@ -13705,15 +13817,25 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let flags = ast.flags(member);
             let is_static = (flags & NF_STATIC) != 0;
 
+            let is_method = kind == N_METHOD_DEFINITION || kind == N_TS_ABSTRACT_METHOD_DEFINITION;
+
             // What the member is written with: its access, and `static`.
-            let modifiers = access_flags(flags) | if is_static { TMF_STATIC } else { 0 };
+            // A method written `m?()` may be absent, as a property
+            // written so may; a property says so where it is listed.
+            let modifiers = access_flags(flags)
+                | if is_static { TMF_STATIC } else { 0 }
+                | if is_method && (flags & NF_OPTIONAL) != 0 {
+                    TMF_OPTIONAL
+                } else {
+                    0
+                };
             let entries = if is_static {
                 &mut static_entries
             } else {
                 &mut instance_entries
             };
 
-            if kind == N_METHOD_DEFINITION || kind == N_TS_ABSTRACT_METHOD_DEFINITION {
+            if is_method {
                 let method_kind = (flags & MKIND_MASK) >> MKIND_SHIFT;
                 let value = ast.field(member, NODE_B);
 
@@ -14138,12 +14260,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// Notes that a record is of a declaration that makes one type with
     /// the one its name already stands for: a class declared beside an
     /// interface, or an interface beside a class.
-    fn accompany(&mut self, scope_symbol: u32, type_id: u32, generic: bool) {
+    fn accompany(&mut self, scope_symbol: u32, type_id: u32, node: u32) {
         let declared = self.builder.declared_type(scope_symbol);
 
-        if generic {
+        if self.type_parameters(node) != 0 {
             self.generic_companions.insert(declared);
         }
+
+        self.companion_nodes.insert(type_id, node);
 
         if declared == type_id
             || (self.builder.type_field(declared, TY_SHAPE) & (TYS_CLASS | TYS_INTERFACE)) == 0
@@ -14241,7 +14365,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         if scope_symbol != -1 {
             self.builder.set_declared_type(scope_symbol as u32, type_id);
-            self.accompany(scope_symbol as u32, type_id, ast.field(node, NODE_C) != 0);
+            self.accompany(scope_symbol as u32, type_id, node);
 
             // A class of the same name declared first keeps the name.
             if self.builder.declared_type(scope_symbol as u32) == type_id {

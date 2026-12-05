@@ -1814,9 +1814,16 @@ export class TypesWalker {
 	/**
 	 * The type IDs among `#companions` whose name some declaration gives
 	 * type parameters. Each declaration's are its own, so a member read
-	 * off another's record would keep that one's.
+	 * off another's record is rewritten for the first's.
 	 */
 	readonly #genericCompanions = new Set<number>();
+
+	/**
+	 * Type ID of a record `#companions` holds or is keyed by, to the
+	 * declaration it was made for: the node whose type parameters its
+	 * members mention.
+	 */
+	readonly #companionNodes = new Map<number, number>();
 
 	/**
 	 * Scope symbol ID to every declaration of an interface that several
@@ -9813,8 +9820,10 @@ export class TypesWalker {
 	 * A member read off a class's or an interface's record, with what
 	 * another declaration of the name adds: a class and an interface of
 	 * one name are one type. A member two of them declare is an error
-	 * for a property and a set of overloads for a method, and neither is
-	 * read here.
+	 * for a property, which is not read, and a set of overloads for a
+	 * method, the signatures of each in the declarations' order — but
+	 * for an optional method, which may be absent. One that a
+	 * declaration writes and another inherits is not read.
 	 * @param type The record's type ID.
 	 * @param found What the record itself answered.
 	 * @param name The member's name.
@@ -9829,18 +9838,28 @@ export class TypesWalker {
 	): number {
 		const companions = this.#companions.get(type);
 
-		if (
-			companions === undefined ||
-			depth <= 1 ||
-			this.#genericCompanions.has(type)
-		) {
+		if (companions === undefined || depth <= 1) {
 			return found;
 		}
 
+		const generic = this.#genericCompanions.has(type);
+		const flags = this.#declaredFlags(type, name);
+		const own = flags !== -1;
+		const parts = own ? [found] : [];
+		let every = own ? flags : TMF_METHOD;
+
 		for (let i = 0; i < companions.length; i++) {
 			const other = this.#namedMember(companions[i], name, depth - 1);
+			const theirs = this.#declaredFlags(companions[i], name);
 
-			if (other !== TYPE_NONE) {
+			if (theirs !== -1) {
+				every =
+					(every & theirs & TMF_METHOD) |
+					((every | theirs) & TMF_OPTIONAL);
+				parts.push(
+					generic ? this.#recast(companions[i], type, other) : other,
+				);
+			} else if (other !== TYPE_NONE && !generic) {
 				if (found !== TYPE_NONE) {
 					return TYPE_NONE;
 				}
@@ -9849,7 +9868,114 @@ export class TypesWalker {
 			}
 		}
 
-		return found;
+		if (parts.length === 0) {
+			return found;
+		}
+
+		// One a declaration writes, beside one another inherits.
+		if (!own && found !== TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		if (parts.length === 1) {
+			return parts[0];
+		}
+
+		// Methods all, and none of them optional.
+		return every === TMF_METHOD ? this.#joinedOverloads(parts) : TYPE_NONE;
+	}
+
+	/**
+	 * The flags of the member of a name among a record's own: what the
+	 * declaration writes, and nothing a base adds.
+	 * @param type The record's type ID.
+	 * @param name The member's name.
+	 * @returns Whether it is a method and whether it is optional, as
+	 *      `TMF_*` flags; `-1` when the declaration writes no such member.
+	 */
+	#declaredFlags(type: number, name: string): number {
+		const builder = this.#builder;
+		const nameId = builder.stringId(name);
+
+		if (nameId === -1) {
+			return -1;
+		}
+
+		const first = builder.typeField(type, TY_MEMBER_FIRST);
+		const count = builder.typeField(type, TY_MEMBER_COUNT);
+
+		for (let i = 0; i < count; i++) {
+			if (
+				builder.memberField(first + i, TM_NAME) === nameId &&
+				(builder.memberField(first + i, TM_FLAGS) &
+					(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) ===
+					0
+			) {
+				return (
+					builder.memberField(first + i, TM_FLAGS) &
+					(TMF_METHOD | TMF_OPTIONAL)
+				);
+			}
+		}
+
+		return -1;
+	}
+
+	/**
+	 * Rewrites a member's type read off one declaration of a generic
+	 * name for another's type parameters: the `T` of `class Box<T>` and
+	 * of `interface Box<T>` are two records and one parameter. The
+	 * checker asks that every declaration write the same list.
+	 * @param companion The record the type was read off.
+	 * @param type The record whose type parameters it is to mention.
+	 * @param found The member's type ID, or `TYPE_NONE`.
+	 * @returns The type ID, `TYPE_NONE` where the two lists differ.
+	 */
+	#recast(companion: number, type: number, found: number): number {
+		if (found < TYPE_INTRINSIC_COUNT) {
+			return found;
+		}
+
+		const builder = this.#builder;
+		const from = this.#companionParameters(companion);
+		const to = this.#companionParameters(type);
+
+		if (from.length !== to.length) {
+			return TYPE_NONE;
+		}
+
+		for (let i = 0; i < from.length; i++) {
+			if (
+				from[i] === TYPE_NONE ||
+				to[i] === TYPE_NONE ||
+				builder.symbolField(
+					builder.typeField(from[i], TY_SYMBOL) - 1,
+					SY_NAME,
+				) !==
+					builder.symbolField(
+						builder.typeField(to[i], TY_SYMBOL) - 1,
+						SY_NAME,
+					)
+			) {
+				return TYPE_NONE;
+			}
+		}
+
+		return this.#instantiate(found, from, to, MEMBER_LOOKUP_DEPTH);
+	}
+
+	/**
+	 * The type parameters of the declaration a companion record was made
+	 * for.
+	 * @param type The record's type ID.
+	 * @returns The parameters' type IDs, none for a record of no note.
+	 */
+	#companionParameters(type: number): number[] {
+		const node = this.#companionNodes.get(type);
+
+		return node === undefined
+			? []
+			: this.#parameterTypes(this.#typeParameters(node));
 	}
 
 	/**
@@ -16026,11 +16152,7 @@ export class TypesWalker {
 		if (scopeSymbol !== -1) {
 			builder.setSymbolType(scopeSymbol, constructor);
 			builder.setDeclaredType(scopeSymbol, instance);
-			this.#accompany(
-				scopeSymbol,
-				instance,
-				reader.field(node, NODE_D) !== 0,
-			);
+			this.#accompany(scopeSymbol, instance, node);
 		}
 
 		this.#nodeTypeMemo.set(node, constructor);
@@ -16076,14 +16198,21 @@ export class TypesWalker {
 			const isStatic = (flags & NF_STATIC) !== 0;
 			const entries = isStatic ? staticEntries : instanceEntries;
 
-			// What the member is written with: its access, and `static`.
-			const modifiers =
-				this.#accessFlags(flags) | (isStatic ? TMF_STATIC : 0);
-
-			if (
+			const isMethod =
 				kind === N_MethodDefinition ||
-				kind === N_TSAbstractMethodDefinition
-			) {
+				kind === N_TSAbstractMethodDefinition;
+
+			/*
+			 * What the member is written with: its access, and `static`.
+			 * A method written `m?()` may be absent, as a property
+			 * written so may; a property says so where it is listed.
+			 */
+			const modifiers =
+				this.#accessFlags(flags) |
+				(isStatic ? TMF_STATIC : 0) |
+				(isMethod && (flags & NF_OPTIONAL) !== 0 ? TMF_OPTIONAL : 0);
+
+			if (isMethod) {
 				const methodKind = (flags & MKIND_MASK) >>> MKIND_SHIFT;
 				const value = reader.field(member, NODE_B);
 
@@ -16579,16 +16708,18 @@ export class TypesWalker {
 	 * interface, or an interface beside a class.
 	 * @param scopeSymbol The scope symbol the declaration declares.
 	 * @param type The record's type ID.
-	 * @param generic Whether the declaration has type parameters.
+	 * @param node The declaration's node index.
 	 * @returns Nothing.
 	 */
-	#accompany(scopeSymbol: number, type: number, generic: boolean): void {
+	#accompany(scopeSymbol: number, type: number, node: number): void {
 		const builder = this.#builder;
 		const declared = builder.declaredType(scopeSymbol);
 
-		if (generic) {
+		if (this.#typeParameters(node) !== 0) {
 			this.#genericCompanions.add(declared);
 		}
+
+		this.#companionNodes.set(type, node);
 
 		if (
 			declared === type ||
@@ -16691,11 +16822,7 @@ export class TypesWalker {
 
 		if (scopeSymbol !== -1) {
 			builder.setDeclaredType(scopeSymbol, type);
-			this.#accompany(
-				scopeSymbol,
-				type,
-				reader.field(node, NODE_C) !== 0,
-			);
+			this.#accompany(scopeSymbol, type, node);
 
 			// A class of the same name declared first keeps the name.
 			if (builder.declaredType(scopeSymbol) === type) {
