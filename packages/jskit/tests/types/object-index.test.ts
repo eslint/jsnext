@@ -280,13 +280,93 @@ describe("an object literal's index signature", () => {
 		]);
 	});
 
+	it("reads together the object literals under one name inside them", () => {
+		expect(
+			indexesOf(`{ [k]: { a: { x: 1 } }, c: { a: { y: 2 } } }`),
+		).toEqual([
+			"[string]: { a: { x: number; y?: undefined } } | { a: { y: number; x?: undefined } }",
+		]);
+		expect(
+			indexesOf(`{ [k]: { a: { x: 1 } }, c: { a: { x: 1, y: 2 } } }`),
+		).toEqual([
+			"[string]: { a: { x: number; y?: undefined } } | { a: { x: number; y: number } }",
+		]);
+		expect(
+			indexesOf(`{ [k]: { a: { x: 1 }, b: 1 }, c: { a: { y: 2 } } }`),
+		).toEqual([
+			"[string]: { a: { x: number; y?: undefined }; b: number } | { a: { y: number; x?: undefined }; b?: undefined }",
+		]);
+
+		// Every object under the name, whichever literal holds it.
+		expect(
+			indexesOf(
+				`{ [k]: { a: { x: 1 } }, c: { a: { y: 2 } }, d: { a: { z: 3 } } }`,
+			),
+		).toEqual([
+			"[string]: { a: { x: number; y?: undefined; z?: undefined } } | { a: { y: number; x?: undefined; z?: undefined } } | { a: { z: number; x?: undefined; y?: undefined } }",
+		]);
+		expect(
+			indexesOf(
+				`{ [k]: { a: { x: 1 } }, c: { a: { y: 2 } }, d: { e: 1 } }`,
+			),
+		).toEqual([
+			"[string]: { a: { x: number; y?: undefined }; e?: undefined } | { a: { y: number; x?: undefined }; e?: undefined } | { e: number; a?: undefined }",
+		]);
+
+		// A primitive under the name is read with nothing.
+		expect(
+			indexesOf(
+				`{ [k]: { a: { x: 1 } }, c: { a: { y: 2 } }, d: { a: 5 } }`,
+			),
+		).toEqual([
+			"[string]: { a: { x: number; y?: undefined } } | { a: { y: number; x?: undefined } } | { a: number }",
+		]);
+		expect(
+			indexesOf(
+				`{ [k]: 7, a: { a: { x: 1 } }, c: { a: { y: 2 } }, d: null }`,
+			),
+		).toEqual([
+			"[string]: number | { a: { x: number; y?: undefined } } | { a: { y: number; x?: undefined } } | null",
+		]);
+	});
+
+	it("lists once two that are one type when read together", () => {
+		expect(
+			indexesOf(
+				`{ [k]: { a: { x: 1 } }, c: { a: { y: 2 } }, d: { a: { x: 9 } }, e: { a: { y: 8 } } }`,
+			),
+		).toEqual([
+			"[string]: { a: { x: number; y?: undefined } } | { a: { y: number; x?: undefined } }",
+		]);
+		expect(
+			indexesOf(
+				`{ [k]: { a: { x: 1, y: 2 } }, c: { a: { y: 3 } }, d: { a: { y: 4, x: 5 } } }`,
+			),
+		).toEqual([
+			"[string]: { a: { x: number; y: number } } | { a: { y: number; x?: undefined } }",
+		]);
+	});
+
+	it("lists each of two with a member of one name typed unlike", () => {
+		expect(
+			indexesOf(`{ [k]: 1, a: { b: { c: 1 } }, z: { b: { c: "s" } } }`),
+		).toEqual([
+			"[string]: number | { b: { c: number } } | { b: { c: string } }",
+		]);
+		expect(
+			indexesOf(
+				`{ [k]: { a: { x: 1 } }, 1: { a: { x: "s" } }, c: { z: 1 } }`,
+			),
+		).toEqual([
+			"[string]: { a: { x: number }; z?: undefined } | { a: { x: string }; z?: undefined } | { z: number; a?: undefined }",
+		]);
+	});
+
 	it("declines two object literals it cannot read together", () => {
 		for (const literal of [
-			// Two object literals under one name are read together.
-			`{ [k]: 1, a: { b: { c: 1 } }, z: { b: { c: "s" } } }`,
-			`{ [k]: { a: { x: 1 } }, c: { a: { y: 2 } } }`,
-			`{ [k]: { a: { x: 1 } }, c: { a: { x: 1, y: 2 } } }`,
-			`{ [k]: { a: { x: 1 } }, 1: { a: { x: "s" } }, c: { z: 1 } }`,
+			// One that holds more than plain values is not read with one.
+			`{ [k]: { a: { x: 1 } }, c: { a: { y: undefined } } }`,
+			`{ [k]: { a: { x: 1 } }, c: { a: {} } }`,
 			// One that holds more than plain values is not listed.
 			`{ [k]: { b: {} }, c: { d: 2 } }`,
 			`{ [k]: { b: { n: undefined } }, c: { d: 2 } }`,
