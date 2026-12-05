@@ -738,10 +738,14 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           then what each `export *` brings — where `Types` is given
           that file's buffer: `new Types(types, parsed, { imports })`,
           with the `imports` that `inferTypes()` was given. It is
-          `null` without the buffer, for a file that exports a name as
-          a type alone (`export type { C }`) or one whose meaning is
-          not known, and where any file given declares a module by
-          name, which may add to it. A base may be
+          `null` without the buffer, for a file that exports a name
+          whose meaning is not known, and where any file given declares
+          a module by name, which may add to it. A name the file
+          exports as a type alone, `export type { C }` or
+          `export { type C }`, is left out, through any number of
+          files that export it again; the list is `null` where the
+          file exports such a name another way: one it imported with
+          `import type`, or `export type *`. A base may be
           a class or an interface of the standard library — `code`,
           `name`, `message`, `stack`, `cause` for
           `class MyError extends Error { code = 1 }` — and what the
@@ -1132,7 +1136,7 @@ TNext>` for a `Generator<number>`. A base that is an array is
 - **`typeExportsOf(types, module?)`** — what a file exports, from its
   type buffer alone, or with a name, what the `declare module "name"`
   of that file exports — none for a module it does not declare: for each name, `{ name, valueTypeId, typeId, isValue, isType,
-isNamespace, isDeprecated, source }`. A module lists
+isNamespace, isDeprecated, isTypeOnly, source }`. A module lists
   what its `export` declarations name, a default export under
   `default` and each name a destructuring pattern declares, in the
   order the checker binds them: the function declarations it exports

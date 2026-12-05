@@ -108,6 +108,7 @@ import {
 	EXF_GLOBAL,
 	EXF_MODULE,
 	EXF_TYPE,
+	EXF_TYPE_ONLY,
 	EXF_VALUE,
 	EX_FLAGS,
 	EX_NAME,
@@ -624,6 +625,14 @@ export interface TypeExport {
 	isDeprecated: boolean;
 
 	/**
+	 * Whether the name is exported as a type alone, `export type { C }`
+	 * or `export { type C }`. `isValue` still says what the name is: a
+	 * class exported so is a value a type query can name, and is no
+	 * value an importing file can use.
+	 */
+	isTypeOnly: boolean;
+
+	/**
 	 * Where the name comes from, for one the file exports from another:
 	 * `export { a } from "./a.js"`, or an import exported again. `null`
 	 * for a name the file declares. It is there whether or not the walk
@@ -930,6 +939,7 @@ function listExports(buffer: TypesBufferReader, module?: string): TypeExport[] {
 			isType: (flags & EXF_TYPE) !== 0,
 			isNamespace: (flags & EXF_NAMESPACE) !== 0,
 			isDeprecated: (flags & EXF_DEPRECATED) !== 0,
+			isTypeOnly: (flags & EXF_TYPE_ONLY) !== 0,
 			source:
 				source === 0
 					? null
@@ -4805,6 +4815,11 @@ export class Types<TNode extends number = number> {
 			);
 
 			const flags = foreign.reader.exportField(entry, EX_FLAGS);
+
+			// Exported as a type alone, it is no member, whatever it is.
+			if ((flags & EXF_TYPE_ONLY) !== 0 && name !== EXPORT_STAR) {
+				continue;
+			}
 
 			// No bit at all says "not known": it may be a value.
 			if (

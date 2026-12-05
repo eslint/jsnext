@@ -401,6 +401,15 @@ export const EXF_GLOBAL = 32;
  */
 export const EXF_SYMBOL = 64;
 
+/**
+ * The name is exported as a type alone, `export type { C }` or
+ * `export { type C }`, whatever the bits beside this one say the name
+ * is: a class exported so is still a value and a type, and can be
+ * named in a type query, but is no value an importing file can use and
+ * no member of the module as an object.
+ */
+export const EXF_TYPE_ONLY = 128;
+
 /*
  * A generic type's parameters are type records of their own, and nothing
  * in the generic type's record names them: a function's two data words

@@ -524,6 +524,59 @@ export const [p, q] = [1, 2];`),
 		).toEqual(["f", "a", "w", "deep", "E", "p", "q"]);
 	});
 
+	it("leaves a name exported as a type alone out of the object", () => {
+		expect(
+			wholeOf(
+				"export const a = 1; class D {} enum E { x }\nexport type { D }; export { type E as T, E };",
+			),
+		).toEqual(["a", "E"]);
+
+		// No record says which name it is, so the names are not all known.
+		expect(
+			wholeOf(
+				'import type { K } from "./far.js"; export { K }; export const a = 1;',
+			),
+		).toBeNull();
+	});
+
+	it("says which names are exported as a type alone", () => {
+		const { types } = buffersOf(
+			"class D {} const v = 1; interface I {}\nexport type { D, I }; export { v, D as Made };",
+		);
+
+		expect(
+			typeExportsOf(types).map(entry => [
+				entry.name,
+				entry.isValue,
+				entry.isTypeOnly,
+			]),
+		).toEqual([
+			["D", true, true],
+			["I", false, true],
+			["v", true, false],
+			["Made", true, false],
+		]);
+
+		// It is passed on by a file that exports the name again.
+		const again = buffersOf(
+			'export { D as E, v } from "./other.js"; export * from "./other.js";',
+			{ "./other.js": types },
+		);
+
+		expect(
+			typeExportsOf(again.types).map(entry => [
+				entry.name,
+				entry.isTypeOnly,
+			]),
+		).toEqual([
+			["E", true],
+			["v", false],
+			["D", true],
+			["I", true],
+			["Made", false],
+		]);
+	});
+
 	it("does not list a module whose exports are not all known", () => {
 		// What is assigned, what another file exports, and an alias.
 		expect(wholeOf(`const api = { join() {} }; export = api;`)).toBeNull();
