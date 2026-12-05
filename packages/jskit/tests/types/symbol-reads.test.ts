@@ -117,7 +117,7 @@ t[Symbol.iterator]; e[Symbol.iterator]; o[Symbol.iterator]; r[Symbol.iterator]; 
 			"() => ArrayIterator<1 | 2>",
 			"() => ArrayIterator<string>",
 			"() => ArrayIterator<1 | 2 | undefined>",
-			"() => ArrayIterator<1 | string>",
+			"() => ArrayIterator<string | 1>",
 			"() => ArrayIterator<never>",
 			'() => ArrayIterator<1 | "a">',
 			"ArrayIterator<1 | 2>",

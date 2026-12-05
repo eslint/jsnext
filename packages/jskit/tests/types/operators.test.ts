@@ -71,7 +71,7 @@ s ?? n ?? 1;`;
 			"nul ?? 1 => 1",
 			"al ?? 1 => string | 1",
 			'e ?? "q" => E | "q"',
-			'lit ?? "z" => "a" | "" | 0 | false | "z"',
+			'lit ?? "z" => false | "a" | "" | 0 | "z"',
 			"s ?? n ?? 1 => string | number",
 		]);
 	});
@@ -109,8 +109,8 @@ whole && "x";`;
 
 		expect(statements(code)).toEqual([
 			"b && 1 => false | 1",
-			"o && 1 => null | 1",
-			"s && 1 => string | null | 1",
+			"o && 1 => 1 | null",
+			"s && 1 => string | 1 | null",
 			"f && 1 => 1",
 			'whole && "x" => "x"',
 		]);
@@ -184,7 +184,7 @@ declare const tup: [number, string]; declare const arr: number[];
 			"[a] = [...arr] => number[]",
 			"[a] = arr => number[]",
 			"[a] = tup => [number, string]",
-			'[] = [1, "x"] => (number | string)[]',
+			'[] = [1, "x"] => (string | number)[]',
 		]);
 	});
 
@@ -211,8 +211,8 @@ k; r; f; g; i; j; h1; h3; t1; t2; all; in1; in2; m1; m2;`;
 			"h3 => string",
 			"t1 => number",
 			"t2 => [string]",
-			"all => (number | string)[]",
-			"in1 => (number | string)[]",
+			"all => (string | number)[]",
+			"in1 => (string | number)[]",
 			"in2 => boolean",
 			"m1 => number",
 			"m2 => string",
@@ -320,7 +320,7 @@ e; g; s; h; q1; q2; q3; c1; u1;`;
 			'{ p: [w1] } = { p: [1, "x"] } => { p: [number, string] }',
 			"e => number",
 			"g => boolean",
-			"s => (number | string)[]",
+			"s => (string | number)[]",
 			"h => number",
 			"q1 => number",
 			"q2 => string",
@@ -344,11 +344,11 @@ n; r; t; rest; x1; y1; z1;`;
 		expect(statements(code)).toEqual([
 			"n => unknown",
 			"r => number",
-			"t => (number | string)[]",
-			"rest => { p: (number | string)[] }",
-			"x1 => (number | string)[]",
+			"t => (string | number)[]",
+			"rest => { p: (string | number)[] }",
+			"x1 => (string | number)[]",
 			"y1 => unknown",
-			"z1 => (number | string)[]",
+			"z1 => (string | number)[]",
 		]);
 	});
 });

@@ -510,7 +510,7 @@ two<string>(s, n);`;
 			),
 		).toEqual([
 			"(string) => void",
-			"(number | string) => void",
+			"(string | number) => void",
 			'("a") => void',
 			"(string, number) => void",
 

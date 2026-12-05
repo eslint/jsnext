@@ -224,12 +224,12 @@ describe("loop variables", () => {
 			bodyType(
 				`declare const t: [number, string?]; for (const v of t) v;`,
 			),
-		).toBe("number | string | undefined");
+		).toBe("string | number | undefined");
 		expect(
 			bodyType(
 				`declare const t: [a: number, b?: string]; for (const v of t) v;`,
 			),
-		).toBe("number | string | undefined");
+		).toBe("string | number | undefined");
 	});
 
 	it("spreads a labeled rest element", () => {

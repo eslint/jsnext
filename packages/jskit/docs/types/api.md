@@ -753,7 +753,17 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       another process — needs it handed over:
       `new Types(types, parsed, { text })`, the same fallback every other
       source-reading entry point takes. Without it such a type is rendered
-      `?`. An object type's members carry the `readonly` and `?` they
+      `?`. A union is printed in the checker's order as far as that
+      can be told without it: `string`, `number`, `bigint`,
+      `boolean`, `symbol`, `void`, and `object` first, in that
+      order, then every other member in the order it was written or
+      met, then `null` and `undefined`, with `true` and `false`
+      together printed as `boolean`. So `c ? list : text`, a
+      `string[] | null` and a `string`, is `string | string[] | null`.
+      The checker orders the other members by when it made their types,
+      which nothing here records, so two object types, or a literal
+      beside one, may be printed the other way around. An object
+      type's members carry the `readonly` and `?` they
       were written with, and an optional member's type is the one written
       for it — `{ a?: number; readonly b: string }` — where the checker
       under `strictNullChecks` adds `| undefined` to it; reading the
@@ -1127,9 +1137,9 @@ TNext>` for a `Generator<number>`. A base that is an array is
         `true` and `false` together are `boolean`, a literal is dropped
         beside the primitive it belongs to, `any` and `unknown` absorb
         the rest, and `never` adds nothing. Its constituents are in the
-        order they were met, where the checker sorts them, so
-        `typeToString()` may print `boolean | string` where the checker
-        prints `string | boolean`. Where the checker may reduce further
+        order they were met, where the checker sorts them;
+        `typeToString()` prints the primitives among them first, as it
+        does for any union. Where the checker may reduce further
         in a way that takes reading the program — an enum beside its own
         members or beside `string` or `number`, a string literal beside
         a template literal type, two numbers spelled differently — the

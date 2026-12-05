@@ -82,7 +82,7 @@ r(1, 2);`;
 		expect(
 			signaturesOf(code, 'f("a")', 'k("a")', "m.go()", "r(1, 2)"),
 		).toEqual([
-			"(string) => void | number",
+			"(string) => number | void",
 			"(string, number | undefined) => string | boolean",
 			"() => string | 1 | null",
 			"(number[]) => string",
