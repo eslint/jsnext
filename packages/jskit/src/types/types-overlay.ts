@@ -49,6 +49,8 @@ import {
 	TYPE_SYMBOL_WORDS,
 	TYPE_WORDS,
 	TYO_LIB,
+	TYS_FUNCTION,
+	TYS_OVERLOADED,
 	TYS_PREDICATE,
 	TYS_REFERENCE,
 	TYS_TUPLE,
@@ -672,6 +674,65 @@ export class TypesOverlay extends TypesBufferReader {
 			count + missing.length,
 			0,
 		);
+		this.#derived.set(key, type);
+
+		return type;
+	}
+
+	/**
+	 * One function whose signatures are those of several, made the first
+	 * time it is asked for: what the methods of one name that a class
+	 * and an interface each declare are together.
+	 * @param signatures The signatures' function type IDs, two or more,
+	 *      in the order they are listed in.
+	 * @param order The same signatures in the order a call tries them.
+	 * @param returns The type ID every signature returns, `TYPE_NONE`
+	 *      where they differ.
+	 * @returns The overloaded function's type ID, the same for the same
+	 *      signatures in the same two orders.
+	 */
+	overloaded(
+		signatures: readonly number[],
+		order: readonly number[],
+		returns: number,
+	): number {
+		const key = `(${signatures.join(",")}|${order.join(",")}`;
+		const known = this.#derived.get(key);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		const pool = this.#pool;
+		const listed = this.words.length + pool.length;
+
+		pool.push(signatures.length);
+
+		for (let i = 0; i < signatures.length; i++) {
+			pool.push(signatures[i]);
+		}
+
+		const tried = this.words.length + pool.length;
+
+		pool.push(order.length);
+
+		for (let i = 0; i < order.length; i++) {
+			pool.push(order[i]);
+		}
+
+		const type = this.typeCount + this.#records.length / TYPE_WORDS;
+
+		this.#records.push(
+			TYF_OBJECT,
+			TYS_FUNCTION | TYS_OVERLOADED,
+			0,
+			listed,
+			returns,
+			0,
+			0,
+			this.typeField(signatures[0], TY_NODE),
+		);
+		this.#orders.set(type, tried);
 		this.#derived.set(key, type);
 
 		return type;

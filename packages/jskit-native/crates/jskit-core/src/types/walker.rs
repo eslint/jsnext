@@ -955,6 +955,12 @@ pub struct TypesWalker<'a, 'b> {
     /// off another's record is rewritten for the first's.
     generic_companions: HashSet<u32>,
 
+    /// The type IDs `companions` is keyed by that are an interface's
+    /// with a declaration written after the class: the record has the
+    /// members of the declarations on both sides of the class together,
+    /// which is not the order the checker lists them in.
+    interleaved_companions: HashSet<u32>,
+
     /// Type ID of a record `companions` holds or is keyed by, to the
     /// declaration it was made for: the node whose type parameters its
     /// members mention.
@@ -1629,6 +1635,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             interface_of: HashMap::new(),
             companions: HashMap::new(),
             generic_companions: HashSet::new(),
+            interleaved_companions: HashSet::new(),
             companion_nodes: HashMap::new(),
             shared_interfaces: HashMap::new(),
             shared_symbols: HashMap::new(),
@@ -8013,8 +8020,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return parts[0];
         }
 
-        // Methods all, and none of them optional.
-        if every == i64::from(TMF_METHOD) {
+        // Methods all, none of them optional, in the order they are read.
+        if every == i64::from(TMF_METHOD) && !self.interleaved_companions.contains(&type_id) {
             self.joined_overloads(&parts)
         } else {
             TYPE_NONE
@@ -14369,6 +14376,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let merged_type = self.interfaces[index].type_id;
 
             self.note_iterators(merged_type, &iterators);
+
+            // A class of the name stands between this and the first.
+            if self.companions.contains_key(&merged_type) {
+                self.interleaved_companions.insert(merged_type);
+            }
 
             let merge = &mut self.interfaces[index];
 

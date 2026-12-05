@@ -1819,6 +1819,14 @@ export class TypesWalker {
 	readonly #genericCompanions = new Set<number>();
 
 	/**
+	 * The type IDs `#companions` is keyed by that are an interface's
+	 * with a declaration written after the class: the record has the
+	 * members of the declarations on both sides of the class together,
+	 * which is not the order the checker lists them in.
+	 */
+	readonly #interleavedCompanions = new Set<number>();
+
+	/**
 	 * Type ID of a record `#companions` holds or is keyed by, to the
 	 * declaration it was made for: the node whose type parameters its
 	 * members mention.
@@ -9996,8 +10004,10 @@ export class TypesWalker {
 	 * one name are one type. A member two of them declare is an error
 	 * for a property, which is not read, and a set of overloads for a
 	 * method, the signatures of each in the declarations' order — but
-	 * for an optional method, which may be absent. One that a
-	 * declaration writes and another inherits is not read.
+	 * for an optional method, which may be absent, and for an
+	 * interface declared on both sides of the class, whose record does
+	 * not keep that order. One that a declaration writes and another
+	 * inherits is not read.
 	 * @param type The record's type ID.
 	 * @param found What the record itself answered.
 	 * @param name The member's name.
@@ -10055,8 +10065,10 @@ export class TypesWalker {
 			return parts[0];
 		}
 
-		// Methods all, and none of them optional.
-		return every === TMF_METHOD ? this.#joinedOverloads(parts) : TYPE_NONE;
+		// Methods all, none of them optional, in the order they are read.
+		return every === TMF_METHOD && !this.#interleavedCompanions.has(type)
+			? this.#joinedOverloads(parts)
+			: TYPE_NONE;
 	}
 
 	/**
@@ -16979,6 +16991,12 @@ export class TypesWalker {
 				iterators,
 			);
 			this.#noteIterators(merge.type, iterators);
+
+			// A class of the name stands between this and the first.
+			if (this.#companions.has(merge.type)) {
+				this.#interleavedCompanions.add(merge.type);
+			}
+
 			merge.merged = true;
 			merge.extended ||= merge.bases.length !== known;
 			this.#record(node, merge.type);

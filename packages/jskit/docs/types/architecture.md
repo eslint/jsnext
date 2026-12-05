@@ -3334,7 +3334,11 @@ together, outermost first.
   declines where a parameter is typed as a literal. Only what the
   records themselves list counts — a member one writes and another
   inherits is not answered — and neither is a method beside a property
-  or beside an optional method, which may be absent. Type parameters
+  or beside an optional method, which may be absent, nor a method of
+  an interface declared on both sides of the class, whose one record
+  does not keep the order the checker lists the signatures in. The
+  queries make the same function for `getPropertyTypeId()`, beside
+  the buffer, in `#declaredTogether()`. Type parameters
   are each declaration's own, so what is read off another's record is
   rewritten by `#recast()` for the first's, position by position, where
   the two lists are as long and name the same parameters. A class's

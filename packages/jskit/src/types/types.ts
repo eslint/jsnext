@@ -2966,6 +2966,152 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
+	 * What a member is that several declarations of one type each
+	 * declare: a class and an interface of one name. Methods are
+	 * overloads of one method, the signatures of each in the order the
+	 * declarations are written, and a call tries a later declaration's
+	 * first. Properties are the first declaration's, as the checker
+	 * reads them, which reports the others.
+	 * @param parts The records of the type's declarations.
+	 * @param name The member's name.
+	 * @returns The member's type ID, or `TYPE_NONE`: for a method beside
+	 *      a property, an optional member, which may be absent, an
+	 *      accessor, a signature with a parameter typed as a literal,
+	 *      which a call tries before the others, and declarations whose
+	 *      order is not the records'.
+	 */
+	#declaredTogether(parts: number[], name: string): number {
+		const buffer = this.#buffer;
+		const reader = this.#reader;
+		const found: { start: number; member: number }[] = [];
+
+		if (this.#isInterleaved(parts)) {
+			return TYPE_NONE;
+		}
+
+		for (let i = 0; i < parts.length; i++) {
+			const member = this.#ownMember(parts[i], name);
+			const handle = buffer.typeField(parts[i], TY_NODE);
+
+			if (member === -1) {
+				continue;
+			}
+
+			// A record of another file's has no place in this one.
+			if (handle === 0) {
+				return TYPE_NONE;
+			}
+
+			found.push({
+				start: reader.start(typeNodeAtHandle(reader, handle)),
+				member,
+			});
+		}
+
+		if (found.length < 2) {
+			return TYPE_NONE;
+		}
+
+		found.sort((a, b) => a.start - b.start);
+
+		const special = TMF_METHOD | TMF_OPTIONAL | TMF_GETTER | TMF_SETTER;
+		let every = TMF_METHOD;
+		let any = 0;
+
+		for (let i = 0; i < found.length; i++) {
+			const flags = buffer.memberField(found[i].member, TM_FLAGS);
+
+			every &= flags;
+			any |= flags & special;
+		}
+
+		// Properties all: the first is the one read.
+		if (any === 0) {
+			return buffer.memberField(found[0].member, TM_TYPE);
+		}
+
+		if (every !== TMF_METHOD || any !== TMF_METHOD) {
+			return TYPE_NONE;
+		}
+
+		const literal =
+			TYF_STRING_LITERAL |
+			TYF_NUMBER_LITERAL |
+			TYF_BOOLEAN_LITERAL |
+			TYF_BIGINT_LITERAL |
+			TYF_NULL;
+		const signatures: number[] = [];
+		let ordered: number[] = [];
+
+		for (let i = 0; i < found.length; i++) {
+			const part = buffer.memberField(found[i].member, TM_TYPE);
+			const shape =
+				part === TYPE_NONE ? 0 : buffer.typeField(part, TY_SHAPE);
+			let tried: number[];
+
+			if (shape === TYS_FUNCTION) {
+				tried = [part];
+			} else if (shape === (TYS_FUNCTION | TYS_OVERLOADED)) {
+				tried = buffer.listItems(buffer.typeField(part, TY_DATA0));
+			} else {
+				return TYPE_NONE;
+			}
+
+			for (let j = 0; j < tried.length; j++) {
+				const parameters = buffer.listItems(
+					buffer.typeField(tried[j], TY_DATA0),
+				);
+
+				for (let k = 0; k < parameters.length; k++) {
+					const flags = buffer.typeField(parameters[k], TY_FLAGS);
+					const inside =
+						(flags & TYF_UNION) === 0
+							? []
+							: buffer.listItems(
+									buffer.typeField(parameters[k], TY_DATA0),
+								);
+
+					if (
+						(flags & literal) !== 0 ||
+						inside.some(
+							item =>
+								(buffer.typeField(item, TY_FLAGS) & literal) !==
+								0,
+						)
+					) {
+						return TYPE_NONE;
+					}
+				}
+
+				signatures.push(tried[j]);
+			}
+
+			const order = shape === TYS_FUNCTION ? 0 : buffer.callOrder(part);
+
+			ordered = (order === 0 ? tried : buffer.listItems(order)).concat(
+				ordered,
+			);
+		}
+
+		let returns = buffer.typeField(signatures[0], TY_DATA1);
+
+		for (let i = 1; i < signatures.length; i++) {
+			if (
+				!this.#isSameType(
+					buffer.typeField(signatures[i], TY_DATA1),
+					returns,
+					LOOKUP_DEPTH,
+				)
+			) {
+				returns = TYPE_NONE;
+				break;
+			}
+		}
+
+		return buffer.overloaded(signatures, ordered, returns);
+	}
+
+	/**
 	 * Finds a named member a record declares itself, heritage aside.
 	 * @param type The record's type ID.
 	 * @param name The member's name.
@@ -4030,13 +4176,15 @@ export class Types<TNode extends number = number> {
 
 		/*
 		 * A class and an interface of one name are one type with a record
-		 * each. A member two of them declare is an error for a property
-		 * and a set of overloads for a method, and neither is read here;
-		 * nor is one of a name with type parameters, which are each
-		 * declaration's own.
+		 * each. A member one of them declares is that one's, read through
+		 * the reference's type arguments, which stand for the type
+		 * parameters of each declaration. A member two of them declare is
+		 * what `#declaredTogether()` makes of them, where the name has no
+		 * type parameters.
 		 */
-		if ((shape & (TYS_CLASS | TYS_INTERFACE)) !== 0 && map === null) {
+		if ((shape & (TYS_CLASS | TYS_INTERFACE)) !== 0) {
 			const parts = this.#declarationsOf(type);
+			let others = 0;
 
 			for (let i = 0; parts !== null && i < parts.length; i++) {
 				if (parts[i] === type) {
@@ -4049,15 +4197,28 @@ export class Types<TNode extends number = number> {
 					continue;
 				}
 
+				// Type parameters with nothing given for them.
 				if (
-					declared ||
-					buffer.typeParameters(type) !== 0 ||
-					buffer.typeParameters(parts[i]) !== 0
+					map === null &&
+					(buffer.typeParameters(type) !== 0 ||
+						buffer.typeParameters(parts[i]) !== 0)
 				) {
 					return TYPE_NONE;
 				}
 
+				others++;
 				found = buffer.memberField(other, TM_TYPE);
+			}
+
+			if (parts !== null && others !== 0) {
+				if (declared || others > 1) {
+					if (map !== null || name.startsWith("[")) {
+						return TYPE_NONE;
+					}
+
+					found = this.#declaredTogether(parts, name);
+				}
+
 				declared = true;
 			}
 		}
