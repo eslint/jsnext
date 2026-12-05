@@ -195,7 +195,7 @@ export const o = { [key]: 2 as const };`,
 		).toEqual(["1", "2"]);
 	});
 
-	it("is not known where no import of the program leads to the file that made it", () => {
+	it("is followed through files the program does not itself import", () => {
 		// The file between the two is none the program imports.
 		expect(
 			typesOf({
@@ -205,9 +205,87 @@ declare const i: I; i[c];`,
 				"/first.ts": `export { key as b } from "./made";`,
 				"/made.ts": MADE,
 			}),
+		).toEqual(["1"]);
+
+		// Nor is the file that made it, and the type comes the same way.
+		expect(
+			typesOf({
+				"/main.ts": `import { again, I } from "./between";
+declare const i: I; i[again]; again;`,
+				"/between.ts": `import { key, I } from "./made";
+export { key as again, I };`,
+				"/made.ts": MADE,
+			}),
+		).toEqual(["1", "unique symbol"]);
+		expect(
+			typesOf({
+				"/main.ts": `import { z, I } from "./far";
+declare const i: I; i[z];`,
+				"/far.ts": `import { again, I } from "./between";
+export { again as z, I };`,
+				"/between.ts": `import { key as k, I } from "./made";
+export { k as again, I };`,
+				"/made.ts": MADE,
+			}),
+		).toEqual(["1"]);
+	});
+
+	it("names the members of the file between, under any name it exports", () => {
+		expect(
+			typesOf({
+				"/main.ts": `import d, { again, more, J, o } from "./between";
+declare const j: J; j[again]; j[more]; j[d]; o[again];`,
+				"/between.ts": `import { key } from "./made";
+export { key as again, key as more, key as default };
+export interface J { [key]: 1; x: 2 }
+export const o = { [key]: 3 };`,
+				"/made.ts": MADE,
+			}),
+		).toEqual(["1", "1", "1", "number"]);
+	});
+
+	it("is not another symbol of the name the file between has", () => {
+		// One it imports, beside one it exports again without binding it.
+		expect(
+			typesOf({
+				"/main.ts": `import { again, J } from "./between";
+declare const j: J; j[again];`,
+				"/between.ts": `import { key } from "./made";
+export { key as again } from "./other";
+export interface J { [key]: 1; x: 2 }`,
+				"/made.ts": MADE,
+				"/other.ts": MADE,
+			}),
 		).toEqual(["unknown"]);
 
-		// Nor is the file that made it.
+		// One it makes itself.
+		expect(
+			typesOf({
+				"/main.ts": `import { again, J } from "./between";
+declare const j: J; j[again];`,
+				"/between.ts": `export { key as again } from "./made";
+const key = Symbol();
+export interface J { [key]: 1; x: 2 }`,
+				"/made.ts": MADE,
+			}),
+		).toEqual(["unknown"]);
+
+		// Two it imports, of which it exports the other.
+		expect(
+			typesOf({
+				"/main.ts": `import { again, J } from "./between";
+declare const j: J; j[again];`,
+				"/between.ts": `import { key } from "./made";
+import { key as q } from "./other";
+export { q as again };
+export interface J { [key]: 1; x: 2 }`,
+				"/made.ts": MADE,
+				"/other.ts": MADE,
+			}),
+		).toEqual(["unknown"]);
+	});
+
+	it("is not known through a file that exports it again without binding it", () => {
 		expect(
 			typesOf({
 				"/main.ts": `import { theirs, I } from "./between";
@@ -440,7 +518,7 @@ export interface J { [key]: 2 }`,
 		).toEqual(["unknown", "unknown", "unknown"]);
 	});
 
-	it("names nothing through a file that imports and exports it", () => {
+	it("names a member of a file that imports and exports it", () => {
 		expect(
 			typesOf({
 				"/main.ts": `import { pub, J } from "./mid"; import { I } from "./keys";
@@ -450,7 +528,7 @@ export { pub };
 export interface J { [pub]: 1 }`,
 				"/keys.ts": KEYS,
 			}),
-		).toEqual(["unknown", "1"]);
+		).toEqual(["1", "1"]);
 	});
 
 	it("is no symbol where the constant is none", () => {

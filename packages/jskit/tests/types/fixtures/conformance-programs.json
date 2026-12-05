@@ -1574,5 +1574,29 @@
   {
     "main.ts": "gf;\ngf(1);\ngf(\"s\");\ngo(\"s\");\nexport {};\n",
     "g.d.ts": "export {};\ndeclare global { function gf(a: number): 1; function go(a: any): 1; }\ndeclare global { function gf(a: string): 2; function go(a: string): 2; }\n"
+  },
+  {
+    "main.ts": "import { again, I } from \"./mid\";\ndeclare const i: I;\ni[again];\nagain;\n",
+    "mid.ts": "import { pub, I } from \"./keys\";\nexport { pub as again, I };\n",
+    "keys.ts": "export const pub = Symbol();\nexport interface I { [pub]: 1; a: 2 }\n"
+  },
+  {
+    "main.ts": "import { z, I } from \"./far\";\ndeclare const i: I;\ni[z];\n",
+    "far.ts": "import { again, I } from \"./mid\";\nexport { again as z, I };\n",
+    "mid.ts": "import { pub as p, I } from \"./keys\";\nexport { p as again, I };\n",
+    "keys.ts": "const key = Symbol();\nexport { key as pub };\nexport interface I { [key]: 1; a: 2 }\n"
+  },
+  {
+    "main.ts": "import d, { again, more, J, o } from \"./mid\";\ndeclare const j: J;\nj[again];\nj[more];\nj[d];\no[again];\n",
+    "mid.ts": "import { pub } from \"./keys\";\nexport { pub as again, pub as more, pub as default };\nexport interface J { [pub]: 1; x: 2 }\nexport const o = { [pub]: 3 };\n",
+    "keys.ts": "export const pub = Symbol();\n"
+  },
+  {
+    "main.ts": "import { again, J } from \"./mid\";\nimport { more, K } from \"./own\";\nimport { third, L } from \"./two\";\ndeclare const j: J;\ndeclare const k: K;\ndeclare const l: L;\nj[again];\nk[more];\nl[third];\n",
+    "mid.ts": "import { pub } from \"./a\";\nexport { pub as again } from \"./b\";\nexport interface J { [pub]: 1; x: 2 }\n",
+    "own.ts": "export { pub as more } from \"./b\";\nconst pub = Symbol();\nexport interface K { [pub]: 1; x: 2 }\n",
+    "two.ts": "import { pub } from \"./a\";\nimport { pub as q } from \"./b\";\nexport { q as third };\nexport interface L { [pub]: 1; x: 2 }\n",
+    "a.ts": "export const pub = Symbol();\n",
+    "b.ts": "export const pub = Symbol();\n"
   }
 ]
