@@ -2360,8 +2360,12 @@ which nothing here knows; and where the block's interfaces are all the
 file says of the name, with the copy's type parameters under the same
 names — every declaration of one interface has to write them alike, and
 a member is read through whichever record declares it — and with no
-base, no index signature, no member under a symbol, and no member the
-copy has too.
+member the copy has too, under a name or a symbol, no index signature
+for a key another record indexes by, and none by a symbol or a pattern,
+which is not compared. A block's interface may extend: the structure
+lists each record and then its bases, so the copy's bases come before
+the block's, as the checker has them, and `#propertyType()` looks in
+the bases of every record of a type that has no type parameters.
 Anywhere else both the copy and the block's interfaces are marked as
 not the whole type, and no list is given. A script's own class or
 interface at its top level is marked the same way where a buffer given

@@ -226,12 +226,23 @@ describe("what a file itself adds to a global other files declare", () => {
 				"m(a: number): number",
 				"interface Settings { m(a: string): string }",
 			],
+			// So may an index signature be, and a member under a symbol.
 			[
 				"mine: 1; [k: string]: number",
-				"interface Settings { theirs: 2 }",
+				"interface Settings { theirs: 2; [k: string]: unknown }",
+			],
+			[
+				"mine: 1; [k: number]: 1",
+				"interface Settings { theirs: 2; [k: number]: number }",
 			],
 			[
 				"mine: 1; [Symbol.iterator]: 3",
+				"interface Settings { theirs: 2; [Symbol.iterator]: 3 }",
+			],
+			// An index signature by a symbol or a pattern is not compared.
+			["mine: 1; [k: symbol]: 1", "interface Settings { theirs: 2 }"],
+			[
+				"mine: 1; [k: `data-${string}`]: 1",
 				"interface Settings { theirs: 2 }",
 			],
 		];
@@ -244,6 +255,87 @@ describe("what a file itself adds to a global other files declare", () => {
 				),
 			).toBeNull();
 		}
+	});
+
+	it("lists a block's index signatures after the scripts'", () => {
+		const read = (code: string, script: string) => {
+			const globals = [typesOf(script)];
+			const parsed = parse(code, { source: true });
+			const queries = new Types(typesOf(code, { globals }), parsed, {
+				globals,
+			});
+			const body = toAST(parsed).body;
+			const last = body[body.length - 1] as { expression: never };
+
+			return {
+				names: queries.getPropertyNames(last.expression),
+				indexes: queries
+					.getIndexSignatures(last.expression)
+					?.map(
+						index =>
+							`${queries.typeToStringById(index.keyTypeId)}: ${queries.typeToStringById(index.typeId)}`,
+					),
+			};
+		};
+
+		expect(
+			read(
+				"export {};\ndeclare global { interface Settings { [k: string]: number; mine: 1 } }\ndeclare const s: Settings; s;",
+				"interface Settings { theirs: 2 }",
+			),
+		).toEqual({ names: ["theirs", "mine"], indexes: ["string: number"] });
+		expect(
+			read(
+				"export {};\ndeclare global { interface Settings { [k: number]: 2; mine: 1 } }\ndeclare const s: Settings; s;",
+				"interface Settings { [k: string]: number; theirs: 2 }",
+			),
+		).toEqual({
+			names: ["theirs", "mine"],
+			indexes: ["string: number", "number: 2"],
+		});
+		expect(
+			read(
+				"export {};\ndeclare global { interface Settings { [k: number]: 2; mine: 1 } }\ndeclare global { interface Settings { [k: string]: number; more: 1 } }\ndeclare const s: Settings; s;",
+				"interface Settings { theirs: 2 }",
+			),
+		).toEqual({
+			names: ["theirs", "mine", "more"],
+			indexes: ["number: 2", "string: number"],
+		});
+	});
+
+	it("lists a block's members under a symbol after every name", () => {
+		expect(
+			listed(
+				"export {};\ndeclare global { interface Settings { [Symbol.iterator](): void; mine: 1 } }\ndeclare const s: Settings; s;",
+				["interface Settings { theirs: 2 }"],
+			),
+		).toEqual(["theirs", "mine", "[Symbol.iterator]"]);
+		expect(
+			listed(
+				"export {};\ndeclare global { interface Settings { [Symbol.iterator](): void; mine: 1 } }\ndeclare const s: Settings; s;",
+				[
+					"interface Settings { [Symbol.toPrimitive](): void; theirs: 2 }",
+				],
+			),
+		).toEqual([
+			"theirs",
+			"mine",
+			"[Symbol.toPrimitive]",
+			"[Symbol.iterator]",
+		]);
+		expect(
+			listed(
+				"export {};\ndeclare global { interface Settings { [Symbol.iterator](): void; mine: 1 } }\ndeclare global { interface Settings { [Symbol.toPrimitive](): void; more: 1 } }\ndeclare const s: Settings; s;",
+				["interface Settings { theirs: 2 }"],
+			),
+		).toEqual([
+			"theirs",
+			"mine",
+			"more",
+			"[Symbol.iterator]",
+			"[Symbol.toPrimitive]",
+		]);
 	});
 
 	it("lists an interface both sides give the same type parameters", () => {
@@ -289,13 +381,105 @@ function f<Q>(q: Settings<Q, "b">) { return q; }`,
 		}
 	});
 
-	it("does not list where a block's interface extends another", () => {
+	it("lists what a block's interface extends after every own member", () => {
+		const local =
+			"export {};\ninterface Local { l: 1 }\ndeclare global { interface Settings extends Local { mine: 1 } }\ndeclare const s: Settings; s;";
+
+		expect(listed(local, ["interface Settings { theirs: 2 }"])).toEqual([
+			"theirs",
+			"mine",
+			"l",
+		]);
+
+		// The scripts' bases come before the block's.
+		expect(
+			listed(local, [
+				"interface Base { b: 1 }\ninterface Settings extends Base { theirs: 2 }",
+			]),
+		).toEqual(["theirs", "mine", "b", "l"]);
 		expect(
 			listed(
-				"export {};\ninterface Local { l: 1 }\ndeclare global { interface Settings extends Local { mine: 1 } }\ndeclare const s: Settings; s;",
+				"export {};\ninterface L1 { l1: 1 } interface L2 { l2: 1 }\ndeclare global { interface Settings extends L1 { mine: 1 } }\ndeclare global { interface Settings extends L2 { more: 1 } }\ndeclare const s: Settings; s;",
+				[
+					"interface Base { b: 1 }\ninterface Settings extends Base { theirs: 2 }",
+				],
+			),
+		).toEqual(["theirs", "mine", "more", "b", "l1", "l2"]);
+	});
+
+	it("lists a name a block's base shares with the rest once", () => {
+		expect(
+			listed(
+				"export {};\ninterface Local { l: 1; theirs: 2; b: 1; mine: number }\ndeclare global { interface Settings extends Local { mine: 1 } }\ndeclare const s: Settings; s;",
+				[
+					"interface Base { b: 1; z: 2 }\ninterface Settings extends Base { theirs: 2 }",
+				],
+			),
+		).toEqual(["theirs", "mine", "b", "z", "l"]);
+	});
+
+	it("lists a block's base that is a global, a class, or the library's", () => {
+		expect(
+			listed(
+				"export {};\ndeclare global { interface Settings extends Other, Base { mine: 1 } }\ndeclare const s: Settings; s;",
+				[
+					"interface Base { b: 1; z: 2 }\ninterface Other { o: 1 }\ninterface Settings extends Base { theirs: 2 }",
+				],
+			),
+		).toEqual(["theirs", "mine", "b", "z", "o"]);
+		expect(
+			listed(
+				"export {};\nclass K { k = 1; m() {} }\ndeclare global { interface Settings extends K { mine: 1 } }\ndeclare const s: Settings; s;",
 				["interface Settings { theirs: 2 }"],
 			),
-		).toBeNull();
+		).toEqual(["theirs", "mine", "k", "m"]);
+		expect(
+			listed(
+				"export {};\ndeclare global { interface Settings extends Error { mine: 1 } }\ndeclare const s: Settings; s;",
+				["interface Settings { theirs: 2 }"],
+			),
+		).toEqual(["theirs", "mine", "name", "message", "stack", "cause"]);
+	});
+
+	it("lists a generic block's base, and one with type arguments", () => {
+		expect(
+			listed(
+				"export {};\ninterface Local<U> { l: U }\ndeclare global { interface Box<T> extends Local<T> { mine: T } }\ndeclare const s: Box<1>; s;",
+				["interface Box<T> { theirs: T }"],
+			),
+		).toEqual(["theirs", "mine", "l"]);
+		expect(
+			listed(
+				"export {};\ninterface Local<U> { l: U }\ndeclare global { interface Settings extends Local<string> { mine: 1 } }\ndeclare const s: Settings; s;",
+				["interface Settings { theirs: 2 }"],
+			),
+		).toEqual(["theirs", "mine", "l"]);
+	});
+
+	it("reads a member of a block's base by its name", () => {
+		const scripts = [
+			"interface Base { b: 1 }\ninterface Settings extends Base { theirs: 2 }",
+		].map(text => typesOf(text));
+		const code =
+			"export {};\ninterface Local { l: 3; b: 1 }\ndeclare global { interface Settings extends Local { mine: 1 } }\ndeclare const s: Settings; s;";
+		const parsed = parse(code, { source: true });
+		const queries = new Types(typesOf(code, { globals: scripts }), parsed, {
+			globals: scripts,
+		});
+		const body = toAST(parsed).body;
+		const last = body[body.length - 1] as { expression: never };
+		const read = (name: string) =>
+			queries.typeToStringById(
+				queries.getPropertyTypeId(last.expression, name),
+			);
+
+		expect(["theirs", "mine", "b", "l"].map(read)).toEqual([
+			"2",
+			"1",
+			"1",
+			"3",
+		]);
+		expect(queries.getPropertyTypeId(last.expression, "none")).toBe(0);
 	});
 
 	it("does not list where the file declares the name elsewhere too", () => {
