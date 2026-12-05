@@ -2172,7 +2172,12 @@ optional; rest; named; leading; twice; aliased; spread;`;
 		expect(argumentsAt(code, "maybe;")).toEqual(["T | undefined"]);
 
 		// A rest element that is no array.
-		expect(argumentsAt(code, "spread;")).toBeNull();
+		// A tuple spread by its name is its elements, as the checker has it.
+		expect(argumentsAt(code, "spread;")).toEqual([
+			"boolean",
+			"string",
+			"string",
+		]);
 		expect(argumentsAt(code, "variadic;")).toBeNull();
 	});
 

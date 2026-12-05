@@ -10195,6 +10195,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// The type a tuple's syntax denotes. The record's node is always the
     /// `TSTupleType` itself, whether or not a `readonly` operator wraps it.
+    /// What a rest element spreads, read through a name for a tuple:
+    /// `...Rest`, for `type Rest = [2, 3]`, spreads that tuple, as the
+    /// checker has it. Only a name already known to be one is read
+    /// through; any other spread is left as it is written.
+    fn spread_tuple(&self, type_id: u32) -> u32 {
+        let aliased = self.aliased_type(type_id);
+
+        if self.is_written_tuple(aliased) {
+            aliased
+        } else {
+            type_id
+        }
+    }
+
     /// Whether a type is a tuple's own record, with its elements and
     /// their markers to read, and no name that stands for one.
     fn is_written_tuple(&self, type_id: u32) -> bool {
@@ -10220,7 +10234,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // this one is and not where the one spread is.
         if size == 1 && ast.kind(ast.raw_list_item(list, 0)) == N_TS_REST_TYPE {
             let argument = self.rest_spread(ast.raw_list_item(list, 0));
-            let spread = self.convert(argument);
+            let converted = self.convert(argument);
+            let spread = self.spread_tuple(converted);
 
             if self.builder.type_field(spread, TY_FLAGS) == TYF_TYPE_PARAMETER {
                 return self.deferred(node);
@@ -10300,10 +10315,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             written_markers.push(marker);
             written.push(type_id);
 
+            let spread = if marker == TUPLE_ELEMENT_REST {
+                self.spread_tuple(type_id)
+            } else {
+                type_id
+            };
+
             // A tuple spread in is its elements, where it was written.
-            if marker == TUPLE_ELEMENT_REST && self.is_written_tuple(type_id) {
-                let inner = self.builder.type_field(type_id, TY_DATA0);
-                let marked = self.builder.type_field(type_id, TY_DATA1);
+            if marker == TUPLE_ELEMENT_REST && self.is_written_tuple(spread) {
+                let inner = self.builder.type_field(spread, TY_DATA0);
+                let marked = self.builder.type_field(spread, TY_DATA1);
                 let count = self.builder.pool_count(inner);
 
                 for j in 0..count {

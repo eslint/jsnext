@@ -12254,8 +12254,8 @@ export class TypesWalker {
 			size === 1 &&
 			reader.kind(reader.listItem(list, 0)) === N_TSRestType
 		) {
-			const spread = this.#convert(
-				this.#restSpread(reader.listItem(list, 0)),
+			const spread = this.#spreadTuple(
+				this.#convert(this.#restSpread(reader.listItem(list, 0))),
 			);
 
 			if (builder.typeField(spread, TY_FLAGS) === TYF_TYPE_PARAMETER) {
@@ -12335,10 +12335,13 @@ export class TypesWalker {
 			writtenMarkers.push(marker);
 			written.push(type);
 
+			const spread =
+				marker === TUPLE_ELEMENT_REST ? this.#spreadTuple(type) : type;
+
 			// A tuple spread in is its elements, where it was written.
-			if (marker === TUPLE_ELEMENT_REST && this.#isWrittenTuple(type)) {
-				const inner = builder.typeField(type, TY_DATA0);
-				const marked = builder.typeField(type, TY_DATA1);
+			if (marker === TUPLE_ELEMENT_REST && this.#isWrittenTuple(spread)) {
+				const inner = builder.typeField(spread, TY_DATA0);
+				const marked = builder.typeField(spread, TY_DATA1);
 				const count = builder.poolCount(inner);
 
 				for (let j = 0; j < count; j++) {
@@ -12398,6 +12401,20 @@ export class TypesWalker {
 			0,
 			this.#handle(node),
 		);
+	}
+
+	/**
+	 * What a rest element spreads, read through a name for a tuple:
+	 * `...Rest`, for `type Rest = [2, 3]`, spreads that tuple, as the
+	 * checker has it. Only a name already known to be one is read
+	 * through; any other spread is left as it is written.
+	 * @param type The type the rest element spreads.
+	 * @returns The tuple the name stands for, or the type as it was.
+	 */
+	#spreadTuple(type: number): number {
+		const aliased = this.#aliasedType(type);
+
+		return this.#isWrittenTuple(aliased) ? aliased : type;
 	}
 
 	/**

@@ -686,5 +686,39 @@
   {
     "main.ts": "export {};\ndeclare global { interface Settings { mine: 1 } }\ndeclare const s: Settings;\ns;",
     "script.ts": "interface Settings { [Symbol.toPrimitive](): void; theirs: 1; [k: string]: unknown }"
+  },
+  {
+    "main.ts": "export {};\ntype Rest = [2, 3];\ndeclare const t: [1, ...Rest];\nt; t.length; t[0]; t[1]; t[2];\ndeclare const i: [1, ...[2, 3]];\ni; i.length; i[1];"
+  },
+  {
+    "main.ts": "export {};\ntype Rest = [2, 3];\ntype Opt = [a?: 1, b?: 2];\ntype Var = [1, ...string[]];\ntype RO = readonly [7, 8];\ninterface NotTuple { length: 5 }\ndeclare const a: [...Rest, 4]; declare const b: [0, ...Rest, 4]; declare const c: [...Rest, ...Rest];\ndeclare const d: [0, ...Opt]; declare const e: [0, ...Var]; declare const f: [0, ...RO]; declare const g: readonly [0, ...Rest];\na; a.length; a[2]; b; b.length; b[3]; c; c.length; d; d.length; e; e.length; f; f.length; g; g.length;"
+  },
+  {
+    "main.ts": "export {};\ntype A = [2, 3];\ntype B = A;\ntype C = [1, ...B];\ntype G<T> = [T, T];\ndeclare const c: C; declare const d: [0, ...C]; declare const g: [0, ...G<string>]; declare const arr: [0, ...Array<number>]; declare const s: [0, ...string[]];\nc; c.length; d; d.length; d[2]; g; g.length; arr; arr.length; s; s.length;"
+  },
+  {
+    "main.ts": "export {};\nfunction f<T extends unknown[]>(x: [...T], y: [...T, 1], z: [0, ...T]) { x; x.length; y; y.length; z; z.length; z[0]; }\nf;"
+  },
+  {
+    "main.ts": "export {};\ntype Rest = [x: 2, y: 3];\ndeclare const t: [first: 1, ...rest: Rest];\nt; t.length; t[2];\ntype U = [1, 2] | [3];\ndeclare const u: [0, ...U]; u; u.length;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const t: [1, ...Later];\ntype Later = [2, 3];\nt; t.length; t[1];\ntype Uses = [0, ...Self2]; type Self2 = [9];\ndeclare const u: Uses; u; u.length;"
+  },
+  {
+    "main.ts": "export {};\ntype Rest = [2, 3]; type RO = readonly [7];\ndeclare const a: [...Rest]; declare const b: readonly [...Rest]; declare const c: [...RO]; declare const d: readonly [...RO];\na; a.length; b; b.length; c; c.length; d; d.length;"
+  },
+  {
+    "main.ts": "export {};\ntype Opt = [a?: 1]; type Var = [...string[]]; type V2 = [1, ...number[]];\ndeclare const a: [...Opt, 4]; declare const b: [...V2, ...V2]; declare const c: [0, ...Var, 1];\na; a.length; b; b.length; c; c.length;"
+  },
+  {
+    "main.ts": "import { Rest, type Gen } from \"./other\";\ndeclare const t: [1, ...Rest]; declare const g: [1, ...Gen<2>];\nt; t.length; g; g.length;",
+    "other.ts": "export type Rest = [2, 3];\nexport type Gen<T> = [T, T];"
+  },
+  {
+    "main.ts": "export {};\ntype Pair<T> = [T, T]; type Wrap<T extends unknown[]> = [0, ...T]; type Id<T> = T;\ndeclare const a: [1, ...Pair<2>]; declare const b: Wrap<[1, 2]>; declare const c: [0, ...Id<[5]>];\nfunction f<T>(p: [0, ...Pair<T>]) { p; p.length; }\na; a.length; b; b.length; c; c.length;\nnamespace N { export type T2 = [1, 2]; }\ndeclare const n: [0, ...N.T2]; n; n.length;\ninterface I extends Array<number> {}\ndeclare const i: [0, ...I]; i; i.length;"
+  },
+  {
+    "main.ts": "export {};\ntype R = [1, ...R2]; type R2 = [2, ...R3]; type R3 = [3];\ndeclare const r: R; r; r.length;\ntype Loop = [1, ...Loop];\ndeclare const l: Loop; l;\nfunction g(...args: [1, ...R3]) { args; args.length; }\nconst lit = [1, 2] as const; type L = typeof lit; declare const tl: [0, ...L]; tl; tl.length;"
   }
 ]

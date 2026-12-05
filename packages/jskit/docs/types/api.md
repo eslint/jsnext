@@ -560,9 +560,12 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       rest element, `length`, and then the array's other members.
       A tuple written into another, `[1, ...[2, 3]]`, is the three
       elements the checker flattens it into, with a `length` of `3`.
+      So is a tuple spread by its name, `[1, ...Rest]` for a
+      `type Rest = [2, 3]` written before it.
       Nothing is answered for a tuple whose rest element spreads
-      anything else but an array — a tuple by its name, `[1, ...Rest]`,
-      or `[...T, 1]`, which is whatever `T` stands for — nor for one
+      anything else but an array — a name declared after it, a name
+      for a union of tuples, or `[...T, 1]`, which is whatever `T`
+      stands for — nor for one
       whose elements the checker has to lay out again,
       `[...[1?], 2]`, nor the names of a
       literal under `as const` that is not all a variable is
