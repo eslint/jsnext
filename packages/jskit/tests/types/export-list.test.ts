@@ -289,6 +289,13 @@ export namespace Shape { export const unit = 1; }`;
 			meaningsOf(`export interface Shape {}
 export namespace Shape { export type Unit = 1; }`),
 		).toEqual(["Shape: type namespace"]);
+
+		// A value and a type besides, and one declaration that exports.
+		expect(
+			meaningsOf(`interface Tracker { a: 1 }
+declare namespace Tracker { type T = 1; }
+export declare const Tracker: { b: 2 };`),
+		).toEqual(["Tracker: unknown"]);
 	});
 
 	it("means what its exported declarations make it, where one is a value and another a type", () => {

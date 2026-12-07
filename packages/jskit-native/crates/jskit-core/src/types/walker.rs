@@ -4318,7 +4318,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         if kinds & DEFINES_NAMESPACE != 0 {
             let state = if value { 1 } else { self.namespace_state(symbol) };
 
-            if state == -1 {
+            // A value, a type, and a namespace, exported by one declaration.
+            if state == -1
+                || (value && type_too && kinds & DEFINES_BOTH == 0 && part != PART_WHOLE)
+            {
                 return 0;
             }
 

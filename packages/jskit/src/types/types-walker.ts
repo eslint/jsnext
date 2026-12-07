@@ -5465,7 +5465,11 @@ export class TypesWalker {
 	 * A namespace is a value exactly when something in it is, which its
 	 * declarations say. Where they do, the name is marked a namespace
 	 * and the other two bits are settled — neither, for a namespace of
-	 * types alone. Where they do not, nothing is claimed at all.
+	 * types alone. Where they do not, nothing is claimed at all. Nor is
+	 * anything where the name is a value by one declaration and a type
+	 * by another besides, and one declaration exports it: the export is
+	 * what its exported declarations make it, as above, and which of the
+	 * three those are is not read.
 	 * @param symbol The scope symbol ID.
 	 * @param part What the export exports of the name: `PART_WHOLE`, or
 	 *      what one declaration makes it.
@@ -5480,7 +5484,13 @@ export class TypesWalker {
 		if ((kinds & DEFINES_NAMESPACE) !== 0) {
 			const state = value ? 1 : this.#namespaceState(symbol);
 
-			if (state === -1) {
+			if (
+				state === -1 ||
+				(value &&
+					type &&
+					(kinds & DEFINES_BOTH) === 0 &&
+					part !== PART_WHOLE)
+			) {
 				return 0;
 			}
 
