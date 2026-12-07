@@ -1331,7 +1331,7 @@ export class Tokenizer {
 	private scanNumber(): void {
 		const source = this.source;
 		const start = this.pos;
-		let code = source.charCodeAt(this.pos);
+		const code = source.charCodeAt(this.pos);
 
 		this.kind = T_NUMBER;
 

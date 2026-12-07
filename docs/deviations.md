@@ -140,6 +140,15 @@ behavior directly.
 extent — the decoder was the only thing that adjusted it — so the scope graph
 never saw the other rule.
 
+**Visible to one rule:** `@typescript-eslint/triple-slash-reference` finds its
+directives with `sourceCode.getCommentsBefore(program)`. In a file that has
+statements, the two extents start at the same place, so the rule sees the same
+comments. In a file of nothing but comments — a generated `.d.ts` made only of
+`/// <reference … />` lines, for one — `espree`'s extent covers every comment,
+none comes before the `Program`, and the rule reports nothing where it reports
+each directive under `@typescript-eslint/parser`. The repository's own lint
+runs this rule through `eslintParser`, which is where this showed up.
+
 ### Function declarations in a class static block
 
 **Reference:** `espree` treats a function declaration at the top level of a

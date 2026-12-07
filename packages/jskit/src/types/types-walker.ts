@@ -10746,7 +10746,7 @@ export class TypesWalker {
 	 * @returns The constructor type's ID.
 	 */
 	#classType(node: number): number {
-		let memo = this.#nodeTypeMemo.get(node);
+		const memo = this.#nodeTypeMemo.get(node);
 
 		if (memo !== undefined) {
 			return memo;

@@ -10,7 +10,6 @@ import {
 	inferTypes,
 	parse,
 	toAST,
-	toTypeTree,
 	Types,
 	TypesBufferReader,
 	TYPE_INTRINSIC_COUNT,

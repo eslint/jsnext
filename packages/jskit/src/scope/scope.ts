@@ -397,6 +397,7 @@ export class Scope<TNode> {
 				}
 			} else {
 				// Every enclosing scope has to see a name it might not own.
+				// eslint-disable-next-line @typescript-eslint/no-this-alias -- walks the scope chain from here
 				let current: Scope<TNode> | null = this;
 
 				do {
@@ -549,6 +550,7 @@ export class Scope<TNode> {
 	 * @returns Nothing.
 	 */
 	detectEval(): void {
+		// eslint-disable-next-line @typescript-eslint/no-this-alias -- walks the scope chain from here
 		let current: Scope<TNode> | null = this;
 
 		this.directCallToEvalScope = true;

@@ -326,6 +326,7 @@ class Branch {
 	 * @returns `true` when the two can never both participate in a match.
 	 */
 	separatedFrom(other: Branch | null): boolean {
+		// eslint-disable-next-line @typescript-eslint/no-this-alias -- walks the parent chain from here
 		for (let self: Branch | null = this; self; self = self.parent) {
 			for (let node = other; node; node = node.parent) {
 				if (self.base === node.base && self !== node) {
