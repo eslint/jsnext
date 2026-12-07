@@ -603,17 +603,6 @@ const WIDENED_VALUES: readonly number[] = [
 	TYPE_BOOLEAN,
 ];
 
-/** The members every object has, a primitive among them. */
-const OBJECT_MEMBERS: readonly string[] = [
-	"constructor",
-	"toString",
-	"toLocaleString",
-	"valueOf",
-	"hasOwnProperty",
-	"isPrototypeOf",
-	"propertyIsEnumerable",
-];
-
 /**
  * What `#widenedValue()` answers for a function: an object type that is
  * not compared with any other, and is no type ID.
@@ -8802,40 +8791,6 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
-	 * Whether a primitive is no subtype of an object
-	 * `#isPlainRecord()` reads: the object has a member the primitive
-	 * has none of the name of, among those of the interface it is boxed
-	 * as and those every object has.
-	 * @param record The object's type ID.
-	 * @param primitive The primitive's type ID.
-	 * @returns `true` when a union keeps both.
-	 */
-	#standsApart(record: number, primitive: number): boolean {
-		const buffer = this.#buffer;
-		const names = this.propertyNamesById(primitive);
-
-		if (names === null) {
-			return false;
-		}
-
-		const first = buffer.typeField(record, TY_MEMBER_FIRST);
-		const count = buffer.typeField(record, TY_MEMBER_COUNT);
-
-		for (let member = first; member < first + count; member++) {
-			const name = buffer.string(buffer.memberField(member, TM_NAME));
-
-			if (
-				names.indexOf(name) === -1 &&
-				OBJECT_MEMBERS.indexOf(name) === -1
-			) {
-				return true;
-			}
-		}
-
-		return false;
-	}
-
-	/**
 	 * Whether a type is the empty object type, `{}`: an object type with
 	 * no member, no signature, and nothing its record leaves out.
 	 * @param type The type ID.
@@ -8894,15 +8849,16 @@ export class Types<TNode extends number = number> {
 	 * lists them: the primitives, then a class or an interface, then
 	 * `null` and `undefined`.
 	 *
-	 * The checker reduces the union by subtype, and a primitive is a
-	 * subtype of an object type with no member it lacks, `{}`, as one
-	 * object type may be of another. Neither is compared here, so an
+	 * The checker reduces the union by subtype, and one object type
+	 * may be a subtype of another. That is not compared here, so an
 	 * object type is listed only where it is the one type there is
 	 * besides `null` and `undefined` — but for an object literal of
-	 * plain values, `{ b: 1 }`, which stands beside a primitive that
-	 * lacks one of its members, and beside another written alike,
-	 * which is the same type. Two written unlike are each listed, as
-	 * `#widenedRecords()` has them.
+	 * plain values, `{ b: 1 }`, which stands beside a primitive, and
+	 * beside another written alike, which is the same type. A
+	 * primitive is never what the reduction drops, though it has every
+	 * member the literal has: `string | { length: number }` for a
+	 * `"x"` beside `{ length: 1 }`. Two literals written unlike are
+	 * each listed, as `#widenedRecords()` has them.
 	 *
 	 * The one comparison that needs no structure is with `{}`: every
 	 * type here but `null` and `undefined` is a subtype of it, so where
@@ -8910,8 +8866,8 @@ export class Types<TNode extends number = number> {
 	 * object literals of plain values, though, the checker reads a `{}`
 	 * as one of them, with every member to lack: `{ a?: undefined }`
 	 * beside an `{ a: 1 }`. That is answered where nothing else stands
-	 * with them but `null`, `undefined`, and the primitives each
-	 * literal stands apart from, which are listed first:
+	 * with them but `null`, `undefined`, and primitives, which are
+	 * listed first:
 	 * `number | { a?: undefined } | { a: number }`.
 	 * @param types The types, `null` when not known.
 	 * @returns The same types in order, `null` as it was given and where
@@ -8971,11 +8927,8 @@ export class Types<TNode extends number = number> {
 
 			if (this.#isPlainRecord(record, LOOKUP_DEPTH)) {
 				reduced &&=
-					ordered.every(primitive =>
-						this.#standsApart(record, primitive),
-					) &&
-					(object === TYPE_NONE ||
-						this.#isPlainRecord(object, LOOKUP_DEPTH));
+					object === TYPE_NONE ||
+					this.#isPlainRecord(object, LOOKUP_DEPTH);
 
 				plain = true;
 

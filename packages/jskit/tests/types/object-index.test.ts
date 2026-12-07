@@ -432,11 +432,8 @@ describe("an object literal's index signature", () => {
 			`{ [k]: { a: {} }, c: { a: [] } }`,
 			// One that holds more than plain values is not listed.
 			`{ [k]: [1], c: { a: {} } }`,
-			`{ [k]: { length: {} }, c: "s" }`,
 			`{ [k]: { b: { n: [1] } }, c: { d: 2 } }`,
 			`{ [k]: { b: { m() {} } }, c: { d: 2 } }`,
-			// A string may be a subtype of one of them.
-			`{ [k]: "s", a: { length: 1 }, c: { d: 2 } }`,
 			`{ [k]: 1, a: { b: 1 }, c: x }`,
 		]) {
 			expect(indexesOf(literal)).toEqual(["[string]: ?"]);
@@ -508,10 +505,16 @@ describe("an object literal's index signature", () => {
 			"[string]: bigint | { a?: undefined } | { a: { x: number } } | { a: { x?: undefined } }",
 		]);
 
+		// A primitive with every member a literal has is kept all the same.
+		expect(indexesOf(`{ [k]: {}, z: { length: 1 }, y: "s" }`)).toEqual([
+			"[string]: string | { length?: undefined } | { length: number }",
+		]);
+		expect(indexesOf(`{ [k]: {}, z: { toFixed: 1 }, y: 1 }`)).toEqual([
+			"[string]: number | { toFixed?: undefined } | { toFixed: number }",
+		]);
+
 		// Anything else beside them is compared by the checker.
 		for (const literal of [
-			`{ [k]: {}, z: { length: 1 }, y: "s" }`,
-			`{ [k]: {}, z: { toFixed: 1 }, y: 1 }`,
 			`{ [k]: {}, z: { a: 1 }, y: [1] }`,
 			`{ [k]: {}, z: { a: 1 }, y: x }`,
 			`{ [k]: {}, z: { a: 1 }, y: () => 1 }`,
@@ -521,19 +524,42 @@ describe("an object literal's index signature", () => {
 		}
 	});
 
-	it("declines an object literal a primitive may be a subtype of", () => {
+	it("keeps a primitive that has every member an object literal has", () => {
 		// A string has a `length`, and every value a `valueOf`.
-		for (const literal of [
-			`{ [k]: "s", a: { length: 1 } }`,
-			`{ [k]: 1, a: { toFixed: 1 } }`,
-			`{ [k]: true, a: { valueOf: 1 } }`,
-			`{ [k]: "s", a: { toString: 1, charAt: 2 } }`,
-		]) {
-			expect(indexesOf(literal)).toEqual(["[string]: ?"]);
-		}
-
+		expect(indexesOf(`{ [k]: "s", a: { length: 1 } }`)).toEqual([
+			"[string]: string | { length: number }",
+		]);
+		expect(indexesOf(`{ [k]: 1, a: { toFixed: 1 } }`)).toEqual([
+			"[string]: number | { toFixed: number }",
+		]);
+		expect(indexesOf(`{ [k]: true, a: { valueOf: 1 } }`)).toEqual([
+			"[string]: boolean | { valueOf: number }",
+		]);
+		expect(
+			indexesOf(`{ [k]: "s", a: { toString: 1, charAt: 2 } }`),
+		).toEqual(["[string]: string | { toString: number; charAt: number }"]);
 		expect(indexesOf(`{ [k]: "s", a: { length: 1, extra: 2 } }`)).toEqual([
 			"[string]: string | { length: number; extra: number }",
+		]);
+		expect(indexesOf(`{ [k]: { length: {} }, c: "s" }`)).toEqual([
+			"[string]: string | { length: {} }",
+		]);
+		expect(
+			indexesOf(`{ [k]: 1, a: { valueOf: undefined }, b: null }`),
+		).toEqual(["[string]: number | { valueOf: undefined } | null"]);
+
+		// And the literals beside it are read together as they are alone.
+		expect(
+			indexesOf(`{ [k]: "s", a: { length: 1 }, c: { d: 2 } }`),
+		).toEqual([
+			"[string]: string | { length: number; d?: undefined } | { d: number; length?: undefined }",
+		]);
+		expect(
+			indexesOf(
+				`{ [k]: "s", a: { length: { length: 1 } }, b: { length: {} } }`,
+			),
+		).toEqual([
+			"[string]: string | { length: { length: number } } | { length: { length?: undefined } }",
 		]);
 	});
 

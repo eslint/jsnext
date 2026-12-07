@@ -1878,5 +1878,11 @@
   },
   {
     "main.ts": "class C<T extends unknown[]> { m!: [0, ...T]; f(): [...T, 0] { throw 0; } }\ninterface I<T extends unknown[]> { m: [0, ...T] }\ndeclare const c: C<[1, 2]>;\ndeclare const i: I<[\"a\"]>;\ndeclare const s: C<string[]>;\nc.m; c.m[1]; c.m.length; c.f(); c.f()[2]; c.f().length; i.m; i.m[1]; i.m.length; s.m; s.m[1]; s.m.length;\nexport {};\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nconst a = { [k]: { length: {} }, c: \"s\" };\nconst b = { [k]: \"s\", a: { length: 1 }, c: { d: 2 } };\nconst c = { [k]: true, a: { valueOf: 1 } };\nconst d = { [k]: \"s\", a: { toString: 1, charAt: 2 } };\nconst e = { [k]: {}, z: { length: 1 }, y: \"s\" };\nconst f = { [k]: {}, z: { toFixed: 1 }, y: 1 };\nconst g = { [k]: \"s\", a: { length: 1 } };\nconst h = { [k]: 1, a: { toFixed: 1 } };\nconst i = { [k]: \"s\", a: { length: { length: 1 } }, b: { length: {} } };\nconst j = { [k]: 1, a: { valueOf: undefined }, b: null };\na; b; c; d; e; f; g; h; i; j;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const text: string;\ndeclare const num: number;\nconst a = { [text]: 'x', c: { length: 1 }, d: { length: 2 } };\nconst b = { [text]: 'x', c: { length: 1, a: { length: 1 } } };\nconst c = { [text]: 'x', c: { a: { length: 1 } }, d: { a: {} } };\nconst d = { [num]: 'x', 0: { length: 1 } };\nconst e = { [text]: 'x', c: { length: 1 }, d: undefined };\nconst f = { [text]: true, c: { valueOf: true }, d: 'x' };\nconst g = { [text]: 'x', c: { charAt: null } };\nconst h = { [text]: 1, c: { toFixed: 1, toString: 1, valueOf: 1 }, d: {} };\nconst i = { [text]: 'x', c: { length: 1 }, d: [1] };\nconst j = { [text]: 'x', c: { length: 1 }, d: () => 1 };\nconst k = { [text]: 'x', c: { length: 1 }, d: new Date() };\nconst l = { [text]: 'x', c: {} };\nconst m = { [text]: {}, c: 'x', d: 1 };\nconst n = { [text]: 'x' as const, c: { length: 1 } };\nconst o = { [text]: 'x', c: { length: 1 } as const };\nconst p = { [text]: 'x', c: { length: 1 }, d: { length: 1 } };\nconst q = { [text]: 1n, c: { toString: 1 }, d: { zzz: 1 }, e: {} };\nconst r = { [text]: 'x', c: { length: 1 }, ...{ z: 1 } };\na; b; c; d; e; f; g; h; i; j; k; l; m; n; o; p; q; r;\na[text]; b[text]; l[text];\n"
   }
 ]
