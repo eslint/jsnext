@@ -170,9 +170,17 @@ a; a[0]; a[1]; a.length; b; b[1]; c; d; e; f; f[1];`),
 		]);
 	});
 
-	it("leaves a union that holds anything else as it is written", () => {
+	it("spreads an interface that extends an array as the array", () => {
 		expect(
 			statements(`interface Strs extends Array<string> {}
+declare const a: [1, ...([2] | Strs)];
+a; a.length; a[0]; a[1];`),
+		).toEqual(["[1, 2] | [1, ...string[]]", "number", "1", "string | 2"]);
+	});
+
+	it("leaves a union that holds anything else as it is written", () => {
+		expect(
+			statements(`interface Strs extends Array<string> { [n: number]: "a" }
 declare const a: [1, ...([2] | Strs)];
 a; a.length; a[0]; a[1];`),
 		).toEqual(["[1, ...[2] | Strs]", "unknown", "1", "unknown"]);
@@ -275,15 +283,7 @@ declare const e: [1, ...[2, 3], ...[4]];
 declare const f: [1, ...string[]];
 function g<T extends unknown[]>(x: [0, ...T]) { return x.length; }
 a.length; b.length; c.length; d.length; new C<[1, 2]>().x.length; e.length; f.length;`),
-		).toEqual([
-			"unknown",
-			"unknown",
-			"unknown",
-			"unknown",
-			"unknown",
-			"4",
-			"number",
-		]);
+		).toEqual(["unknown", "unknown", "unknown", "3", "3", "4", "number"]);
 	});
 
 	it("turns the first union slowest where two are spread", () => {
@@ -336,7 +336,7 @@ h(1, 2);`),
 	it("is left as written where a constituent is no tuple or array", () => {
 		expect(
 			statements(`type W = [2] | Arr;
-interface Arr extends Array<number> {}
+interface Arr extends Array<number> { [n: number]: 1 }
 declare const f: [1, ...W];
 declare const g: [1, ...([2] | Arr)];
 f; f.length; g;`),

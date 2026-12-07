@@ -653,12 +653,21 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       literals, `[0, ...typeof t]` for a
       `const t = [1, 2] as const`, is `[0, 1, 2]`, where the
       constant is read nowhere it could be narrowed.
+      An interface or a class that extends an array spreads as the
+      array, `[0, ...Strs]` for an
+      `interface Strs extends Array<string> {}` being
+      `[0, ...string[]]`, and a tuple that spreads the parameter of
+      a generic alias is laid out with its arguments:
+      `Wrap<[1, 2]>`, for a
+      `type Wrap<T extends unknown[]> = [0, ...T]`, has a `length`
+      of `3`.
       Nothing is answered for a tuple whose rest element spreads
       anything else but an array — a union that holds anything but
-      tuples and arrays, or an array behind a name, an
-      interface that extends an array, an alias that spreads itself,
-      or `[...T, 1]`, which is whatever `T`
-      stands for — nor for one
+      tuples and arrays, an interface that extends an array through
+      another interface, with type parameters, or beside an index
+      signature or a second declaration, an alias that spreads
+      itself, or `[...T, 1]` inside the function `T` belongs to,
+      which is whatever `T` stands for — nor for one
       whose elements the checker has to lay out again,
       `[...[1?], 2]`, nor the names of a
       literal under `as const` that is not all a variable is

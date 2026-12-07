@@ -485,6 +485,26 @@ The rules are fixed and conservative. The ones worth knowing:
   array behind a name is spread as the array, alone or in a union:
   `[1, ...A]`, for `type A = string[]`, is `[1, ...string[]]`, which
   `#spreadArray()` reads through the names `#spreadTuple()` does.
+  An interface or a class that extends an array spreads as that
+  array too: `[0, ...Strs]`, for an
+  `interface Strs extends Array<string> {}`, is `[0, ...string[]]`,
+  and one that extends `ReadonlyArray` spreads the same. `#arrayBase()`
+  answers only where the name has one declaration, which is declared
+  before the tuple, extends the library's array and nothing else,
+  takes no type parameters, and writes no index signature of its own
+  — the checker reads the elements from that signature where there is
+  one. A tuple whose rest element spreads a type parameter is laid
+  out when the parameter is replaced: `Wrap<[1, 2]>`, for a
+  `type Wrap<T extends unknown[]> = [0, ...T]`, is `[0, 1, 2]`, and so
+  is the member of a class or an interface read through its
+  arguments. `#instantiate()` hands such a tuple to `#respread()`,
+  which writes the argument's elements in the rest's place with
+  markers of their own, and a member of the alias — its `length`, a
+  position — is read on the tuple its arguments make rather than on
+  the one it declares. It is left with the spread in place where the
+  argument is a union of tuples, has an optional element, whose
+  lengths the checker lists in an order of its own, or makes an
+  order the checker lays out again.
   Fixed elements may follow the rest in each tuple, so
   `[...([2] | string[]), 1]` is `[2, 1] | [...string[], 1]`.
   `#spreadTuples()` reads the union's constituents as `#union()`

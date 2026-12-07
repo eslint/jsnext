@@ -1,0 +1,209 @@
+/**
+ * @fileoverview A tuple whose rest element spreads what only its use
+ * settles: the type parameter of a generic alias, `Wrap<[1, 2]>` for a
+ * `type Wrap<T extends unknown[]> = [0, ...T]`, which is `[0, 1, 2]`;
+ * and an interface or a class that extends an array, `[0, ...Strs]` for
+ * an `interface Strs extends Array<string> {}`, which is
+ * `[0, ...string[]]`.
+ */
+
+import { describe, expect, it } from "vitest";
+import { analyze, inferTypes, parse, toAST, Types } from "../../src/index.js";
+
+/**
+ * The type of every expression statement of a program.
+ * @param code The program's text.
+ * @returns Each statement's type, as the queries print it.
+ */
+function statements(code: string): string[] {
+	const parsed = parse(code, { source: true });
+	const types = inferTypes(parsed, analyze(parsed, { sourceType: "module" }));
+	const queries = new Types(types, parsed);
+	const found: string[] = [];
+
+	for (const statement of toAST(parsed).body) {
+		if (statement.type === "ExpressionStatement") {
+			found.push(queries.typeToString(statement.expression as never));
+		}
+	}
+
+	return found;
+}
+
+describe("a tuple that spreads a generic alias's parameter", () => {
+	it("is the elements of the tuple the argument is", () => {
+		expect(
+			statements(`type Wrap<T extends readonly unknown[]> = [0, ...T];
+type Pre<T extends unknown[]> = [...T, 0];
+type Mid<T extends unknown[], U extends unknown[]> = [...T, 0, ...U];
+type Two = [1, 2];
+declare const a: Wrap<[1, 2]>;
+declare const b: Wrap<Two>;
+declare const c: Wrap<readonly [1, 2]>;
+declare const e: Wrap<Wrap<[5]>>;
+declare const f: Wrap<[]>;
+declare const g: Pre<[1, 2]>;
+declare const h: Mid<[1], [2, 3]>;
+a[1]; a[2]; a.length; b[2]; b.length; c[1]; c.length; e[1]; e[2]; e.length;
+f.length; g[2]; g.length; h[1]; h[3]; h.length;`),
+		).toEqual([
+			"1",
+			"2",
+			"3",
+			"2",
+			"3",
+			"1",
+			"3",
+			"0",
+			"5",
+			"3",
+			"1",
+			"0",
+			"3",
+			"0",
+			"3",
+			"4",
+		]);
+	});
+
+	it("keeps a rest element the argument has, and an array's", () => {
+		expect(
+			statements(`type Wrap<T extends unknown[]> = [0, ...T];
+type Pre<T extends unknown[]> = [...T, 0];
+declare const d: Wrap<[1, ...string[]]>;
+declare const i: Wrap<string[]>;
+declare const j: Pre<string[]>;
+d[1]; d[2]; d.length; i[1]; i.length; i.slice(0); j[0]; j.length;`),
+		).toEqual([
+			"1",
+			"string",
+			"number",
+			"string",
+			"number",
+			"(string | 0)[]",
+			"string | 0",
+			"number",
+		]);
+	});
+
+	it("is read by position where it is destructured", () => {
+		expect(
+			statements(`type Wrap<T extends unknown[]> = [0, ...T];
+declare const a: Wrap<[1, 2]>;
+const [x0, x1, x2] = a;
+x0; x1; x2;`),
+		).toEqual(["0", "1", "2"]);
+	});
+
+	it("is laid out for a member of a class or an interface", () => {
+		expect(
+			statements(`class C<T extends unknown[]> { m!: [0, ...T]; f(): [...T, 0] { throw 0; } }
+interface I<T extends unknown[]> { m: [0, ...T] }
+declare const c: C<[1, 2]>;
+declare const i: I<["a"]>;
+declare const s: C<string[]>;
+c.m; c.m[1]; c.m.length; c.f(); c.f()[2]; c.f().length; i.m; i.m[1]; i.m.length;
+s.m; s.m[1]; s.m.length;`),
+		).toEqual([
+			"[0, 1, 2]",
+			"1",
+			"3",
+			"[1, 2, 0]",
+			"0",
+			"3",
+			'[0, "a"]',
+			'"a"',
+			"2",
+			"[0, ...string[]]",
+			"string",
+			"number",
+		]);
+	});
+
+	it("claims nothing where the checker lays the tuple out again", () => {
+		expect(
+			statements(`type Wrap<T extends unknown[]> = [0, ...T];
+type Opt<T extends unknown[]> = [0?, ...T];
+type Twice<T extends unknown[]> = [...T, ...T];
+declare const a: Wrap<[1] | [2, 3]>;
+declare const b: Wrap<[1?]>;
+declare const c: Opt<[1]>;
+declare const d: Twice<[1, ...string[]]>;
+a[1]; a.length; b[1]; b.length; c[1]; c.length; d[1]; d.length; a[0]; c[0];`),
+		).toEqual([
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+			"0",
+			"0 | undefined",
+		]);
+	});
+});
+
+describe("a tuple that spreads an interface that extends an array", () => {
+	it("spreads the array the interface or the class extends", () => {
+		expect(
+			statements(`interface Strs extends Array<string> {}
+interface Nums extends ReadonlyArray<number> { extra: 1 }
+class K extends Array<boolean> { more = 1 }
+interface Two extends Array<string> { 0: "x" }
+declare const a: [0, ...Strs];
+declare const b: [0, ...Nums];
+declare const c: [0, ...K];
+declare const d: [...Strs, 0];
+declare const e: [0, ...Two];
+declare const f: readonly [0, ...Strs];
+a; a[1]; a.length; b; b[1]; c; c[1]; d; d[0]; e; e[1]; f; f[1];`),
+		).toEqual([
+			"[0, ...string[]]",
+			"string",
+			"number",
+			"[0, ...number[]]",
+			"number",
+			"[0, ...boolean[]]",
+			"boolean",
+			"[...string[], 0]",
+			"string | 0",
+			"[0, ...string[]]",
+			"string",
+			"readonly [0, ...string[]]",
+			"string",
+		]);
+	});
+
+	it("is left as written where the elements are read from elsewhere", () => {
+		expect(
+			statements(`interface Ix extends Array<string> { [n: number]: "a" }
+interface M extends Array<string> {}
+interface M { extra: 1 }
+interface Strs extends Array<string> {}
+interface Sub extends Strs {}
+interface G<T> extends Array<T> {}
+interface Both extends Array<string>, Strs {}
+class KI extends Array<boolean> { [n: number]: true }
+class KG<T> extends Array<T> {}
+class KM extends Array<boolean> {}
+interface KM { extra: 1 }
+interface Mine<T> { a: T }
+interface Other extends Mine<string> {}
+declare const a: [0, ...Ix];
+declare const b: [0, ...M];
+declare const c: [0, ...Sub];
+declare const d: [0, ...G<1>];
+declare const e: [0, ...Both];
+declare const f: [0, ...KI];
+declare const g: [0, ...KG<1>];
+declare const h: [0, ...KM];
+declare const i: [0, ...Other];
+declare const j: [0, ...Late];
+interface Late extends Array<string> {}
+declare const k: [0, ...G];
+a[1]; b[1]; c[1]; d[1]; e[1]; f[1]; g[1]; h[1]; i[1]; j[1]; k[1]; a.length; a;`),
+		).toEqual([...new Array(12).fill("unknown"), "[0, ...Ix]"]);
+	});
+});

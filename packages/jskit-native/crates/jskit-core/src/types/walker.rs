@@ -8277,6 +8277,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 return self.intersection(&parts, 0, false);
             }
 
+            // A tuple spread into a tuple is its elements, as when written.
+            if self.is_written_tuple(type_id) {
+                let flat = self.respread(type_id, &parts);
+
+                if flat != TYPE_NONE {
+                    return flat;
+                }
+            }
+
             let symbol = self.builder.type_field(type_id, TY_SYMBOL);
             let handle = self.builder.type_field(type_id, TY_NODE);
             let list = self.builder.pool_list(&parts);
@@ -8979,6 +8988,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 }
 
                 return self.foreign_reference_member(type_id, symbol - 1, name, depth);
+            }
+
+            // A generic alias for a tuple is read as the tuple its arguments
+            // make, whose length and positions are not the ones written.
+            if shape == TYS_REFERENCE && self.builder.type_field(type_id, TY_DATA0) != 0 {
+                let whole = self.builder.type_field(type_id, TY_DATA1);
+
+                if self.is_written_tuple(whole) {
+                    return self.named_member(whole, name, depth - 1);
+                }
             }
 
             let declared = self.builder.declared_type(target - 1);
@@ -11049,6 +11068,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return type_id;
         }
 
+        // An interface or a class that extends an array spreads as one.
+        let base = self.array_base(named);
+
+        if base != TYPE_NONE {
+            return self.array_type(base, node, false);
+        }
+
         let shape = self.builder.type_field(named, TY_SHAPE);
         let pool = self.builder.type_field(named, TY_DATA0);
 
@@ -11065,6 +11091,174 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let inner = self.builder.pool_item(pool, 0);
 
         self.array_type(inner, node, false)
+    }
+
+    /// The element type of the array an interface or a class extends, for
+    /// a rest element that spreads one: `...Strs`, for an
+    /// `interface Strs extends Array<string> {}`, is `...string[]`, and a
+    /// read-only array's is the same. Only where the one declaration of
+    /// the name extends the array and nothing else, takes no type
+    /// parameters, and writes no index signature of its own, which is what
+    /// the checker would read the elements from instead.
+    fn array_base(&self, type_id: u32) -> u32 {
+        let ast = self.ast;
+        let shape = self.builder.type_field(type_id, TY_SHAPE);
+        let symbol = self.builder.type_field(type_id, TY_SYMBOL);
+
+        if (shape & (TYS_CLASS | TYS_INTERFACE)) == 0 || (shape & TYS_REFERENCE) != 0 || symbol == 0
+        {
+            return TYPE_NONE;
+        }
+
+        let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
+
+        if target == 0
+            || self.builder.declared_type(target - 1) != type_id
+            || self.shared_interfaces.contains_key(&(target - 1))
+        {
+            return TYPE_NONE;
+        }
+
+        let defs_pool = scope_symbol_field(self.scope_words, target - 1, V_DEFINITIONS);
+
+        if scope_list_count(self.scope_words, defs_pool) != 1 {
+            return TYPE_NONE;
+        }
+
+        let def = scope_list_item(self.scope_words, defs_pool, 0);
+        let node = self.node_at(scope_definition_field(self.scope_words, def, D_NODE));
+        let kind = ast.kind(node);
+
+        if (kind != N_TS_INTERFACE_DECLARATION && kind != N_CLASS_DECLARATION)
+            || self.type_parameters(node) != 0
+        {
+            return TYPE_NONE;
+        }
+
+        let body = ast.field(
+            node,
+            if kind == N_TS_INTERFACE_DECLARATION {
+                NODE_B
+            } else {
+                NODE_C
+            },
+        );
+        let list = ast.field(body, NODE_A);
+
+        for i in 0..ast.raw_list_size(list) {
+            if ast.kind(ast.raw_list_item(list, i)) == N_TS_INDEX_SIGNATURE {
+                return TYPE_NONE;
+            }
+        }
+
+        let bases = self.builder.type_field(type_id, TY_DATA0);
+
+        if bases == 0 || self.builder.pool_count(bases) != 1 {
+            return TYPE_NONE;
+        }
+
+        let base = self.builder.pool_item(bases, 0);
+
+        // The base is named, `Array<string>`, and is the library's.
+        if base < TYPE_INTRINSIC_COUNT || !self.is_lib_type(base, &["Array", "ReadonlyArray"]) {
+            return TYPE_NONE;
+        }
+
+        let pool = self.builder.type_field(base, TY_DATA0);
+
+        if pool != 0 && self.builder.pool_count(pool) == 1 {
+            self.builder.pool_item(pool, 0)
+        } else {
+            TYPE_NONE
+        }
+    }
+
+    /// A tuple whose rest element has come to spread a tuple, laid out as
+    /// the checker lays it out: `[0, ...T]`, once `T` is `[1, 2]`, is
+    /// `[0, 1, 2]`. That is what the arguments of a generic alias make
+    /// of the tuple it names, `Wrap<[1, 2]>`. `TYPE_NONE` where no
+    /// element spreads a tuple, one spread has an optional element —
+    /// whose lengths the checker lists in an order of its own — or the
+    /// elements come in an order the checker lays out again.
+    fn respread(&mut self, type_id: u32, parts: &[u32]) -> u32 {
+        let list = self.tuple_list(type_id);
+        let mut elements: Vec<u32> = Vec::new();
+        let mut markers: Vec<u32> = Vec::new();
+        let mut spreads = false;
+
+        for (i, &part) in parts.iter().enumerate() {
+            let at = i as u32;
+
+            if !self.tuple_rest(type_id, list, at) {
+                elements.push(part);
+                markers.push(if self.tuple_optional(type_id, list, at) {
+                    TUPLE_ELEMENT_OPTIONAL
+                } else {
+                    TUPLE_ELEMENT_FIXED
+                });
+                continue;
+            }
+
+            let spread = self.aliased_type(part);
+
+            if !self.is_written_tuple(spread) {
+                elements.push(part);
+                markers.push(TUPLE_ELEMENT_REST);
+                continue;
+            }
+
+            let inner = self.builder.type_field(spread, TY_DATA0);
+            let inner_list = self.tuple_list(spread);
+            let count = if inner == 0 {
+                0
+            } else {
+                self.builder.pool_count(inner)
+            };
+
+            for j in 0..count {
+                if self.tuple_optional(spread, inner_list, j) {
+                    return TYPE_NONE;
+                }
+
+                elements.push(self.builder.pool_item(inner, j));
+                markers.push(if self.tuple_rest(spread, inner_list, j) {
+                    TUPLE_ELEMENT_REST
+                } else {
+                    TUPLE_ELEMENT_FIXED
+                });
+            }
+
+            spreads = true;
+        }
+
+        if !spreads {
+            return TYPE_NONE;
+        }
+
+        let mut optional = false;
+        let mut rest = false;
+
+        for &marker in &markers {
+            if marker == TUPLE_ELEMENT_FIXED {
+                if optional {
+                    return TYPE_NONE;
+                }
+            } else if rest {
+                return TYPE_NONE;
+            } else if marker == TUPLE_ELEMENT_REST {
+                rest = true;
+            } else {
+                optional = true;
+            }
+        }
+
+        let shape = self.builder.type_field(type_id, TY_SHAPE);
+        let handle = self.builder.type_field(type_id, TY_NODE);
+        let pool = self.builder.pool_list(&elements);
+        let marked = self.builder.pool_list(&markers);
+
+        self.builder
+            .add_type(TYF_OBJECT, shape, 0, pool, marked, 0, 0, handle)
     }
 
     /// What the name a rest element spreads stands for, through every

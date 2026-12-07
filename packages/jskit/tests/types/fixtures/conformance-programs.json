@@ -1863,5 +1863,20 @@
   },
   {
     "main.ts": "export {};\nfunction over(a: string): 1;\nfunction over(a: number, b: boolean): 2;\nfunction over(a: any): any { return a; }\nfunction r(a: string, ...rest: number[]): 2 { return 2; }\ndeclare function opt(a: string, b?: number, ...rest: boolean[]): 3;\ninterface I { m(a: string): 1; m(a: number): 2 }\ndeclare const i: I;\nconst bound = over.bind(null);\nbound(\"a\"); bound(1, true); over.bind(null)(1, true); over.bind(null, 1)(true); over.bind(null, 1, true)();\nr.bind(null, \"a\")(1, 2); r.bind(null, \"a\", 1)(); opt.bind(null, \"a\")(1, true); opt.bind(null, \"a\", 1)(true);\ni.m.bind(i)(1); i.m.bind(i, 1)();\ndeclare function f(a: string): 1;\nf.bind(null, \"a\")();\n"
+  },
+  {
+    "main.ts": "interface Strs extends Array<string> {}\ninterface Nums extends ReadonlyArray<number> { extra: 1 }\nclass K extends Array<boolean> { more = 1 }\ninterface Two extends Array<string> { 0: \"x\" }\ndeclare const a: [0, ...Strs];\ndeclare const b: [0, ...Nums];\ndeclare const c: [0, ...K];\ndeclare const d: [...Strs, 0];\ndeclare const e: [0, ...Two];\ndeclare const f: readonly [0, ...Strs];\na; a[1]; a.length; b; b[1]; c; c[1]; d; d[0]; e; e[1]; f; f[1];\nexport {};\n"
+  },
+  {
+    "main.ts": "interface Ix extends Array<string> { [n: number]: \"a\" }\ninterface M extends Array<string> {}\ninterface M { extra: 1 }\ninterface Strs extends Array<string> {}\ninterface Sub extends Strs {}\ninterface G<T> extends Array<T> {}\ninterface Both extends Array<string>, Strs {}\nclass KI extends Array<boolean> { [n: number]: true }\nclass KG<T> extends Array<T> {}\nclass KM extends Array<boolean> {}\ninterface KM { extra: 1 }\ninterface Mine<T> { a: T }\ninterface Other extends Mine<string> {}\ndeclare const a: [0, ...Ix];\ndeclare const b: [0, ...M];\ndeclare const c: [0, ...Sub];\ndeclare const d: [0, ...G<1>];\ndeclare const e: [0, ...Both];\ndeclare const f: [0, ...KI];\ndeclare const g: [0, ...KG<1>];\ndeclare const h: [0, ...KM];\ndeclare const i: [0, ...Other];\ndeclare const j: [0, ...Late];\ninterface Late extends Array<string> {}\ndeclare const k: [0, ...G];\na[1]; b[1]; c[1]; d[1]; e[1]; f[1]; g[1]; h[1]; i[1]; j[1]; k[1]; a.length;\nexport {};\n"
+  },
+  {
+    "main.ts": "type Wrap<T extends readonly unknown[]> = [0, ...T];\ntype Pre<T extends unknown[]> = [...T, 0];\ntype Mid<T extends unknown[], U extends unknown[]> = [...T, 0, ...U];\ntype Two = [1, 2];\ndeclare const a: Wrap<[1, 2]>;\ndeclare const b: Wrap<Two>;\ndeclare const c: Wrap<readonly [1, 2]>;\ndeclare const d: Wrap<[1, ...string[]]>;\ndeclare const e: Wrap<Wrap<[5]>>;\ndeclare const f: Wrap<[]>;\ndeclare const g: Pre<[1, 2]>;\ndeclare const h: Mid<[1], [2, 3]>;\ndeclare const i: Wrap<string[]>;\ndeclare const j: Pre<string[]>;\na[1]; a[2]; a.length; b[2]; b.length; c[1]; c.length; d[1]; d[2]; d.length; e[1]; e[2]; e.length; f.length; g[2]; g.length; h[1]; h[3]; h.length; i[1]; i.length; i.slice(0); j[0]; j.length;\nconst [x0, x1, x2] = a;\nx0; x1; x2;\nexport {};\n"
+  },
+  {
+    "main.ts": "type Wrap<T extends unknown[]> = [0, ...T];\ntype Opt<T extends unknown[]> = [0?, ...T];\ntype Twice<T extends unknown[]> = [...T, ...T];\ndeclare const a: Wrap<[1] | [2, 3]>;\ndeclare const b: Wrap<[1?]>;\ndeclare const c: Opt<[1]>;\ndeclare const d: Twice<[1, ...string[]]>;\ndeclare const e: Twice<string[]>;\nfunction f<T extends unknown[]>(x: Wrap<T>) { return x.length; }\na[1]; a.length; b[1]; b.length; c[1]; c.length; d[1]; d.length; e.length; a[0]; c[0];\nexport {};\n"
+  },
+  {
+    "main.ts": "class C<T extends unknown[]> { m!: [0, ...T]; f(): [...T, 0] { throw 0; } }\ninterface I<T extends unknown[]> { m: [0, ...T] }\ndeclare const c: C<[1, 2]>;\ndeclare const i: I<[\"a\"]>;\ndeclare const s: C<string[]>;\nc.m; c.m[1]; c.m.length; c.f(); c.f()[2]; c.f().length; i.m; i.m[1]; i.m.length; s.m; s.m[1]; s.m.length;\nexport {};\n"
   }
 ]

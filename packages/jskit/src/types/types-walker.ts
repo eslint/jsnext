@@ -10078,6 +10078,15 @@ export class TypesWalker {
 				return this.#intersection(parts, 0, false);
 			}
 
+			// A tuple spread into a tuple is its elements, as when written.
+			if (this.#isWrittenTuple(type)) {
+				const flat = this.#respread(type, parts);
+
+				if (flat !== TYPE_NONE) {
+					return flat;
+				}
+			}
+
 			const made = builder.addType(
 				flags,
 				shape,
@@ -10554,6 +10563,21 @@ export class TypesWalker {
 					name,
 					depth,
 				);
+			}
+
+			/*
+			 * A generic alias for a tuple is read as the tuple its arguments
+			 * make, whose length and positions are not the ones written.
+			 */
+			if (
+				shape === TYS_REFERENCE &&
+				builder.typeField(type, TY_DATA0) !== 0
+			) {
+				const whole = builder.typeField(type, TY_DATA1);
+
+				if (this.#isWrittenTuple(whole)) {
+					return this.#namedMember(whole, name, depth - 1);
+				}
 			}
 
 			return this.#applied(
@@ -13646,6 +13670,13 @@ export class TypesWalker {
 			return type;
 		}
 
+		// An interface or a class that extends an array spreads as one.
+		const base = this.#arrayBase(named);
+
+		if (base !== TYPE_NONE) {
+			return this.#arrayType(base, node);
+		}
+
 		const shape = builder.typeField(named, TY_SHAPE);
 		const pool = builder.typeField(named, TY_DATA0);
 
@@ -13659,6 +13690,193 @@ export class TypesWalker {
 		return (shape & TYS_READONLY) === 0
 			? named
 			: this.#arrayType(builder.poolItem(pool, 0), node);
+	}
+
+	/**
+	 * The element type of the array an interface or a class extends, for
+	 * a rest element that spreads one: `...Strs`, for an
+	 * `interface Strs extends Array<string> {}`, is `...string[]`, and a
+	 * read-only array's is the same. Only where the one declaration of
+	 * the name extends the array and nothing else, takes no type
+	 * parameters, and writes no index signature of its own, which is what
+	 * the checker would read the elements from instead.
+	 * @param type The declared type's ID.
+	 * @returns The element type ID, or `TYPE_NONE` for any other type.
+	 */
+	#arrayBase(type: number): number {
+		const builder = this.#builder;
+		const reader = this.#reader;
+		const scope = this.#scope;
+		const shape = builder.typeField(type, TY_SHAPE);
+		const symbol = builder.typeField(type, TY_SYMBOL);
+
+		if (
+			(shape & (TYS_CLASS | TYS_INTERFACE)) === 0 ||
+			(shape & TYS_REFERENCE) !== 0 ||
+			symbol === 0
+		) {
+			return TYPE_NONE;
+		}
+
+		const target = builder.symbolField(symbol - 1, SY_TARGET);
+
+		if (
+			target === 0 ||
+			builder.declaredType(target - 1) !== type ||
+			this.#sharedInterfaces.has(target - 1)
+		) {
+			return TYPE_NONE;
+		}
+
+		const defs = scope.listItems(
+			scope.symbolField(target - 1, V_DEFINITIONS),
+		);
+
+		if (defs.length !== 1) {
+			return TYPE_NONE;
+		}
+
+		const node = this.#nodeAt(scope.definitionField(defs[0], D_NODE));
+		const kind = reader.kind(node);
+
+		if (
+			(kind !== N_TSInterfaceDeclaration &&
+				kind !== N_ClassDeclaration) ||
+			this.#typeParameters(node) !== 0
+		) {
+			return TYPE_NONE;
+		}
+
+		const list = reader.field(
+			reader.field(
+				node,
+				kind === N_TSInterfaceDeclaration ? NODE_B : NODE_C,
+			),
+			NODE_A,
+		);
+		const size = reader.listSize(list);
+
+		for (let i = 0; i < size; i++) {
+			if (reader.kind(reader.listItem(list, i)) === N_TSIndexSignature) {
+				return TYPE_NONE;
+			}
+		}
+
+		const bases = builder.typeField(type, TY_DATA0);
+
+		if (bases === 0 || builder.poolCount(bases) !== 1) {
+			return TYPE_NONE;
+		}
+
+		const base = builder.poolItem(bases, 0);
+
+		// The base is named, `Array<string>`, and is the library's.
+		if (base < TYPE_INTRINSIC_COUNT) {
+			return TYPE_NONE;
+		}
+
+		const named = this.#libTypeName(base);
+
+		if (named !== "Array" && named !== "ReadonlyArray") {
+			return TYPE_NONE;
+		}
+
+		const pool = builder.typeField(base, TY_DATA0);
+
+		return pool !== 0 && builder.poolCount(pool) === 1
+			? builder.poolItem(pool, 0)
+			: TYPE_NONE;
+	}
+
+	/**
+	 * A tuple whose rest element has come to spread a tuple, laid out as
+	 * the checker lays it out: `[0, ...T]`, once `T` is `[1, 2]`, is
+	 * `[0, 1, 2]`. That is what the arguments of a generic alias make
+	 * of the tuple it names, `Wrap<[1, 2]>`.
+	 * @param type The tuple as it was written.
+	 * @param parts What each of its elements has become.
+	 * @returns The tuple's type ID, or `TYPE_NONE` where no element
+	 *      spreads a tuple, one spread has an optional element — whose
+	 *      lengths the checker lists in an order of its own — or the
+	 *      elements come in an order the checker lays out again.
+	 */
+	#respread(type: number, parts: number[]): number {
+		const builder = this.#builder;
+		const list = this.#tupleList(type);
+		const elements: number[] = [];
+		const markers: number[] = [];
+		let spreads = false;
+
+		for (let i = 0; i < parts.length; i++) {
+			if (!this.#tupleRest(type, list, i)) {
+				elements.push(parts[i]);
+				markers.push(
+					this.#tupleOptional(type, list, i)
+						? TUPLE_ELEMENT_OPTIONAL
+						: TUPLE_ELEMENT_FIXED,
+				);
+				continue;
+			}
+
+			const spread = this.#aliasedType(parts[i]);
+
+			if (!this.#isWrittenTuple(spread)) {
+				elements.push(parts[i]);
+				markers.push(TUPLE_ELEMENT_REST);
+				continue;
+			}
+
+			const inner = builder.typeField(spread, TY_DATA0);
+			const innerList = this.#tupleList(spread);
+			const count = inner === 0 ? 0 : builder.poolCount(inner);
+
+			for (let j = 0; j < count; j++) {
+				if (this.#tupleOptional(spread, innerList, j)) {
+					return TYPE_NONE;
+				}
+
+				elements.push(builder.poolItem(inner, j));
+				markers.push(
+					this.#tupleRest(spread, innerList, j)
+						? TUPLE_ELEMENT_REST
+						: TUPLE_ELEMENT_FIXED,
+				);
+			}
+
+			spreads = true;
+		}
+
+		if (!spreads) {
+			return TYPE_NONE;
+		}
+
+		let optional = false;
+		let rest = false;
+
+		for (let i = 0; i < markers.length; i++) {
+			if (markers[i] === TUPLE_ELEMENT_FIXED) {
+				if (optional) {
+					return TYPE_NONE;
+				}
+			} else if (rest) {
+				return TYPE_NONE;
+			} else if (markers[i] === TUPLE_ELEMENT_REST) {
+				rest = true;
+			} else {
+				optional = true;
+			}
+		}
+
+		return builder.addType(
+			TYF_OBJECT,
+			builder.typeField(type, TY_SHAPE),
+			0,
+			builder.poolList(elements),
+			builder.poolList(markers),
+			0,
+			0,
+			builder.typeField(type, TY_NODE),
+		);
 	}
 
 	/**
