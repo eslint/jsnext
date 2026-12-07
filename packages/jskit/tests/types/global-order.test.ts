@@ -717,12 +717,12 @@ describe("what a file itself adds to a global other files declare", () => {
 			]),
 		).toEqual(["unknown"]);
 
-		// A parameter typed as a literal, which is tried first.
+		// A parameter typed as a literal, which is tried first, is read.
 		expect(
 			types(block('m(a: "x"): 2', "s.m;"), [
 				"interface Settings { m(a: string): 1 }",
 			]),
-		).toEqual(["unknown"]);
+		).toEqual(['{ (string): 1; ("x"): 2; }']);
 
 		// Two scripts, or another module's block, that write it too.
 		expect(
@@ -745,8 +745,9 @@ describe("what a file itself adds to a global other files declare", () => {
 			]),
 		).toEqual(["unknown"]);
 
-		// A generic interface whose type parameters are named otherwise,
-		// and a parameter a type argument makes a literal.
+		// A generic interface whose type parameters are named otherwise.
+		// A parameter a type argument makes a literal is not written as
+		// one, so the block's signature is still tried first.
 		expect(
 			types(
 				"export {};\ndeclare global { interface Box<U> { m(a: string): U; p: U } }\ndeclare const s: Box<5>; s.m; s.p;",
@@ -758,7 +759,7 @@ describe("what a file itself adds to a global other files declare", () => {
 				"export {};\ndeclare global { interface Box<T> { m(a: number): 2 } }\ndeclare const s: Box<1>; s.m(1);",
 				["interface Box<T> { m(a: T): 1 }"],
 			),
-		).toEqual(["unknown"]);
+		).toEqual(["2"]);
 
 		// The library's interface.
 		expect(

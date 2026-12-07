@@ -157,8 +157,11 @@ package, or imported from a file — the same three-way provenance
 
     The checker tries a signature with a parameter written as a literal
     — `on(event: "close")` — before every other, and only the
-    declaration's own text says which those are, so a function or a
-    method that has one in any buffer is not typed. Neither is a method
+    declaration's own text says which those are, so each buffer says
+    it of its own signatures and the function is typed with them in
+    that order. A function the file itself declares in
+    `declare global` under the name adds its signatures after the
+    buffers'. Not typed is a method
     a class declares in one buffer and an interface in another, a
     property two of the declarations write, or a member two of them
     inherit with different types. Every other merge is typed by none of
@@ -456,12 +459,9 @@ What to know before reaching for it:
   is one that two blocks of one script both declare, in the blocks'
   order, unless a block lists what it exports, `export { f }`. A
   variable or a class two declare is not joined, and neither is a
-  deprecated function, one a block also declares a namespace or a
-  type under, or one with a parameter typed as a literal that two
-  scripts declare: the checker tries such a signature first, and
-  only the script that writes it can say which those are. Two blocks
-  of one script are read by that script, so there the function is
-  joined.
+  deprecated function, or one a block also declares a namespace or a
+  type under. A signature with a parameter typed as a literal is
+  tried first, as the checker tries it, whichever script writes it.
 - **A package that declares itself with `declare module "name"`** has no
   file a specifier resolves to, and is not read. `@types/node` is the
   common case.

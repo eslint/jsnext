@@ -2929,6 +2929,92 @@ export class TypesWalker {
 	}
 
 	/**
+	 * The function the file's own `declare global` blocks declare under
+	 * a name the standard library or a script given declares too. The
+	 * declarations merge, so the name is neither's alone.
+	 * @param name The name.
+	 * @returns The type ID; `TYPE_NONE` where the blocks declare a
+	 *      function that is not read, or more than a function; and
+	 *      `undefined` where they declare no function under the name.
+	 */
+	#ownFunctionBeside(name: string): number | undefined {
+		const own = this.#ownGlobalNames();
+
+		if (own === null || own.get(name) === undefined) {
+			return undefined;
+		}
+
+		const scope = this.#scope;
+		const parts = this.#ownGlobalParts.get(name)!;
+		let some = false;
+		let every = true;
+
+		for (let i = 0; i < parts.length; i++) {
+			if (parts[i] === -1) {
+				every = false;
+				continue;
+			}
+
+			const defs = scope.listItems(
+				scope.symbolField(parts[i], V_DEFINITIONS),
+			);
+			let functions = 0;
+
+			for (let j = 0; j < defs.length; j++) {
+				if (
+					scope.definitionField(defs[j], D_TYPE) ===
+					this.#functionCode
+				) {
+					functions++;
+				}
+			}
+
+			some ||= functions !== 0;
+			every &&= functions !== 0 && functions === defs.length;
+		}
+
+		if (!some) {
+			return undefined;
+		}
+
+		if (!every || this.#globalBlockLists()) {
+			return TYPE_NONE;
+		}
+
+		if (parts.length !== 1) {
+			return this.#blockFunction(parts);
+		}
+
+		return this.#isDeprecatedSymbol(parts[0])
+			? TYPE_NONE
+			: this.#builder.symbolType(parts[0]);
+	}
+
+	/**
+	 * A global the standard library or the scripts given declare, beside
+	 * what the file's own `declare global` blocks declare under its
+	 * name. A function there and a function here are one function with
+	 * the signatures of both, theirs first, since the library and every
+	 * script are bound before any block.
+	 * @param name The global's name.
+	 * @param theirs The type ID of what the others declare.
+	 * @returns The type ID: `theirs` where the blocks declare no
+	 *      function under the name, and `TYPE_NONE` where the two are
+	 *      not joined.
+	 */
+	#besideOwn(name: string, theirs: number): number {
+		const ours = this.#ownFunctionBeside(name);
+
+		if (ours === undefined) {
+			return theirs;
+		}
+
+		return ours === TYPE_NONE || theirs === TYPE_NONE
+			? TYPE_NONE
+			: this.#joinedOverloads([theirs, ours]);
+	}
+
+	/**
 	 * Whether one of the file's `declare global` blocks lists its
 	 * exports, with `export { }`, `export * from`, `export =`, or
 	 * `export default`: what such a block declares without `export` is
@@ -10167,6 +10253,11 @@ export class TypesWalker {
 			if (ordered !== undefined) {
 				const moved: number[] = [];
 
+				// A signature that lists itself does so again.
+				if (ordered.length === 1 && ordered[0] === type) {
+					moved.push(made);
+				}
+
 				for (let i = 0; i < ordered.length; i++) {
 					for (let j = 0; j < count; j++) {
 						if (builder.poolItem(pool, j) === ordered[i]) {
@@ -15230,6 +15321,19 @@ export class TypesWalker {
 			this.#builder.setParameterMarkers(type, markers);
 		}
 
+		/*
+		 * A parameter whose type is written as a literal puts a
+		 * declaration's signature ahead of every other declaration's, and
+		 * only this text says it is written so: the record has the same
+		 * type for `typeof c`. So such a signature lists itself as the
+		 * order it is tried in, which a file that joins it to another
+		 * file's reads.
+		 */
+		if (this.#hasLiteralParameter(type)) {
+			this.#candidates.set(type, [type]);
+			this.#builder.setCallOrder(type, this.#builder.poolList([type]));
+		}
+
 		return type;
 	}
 
@@ -17193,11 +17297,14 @@ export class TypesWalker {
 			this.#builder.typeField(signature, TY_NODE),
 		);
 
+		const kind = reader.kind(node);
+
 		// A call or construct signature has no name before its parameters.
 		return reader.field(
 			node,
-			reader.kind(node) === N_TSCallSignatureDeclaration ||
-				reader.kind(node) === N_TSConstructSignatureDeclaration
+			kind === N_TSCallSignatureDeclaration ||
+				kind === N_TSConstructSignatureDeclaration ||
+				kind === N_TSFunctionType
 				? NODE_A
 				: NODE_B,
 		);
@@ -24145,7 +24252,9 @@ export class TypesWalker {
 	 * The type of a global value the standard library declares, `Math`,
 	 * `JSON`, `parseInt`, or that a script given does, or that the file
 	 * itself does in `declare global`: that one as it is declared, the
-	 * way any other file reads it.
+	 * way any other file reads it. A function the file declares there
+	 * under a name the others declare a function under is joined to
+	 * theirs.
 	 * @param name The global's name.
 	 * @returns The type ID, `TYPE_NONE` when none declares such a value.
 	 */
@@ -24160,7 +24269,10 @@ export class TypesWalker {
 			const functions = this.#globalNamed(name)?.functions;
 
 			if (functions !== undefined && functions.length !== 0) {
-				return this.#globalFunction(name, functions);
+				return this.#besideOwn(
+					name,
+					this.#globalFunction(name, functions),
+				);
 			}
 
 			const own = this.#ownGlobal(name);
@@ -24170,13 +24282,16 @@ export class TypesWalker {
 				: this.#builder.symbolType(own);
 		}
 
-		return this.#importType(
-			source,
-			source.types.reader.exportField(
-				source.types.exportOf(name),
-				EX_VALUE,
+		return this.#besideOwn(
+			name,
+			this.#importType(
+				source,
+				source.types.reader.exportField(
+					source.types.exportOf(name),
+					EX_VALUE,
+				),
+				FOREIGN_DEPTH,
 			),
-			FOREIGN_DEPTH,
 		);
 	}
 
@@ -24222,20 +24337,22 @@ export class TypesWalker {
 	 * function: its signatures are theirs. The checker tries a later
 	 * declaration's before an earlier one's, and before either, every
 	 * signature with a parameter whose type is written as a literal —
-	 * which only the declaration's own text says, so such a function is
-	 * made only where every signature is a function declaration this
-	 * file writes, and `#writtenOrder()` reads each.
+	 * which the declaration's own text says, and `#writtenOrder()`
+	 * reads, where every signature is a function declaration this file
+	 * writes. Another file's signature has only its record, and a
+	 * function declaration's says as much by listing itself as the order
+	 * it is tried in: `#triedOrder()` puts those in order, each
+	 * declaration's signatures as that declaration tries them.
 	 * @param parts The type each declaration makes, in the declarations'
 	 *      order.
-	 * @returns The type ID, `TYPE_NONE` where one is no function, and
-	 *      where a parameter's type is a literal and a signature is
-	 *      another file's, or no function declaration's.
+	 * @returns The type ID, `TYPE_NONE` where one is no function.
 	 */
 	#joinedOverloads(parts: number[]): number {
 		const builder = this.#builder;
 		const reader = this.#reader;
 		const signatures: number[] = [];
 		const declarations: number[] = [];
+		const tries: number[][] = [];
 		let ordered: number[] = [];
 		let literal = false;
 		let written = true;
@@ -24282,15 +24399,20 @@ export class TypesWalker {
 				declarations.push(i);
 			}
 
-			ordered = (this.#candidates.get(part) ?? tried).concat(ordered);
+			tries.push(this.#candidates.get(part) ?? tried);
+			ordered = tries[i].concat(ordered);
 		}
 
-		if (literal) {
-			if (!written) {
+		if (literal && written) {
+			ordered = this.#writtenOrder(signatures, declarations);
+		} else if (literal) {
+			const tried = this.#triedOrder(tries);
+
+			if (tried === null) {
 				return TYPE_NONE;
 			}
 
-			ordered = this.#writtenOrder(signatures, declarations);
+			ordered = tried;
 		}
 
 		const key = `${signatures.join()}|${ordered.join()}`;
@@ -24310,6 +24432,47 @@ export class TypesWalker {
 		this.#joined.set(key, type);
 
 		return type;
+	}
+
+	/**
+	 * The order a call tries the signatures of several declarations in,
+	 * from the order each declaration tries its own: every signature
+	 * with a parameter whose type is written as a literal first, in the
+	 * declarations' order, and then the others, a later declaration's
+	 * before an earlier one's.
+	 * @param tries Each declaration's signatures, in the order it tries
+	 *      them.
+	 * @returns The signatures in order, or `null` where a declaration
+	 *      does not try its own in that order.
+	 */
+	#triedOrder(tries: number[][]): number[] | null {
+		const front: number[] = [];
+		let back: number[] = [];
+
+		for (let i = 0; i < tries.length; i++) {
+			const rest: number[] = [];
+
+			for (let j = 0; j < tries[i].length; j++) {
+				const signature = tries[i][j];
+				// One with such a parameter lists itself, whose ever it is.
+				const known = this.#candidates.get(signature);
+				const special =
+					known !== undefined &&
+					known.length === 1 &&
+					known[0] === signature;
+
+				// The declaration tried them in another order than this.
+				if (special && rest.length > 0) {
+					return null;
+				}
+
+				(special ? front : rest).push(signature);
+			}
+
+			back = rest.concat(back);
+		}
+
+		return front.concat(back);
 	}
 
 	/**
@@ -25906,7 +26069,11 @@ export class TypesWalker {
 
 		if (order.length !== 0) {
 			for (let i = 0; i < order.length; i++) {
-				order[i] = this.#importType(source, order[i], depth - 1);
+				// A signature with a parameter written as a literal: itself.
+				order[i] =
+					order[i] === id
+						? made
+						: this.#importType(source, order[i], depth - 1);
 			}
 
 			this.#candidates.set(made, order);

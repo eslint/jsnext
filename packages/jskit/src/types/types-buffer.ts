@@ -459,6 +459,11 @@ export const EXF_TYPE_ONLY = 128;
  * and before either, every signature with a parameter whose type is
  * written as a literal. `TP_ORDER` is the pool handle of the signatures in
  * that order, and `0` when it is the order written.
+ *
+ * Which signatures have such a parameter only their text says: the record
+ * of `(a: L)` with `type L = "x"` is that of `(a: "x")`. So a single
+ * signature written with one has itself as its `TP_ORDER`, a list of one,
+ * which is what a file that joins it to another file's goes by.
  */
 
 /*

@@ -125,13 +125,13 @@ describe("a function several scripts declare in one module", () => {
 		).toEqual(["{ (string): string; (number): number; }", "number"]);
 	});
 
-	it("is not joined where a parameter is typed as a literal", () => {
+	it("is joined where a parameter is typed as a literal", () => {
 		expect(
 			read(`import { lit } from "pkg"; lit; lit(1);`, [
 				`declare module "pkg" { function lit(a: 1): 1; }`,
 				`declare module "pkg" { function lit(a: 2): 2; }`,
 			]),
-		).toEqual(["lit", "unknown"]);
+		).toEqual(["{ (1): 1; (2): 2; }", "unknown"]);
 	});
 
 	it("is not joined with anything but a function", () => {

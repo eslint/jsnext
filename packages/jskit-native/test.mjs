@@ -543,6 +543,21 @@ x; b.d; N.v; L.y; L.z;`,
 				"interface Settings { a: 1; [Symbol.iterator]: 2 }",
 				"interface Settings { b: 3; [Symbol.toPrimitive]: 4 }",
 			],
+			[
+				'export {};\ndeclare const s: string; declare const n: number;\nlit; late; al; un; both; opt; nul; tpl; en; al("al"); un("p"); al(s); both(s); both(n); lit(s); en(n);',
+				'type L = "al";\ndeclare function lit(a: "x"): 1;\ndeclare function late(a: string): 1;\ndeclare function al(a: L): 1;\ndeclare function un(a: "p" | "q"): 1;\ndeclare function both(a: string): 1;\ndeclare function both(a: "b"): 2;\ndeclare function opt(a?: "o"): 1;\ndeclare function nul(a: null): 1;\ndeclare function tpl(a: `t`): 1;\ndeclare enum E { A }\ndeclare function en(a: E.A): 1;',
+				'declare function lit(a: string): 2;\ndeclare function late(a: "y"): 2;\ndeclare function al(a: string): 2;\ndeclare function un(a: string): 2;\ndeclare function both(a: number): 3;\ndeclare function both(a: 1): 4;\ndeclare function opt(a?: string): 2;\ndeclare function nul(a: null | string): 2;\ndeclare function tpl(a: string): 2;\ndeclare function en(a: number): 2;',
+			],
+			[
+				'export {};\ndeclare global { function f(a: number): 2; function g(a: number): 2; function lit(a: string): 2; function k(a: number): 2; function k(a: 1): 3; function v(a: number): 2; namespace v { const x: 1; } const d: number; function parseInt(a: boolean): 1; interface Settings { m(a: "x"): 2; j(a: number): 3; j(a: 1): 4 } }\ndeclare global { function parseInt(a: symbol): 2; }\ndeclare const s: string; declare const b: boolean; declare const t: Settings;\nf; g; lit; k; f("x"); f(1); g(1); g("z"); g(true); v; v(1); c; d; lit(s); k(s); k(2); parseInt; parseInt(b); parseInt("1"); t.m; t.j; t.m(s); t.j(s);',
+				'declare function f(a: string): 1;\ndeclare function g(a: string): 1;\ndeclare function g(a: boolean): 3;\ndeclare function lit(a: "x"): 1;\ndeclare function k(a: string): 1;\ndeclare function v(a: string): 1;\ndeclare const c: string;\ninterface Settings { m(a: string): 1; j(a: string): 1; j(a: "j"): 2 }',
+				"declare function f(a: boolean): 3;\ndeclare function lit(a: 1): 3;",
+			],
+			[
+				'import { f } from "pkg"; declare const n: number; f; f(n); f("a");\ndeclare class L { m(x: number): 1 }\ninterface L { m(x: 1): 2 }\ndeclare const l: L; l.m; l.m(1); l.m(n);\ntype F = (a: "x") => 1; declare const fn: F; fn;',
+				'declare module "pkg" { function f(a: string): 1; function f(a: "a"): 2; }',
+				'declare module "pkg" { function f(a: number): 3; function f(a: 1): 4; }',
+			],
 		];
 
 		for (const [main, ...declared] of programs) {

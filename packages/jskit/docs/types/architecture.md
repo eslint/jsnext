@@ -1969,6 +1969,18 @@ earlier one's and, before either, any signature with a parameter written
 as a literal type. The field is `0` when the two orders are the same.
 `TypesBufferReader.callOrder()` reads it.
 
+Which signatures have such a parameter is a fact about the text and not
+about the types: `(a: "x")` has one, and `(a: L)` with
+`type L = "x"`, `(a: typeof c)`, and `(a: Box<"x">["value"])` have
+none, though the record of each parameter may be the same literal. A
+file that joins a signature to another file's has only the record to go
+by, so a single signature says it there: one written with such a
+parameter — a function declaration, a method, a call signature, a
+function type — has itself as its `TP_ORDER`, a list of one, and no
+other signature has a `TP_ORDER` at all. A copy made for type arguments
+or brought in from another buffer lists itself where the one it copies
+does.
+
 `TP_CALL` and `TP_CONSTRUCT` are what an object type is when it is called
 and when it is constructed: the type ID of a function, for an interface or
 a type literal that declares a call signature, `(value: string): number`,
@@ -2538,14 +2550,24 @@ what, if anything, they make between them:
   before those of the ones before it, every declaration's in the order
   it tries its own. The checker also moves every signature with a
   parameter written as a literal to the front, which it reads off the
-  declaration's syntax; a buffer keeps the parameter's type and not how
-  it was written, so a signature with a parameter that is a literal,
-  `null`, or a union holding either stops the whole function being
-  made — unless every signature is a function declaration the file
-  being walked writes, as with two blocks of one ambient module in one
-  script, where `#writtenOrder()` reads each parameter's syntax and
-  gives the checker's order outright. One record is made for each list of signatures, however often
-  the name is read.
+  declaration's syntax. Where every signature is a function declaration
+  the file being walked writes, as with two blocks of one ambient
+  module in one script, `#writtenOrder()` reads each parameter's
+  syntax and gives the checker's order outright. Another file's
+  signature says it in its record, by listing itself as its own
+  `TP_ORDER`, and `#triedOrder()` puts those first, in the
+  declarations' order, and the rest behind them, a later declaration's
+  before an earlier one's. A parameter whose type is a literal by
+  another route — a name for one, a type argument — is not listed so,
+  and its signature is ordered as any other. One record is made for
+  each list of signatures, however often the name is read.
+- **A function the scripts or the standard library declare and the
+  file's own `declare global` blocks declare too** is one function
+  again: `#globalValue()` hands what the others make of the name and
+  what the blocks do to `#joinedOverloads()`, theirs first, since the
+  library and every script are bound before any block. It is not read
+  where the blocks declare more than a function under the name, or
+  one of them lists what it exports.
 - **Anything else** — a function beside a constant, a namespace, an
   enum, declarations whose type parameters differ — is read from none
   of them.
@@ -2675,9 +2697,10 @@ property on the script's side, and is the one read whatever the block
 writes, unless it only sets, which gives nothing to read; on the
 block's side it adds nothing to a method of the script's, where it is
 all the block writes under the name. Both are read for the reference's type arguments,
-each side's member rewritten before the two are joined, so a parameter
-a type argument makes a literal declines as one written as a literal
-does. Any other member the two sides both have is not read from
+each side's member rewritten before the two are joined. A parameter
+a type argument makes a literal is not one written as a literal, and
+its signature is tried in its declaration's turn; one that is written
+as a literal is tried first, whichever side writes it. Any other member the two sides both have is not read from
 either, here or in the buffers: a name the block writes as both a
 method and a property beside a method of the script's, or as a
 method and an accessor, an accessor of the script's that only sets, a member the script's interface inherits, a member of
@@ -2772,8 +2795,7 @@ signature to one a script or a file declares. `#declareBinding()` asks
 `#joinedOverloads()` in that order — the scripts' and then what adds
 to them, which is the order the checker lists the signatures in. It is
 not joined where a buffer declares a type or a namespace under the
-name too, or a parameter is typed as a literal, and a read through a
-namespace import does not ask.
+name too, and a read through a namespace import does not ask.
 
 An interface several blocks share has a list of type parameters for
 each declaration, in blocks whose scope symbols differ, so
@@ -3712,7 +3734,7 @@ together, outermost first.
   a set of overloads for a method:
   `#joinedOverloads()` makes one function of each record's signatures
   in the declarations' order, a later declaration's tried first, and
-  declines where a parameter is typed as a literal. Only what the
+  one with a parameter written as a literal before any. Only what the
   records themselves list counts — a member one writes and another
   inherits is not answered. The methods end at the first property of
   the name, in the declarations' order, as the checker's do: it reports

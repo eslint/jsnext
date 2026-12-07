@@ -1911,5 +1911,87 @@
   },
   {
     "main.ts": "export {};\ndeclare class N<T> { a: T }\ninterface N<T, U> { b: U }\ndeclare const n: N<1>;\nn.a; n.b;\ndeclare const n2: N<1, 2>;\nn2.a; n2.b;\ninterface D<T = string> { a: T }\ninterface D<T = string> { b: T }\ndeclare const d: D;\nd.a; d.b;\ninterface F<T, U = T> { a: U }\ninterface F<T, U = T> { b: U }\ndeclare const f: F<1>;\nf.a; f.b;\n"
+  },
+  {
+    "a.d.ts": "declare module \"pkg\" { function f(a: 1): 1; export function g(a: string): 1; export function h(a: string): 1; export function k(a: \"x\"): 1; }\n",
+    "b.d.ts": "declare module \"pkg\" { function f(a: 2): 2; export function g(a: number): 2; export function h(a: \"lit\"): 2; export function k(a: string): 2; }\n",
+    "main.ts": "import { f, g, h, k } from \"pkg\";\nf; g; h; k; f(1); f(2); g(\"a\"); g(1); h(\"lit\"); h(\"z\"); k(\"x\"); k(\"z\");\n"
+  },
+  {
+    "a.d.ts": "declare function f(a: 1): 1;\ndeclare function g(a: string): 1;\ndeclare function h(a: string): 1;\ndeclare function k(a: \"x\"): 1;\ntype L = \"al\";\ndeclare function al(a: string): 1;\ndeclare function un(a: string): 1;\n",
+    "b.d.ts": "declare function f(a: 2): 2;\ndeclare function g(a: number): 2;\ndeclare function h(a: \"lit\"): 2;\ndeclare function k(a: string): 2;\ndeclare function al(a: L): 2;\ndeclare function un(a: \"p\" | \"q\"): 2;\n",
+    "main.ts": "export {};\nf; g; h; k; al; un; f(1); f(2); h(\"lit\"); h(\"z\"); k(\"x\"); k(\"z\"); al(\"al\"); un(\"p\");\n"
+  },
+  {
+    "a.d.ts": "declare function f(a: string): 1;\ndeclare function f(a: \"a\"): 2;\n",
+    "b.d.ts": "declare function f(a: number): 3;\ndeclare function f(a: 1): 4;\n",
+    "c.d.ts": "declare function f(a: true): 5;\ndeclare function f(a: boolean): 6;\n",
+    "main.ts": "export {};\nf; f(\"a\"); f(\"b\"); f(1); f(2); f(true); f(false);\n"
+  },
+  {
+    "a.d.ts": "type L = \"al\";\ndeclare function al(a: L): 1;\ndeclare function un(a: \"p\" | \"q\"): 1;\ndeclare function opt(a?: \"o\"): 1;\ndeclare function nul(a: null): 1;\ndeclare function tru(a: true): 1;\ndeclare function neg(a: -1): 1;\ndeclare function big(a: 1n): 1;\ndeclare function tpl(a: `t`): 1;\ndeclare function two(a: string, b: 2): 1;\ndeclare enum E { A }\ndeclare function en(a: E.A): 1;\ndeclare function und(a: undefined): 1;\n",
+    "b.d.ts": "declare function al(a: string): 2;\ndeclare function un(a: string): 2;\ndeclare function opt(a?: string): 2;\ndeclare function nul(a: null | string): 2;\ndeclare function tru(a: boolean): 2;\ndeclare function neg(a: number): 2;\ndeclare function big(a: bigint): 2;\ndeclare function tpl(a: string): 2;\ndeclare function two(a: string, b: number): 2;\ndeclare function en(a: number): 2;\ndeclare function und(a?: string): 2;\n",
+    "main.ts": "export {};\nal; un; opt; nul; tru; neg; big; tpl; two; en; und;\nal(\"al\"); un(\"p\"); opt(\"o\"); nul(null); tru(true); neg(-1); big(1n); tpl(\"t\"); two(\"a\", 2); en(E.A); und(undefined);\n"
+  },
+  {
+    "a.d.ts": "declare function f(a: \"x\"): 1;\ndeclare function g(a: string): 1;\n",
+    "main.ts": "export {};\ndeclare global { function f(a: string): 2; function g(a: \"y\"): 2; }\nf; g; f(\"x\"); f(\"z\"); g(\"y\"); g(\"z\");\n"
+  },
+  {
+    "a.d.ts": "declare module \"pkg\" { export function f(a: string): 1; export function f(a: \"a\"): 2; }\n",
+    "b.d.ts": "declare module \"pkg\" { export function f(a: number): 3; export function f(a: 1): 4; }\n",
+    "main.ts": "import { f } from \"pkg\";\nf; f(\"a\"); f(\"b\"); f(1); f(2);\n"
+  },
+  {
+    "a.d.ts": "type L = \"al\";\ndeclare function al(a: L): 1;\ndeclare enum E { A }\ndeclare function en(a: E.A): 1;\ndeclare function k(a: \"x\"): 1;\ndeclare function h(a: string): 1;\ndeclare function tpl(a: `t`): 1;\ndeclare function q(a: typeof c): 1;\ndeclare const c: \"c\";\n",
+    "b.d.ts": "declare function al(a: string): 2;\ndeclare function en(a: number): 2;\ndeclare function k(a: string): 2;\ndeclare function h(a: \"lit\"): 2;\ndeclare function tpl(a: string): 2;\ndeclare function q(a: string): 2;\n",
+    "main.ts": "export {};\ndeclare const l: \"al\";\ndeclare const e: E.A;\ndeclare const x: \"x\";\ndeclare const lit: \"lit\";\ndeclare const t: \"t\";\ndeclare const s: string;\nal(l); en(e); k(x); h(lit); tpl(t); q(c); al(s); k(s); h(s);\n"
+  },
+  {
+    "a.d.ts": "declare function f(a: string): 1;\ndeclare function g(a: string): 1;\ndeclare function g(a: boolean): 3;\n",
+    "main.ts": "export {};\ndeclare global { function f(a: number): 2; function g(a: number): 2; }\nf; g; f(\"x\"); f(1); g(1); g(\"z\"); g(true);\n"
+  },
+  {
+    "a.d.ts": "declare function f(a: \"x\"): 1;\ndeclare function g(a: string): 1;\ndeclare function k(a: string): 1;\n",
+    "main.ts": "export {};\ndeclare global { function f(a: string): 2; function g(a: \"y\"): 2; function k(a: number): 2; function k(a: 1): 3; }\ndeclare const s: string;\nf; g; k; f(\"x\"); f(\"z\"); g(\"y\"); g(\"z\"); f(s); g(s); k(s); k(2);\n"
+  },
+  {
+    "a.d.ts": "declare function f(a: \"x\"): 1;\n",
+    "b.d.ts": "declare function f(a: string): 2;\n",
+    "main.ts": "export {};\ndeclare global { function f(a: number): 3; }\ndeclare const s: string;\nf; f(s); f(1);\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { function parseFloat(a: number): 2; function isNaN(a: \"x\"): 3; }\ndeclare const s: string;\nparseFloat; parseFloat(s); parseFloat(1); isNaN; isNaN(1);\n"
+  },
+  {
+    "a.d.ts": "declare const v: string;\ndeclare function w(a: string): 1;\n",
+    "main.ts": "export {};\ndeclare global { const w2: number; function w(a: number): 2; namespace w { const n: 1; } }\nv; w; w(1); w2;\n"
+  },
+  {
+    "main.ts": "declare class L { m(x: number): 1 }\ninterface L { m(x: 1): 2 }\ndeclare const l: L; declare const n: number; l.m; l.m(1); l.m(n);\ndeclare class M { m(x: 1): 1 }\ninterface M { m(x: number): 2 }\ndeclare const mm: M; mm.m; mm.m(n); export {};\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { function n(): 1; var v: 1; function parseInt(a: boolean): 1; }\ndeclare global { namespace n { const x: 1; } var v: 1; function parseInt(a: symbol): 2; }\ndeclare const b: boolean; declare const y: symbol;\nn; v; n(); parseInt; parseInt(b); parseInt(y); parseInt(\"1\");\n"
+  },
+  {
+    "a.d.ts": "interface Settings { m(a: string): 1; k(a: \"x\"): 1; j(a: string): 1; j(a: \"j\"): 2 }\n",
+    "main.ts": "export {};\ndeclare global { interface Settings { m(a: \"x\"): 2; k(a: string): 2; j(a: number): 3; j(a: 1): 4 } }\ndeclare const s: Settings; declare const t: string; declare const n: number;\ns.m; s.k; s.j; s.m(t); s.k(t); s.j(t); s.j(n);\n"
+  },
+  {
+    "a.d.ts": "interface Array<T> { concat(x: 1): 1; indexOf(a: \"q\", b: \"r\", c: \"s\"): 2 }\n",
+    "main.ts": "export {};\ndeclare const a: Array<number>; declare const n: number;\na.concat; a.concat([1]); a.concat(n); a.indexOf; a.indexOf(n);\n"
+  },
+  {
+    "a.d.ts": "interface I { q(a: \"k\"): 1; r(a: string): 1 }\n",
+    "b.d.ts": "interface I { q(a: string): 2; r(a: \"k\"): 2 }\n",
+    "main.ts": "export {};\ndeclare const i: I; declare const t: string;\ni.q; i.r; i.q(t); i.r(t);\n"
+  },
+  {
+    "a.d.ts": "type F = (a: \"x\") => 1;\ndeclare const fn: F;\ndeclare const o: { m(a: 1): 1; m(a: number): 2 };\n",
+    "main.ts": "export {};\ndeclare const n: number;\nfn; o.m; o.m(n);\n"
+  },
+  {
+    "a.d.ts": "interface Box<T> { m(a: T): 1; k(a: \"k\"): T }\n",
+    "main.ts": "export {};\ndeclare global { interface Box<T> { m(a: number): 2; k(a: string): 2 } }\ndeclare const s: Box<1>; declare const t: string; s.m; s.m(1); s.k; s.k(t);\n"
   }
 ]

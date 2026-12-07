@@ -2227,6 +2227,86 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         joined
     }
 
+    /// The function the file's own `declare global` blocks declare under
+    /// a name the standard library or a script given declares too. The
+    /// declarations merge, so the name is neither's alone. `TYPE_NONE`
+    /// where the blocks declare a function that is not read, or more than
+    /// a function, and `None` where they declare no function under the
+    /// name.
+    fn own_function_beside(&mut self, name: &[u16]) -> Option<u32> {
+        let declares = self
+            .own_globals
+            .as_ref()
+            .is_some_and(|own| own.contains_key(name));
+
+        if !declares {
+            return None;
+        }
+
+        let parts = self.own_global_parts.get(name).cloned().unwrap_or_default();
+        let mut some = false;
+        let mut every = true;
+
+        for &part in &parts {
+            if part < 0 {
+                every = false;
+                continue;
+            }
+
+            let defs = scope_symbol_field(self.scope_words, part as u32, V_DEFINITIONS);
+            let count = scope_list_count(self.scope_words, defs);
+            let mut functions = 0;
+
+            for i in 0..count {
+                let def = scope_list_item(self.scope_words, defs, i);
+
+                if scope_definition_field(self.scope_words, def, D_TYPE) == DEF_CODE_FUNCTION {
+                    functions += 1;
+                }
+            }
+
+            some |= functions != 0;
+            every &= functions != 0 && functions == count;
+        }
+
+        if !some {
+            return None;
+        }
+
+        if !every || self.global_block_lists() {
+            return Some(TYPE_NONE);
+        }
+
+        if parts.len() != 1 {
+            let symbols: Vec<u32> = parts.iter().map(|&part| part as u32).collect();
+
+            return Some(self.block_function(&symbols));
+        }
+
+        let symbol = parts[0] as u32;
+
+        Some(if self.is_deprecated_symbol(symbol) {
+            TYPE_NONE
+        } else {
+            self.builder.symbol_type(symbol)
+        })
+    }
+
+    /// A global the standard library or the scripts given declare, beside
+    /// what the file's own `declare global` blocks declare under its
+    /// name. A function there and a function here are one function with
+    /// the signatures of both, theirs first, since the library and every
+    /// script are bound before any block. `theirs` where the blocks
+    /// declare no function under the name, and `TYPE_NONE` where the two
+    /// are not joined.
+    fn beside_own(&mut self, name: &[u16], theirs: u32) -> u32 {
+        match self.own_function_beside(name) {
+            None => theirs,
+            Some(ours) if ours == TYPE_NONE || theirs == TYPE_NONE => TYPE_NONE,
+            Some(ours) => self.joined_overloads(&[theirs, ours]),
+        }
+    }
+
     /// Whether one of the file's `declare global` blocks lists its
     /// exports, with `export { }`, `export * from`, `export =`, or
     /// `export default`: what such a block declares without `export` is
@@ -8355,6 +8435,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             if let Some(ordered) = self.candidates.get(&type_id) {
                 let mut moved: Vec<u32> = Vec::new();
 
+                // A signature that lists itself does so again.
+                if ordered.len() == 1 && ordered[0] == type_id {
+                    moved.push(made);
+                }
+
                 for &signature in ordered {
                     for j in 0..count {
                         if self.builder.pool_item(pool, j) == signature {
@@ -12711,6 +12796,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.builder.set_parameter_markers(type_id, markers);
         }
 
+        // A parameter whose type is written as a literal puts a
+        // declaration's signature ahead of every other declaration's, and
+        // only this text says it is written so: the record has the same
+        // type for `typeof c`. So such a signature lists itself as the
+        // order it is tried in, which a file that joins it to another
+        // file's reads.
+        if self.has_literal_parameter(type_id) {
+            let order = self.builder.pool_list(&[type_id]);
+
+            self.candidates.insert(type_id, vec![type_id]);
+            self.builder.set_call_order(type_id, order);
+        }
+
         type_id
     }
 
@@ -14497,7 +14595,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let kind = self.ast.kind(node);
 
         // A call or construct signature has no name before its parameters.
-        if kind == N_TS_CALL_SIGNATURE_DECLARATION || kind == N_TS_CONSTRUCT_SIGNATURE_DECLARATION {
+        if kind == N_TS_CALL_SIGNATURE_DECLARATION
+            || kind == N_TS_CONSTRUCT_SIGNATURE_DECLARATION
+            || kind == N_TS_FUNCTION_TYPE
+        {
             self.ast.field(node, NODE_A)
         } else {
             self.ast.field(node, NODE_B)
@@ -20886,7 +20987,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// The type of a global value the standard library declares, `Math`,
     /// `JSON`, `parseInt`, or that a script given does. `TYPE_NONE` when
-    /// neither declares such a value.
+    /// neither declares such a value. A function the file declares in
+    /// `declare global` under a name the others declare a function under
+    /// is joined to theirs.
     fn global_value(&mut self, name: &[u16]) -> u32 {
         let found = match self.library {
             Some(library) if self.sources[library].types.export_of(name).is_some() => {
@@ -20901,7 +21004,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             };
 
             if !functions.is_empty() {
-                return self.global_function(name, &functions);
+                let theirs = self.global_function(name, &functions);
+
+                return self.beside_own(name, theirs);
             }
 
             let own = self.own_global(name);
@@ -20913,13 +21018,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             };
         };
         let types = self.sources[source].types;
-
-        match types.export_of(name) {
+        let theirs = match types.export_of(name) {
             Some(entry) => {
                 self.import_type(source, types.export_field(entry, EX_VALUE), FOREIGN_DEPTH)
             }
             None => TYPE_NONE,
-        }
+        };
+
+        self.beside_own(name, theirs)
     }
 
     /// The type of a global function several scripts given declare: one
@@ -20965,6 +21071,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     fn joined_overloads(&mut self, parts: &[u32]) -> u32 {
         let mut signatures: Vec<u32> = Vec::new();
         let mut declarations: Vec<u32> = Vec::new();
+        let mut tries: Vec<Vec<u32>> = Vec::new();
         let mut ordered: Vec<u32> = Vec::new();
         let mut literal = false;
         let mut written = true;
@@ -21013,16 +21120,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 None => tried,
             };
 
+            tries.push(next.clone());
             next.extend(ordered);
             ordered = next;
         }
 
-        if literal {
-            if !written {
-                return TYPE_NONE;
-            }
-
+        if literal && written {
             ordered = self.written_order(&signatures, Some(&declarations));
+        } else if literal {
+            // Another file's signature has only its record to say whether
+            // a parameter's type was written as a literal.
+            match self.tried_order(&tries) {
+                Some(tried) => ordered = tried,
+                None => return TYPE_NONE,
+            }
         }
 
         let key = (signatures.clone(), ordered.clone());
@@ -21040,6 +21151,48 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.joined.insert(key, ty);
 
         ty
+    }
+
+    /// The order a call tries the signatures of several declarations in,
+    /// from the order each declaration tries its own: every signature
+    /// with a parameter whose type is written as a literal first, in the
+    /// declarations' order, and then the others, a later declaration's
+    /// before an earlier one's. Another file's signature lists itself as
+    /// the order it is tried in where it has such a parameter. `None`
+    /// where a declaration does not try its own in that order.
+    fn tried_order(&self, tries: &[Vec<u32>]) -> Option<Vec<u32>> {
+        let mut front: Vec<u32> = Vec::new();
+        let mut back: Vec<u32> = Vec::new();
+
+        for list in tries {
+            let mut rest: Vec<u32> = Vec::new();
+
+            for &signature in list {
+                // One with such a parameter lists itself, whose ever it is.
+                let special = match self.candidates.get(&signature) {
+                    Some(known) => known.len() == 1 && known[0] == signature,
+                    None => false,
+                };
+
+                // The declaration tried them in another order than this.
+                if special && !rest.is_empty() {
+                    return None;
+                }
+
+                if special {
+                    front.push(signature);
+                } else {
+                    rest.push(signature);
+                }
+            }
+
+            rest.extend(back);
+            back = rest;
+        }
+
+        front.extend(back);
+
+        Some(front)
     }
 
     /// Whether a parameter's type may be one written as a literal: a
@@ -22257,7 +22410,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         if !order.is_empty() {
             for i in 0..order.len() {
-                order[i] = self.import_type(source, order[i], depth - 1);
+                // A signature with a parameter written as a literal: itself.
+                order[i] = if order[i] == id {
+                    made
+                } else {
+                    self.import_type(source, order[i], depth - 1)
+                };
             }
 
             let pool = self.builder.pool_list(&order);

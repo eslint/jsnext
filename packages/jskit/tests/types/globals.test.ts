@@ -613,7 +613,7 @@ describe("what a script adds to the standard library", () => {
 			"a.includes => (number, number | undefined) => boolean",
 			"s.length => number",
 			"Math.PI => number",
-			"a.concat => unknown",
+			"a.concat => { (ConcatArray<number>[]): number[]; ((number | ConcatArray<number>)[]): number[]; (1): 1; }",
 			"a.twice => unknown",
 			"set.renamed => unknown",
 			"/x/.old => 1",
@@ -841,7 +841,7 @@ describe("a function several scripts declare", () => {
 			'wide("s") => "first"',
 			// One with a literal parameter is tried before any, by its text.
 			'lit("x") => unknown',
-			"lit => unknown",
+			'lit => { ("x"): 1; (string): 2; }',
 			// A method two declarations of an interface have is overloaded.
 			"i.m(1) => 2",
 			'i.m("s") => 1',

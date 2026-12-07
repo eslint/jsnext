@@ -376,13 +376,13 @@ class D extends A {} declare const d: D; d.m; d.m("s"); export {};`),
 		).toEqual(["{ (number): number; (string): string; }", "string"]);
 	});
 
-	it("declines overloads the checker orders by what is written", () => {
+	it("reads overloads the checker orders by what is written", () => {
 		// A parameter typed as a literal is tried before the others.
 		expect(
 			types(`declare class L { m(x: number): 1 }
 interface L { m(x: 1): 2 }
 declare const l: L; l.m; l.m(1); export {};`),
-		).toEqual(["unknown", "unknown"]);
+		).toEqual(["{ (number): 1; (1): 2; }", "unknown"]);
 	});
 
 	it("declines a method beside an accessor", () => {

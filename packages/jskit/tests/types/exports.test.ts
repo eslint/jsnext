@@ -381,6 +381,8 @@ interface Plain { p(a: string): 1; p(a: number): 2 }`);
 		}
 
 		expect(ordered).toEqual([
+			// One with a parameter written as a literal lists itself.
+			'("ready") => 2',
 			'("ready") => 2 then (string) => 1',
 			"(number) => 2 then (string) => 1",
 		]);

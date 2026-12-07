@@ -182,7 +182,7 @@ n; v; n(); parseInt;`),
 			"unknown",
 			"unknown",
 			"unknown",
-			"(string, number | undefined) => number",
+			"{ (string, number | undefined): number; (boolean): 1; (symbol): 2; }",
 		]);
 
 		// A block that lists its exports declares no global without one.
