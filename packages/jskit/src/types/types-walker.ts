@@ -15719,6 +15719,18 @@ export class TypesWalker {
 				);
 
 				if (origin !== null && imported.get(origin[1]) !== origin[0]) {
+					const before = renamed.get(origin[1]);
+
+					// The one symbol, passed on under two names.
+					if (
+						before !== undefined &&
+						before !== null &&
+						before[1][0] === origin[0] &&
+						before[0].types === from.types
+					) {
+						continue;
+					}
+
 					times.set(origin[1], (times.get(origin[1]) ?? 0) + 1);
 					renamed.set(
 						origin[1],

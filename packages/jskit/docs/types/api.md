@@ -927,7 +927,10 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           itself. And so does a file that passes both on without
           binding either, `export { key as again, I } from "./keys"`,
           where that is the one symbol named `key` it has to do
-          with. And a member
+          with, under one name or several:
+          `export { key as again, key as more, I } from "./keys"`
+          passes on one symbol, and `i[again]` and `i[more]` both
+          read the member. And a member
           is read off a type alias of the file the symbol came from
           as off an interface.
           A type is `null` where two

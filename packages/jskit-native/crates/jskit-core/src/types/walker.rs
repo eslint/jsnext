@@ -13157,6 +13157,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         .is_some_and(|first| std::ptr::eq(*first, origin.0))
                     {
                         match renamed.iter_mut().find(|known| known.0 == origin.1) {
+                            // The one symbol, passed on under two names.
+                            Some(known)
+                                if known.1.is_some_and(|(before, made)| {
+                                    std::ptr::eq(made, origin.0)
+                                        && std::ptr::eq(self.sources[before].types, self.sources[from].types)
+                                }) =>
+                            {
+                                continue;
+                            }
                             Some(known) => known.1 = None,
                             None => renamed.push((origin.1.clone(), Some((from, origin.0)))),
                         }

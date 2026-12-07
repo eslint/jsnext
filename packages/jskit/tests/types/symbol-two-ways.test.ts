@@ -307,13 +307,49 @@ declare const j: J; j[third];`,
 		).toEqual(["1"]);
 	});
 
+	it("is one symbol where a file passes it on under two names", () => {
+		expect(
+			typesOf({
+				"/main.ts": `import { theirs, more, I } from "./between";
+declare const i: I; i[theirs]; i[more];`,
+				"/between.ts": `export { key as theirs, key as more, I } from "./made";`,
+				"/made.ts": MADE,
+			}),
+		).toEqual(["1", "1"]);
+
+		// In two statements, beside a type the file writes itself.
+		expect(
+			typesOf({
+				"/main.ts": `import { theirs, more, K } from "./between";
+declare const k: K; k[theirs]; k[more];`,
+				"/between.ts": `import { I } from "./made";
+export { key as theirs } from "./made";
+export { key as more } from "./made";
+export interface K extends I { k: 3 }`,
+				"/made.ts": MADE,
+			}),
+		).toEqual(["1", "1"]);
+
+		// Two symbols of the name, from two files, are still two.
+		expect(
+			typesOf({
+				"/main.ts": `import { theirs, more, I } from "./between";
+declare const i: I; i[theirs]; i[more];`,
+				"/between.ts": `export { key as theirs, I } from "./made";
+export { key as more } from "./other";`,
+				"/other.ts": `export const key = Symbol("o");`,
+				"/made.ts": MADE,
+			}),
+		).toEqual(["unknown", "unknown"]);
+	});
+
 	it("is not known where the file between has two symbols of the name", () => {
 		const main = `import { theirs, I } from "./between";
 declare const i: I; i[theirs];`;
 
 		for (const between of [
-			// Passed on twice.
-			`export { key as theirs, key as more, I } from "./made";`,
+			// Passed on twice, and once more as it is.
+			`export { key, key as theirs, key as more, I } from "./made";`,
 			// Another file's symbol of the name, passed on as it is.
 			`export { key as theirs, I } from "./made"; export { key } from "./other";`,
 			// And under another name.

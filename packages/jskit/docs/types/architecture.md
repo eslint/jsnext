@@ -1835,9 +1835,12 @@ buffer and in its own, and a file that imports the symbol from it
 shares it with what it reads from the same buffer. A symbol exported
 again under another name, `export { key as again } from "./keys"`,
 is counted too where it is the one symbol named `key` the file has to
-do with — it makes none, imports none, and passes none on by that
-name or twice — and that buffer lists a member under it as `[key]`:
-`#passedSymbols`. The types the file copies from that buffer keep
+do with — it makes none, imports none, and passes no other on, nor
+this one by that name — and that buffer lists a member under it as
+`[key]`: `#passedSymbols`. The one symbol passed on under two names,
+`export { key as again, key as more } from "./keys"`, is still one:
+a second record that leads back to the record the first did, from the
+same buffer, is not counted again. The types the file copies from that buffer keep
 the member, and a reader finds the symbol `[key]` means there as it
 does for a file that imports and exports it, by the one export record
 that leads back to a symbol of the name.

@@ -1846,5 +1846,11 @@
   {
     "a.ts": "export {};\ndeclare global { function f(a: string): 1; }\ndeclare global { function f(a: number): 2; }\n",
     "main.ts": "export {};\nf; f(1);\n"
+  },
+  {
+    "keys.ts": "export const pub: unique symbol = Symbol();\nexport interface I { [pub]: 1; other: 2 }\n",
+    "mid.ts": "import { I } from \"./keys\";\nexport { pub as again, pub as more, I } from \"./keys\";\nexport interface K extends I { k: 3 }\nexport declare const made: I;\n",
+    "top.ts": "export { again as one, more as two, I, K, made } from \"./mid\";\n",
+    "main.ts": "import { one, two, I, K, made } from \"./top\";\nimport { again } from \"./mid\";\ndeclare const i: I;\ndeclare const k: K;\ni[one]; i[two]; i[again]; k[one]; k[two]; made[again]; made[two]; k.k; i.other;\n"
   }
 ]
