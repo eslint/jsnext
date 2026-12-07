@@ -2408,14 +2408,18 @@ buffer of every file of the ring but the first listed, each made
 without any of the others', and given to all of them, the file it was
 made from among them. So the turn is taken only where that is known to
 make no difference, which `ringStands()` says by following the files
-in the order `inferFile()` makes them. No file made before the last of
-those could name what another of them gives as globals — then each is
-made as the first round made it, and none reads another's before it is
-there — and none of them writes a name it gives itself but to declare
-it, counted against the declarations `globalNamesOf()` finds in its
-`declare global` blocks. A file made after them all, the first listed
-and whatever it imports after the ring, reads the one buffer of each
-there is. What a file of the ring gives is what its `declare global`
+in the order `inferFile()` makes them. A file of the ring made before
+any file could name what one of them gives as globals is made as the
+first round made it, so the buffer the turn gives a later file is the
+one a round would, and a later file may name what it gives. A file made
+from there on is not known to be: one that names another's globals is
+given the turn's buffer where the first round had none, and makes
+another buffer than the first round's, which is the one a round would
+give the files after it. So no file may name what such a file gives,
+the first listed and whatever it imports after the ring included. And
+none of them writes a name it gives itself but to declare it, counted
+against the declarations `globalNamesOf()` finds in its
+`declare global` blocks. What a file of the ring gives is what its `declare global`
 blocks declare and not every name in it, since the file that imports
 it writes the names it exports.
 

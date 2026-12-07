@@ -679,20 +679,63 @@ describe("planGlobals()", () => {
 			}),
 		).not.toBeNull();
 
-		// One of the rest names what another of them gives.
-		for (const [early, late] of [
-			[
-				"import { c } from './c'; export const b = c; declare global { const y: C }",
-				c,
-			],
-			[
-				b,
-				"import { a } from './a'; export const c = a; declare global { const z: typeof y }",
-			],
-		]) {
-			expect(
-				planOf({ "/a.ts": a, "/b.ts": early, "/c.ts": late }),
-			).toBeNull();
+		// One of the rest names what one made before it gives.
+		const reads =
+			"import { c } from './c'; export const b = c; declare global { const y: C }";
+
+		expect(planOf({ "/a.ts": a, "/b.ts": reads, "/c.ts": c })).toEqual({
+			order: [0],
+			ring: [0, 0, 0],
+			late: [false, false, false],
+			named: [false, false, false],
+		});
+
+		// What one made after it gives, which it is made without.
+		expect(
+			planOf({
+				"/a.ts": a,
+				"/b.ts": b,
+				"/c.ts":
+					"import { a } from './a'; export const c = a; declare global { const z: typeof y }",
+			}),
+		).toBeNull();
+
+		// A file that has read another's is not made as a round made it,
+		// so none may name what it gives: not the first listed either.
+		expect(
+			planOf({
+				"/a.ts":
+					"import { b } from './b'; export const a = b; declare global { const x: typeof y }",
+				"/b.ts": reads,
+				"/c.ts": c,
+			}),
+		).toBeNull();
+		expect(
+			planOf({
+				"/a.ts":
+					"import { b } from './b'; export const a = b; declare global { const x: typeof z; const w: C }",
+				"/b.ts": reads,
+				"/c.ts": c,
+			}),
+		).not.toBeNull();
+
+		// Nor a file made after the last of them.
+		for (const [text, stands] of [
+			["export const f = y;", false],
+			["export const f: C = null!;", true],
+		] as const) {
+			const plan = planOf(
+				{
+					"/a.ts":
+						"import { b } from './b'; import { f } from './f'; export const a = [f, b]; declare global { const x: 1 }",
+					"/b.ts": reads,
+					"/c.ts": c,
+				},
+				[],
+				{ "/f.ts": text },
+			);
+
+			expect(plan !== null).toBe(stands);
 		}
 
 		// Listed first, the one that names is the one made last.

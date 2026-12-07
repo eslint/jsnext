@@ -343,10 +343,12 @@ function turnOf<Id>(
  * In the turn, each file is given the globals of the ring's files made
  * before it, but for the first listed, which is made last. A round gives
  * every file of the turn the first round's buffer of each of those,
- * which was made without any of them. The two agree where no file made
- * before the last of those could name what one of them gives as
- * globals: then each is made as the first round made it, and no file
- * reads another's before it is made. A file's own are another matter:
+ * which was made without any of them. The two agree where no file
+ * could name what one of them gives as globals but one made after it,
+ * and where that one was made before any file named any of them: then
+ * it is made as the first round made it, and no file reads another's
+ * before it is made, or reads one the turn made differently. A file's
+ * own are another matter:
  * a round gives it its own first buffer too, and the turn does not, so
  * none of them may write a name it gives but to declare it.
  *
@@ -433,7 +435,6 @@ function ringStands<Id>(
 	// What each of the ring but the first listed gives as globals.
 	const given = new Map<number, DeclaredNames>();
 	const none = writtenIn([]);
-	let last = -1;
 
 	for (let at = 0; at < made.length; at++) {
 		const { listed, source } = made[at];
@@ -482,16 +483,37 @@ function ringStands<Id>(
 		}
 
 		given.set(listed, theirs);
-		last = at;
 	}
 
-	for (let at = 0; at <= last; at++) {
+	/*
+	 * The files of the ring made before any file names what the ring
+	 * gives: each is made as the first round made it, so the buffer the
+	 * turn gives a later file is the one a round would. One made after
+	 * that is given other buffers than a round gives it, and makes
+	 * another, so no file may name what it gives, the first listed
+	 * included.
+	 */
+	const settled = new Set<number>();
+	let untouched = true;
+
+	for (let at = 0; at < made.length; at++) {
 		const written = writtenIn([made[at].source]);
+		let names = false;
 
 		for (const [listed, theirs] of given) {
 			if (listed !== made[at].listed && couldName(written, theirs)) {
-				return false;
+				if (!settled.has(listed)) {
+					return false;
+				}
+
+				names = true;
 			}
+		}
+
+		if (names) {
+			untouched = false;
+		} else if (untouched && given.has(made[at].listed)) {
+			settled.add(made[at].listed);
 		}
 	}
 

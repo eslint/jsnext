@@ -410,8 +410,12 @@ options, and where a file lives out of the toolkit:
   declares, no other file of `globals` imports any of them, each
   imports one other of the ring and no more, and one turn is known to
   write what two rounds would: none of them but the one listed first
-  reads a global it declares itself, and no file inferred before the
-  last of those names a global another of them declares. The buffers
+  reads a global it declares itself, and a file names a global
+  another of them declares only where that one was inferred before it,
+  and before any file that names such a global. So of three in a ring,
+  the second inferred may read what the first declares, and the one
+  listed first what the first declares too, but not what the second
+  does. The buffers
   every file is
   given stay in the order listed, which is the order declarations of
   one name merge in.

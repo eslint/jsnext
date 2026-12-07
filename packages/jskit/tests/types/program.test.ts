@@ -1246,6 +1246,42 @@ describe("the globals of a program", () => {
 					"export const f: [Y, Y] = null!; export const g = [y]; export let h: Y['n'];",
 			},
 
+			// One reads what the one made before it gives, and no other does.
+			{
+				"/a.ts":
+					"import { b } from './b'; export const a = b; declare global { const x: typeof b; const viaA: [C, typeof z]; }",
+				"/b.ts":
+					"import { c } from './c'; export const b: C = c; export const r = [z, c]; declare global { const y: C['n']; interface B { c: C } }",
+				"/c.ts":
+					"import { a } from './a'; export const c = a; declare global { const z: 1; interface C { n: 3 } }",
+			},
+
+			// And the first listed reads what that one gives in turn.
+			{
+				"/a.ts":
+					"import { b } from './b'; export const a = b; export const q = [y, z]; declare global { const x: B; }",
+				"/b.ts":
+					"import { c } from './c'; export const b: C = c; declare global { const y: C['n']; interface B { c: C } }",
+				"/c.ts":
+					"import { a } from './a'; export const c = a; declare global { const z: 1; interface C { n: 3 } }",
+			},
+
+			// Four, where two read the two made first, and files between do.
+			{
+				"/a.ts":
+					"import { b } from './b'; import { h } from './ph'; export const a = [b, h, gc, gd]; declare global { const ga: 1; }",
+				"/b.ts":
+					"import { g } from './pg'; import { c } from './c'; export const b = [c, gd, g]; declare global { const gb: typeof gc; }",
+				"/c.ts":
+					"import { d } from './d'; export const c = [d]; declare global { const gc: 3; interface GC { n: 1 } }",
+				"/d.ts":
+					"import { a } from './a'; export const d = [a]; declare global { const gd: 4; }",
+				"/pg.ts":
+					"export const g: GC = null!; export const k = [gc, gd];",
+				"/ph.ts":
+					"export const h = [gc, gd]; export const t: GC = null!;",
+			},
+
 			// Two, one of which reads its own globals.
 			{
 				"/a.ts":
