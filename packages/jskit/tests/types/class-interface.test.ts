@@ -274,7 +274,7 @@ declare const y: Y; y.a; y.c; export {};`),
 		expect(
 			typed(`declare class T2<T> { m(x: T): void }
 interface T2<T> { m(x: T, y: T): T }
-declare const t: T2<string>; t.m;
+declare const t: T2<1>; t.m;
 declare class L { m(x: number): 1 } interface L { m(x: 1 | 2): 2 }
 declare const l: L; l.m;
 declare class Q { q(): 1 } interface Q { q: 1 }
@@ -284,6 +284,44 @@ declare const r: R; r.v;
 declare class P { m(x: string): string } interface P { m: () => void }
 declare const p: P; p.m; export {};`).map(text => text.split(" / ")[1]),
 		).toEqual(["unknown", "unknown", "unknown", "unknown", "unknown"]);
+	});
+
+	it("answers by name for a method both declare with type parameters", () => {
+		expect(
+			typed(`class X<T> { m(a: T): 1 { return 1; } }
+interface X<T> { m(): T }
+declare const x: X<string>; x.m;
+interface Z<T> { m(a: T): 1 } class Z<T> { m(): T { return null!; } }
+declare const z: Z<boolean>; z.m;
+class W<T> { m(a: T): 1 { return 1; } } interface W<T> { m?(): T }
+declare const w: W<string>; w.m;
+class V<T = number> { m(a: T): 1 { return 1; } }
+interface V<T = number> { m(): T }
+declare const v: V; v.m;
+declare class O<T, U> { m(a: T): U; m(a: U[]): T } interface O<T, U> { m(): [T, U] }
+declare const o: O<string, number>; o.m; export {};`),
+		).toEqual([
+			"{ (string): 1; (): string; } / { (string): 1; (): string; }",
+			"{ (boolean): 1; (): boolean; } / { (boolean): 1; (): boolean; }",
+			"{ (string): 1; (): string; } | undefined / { (string): 1; (): string; } | undefined",
+			"{ (number): 1; (): number; } / { (number): 1; (): number; }",
+			"{ (string): number; (number[]): string; (): [string, number]; } / { (string): number; (number[]): string; (): [string, number]; }",
+		]);
+
+		// An argument that is a literal makes a parameter one.
+		expect(
+			typed(`class Y<T, U> { m(a: T): U { return null!; } }
+interface Y<T, U> { m(a: U): T }
+declare const y: Y<1, 2>; y.m; export {};`).map(text => text.split(" / ")[1]),
+		).toEqual(["unknown"]);
+
+		// The checker reads the others' type parameters by name.
+		expect(
+			typed(`declare class M<T, U> { m(a: T): 1 } interface M<U, T> { m(a: U): 2 }
+declare const m: M<string, number>; m.m;
+declare class N<T> { m(a: T): 1 } interface N<T, U> { m(a: U): 2 }
+declare const n: N<string>; n.m; export {};`),
+		).toEqual(["unknown / unknown", "unknown / unknown"]);
 	});
 
 	it("declines an interface declared on both sides of the class", () => {
@@ -454,7 +492,7 @@ declare class S { v?(): string } interface S { get v(): number }
 declare const s: S; s.v; export {};`),
 		).toEqual([
 			"() => 1 / unknown",
-			"{ (string): 1; (): string; } | undefined / unknown",
+			"{ (string): 1; (): string; } | undefined / { (string): 1; (): string; } | undefined",
 			"unknown / unknown",
 		]);
 	});

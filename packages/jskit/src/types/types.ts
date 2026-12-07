@@ -3070,6 +3070,43 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
+	 * Whether every declaration of a type names its type parameters as
+	 * the first does, in the same order. The checker gives the type the
+	 * first declaration's parameters and reads the others' by name, so
+	 * `interface M<U, T>` beside `class M<T, U>` has its `U` stand
+	 * for the second argument, and one with a parameter the first lacks
+	 * is an error.
+	 * @param type The record of one of the type's declarations.
+	 * @returns `true` when they do.
+	 */
+	#namesParametersAlike(type: number): boolean {
+		const buffer = this.#buffer;
+		const run = buffer.typeParameters(type);
+		const size = buffer.listCount(run);
+		const group = size === 0 ? 0 : buffer.listItem(run, 0);
+
+		if (group === 0 || (size - 1) % group !== 0) {
+			return false;
+		}
+
+		for (let at = 1 + group; at < size; at++) {
+			const name = this.typeNameById(buffer.listItem(run, at));
+
+			if (
+				name === null ||
+				name !==
+					this.typeNameById(
+						buffer.listItem(run, 1 + ((at - 1) % group)),
+					)
+			) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
 	 * What a member is that several declarations of one type each
 	 * declare: a class and an interface of one name. Methods are
 	 * overloads of one method, the signatures of each in the order the
@@ -3078,15 +3115,26 @@ export class Types<TNode extends number = number> {
 	 * that property, as the checker reads it, which reports the others.
 	 * A method any of them writes as optional may be absent, whatever
 	 * the others write: the overloads, or `undefined`.
+	 *
+	 * Under a name with type parameters each signature is written out
+	 * for the arguments given, which stand for the parameters of every
+	 * declaration: `{ (a: string): 1; (): string }` for an `X<string>`.
 	 * @param parts The records of the type's declarations.
 	 * @param name The member's name.
+	 * @param map What the type parameters of the declarations stand for,
+	 *      `null` for a name with none.
 	 * @returns The member's type ID, or `TYPE_NONE`: for a method before
 	 *      a property, in another declaration or its own, an
 	 *      accessor, a signature with a parameter typed as a literal,
-	 *      which a call tries before the others, and declarations whose
-	 *      order is not the records'.
+	 *      which a call tries before the others, declarations whose
+	 *      order is not the records', and a signature the arguments are
+	 *      not written out for.
 	 */
-	#declaredTogether(parts: number[], name: string): number {
+	#declaredTogether(
+		parts: number[],
+		name: string,
+		map: Substitution | null,
+	): number {
 		const buffer = this.#buffer;
 		const reader = this.#reader;
 		const found: { start: number; member: number; part: number }[] = [];
@@ -3181,6 +3229,34 @@ export class Types<TNode extends number = number> {
 				return TYPE_NONE;
 			}
 
+			let order =
+				shape === TYS_FUNCTION
+					? tried
+					: buffer.listItems(buffer.callOrder(part));
+
+			// Each signature, for what the type parameters stand for.
+			if (map !== null) {
+				const written = tried;
+
+				tried = written.map(signature =>
+					this.#substituted(
+						signature,
+						map.own,
+						map.from,
+						map.to,
+						LOOKUP_DEPTH,
+					),
+				);
+
+				if (tried.indexOf(UNSUBSTITUTED) !== -1) {
+					return TYPE_NONE;
+				}
+
+				order = order.map(
+					signature => tried[written.indexOf(signature)],
+				);
+			}
+
 			for (let j = 0; j < tried.length; j++) {
 				const parameters = buffer.listItems(
 					buffer.typeField(tried[j], TY_DATA0),
@@ -3210,11 +3286,7 @@ export class Types<TNode extends number = number> {
 				signatures.push(tried[j]);
 			}
 
-			const order = shape === TYS_FUNCTION ? 0 : buffer.callOrder(part);
-
-			ordered = (order === 0 ? tried : buffer.listItems(order)).concat(
-				ordered,
-			);
+			ordered = (order.length === 0 ? tried : order).concat(ordered);
 		}
 
 		let returns = buffer.typeField(signatures[0], TY_DATA1);
@@ -4355,8 +4427,7 @@ export class Types<TNode extends number = number> {
 		 * each. A member one of them declares is that one's, read through
 		 * the reference's type arguments, which stand for the type
 		 * parameters of each declaration. A member two of them declare is
-		 * what `#declaredTogether()` makes of them, where the name has no
-		 * type parameters.
+		 * what `#declaredTogether()` makes of them.
 		 */
 		if ((shape & (TYS_CLASS | TYS_INTERFACE)) !== 0) {
 			const parts = this.#declarationsOf(type);
@@ -4388,11 +4459,14 @@ export class Types<TNode extends number = number> {
 
 			if (parts !== null && others !== 0) {
 				if (declared || others > 1) {
-					if (map !== null || name.startsWith("[")) {
+					if (
+						name.startsWith("[") ||
+						(map !== null && !this.#namesParametersAlike(type))
+					) {
 						return TYPE_NONE;
 					}
 
-					found = this.#declaredTogether(parts, name);
+					found = this.#declaredTogether(parts, name, map);
 				}
 
 				declared = true;
