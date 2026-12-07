@@ -211,7 +211,11 @@ Task-specific procedures live in [`.agents/skills/`](./.agents/skills), which
 `.claude/skills` symlinks to. Adding an AST node kind is one of them —
 [`.agents/skills/add-node-type/`](./.agents/skills/add-node-type/SKILL.md) has
 the seven registration sites and a driver that checks all of them and then runs
-the node through the parser and the scope analyzer.
+the node through the parser and the scope analyzer. Adding syntax is the
+other — [`.agents/skills/add-syntax/`](./.agents/skills/add-syntax/SKILL.md)
+covers writing the cases, choosing the phase a rejection belongs to, the Rust
+mirror, and every run that checks the work, with a driver that holds a list of
+programs against both implementations and the reference parsers.
 
 ## Commands
 

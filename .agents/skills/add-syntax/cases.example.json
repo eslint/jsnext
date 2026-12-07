@@ -1,0 +1,32 @@
+[
+  { "code": "{ using a = b, c = d; }" },
+  { "code": "for (using a of b) {}" },
+  { "code": "for (using of []) ;", "sourceType": "script" },
+  { "code": "for (using of = null;;) break;", "sourceType": "script" },
+  { "code": "using\nx = y;", "sourceType": "script" },
+  {
+    "code": "async function f() { await using a = b; }",
+    "sourceType": "script"
+  },
+  { "code": "using a: Resource = open();", "dialect": "ts" },
+
+  { "code": "{ using a; }", "expect": "invalid" },
+  { "code": "{ using {a} = b; }", "expect": "invalid" },
+  { "code": "using a = 1;", "sourceType": "script", "expect": "invalid" },
+  {
+    "code": "for (using of of []) ;",
+    "sourceType": "script",
+    "expect": "invalid"
+  },
+  {
+    "code": "function f() { await using a = 1; }",
+    "sourceType": "script",
+    "expect": "invalid"
+  },
+  { "code": "export using a = 1;", "expect": "invalid" },
+  {
+    "code": "declare namespace N { using a: null; }",
+    "dialect": "ts",
+    "expect": "invalid"
+  }
+]
