@@ -618,7 +618,7 @@ compares trees, so it skips every file the reference parser throws on, which is
 exactly the set this one is about.
 
 ```bash
-git clone --depth 1 --filter=blob:none --sparse \
+git clone --depth 1 --branch v6.0.3 --filter=blob:none --sparse \
     https://github.com/microsoft/TypeScript
 cd TypeScript && git sparse-checkout set tests/cases
 npm run test:conformance:typescript --workspace=@eslint/jskit -- ./TypeScript
@@ -725,7 +725,7 @@ demonstrate one construct each, which is exactly what a fixture wants to be.
 script at whenever the parser changes shape:
 
 ```bash
-git clone --depth 1 --filter=blob:none --sparse https://github.com/microsoft/TypeScript
+git clone --depth 1 --branch v6.0.3 --filter=blob:none --sparse https://github.com/microsoft/TypeScript
 cd TypeScript && git sparse-checkout set tests/cases
 cd packages/jskit
 node scripts/parse/conformance-ts.mjs <path>/tests/cases/conformance 20000

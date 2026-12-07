@@ -11,7 +11,7 @@
  * The corpus is TypeScript's own test suite, which is mostly negative tests.
  * It is not vendored, so point the script at a checkout:
  *
- *     git clone --depth 1 --filter=blob:none --sparse \
+ *     git clone --depth 1 --branch v6.0.3 --filter=blob:none --sparse \
  *         https://github.com/microsoft/TypeScript
  *     cd TypeScript && git sparse-checkout set tests/cases
  *     node scripts/conformance-ts-negative.mjs <path-to-TypeScript>

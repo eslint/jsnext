@@ -206,7 +206,7 @@ script compares trees, so it skips every file the reference parser throws on,
 which is exactly the set this one is interested in.
 
 ```bash
-git clone --depth 1 --filter=blob:none --sparse \
+git clone --depth 1 --branch v6.0.3 --filter=blob:none --sparse \
     https://github.com/microsoft/TypeScript
 cd TypeScript && git sparse-checkout set tests/cases
 npm run test:conformance:typescript -- ./TypeScript
