@@ -51,7 +51,7 @@ input buffers, which is why it accepts scope buffers only from `analyze()`,
 never `analyzeTree()`, and why `scope/scope-buffer.ts`'s layout constants are
 exported. The format is specified in
 [`packages/jskit/docs/flow/architecture.md`](./packages/jskit/docs/flow/architecture.md),
-along with the four places it deliberately trades precision for simplicity.
+along with the five places it deliberately trades precision for simplicity.
 It has no differential conformance suite — there is no reference
 implementation to diff against — so its integration tests in
 `packages/jskit/tests/flow/` are the contract.

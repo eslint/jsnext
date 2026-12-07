@@ -38,6 +38,9 @@ struct PendingJump {
     flags: u32,
 }
 
+/// The packed-field mask `node-kinds.ts` derives from the shift.
+const DECL_MASK: u32 = 7 << DECL_SHIFT;
+
 /// One enclosing construct a jump or throw can interact with.
 struct FlowContext {
     kind: u8,
@@ -187,7 +190,7 @@ impl<'a, 'b> FlowWalker<'a, 'b> {
             self.maybe_visit(node);
         } else {
             // A Program or a static block: a statement list either way.
-            self.visit_list(self.reader.field(node, NODE_A));
+            self.visit_statements(self.reader.field(node, NODE_A), 0);
         }
 
         let implicit = self.current;
@@ -232,6 +235,111 @@ impl<'a, 'b> FlowWalker<'a, 'b> {
             if item != 0 {
                 self.maybe_visit(item);
             }
+        }
+    }
+
+    /// Visits the statements of a scope from one index on, opening a
+    /// disposal region behind each `await using` declaration among them.
+    ///
+    /// The region covers what follows the declaration rather than the whole
+    /// list: a statement ahead of it runs before there is anything to
+    /// dispose of, and leaving the scope from there awaits nothing.
+    fn visit_statements(&mut self, handle: u32, from: u32) {
+        let count = self.reader.raw_list_size(handle);
+
+        for i in from..count {
+            let item = self.reader.raw_list_item(handle, i);
+
+            if item == 0 {
+                continue;
+            }
+
+            self.maybe_visit(item);
+
+            if self.is_await_using(item) {
+                let region = self.open_disposal();
+
+                self.visit_statements(handle, i + 1);
+                self.close_disposal(region, item);
+
+                return;
+            }
+        }
+    }
+
+    /// Whether a node is an `await using` declaration.
+    fn is_await_using(&self, node: u32) -> bool {
+        self.reader.kind(node) == N_VARIABLE_DECLARATION
+            && (self.reader.flags(node) & DECL_MASK) >> DECL_SHIFT == DECL_AWAIT_USING
+    }
+
+    /// Opens the region an `await using` declaration guards: everything from
+    /// the declaration to the end of its scope.
+    ///
+    /// Leaving that scope disposes of the resource and awaits the disposal,
+    /// however the scope is left. That is what a `finally` does, so the
+    /// region is a `try` context whose finalizer is the disposal, and every
+    /// route out is detoured through it by the code that already detours
+    /// them. Returns the first block of the region.
+    fn open_disposal(&mut self) -> u32 {
+        let mut ctx = FlowContext::new(CTX_TRY);
+
+        // The disposal block comes first so the region is one contiguous run.
+        ctx.has_finally = true;
+        ctx.finally_entry = self.builder.new_block() as i64;
+        self.contexts.push(ctx);
+
+        let entry = self.builder.new_block();
+
+        self.builder.add_edge(self.current, entry, EK_NORMAL, 0);
+        self.current = entry;
+
+        entry
+    }
+
+    /// Closes the region `open_disposal()` opened, once its scope has been
+    /// walked, and leaves the walk in the block that follows the scope.
+    fn close_disposal(&mut self, entry: u32, declaration: u32) {
+        let ctx = self.contexts.pop().unwrap();
+        let disposal = ctx.finally_entry as u32;
+        let end = self.current;
+        let region_end = self.builder.block_count();
+
+        // Anything in the region can throw, and the resource is disposed of.
+        for b in entry..region_end {
+            self.builder.add_edge(b, disposal, EK_EXCEPTION, 0);
+        }
+
+        self.builder.add_edge(end, disposal, EK_NORMAL, 0);
+
+        let completes = self.builder.is_reachable(end);
+        let resumed = self.builder.new_block();
+
+        self.builder
+            .add_edge(disposal, resumed, EK_RESUME, self.handle(declaration));
+
+        // The same three continuations a finalizer has: the jumps and the
+        // `return` that were parked on the context, and the exception that
+        // keeps propagating.
+        self.current = resumed;
+
+        for jump in &ctx.pending_jumps {
+            self.route_jump(jump.target, jump.context_index, jump.flags);
+        }
+
+        if ctx.pending_return {
+            self.route_return();
+        }
+
+        if !self.is_protected() {
+            self.thrown.push(resumed);
+        }
+
+        // What follows the scope runs only when the scope can complete.
+        self.terminate();
+
+        if completes {
+            self.builder.add_edge(resumed, self.current, EK_NORMAL, 0);
         }
     }
 
@@ -732,6 +840,9 @@ impl<'a, 'b> FlowWalker<'a, 'b> {
                     .add_edge(self.current, resumed, EK_RESUME, self.handle(node));
                 self.current = resumed;
             }
+            k if k == N_BLOCK_STATEMENT => {
+                self.visit_statements(reader.field(node, NODE_A), 0);
+            }
             k if k == N_CHAIN_EXPRESSION => {
                 let join = self.builder.new_block();
 
@@ -1064,6 +1175,13 @@ impl<'a, 'b> FlowWalker<'a, 'b> {
             self.maybe_visit(init);
         }
 
+        // An `await using` in the head lives as long as the loop does, and
+        // is disposed of once, however the loop is left.
+        let region = if init != 0 && self.is_await_using(init) {
+            Some(self.open_disposal())
+        } else {
+            None
+        };
         let test = self.builder.new_block();
 
         self.builder.add_edge(self.current, test, EK_NORMAL, 0);
@@ -1106,6 +1224,10 @@ impl<'a, 'b> FlowWalker<'a, 'b> {
             .add_edge(self.current, test, EK_NORMAL | EF_BACK, 0);
         self.contexts.pop();
         self.current = after;
+
+        if let Some(region) = region {
+            self.close_disposal(region, init);
+        }
     }
 
     /// Visits a `for...in` or `for...of` statement.
@@ -1124,8 +1246,19 @@ impl<'a, 'b> FlowWalker<'a, 'b> {
         let after = self.builder.new_block();
         let right_handle = self.handle(right);
 
-        self.builder.add_edge(head, body, EK_ITERATE, right_handle);
-        self.builder.add_edge(head, after, EK_DONE, right_handle);
+        let mut step = head;
+
+        // A `for await` awaits the iterator's answer before it knows whether
+        // there is another value, so each trip through the head suspends
+        // once, ahead of the choice between iterating and finishing.
+        if (reader.flags(node) & NF_ASYNC) != 0 {
+            step = self.builder.new_block();
+            self.builder
+                .add_edge(head, step, EK_RESUME, self.handle(node));
+        }
+
+        self.builder.add_edge(step, body, EK_ITERATE, right_handle);
+        self.builder.add_edge(step, after, EK_DONE, right_handle);
 
         let mut ctx = FlowContext::new(CTX_LOOP);
 
@@ -1143,7 +1276,20 @@ impl<'a, 'b> FlowWalker<'a, 'b> {
             self.visit_target(left, right_handle, 0);
         }
 
+        // An `await using` in the head is bound anew for each iteration and
+        // disposed of as that iteration ends, so the region is the body.
+        let region = if self.is_await_using(left) {
+            Some(self.open_disposal())
+        } else {
+            None
+        };
+
         self.maybe_visit(reader.field(node, NODE_C));
+
+        if let Some(region) = region {
+            self.close_disposal(region, left);
+        }
+
         self.builder
             .add_edge(self.current, head, EK_NORMAL | EF_BACK, 0);
         self.contexts.pop();

@@ -76,5 +76,5 @@ the contract.
 ## Where the format is specified
 
 [`architecture.md`](./architecture.md) documents the flow format field by
-field, the walk that fills it, and the four places it deliberately trades
+field, the walk that fills it, and the five places it deliberately trades
 precision for simplicity.

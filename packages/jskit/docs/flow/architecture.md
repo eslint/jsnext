@@ -198,6 +198,37 @@ update outside the back edge, and `for...in`/`for...of` head at a synthetic
 iteration block whose `iterate`/`done` edges carry the iterated expression
 as their condition.
 
+### Suspension
+
+An `await` or `yield` expression ends its block with a `resume` edge to the
+block execution continues in, and the edge's condition is the expression —
+the suspension point.
+
+Two suspensions are not written as an expression, and each gets the same
+edge with the node that causes it as the condition:
+
+- **A `for await` loop awaits the iterator's answer** before it knows
+  whether there is another value. Its head block keeps `BF_LOOP_HEAD` and
+  the back edges, and a `resume` edge conditioned on the `ForOfStatement`
+  leads from it to the block that carries the `iterate`/`done` edges.
+- **An `await using` declaration awaits its disposal as the scope ends**,
+  however the scope is left. That is a `finally`, and it is built as one:
+  everything from the declaration to the end of its scope is a region
+  whose finalizer is a single disposal block, with a `resume` edge
+  conditioned on the `VariableDeclaration` leading out of it. Region
+  blocks get `exception` edges to the disposal block, and `return`,
+  `break`, and `continue` detour through it with `abrupt` edges and carry
+  on from the resumed block, exactly as they do through a finalizer.
+
+    The region starts **after** the declaration, not at the top of the
+    scope: a statement ahead of it runs before there is anything to dispose
+    of. Two declarations in one scope nest, so the later one is disposed of
+    first. In a `for...of` head the region is the loop body, once per
+    iteration; in a `for` head it is the whole loop, once.
+
+A plain `using` adds nothing to the graph. Its disposal is a call, and
+which operations can throw is not modeled outside a `try` region.
+
 ### TypeScript and JSX
 
 Type positions have no control flow, so TypeScript kinds are skipped
@@ -332,7 +363,7 @@ Two views read the buffer, both through `FlowBufferReader`:
 
 ## Deliberate imprecision
 
-Four places trade precision for simplicity, on purpose. Anything else that
+Five places trade precision for simplicity, on purpose. Anything else that
 differs from actual runtime control flow is a bug.
 
 1. **`finally` is one block sequence**, not one copy per completion kind.
@@ -348,6 +379,9 @@ differs from actual runtime control flow is a bug.
    without the fork on `undefined`.
 4. **Constant folding stops at boolean and `null` literals** (plus the
    absent `for` test). `while (1)` is not folded; `while (true)` is.
+5. **Leaving a `for await` loop early awaits nothing.** Closing an async
+   iterator awaits its `return()` when it has one, on `break`, `return`,
+   and a throw alike; only the await in the head is modeled.
 
 Evaluation-order fine print: a member assignment's target object is
 recorded after its right side, and a template literal's quasis and

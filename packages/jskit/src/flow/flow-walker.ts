@@ -33,8 +33,12 @@
 
 import {
 	AstReader,
+	DECL_AWAIT_USING,
+	DECL_MASK,
+	DECL_SHIFT,
 	LIT_BOOLEAN,
 	LIT_NULL,
+	NF_ASYNC,
 	NF_COMPUTED,
 	NF_OPTIONAL,
 	NF_SHORTHAND,
@@ -48,6 +52,7 @@ import {
 	N_AssignmentExpression,
 	N_AssignmentPattern,
 	N_AwaitExpression,
+	N_BlockStatement,
 	N_BreakStatement,
 	N_CallExpression,
 	N_ChainExpression,
@@ -360,7 +365,7 @@ export class FlowWalker {
 			this.#maybeVisit(node);
 		} else {
 			// A Program or a static block: a statement list either way.
-			this.#visitList(reader.field(node, NODE_A));
+			this.#visitStatements(reader.field(node, NODE_A), 0);
 		}
 
 		const implicit = this.#current;
@@ -417,6 +422,147 @@ export class FlowWalker {
 			if (item !== 0) {
 				this.#maybeVisit(item);
 			}
+		}
+	}
+
+	/**
+	 * Visits the statements of a scope from one index on, opening a disposal
+	 * region behind each `await using` declaration among them.
+	 *
+	 * The region covers what follows the declaration rather than the whole
+	 * list: a statement ahead of it runs before there is anything to dispose
+	 * of, and leaving the scope from there awaits nothing.
+	 * @param handle The list handle.
+	 * @param from The index of the first statement to visit.
+	 * @returns Nothing.
+	 */
+	#visitStatements(handle: number, from: number): void {
+		const reader = this.#reader;
+		const count = reader.listSize(handle);
+
+		for (let i = from; i < count; i++) {
+			const item = reader.listItem(handle, i);
+
+			if (item === 0) {
+				continue;
+			}
+
+			this.#maybeVisit(item);
+
+			if (this.#isAwaitUsing(item)) {
+				const region = this.#openDisposal();
+
+				this.#visitStatements(handle, i + 1);
+				this.#closeDisposal(region, item);
+
+				return;
+			}
+		}
+	}
+
+	/**
+	 * Whether a node is an `await using` declaration.
+	 * @param node The node index.
+	 * @returns `true` when leaving the declaration's scope awaits.
+	 */
+	#isAwaitUsing(node: number): boolean {
+		const reader = this.#reader;
+
+		return (
+			reader.kind(node) === N_VariableDeclaration &&
+			(reader.flags(node) & DECL_MASK) >>> DECL_SHIFT === DECL_AWAIT_USING
+		);
+	}
+
+	/**
+	 * Opens the region an `await using` declaration guards: everything
+	 * from the declaration to the end of its scope.
+	 *
+	 * Leaving that scope disposes of the resource and awaits the disposal,
+	 * however the scope is left — by running off its end, by a jump, by a
+	 * `return`, or by a throw. That is what a `finally` does, so the region
+	 * is a `try` context whose finalizer is the disposal, and every route
+	 * out is detoured through it by the code that already detours them.
+	 * @returns The first block of the region, for `#closeDisposal()`.
+	 */
+	#openDisposal(): number {
+		const builder = this.#builder;
+		const ctx = newContext(CTX_TRY);
+
+		// The disposal block comes first so the region is one contiguous run.
+		ctx.hasFinally = true;
+		ctx.finallyEntry = builder.newBlock();
+		this.#contexts.push(ctx);
+
+		const entry = builder.newBlock();
+
+		builder.addEdge(this.#current, entry, EK_NORMAL, 0);
+		this.#current = entry;
+
+		return entry;
+	}
+
+	/**
+	 * Closes the region `#openDisposal()` opened, once its scope has been
+	 * walked, and leaves the walk in the block that follows the scope.
+	 * @param entry The first block of the region.
+	 * @param declaration The `await using` declaration node index, which the
+	 *      `resume` edge names as its suspension point.
+	 * @returns Nothing.
+	 */
+	#closeDisposal(entry: number, declaration: number): void {
+		const builder = this.#builder;
+		const ctx = this.#contexts[this.#contexts.length - 1];
+		const disposal = ctx.finallyEntry;
+		const end = this.#current;
+		const regionEnd = builder.blockCount;
+
+		// Anything in the region can throw, and the resource is disposed of.
+		for (let b = entry; b < regionEnd; b++) {
+			builder.addEdge(b, disposal, EK_EXCEPTION, 0);
+		}
+
+		builder.addEdge(end, disposal, EK_NORMAL, 0);
+
+		const completes = builder.isReachable(end);
+		const resumed = builder.newBlock();
+
+		builder.addEdge(
+			disposal,
+			resumed,
+			EK_RESUME,
+			this.#handle(declaration),
+		);
+		this.#contexts.pop();
+
+		/*
+		 * The same three continuations a finalizer has: the jumps and the
+		 * `return` that were parked on the context, and the exception that
+		 * keeps propagating.
+		 */
+		this.#current = resumed;
+
+		if (ctx.pendingJumps !== null) {
+			for (let i = 0; i < ctx.pendingJumps.length; i++) {
+				const jump = ctx.pendingJumps[i];
+
+				this.#routeJump(jump.target, jump.contextIndex, jump.flags);
+			}
+		}
+
+		if (ctx.pendingReturn) {
+			this.#routeReturn();
+		}
+
+		if (!this.#isProtected()) {
+			this.#thrown.push(resumed);
+		}
+
+		// What follows the scope runs only when the scope can complete.
+		this.#terminate();
+
+		if (completes) {
+			builder.addEdge(resumed, this.#current, EK_NORMAL, 0);
 		}
 	}
 
@@ -1102,6 +1248,11 @@ export class FlowWalker {
 				break;
 			}
 
+			case N_BlockStatement: {
+				this.#visitStatements(reader.field(node, NODE_A), 0);
+				break;
+			}
+
 			case N_ChainExpression: {
 				const join = this.#builder.newBlock();
 
@@ -1522,6 +1673,12 @@ export class FlowWalker {
 			this.#maybeVisit(init);
 		}
 
+		/*
+		 * An `await using` in the head lives as long as the loop does, and
+		 * is disposed of once, however the loop is left.
+		 */
+		const region =
+			init !== 0 && this.#isAwaitUsing(init) ? this.#openDisposal() : -1;
 		const test = this.#builder.newBlock();
 
 		this.#builder.addEdge(this.#current, test, EK_NORMAL, 0);
@@ -1558,6 +1715,10 @@ export class FlowWalker {
 		this.#builder.addEdge(this.#current, test, EK_NORMAL | EF_BACK, 0);
 		this.#contexts.pop();
 		this.#current = after;
+
+		if (region >= 0) {
+			this.#closeDisposal(region, init);
+		}
 	}
 
 	/**
@@ -1579,9 +1740,20 @@ export class FlowWalker {
 		const body = this.#builder.newBlock();
 		const after = this.#builder.newBlock();
 		const rightHandle = this.#handle(right);
+		let step = head;
 
-		this.#builder.addEdge(head, body, EK_ITERATE, rightHandle);
-		this.#builder.addEdge(head, after, EK_DONE, rightHandle);
+		/*
+		 * A `for await` awaits the iterator's answer before it knows whether
+		 * there is another value, so each trip through the head suspends
+		 * once, ahead of the choice between iterating and finishing.
+		 */
+		if ((reader.flags(node) & NF_ASYNC) !== 0) {
+			step = this.#builder.newBlock();
+			this.#builder.addEdge(head, step, EK_RESUME, this.#handle(node));
+		}
+
+		this.#builder.addEdge(step, body, EK_ITERATE, rightHandle);
+		this.#builder.addEdge(step, after, EK_DONE, rightHandle);
 
 		const ctx = newContext(CTX_LOOP);
 
@@ -1599,7 +1771,18 @@ export class FlowWalker {
 			this.#visitTarget(left, rightHandle, 0);
 		}
 
+		/*
+		 * An `await using` in the head is bound anew for each iteration and
+		 * disposed of as that iteration ends, so the region is the body.
+		 */
+		const region = this.#isAwaitUsing(left) ? this.#openDisposal() : -1;
+
 		this.#maybeVisit(reader.field(node, NODE_C));
+
+		if (region >= 0) {
+			this.#closeDisposal(region, left);
+		}
+
 		this.#builder.addEdge(this.#current, head, EK_NORMAL | EF_BACK, 0);
 		this.#contexts.pop();
 		this.#current = after;
