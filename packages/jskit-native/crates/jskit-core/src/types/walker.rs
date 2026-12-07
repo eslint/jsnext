@@ -13533,6 +13533,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         .get(&origin.1)
                         .is_some_and(|first| std::ptr::eq(*first, origin.0))
                     {
+                        // The one the file passes on as it is, too.
+                        if self.passes_as_is(from, origin.0, &origin.1) {
+                            continue;
+                        }
+
                         match renamed.iter_mut().find(|known| known.0 == origin.1) {
                             // The one symbol, passed on under two names.
                             Some(known)
@@ -13548,6 +13553,72 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         }
 
                         *times.entry(origin.1).or_insert(0) += 1;
+                    }
+                }
+            }
+
+            // A symbol passed on as it is, `export { key } from "./keys"`
+            // or by `export *`, is one more of its name where the file
+            // has another: a reader of this buffer finds what `[key]`
+            // means by the export, and would take a member under the
+            // other for one under this.
+            for i in 0..ast.raw_list_size(list) {
+                let statement = ast.raw_list_item(list, i);
+                let kind = ast.kind(statement);
+                let mut names: Vec<Vec<u16>> = Vec::new();
+                let mut from: Option<usize> = None;
+
+                if kind == N_EXPORT_NAMED_DECLARATION
+                    && ast.field(statement, NODE_A) == 0
+                    && ast.field(statement, NODE_C) != 0
+                {
+                    let specifiers = ast.field(statement, NODE_B);
+
+                    from = self.source_named(ast.field(statement, NODE_C));
+
+                    for j in 0..ast.raw_list_size(specifiers) {
+                        let specifier = ast.raw_list_item(specifiers, j);
+                        let local = ast.field(specifier, NODE_A);
+                        let exported = ast.field(specifier, NODE_B);
+
+                        if ast.kind(local) == N_IDENTIFIER
+                            && ast.kind(exported) == N_IDENTIFIER
+                            && ast.name(local) == ast.name(exported)
+                        {
+                            names.push(ast.name(local).to_vec());
+                        }
+                    }
+                } else if kind == N_EXPORT_ALL_DECLARATION && ast.field(statement, NODE_A) == 0 {
+                    from = self.source_named(ast.field(statement, NODE_B));
+
+                    if let Some(from) = from {
+                        let types = self.sources[from].types;
+
+                        for &j in types.entries() {
+                            names.push(types.string(types.export_field(j, EX_NAME)).to_vec());
+                        }
+                    }
+                }
+
+                let Some(from) = from else {
+                    continue;
+                };
+
+                for name in names {
+                    let Some(&count) = times.get(&name) else {
+                        continue;
+                    };
+                    let Some(origin) = self.exported_symbol(from, &name, false) else {
+                        continue;
+                    };
+
+                    // The one the file imports is this one, and no other.
+                    if origin.1 != name
+                        || !imported
+                            .get(&name)
+                            .is_some_and(|first| std::ptr::eq(*first, origin.0))
+                    {
+                        times.insert(name, count + 1);
                     }
                 }
             }
@@ -13651,6 +13722,51 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// Only where the name is the same on both sides, where one statement
     /// alone exports it, and where the file makes or imports no symbol of
     /// the name, in any scope: `[key]` is then one symbol here.
+    fn passes_as_is(&mut self, from: usize, made: &'b ForeignTypes, name: &[u16]) -> bool {
+        let ast = self.ast;
+        let list = ast.field(ast.root, NODE_A);
+
+        match self.exported_symbol(from, name, false) {
+            Some(same) if std::ptr::eq(same.0, made) && same.1 == name => {}
+            _ => return false,
+        }
+
+        for i in 0..ast.raw_list_size(list) {
+            let statement = ast.raw_list_item(list, i);
+
+            if ast.kind(statement) != N_EXPORT_NAMED_DECLARATION
+                || ast.field(statement, NODE_A) != 0
+                || ast.field(statement, NODE_C) == 0
+            {
+                continue;
+            }
+
+            match self.source_named(ast.field(statement, NODE_C)) {
+                Some(other)
+                    if std::ptr::eq(self.sources[other].types, self.sources[from].types) => {}
+                _ => continue,
+            }
+
+            let specifiers = ast.field(statement, NODE_B);
+
+            for j in 0..ast.raw_list_size(specifiers) {
+                let specifier = ast.raw_list_item(specifiers, j);
+                let local = ast.field(specifier, NODE_A);
+                let exported = ast.field(specifier, NODE_B);
+
+                if ast.kind(local) == N_IDENTIFIER
+                    && ast.kind(exported) == N_IDENTIFIER
+                    && ast.name(local) == name
+                    && ast.name(exported) == name
+                {
+                    return true;
+                }
+            }
+        }
+
+        false
+    }
+
     fn carries_symbol(&mut self, source: usize, key: &[u16]) -> bool {
         if self.carried.is_none() {
             let ast = self.ast;

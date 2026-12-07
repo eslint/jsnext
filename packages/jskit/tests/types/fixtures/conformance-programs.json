@@ -1993,5 +1993,57 @@
   {
     "a.d.ts": "interface Box<T> { m(a: T): 1; k(a: \"k\"): T }\n",
     "main.ts": "export {};\ndeclare global { interface Box<T> { m(a: number): 2; k(a: string): 2 } }\ndeclare const s: Box<1>; declare const t: string; s.m; s.m(1); s.k; s.k(t);\n"
+  },
+  {
+    "made.ts": "export const key = Symbol(\"k\");\nexport interface I { [key]: 1; a: 2 }\n",
+    "between.ts": "export { key, key as theirs, key as more, I } from \"./made\";\n",
+    "main.ts": "import { key, theirs, more, I } from \"./between\";\ndeclare const i: I; i[theirs]; i[more]; i[key];\n"
+  },
+  {
+    "made.ts": "export const key = Symbol(\"k\");\nexport interface I { [key]: 1; a: 2 }\n",
+    "between.ts": "import { I } from \"./made\";\nexport { key } from \"./made\";\nexport { key as theirs } from \"./made\";\nexport interface K extends I { k: 3 }\n",
+    "main.ts": "import { key, theirs, K } from \"./between\";\ndeclare const k: K; k[theirs]; k[key];\n"
+  },
+  {
+    "keys.ts": "export const pub = Symbol(\"k\");\nexport interface I { [pub]: 1 }\n",
+    "between.ts": "export { pub as again, I } from \"./keys\";\nexport const pub = Symbol(\"mine\");\nexport interface J { [pub]: 2 }\n",
+    "main.ts": "import { pub, again, I, J } from \"./between\";\ndeclare const j: J; declare const i: I; j[pub]; i[again]; j[again]; i[pub];\n"
+  },
+  {
+    "made.ts": "export const key = Symbol(\"k\");\nexport interface I { [key]: 1; a: 2 }\n",
+    "between.ts": "import { key } from \"./made\";\nexport { key as theirs, I } from \"./made\";\nexport interface K { [key]: 4 }\n",
+    "main.ts": "import { theirs, I, K } from \"./between\";\ndeclare const i: I; declare const k: K; i[theirs]; k[theirs];\n"
+  },
+  {
+    "made.ts": "export const key = Symbol(\"k\");\nexport interface I { [key]: 1 }\n",
+    "other.ts": "export const key = Symbol(\"o\");\nexport interface O { [key]: 5 }\n",
+    "between.ts": "export { key, I } from \"./made\";\nexport { key as theirs, O } from \"./other\";\n",
+    "main.ts": "import { key, theirs, I, O } from \"./between\";\ndeclare const i: I; declare const o: O; i[key]; i[theirs]; o[key]; o[theirs];\n"
+  },
+  {
+    "made.ts": "export const key = Symbol(\"k\");\nexport interface I { [key]: 1 }\n",
+    "via.ts": "export { key } from \"./made\";\n",
+    "between.ts": "export { key, I } from \"./made\";\nexport { key as theirs } from \"./via\";\n",
+    "main.ts": "import { key, theirs, I } from \"./between\";\ndeclare const i: I; i[key]; i[theirs];\n"
+  },
+  {
+    "made.ts": "export const key = Symbol(\"k\");\nexport interface I { [key]: 1 }\n",
+    "between.ts": "export { key, key as theirs, I } from \"./made\";\nnamespace N { export const key = Symbol(); export interface L { [key]: 7 } }\nexport type L = N.L;\nexport const nk: typeof N.key = N.key;\n",
+    "main.ts": "import { key, theirs, nk, I, L } from \"./between\";\ndeclare const i: I; declare const l: L; i[key]; i[theirs]; l[key]; l[theirs]; l[nk]; i[nk];\n"
+  },
+  {
+    "made.ts": "export const key = Symbol(\"k\");\nexport interface I { [key]: 1 }\nexport class C { [key] = \"c\"; static [key]: 9 }\n",
+    "between.ts": "import { I, C } from \"./made\";\nexport { key as theirs, key, key as more } from \"./made\";\nexport interface K extends I { k: 3 }\nexport class D extends C {}\nexport declare const obj: I;\n",
+    "main.ts": "import { key, theirs, more, K, D, obj } from \"./between\";\ndeclare const k: K; k[theirs]; k[key]; new D()[more]; D[theirs]; obj[more]; obj[key];\n"
+  },
+  {
+    "made.ts": "export const key = Symbol(\"k\");\nexport interface I { [key]: 1 }\n",
+    "between.ts": "export { key, I } from \"./made\";\nnamespace N { export const key = Symbol(); export interface L { [key]: 7 } }\nexport type L = N.L;\n",
+    "main.ts": "import { key, I, L } from \"./between\";\ndeclare const i: I; declare const l: L; i[key]; l[key];\n"
+  },
+  {
+    "made.ts": "export const key = Symbol(\"k\");\nexport interface I { [key]: 1 }\n",
+    "between.ts": "export * from \"./made\";\nfunction f() { const key = Symbol(); interface L { [key]: 7 } return null as any as L; }\nexport const l = f();\n",
+    "main.ts": "import { key, I, l } from \"./between\";\ndeclare const i: I; i[key]; l[key];\n"
   }
 ]

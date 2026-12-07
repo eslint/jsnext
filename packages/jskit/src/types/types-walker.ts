@@ -16137,11 +16137,91 @@ export class TypesWalker {
 						continue;
 					}
 
+					// And the one the file passes on as it is, too.
+					if (this.#passesAsIs(from, origin)) {
+						continue;
+					}
+
 					times.set(origin[1], (times.get(origin[1]) ?? 0) + 1);
 					renamed.set(
 						origin[1],
 						renamed.has(origin[1]) ? null : [from, origin],
 					);
+				}
+			}
+		}
+
+		/*
+		 * A symbol passed on as it is, `export { key } from "./keys"` or
+		 * by `export *`, is one more of its name where the file has
+		 * another: a reader of this buffer finds what `[key]` means by
+		 * the export, and would take a member under the other for one
+		 * under this.
+		 */
+		for (let i = 0; i < reader.listSize(list); i++) {
+			const statement = reader.listItem(list, i);
+			const kind = reader.kind(statement);
+			const names: string[] = [];
+			let from: ForeignSource | null = null;
+
+			if (
+				kind === N_ExportNamedDeclaration &&
+				reader.field(statement, NODE_A) === 0 &&
+				reader.field(statement, NODE_C) !== 0
+			) {
+				const specifiers = reader.field(statement, NODE_B);
+
+				from = this.#sourceNamed(reader.field(statement, NODE_C));
+
+				for (let j = 0; j < reader.listSize(specifiers); j++) {
+					const specifier = reader.listItem(specifiers, j);
+					const local = reader.field(specifier, NODE_A);
+					const exported = reader.field(specifier, NODE_B);
+
+					if (
+						reader.kind(local) === N_Identifier &&
+						reader.kind(exported) === N_Identifier &&
+						this.#ast.name(local) === this.#ast.name(exported)
+					) {
+						names.push(this.#ast.name(local));
+					}
+				}
+			} else if (
+				kind === N_ExportAllDeclaration &&
+				reader.field(statement, NODE_A) === 0
+			) {
+				from = this.#sourceNamed(reader.field(statement, NODE_B));
+
+				if (from !== null) {
+					const foreign = from.types.reader;
+					const entries = from.types.entries;
+
+					for (let j = 0; j < entries.length; j++) {
+						names.push(
+							foreign.string(
+								foreign.exportField(entries[j], EX_NAME),
+							),
+						);
+					}
+				}
+			}
+
+			for (let j = 0; from !== null && j < names.length; j++) {
+				const count = times.get(names[j]);
+
+				if (count === undefined) {
+					continue;
+				}
+
+				const origin = this.#exportedSymbol(from, names[j], false);
+
+				// The one the file imports is this one, and no other.
+				if (
+					origin !== null &&
+					(imported.get(names[j]) !== origin[0] ||
+						origin[1] !== names[j])
+				) {
+					times.set(names[j], count + 1);
 				}
 			}
 		}
@@ -16182,6 +16262,59 @@ export class TypesWalker {
 		}
 
 		return made;
+	}
+
+	/**
+	 * Whether the file passes a buffer's symbol on under the name it
+	 * has in the file that made it, `export { key } from "./keys"`:
+	 * the same symbol passed on under another name as well is then no
+	 * second symbol of the name.
+	 * @param from The buffer.
+	 * @param origin The symbol: the buffer that made it and its name
+	 *      there.
+	 * @returns `true` when a statement names it so, from that buffer.
+	 */
+	#passesAsIs(from: ForeignSource, origin: [ForeignTypes, string]): boolean {
+		const reader = this.#reader;
+		const list = reader.field(reader.root, NODE_A);
+		const same = this.#exportedSymbol(from, origin[1], false);
+
+		if (same === null || same[0] !== origin[0] || same[1] !== origin[1]) {
+			return false;
+		}
+
+		for (let i = 0; i < reader.listSize(list); i++) {
+			const statement = reader.listItem(list, i);
+
+			if (
+				reader.kind(statement) !== N_ExportNamedDeclaration ||
+				reader.field(statement, NODE_A) !== 0 ||
+				reader.field(statement, NODE_C) === 0 ||
+				this.#sourceNamed(reader.field(statement, NODE_C))?.types !==
+					from.types
+			) {
+				continue;
+			}
+
+			const specifiers = reader.field(statement, NODE_B);
+
+			for (let j = 0; j < reader.listSize(specifiers); j++) {
+				const specifier = reader.listItem(specifiers, j);
+				const local = reader.field(specifier, NODE_A);
+				const exported = reader.field(specifier, NODE_B);
+
+				if (
+					reader.kind(local) === N_Identifier &&
+					reader.kind(exported) === N_Identifier &&
+					this.#ast.name(local) === origin[1] &&
+					this.#ast.name(exported) === origin[1]
+				) {
+					return true;
+				}
+			}
+		}
+
+		return false;
 	}
 
 	/**

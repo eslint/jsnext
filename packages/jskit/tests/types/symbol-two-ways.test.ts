@@ -330,6 +330,27 @@ export interface K extends I { k: 3 }`,
 			}),
 		).toEqual(["1", "1"]);
 
+		// And once more as it is: still the one symbol.
+		expect(
+			typesOf({
+				"/main.ts": `import { key, theirs, more, I } from "./between";
+declare const i: I; i[theirs]; i[more]; i[key];`,
+				"/between.ts": `export { key, key as theirs, key as more, I } from "./made";`,
+				"/made.ts": MADE,
+			}),
+		).toEqual(["1", "1", "1"]);
+		expect(
+			typesOf({
+				"/main.ts": `import { key, theirs, K } from "./between";
+declare const k: K; k[theirs]; k[key];`,
+				"/between.ts": `import { I } from "./made";
+export { key as theirs } from "./made";
+export { key } from "./made";
+export interface K extends I { k: 3 }`,
+				"/made.ts": MADE,
+			}),
+		).toEqual(["1", "1"]);
+
 		// Two symbols of the name, from two files, are still two.
 		expect(
 			typesOf({
@@ -348,8 +369,8 @@ export { key as more } from "./other";`,
 declare const i: I; i[theirs];`;
 
 		for (const between of [
-			// Passed on twice, and once more as it is.
-			`export { key, key as theirs, key as more, I } from "./made";`,
+			// Passed on as it is through one file, renamed through another.
+			`export { key, I } from "./made"; export { key as theirs } from "./via";`,
 			// Another file's symbol of the name, passed on as it is.
 			`export { key as theirs, I } from "./made"; export { key } from "./other";`,
 			// And under another name.
@@ -362,6 +383,35 @@ declare const i: I; i[theirs];`;
 					"/main.ts": main,
 					"/between.ts": between,
 					"/other.ts": `export const key = Symbol("o");`,
+					"/via.ts": `export { key } from "./made";`,
+					"/made.ts": MADE,
+				}),
+			).toEqual(["unknown"]);
+		}
+	});
+
+	it("is not a symbol of the name the file between keeps to itself", () => {
+		const main = `import { key, L } from "./between";
+declare const l: L; l[key];`;
+
+		for (const between of [
+			// Passed on as it is, beside one made in a namespace.
+			`export { key } from "./made";
+namespace N { export const key = Symbol(); export interface L { [key]: 7 } }
+export type L = N.L;`,
+			// Passed on with everything else, beside one made in a function.
+			`export * from "./made";
+function f() { const key = Symbol(); interface L { [key]: 7 } return null as any as L; }
+declare const made: ReturnType<typeof f>; export type L = typeof made;`,
+			// Passed on twice, beside one made in a namespace.
+			`export { key, key as theirs } from "./made";
+namespace N { export const key = Symbol(); export interface L { [key]: 7 } }
+export type L = N.L;`,
+		]) {
+			expect(
+				typesOf({
+					"/main.ts": main,
+					"/between.ts": between,
 					"/made.ts": MADE,
 				}),
 			).toEqual(["unknown"]);

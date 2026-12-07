@@ -1858,7 +1858,12 @@ under the name it has there does: an import it lists, which is a
 symbol it names already, and `export { key } from "./keys"` or
 `export * from "./keys"`, which bind nothing — `#carriesSymbol()`
 reads those statements, and counts the name where one statement alone
-exports it and the file makes or imports no symbol of the name. Its
+exports it and the file makes or imports no symbol of the name, in any
+scope: one made in a namespace or a function and never exported is
+still what `[key]` means in a type the file writes there, and a reader
+that found the name by the export would take it for the other, so
+`#madeSymbolNames()` counts the symbol passed on as one more of the
+name where the file has another. Its
 `[key]` is then that one symbol, in the types it copies from that
 buffer and in its own, and a file that imports the symbol from it
 shares it with what it reads from the same buffer. A symbol exported
@@ -1869,7 +1874,10 @@ this one by that name — and that buffer lists a member under it as
 `[key]`: `#passedSymbols`. The one symbol passed on under two names,
 `export { key as again, key as more } from "./keys"`, is still one:
 a second record that leads back to the record the first did, from the
-same buffer, is not counted again. The types the file copies from that buffer keep
+same buffer, is not counted again. Nor is one the file passes on
+as it is too, `export { key, key as again } from "./keys"`:
+`#passesAsIs()` finds the statement, and the name is then counted
+as it is for a file that passes the symbol on by its name alone. The types the file copies from that buffer keep
 the member, and a reader finds the symbol `[key]` means there as it
 does for a file that imports and exports it, by the one export record
 that leads back to a symbol of the name.
