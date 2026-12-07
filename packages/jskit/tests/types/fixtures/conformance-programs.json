@@ -1884,5 +1884,32 @@
   },
   {
     "main.ts": "export {};\ndeclare const text: string;\ndeclare const num: number;\nconst a = { [text]: 'x', c: { length: 1 }, d: { length: 2 } };\nconst b = { [text]: 'x', c: { length: 1, a: { length: 1 } } };\nconst c = { [text]: 'x', c: { a: { length: 1 } }, d: { a: {} } };\nconst d = { [num]: 'x', 0: { length: 1 } };\nconst e = { [text]: 'x', c: { length: 1 }, d: undefined };\nconst f = { [text]: true, c: { valueOf: true }, d: 'x' };\nconst g = { [text]: 'x', c: { charAt: null } };\nconst h = { [text]: 1, c: { toFixed: 1, toString: 1, valueOf: 1 }, d: {} };\nconst i = { [text]: 'x', c: { length: 1 }, d: [1] };\nconst j = { [text]: 'x', c: { length: 1 }, d: () => 1 };\nconst k = { [text]: 'x', c: { length: 1 }, d: new Date() };\nconst l = { [text]: 'x', c: {} };\nconst m = { [text]: {}, c: 'x', d: 1 };\nconst n = { [text]: 'x' as const, c: { length: 1 } };\nconst o = { [text]: 'x', c: { length: 1 } as const };\nconst p = { [text]: 'x', c: { length: 1 }, d: { length: 1 } };\nconst q = { [text]: 1n, c: { toString: 1 }, d: { zzz: 1 }, e: {} };\nconst r = { [text]: 'x', c: { length: 1 }, ...{ z: 1 } };\na; b; c; d; e; f; g; h; i; j; k; l; m; n; o; p; q; r;\na[text]; b[text]; l[text];\n"
+  },
+  {
+    "main.ts": "export {};\nclass M<T, U> { m(a: T): 1 { return 1; } p!: T; }\ninterface M<U, T> { m(a: U): 2; q: U; r: T }\ndeclare const m: M<string, number>;\nm.m; m.p; m.q; m.r; m.m(\"a\"); m.m(1);\n"
+  },
+  {
+    "main.ts": "export {};\ninterface M<U, T> { m(a: U): 2; q: U; r: T }\nclass M<T, U> { m(a: T): 1 { return 1; } p!: T; }\ndeclare const m: M<string, number>;\nm.m; m.p; m.q; m.r; m.m(\"a\"); m.m(1);\n"
+  },
+  {
+    "main.ts": "export {};\ninterface M<T, U> { m(a: T): 1; p: T }\ninterface M<U, T> { m(a: U): 2; q: U; r: T }\ndeclare const m: M<string, number>;\nm.m; m.p; m.q; m.r;\n"
+  },
+  {
+    "main.ts": "export {};\nclass M<T, U> { m(a: T): 1 { return 1; } p!: T; }\ninterface M<T, V> { m(a: V): 2; q: V; r: T }\ndeclare const m: M<string, number>;\nm.m; m.p; m.q; m.r;\n"
+  },
+  {
+    "main.ts": "export {};\nclass M<T, U> { m(a: T): 1 { return 1; } p!: U; }\ninterface M<U> { m(a: U): 2; q: U }\ndeclare const m: M<string, number>;\nm.m; m.p; m.q;\nclass N<T> { m(a: T): 1 { return 1; } p!: T; }\ninterface N<U, T> { m(a: U): 2; q: U; r: T }\ndeclare const n: N<string>;\nn.m; n.p; n.q; n.r;\n"
+  },
+  {
+    "main.ts": "export {};\ninterface M<A, B, C> { a: A; m(x: A): 1 }\nclass M<B, C, A> { b!: B; m(x: B): 2 { return 2; } }\ninterface M<C, A, B> { c: C; m(x: C): 3 }\ndeclare const m: M<1, 2, 3>;\nm.a; m.b; m.c; m.m;\nclass K<T extends string, U> { m(a: T): 1 { return 1; } }\ninterface K<U, T extends string> { m(a: U): 2; q: T }\ndeclare const k: K<\"a\", number>;\nk.m; k.q;\n"
+  },
+  {
+    "main.ts": "declare class M<T, U> { m(a: T): 1 } interface M<U, T> { m(a: U): 2 }\ndeclare const m: M<string, number>; m.m;\ndeclare class N<T> { m(a: T): 1 } interface N<T, U> { m(a: U): 2 }\ndeclare const n: N<string>; n.m; export {};\n"
+  },
+  {
+    "main.ts": "export {};\nclass M<T, U> { m(a: T): 1 { return 1; } p!: T; }\ninterface M<U, T> { m(a: U): 2; q: U; r: T }\ndeclare const m: M<string, number>;\nm;\ninterface I<T, U> { m(a: T): 1; p: T }\ninterface I<U, T> { m(a: U): 2; q: U; r: T }\ndeclare const i: I<string, number>;\ni;\ninterface J<A, B, C> { a: A; m(x: A): 1 }\nclass J<B, C, A> { b!: B; m(x: B): 2 { return 2; } }\ninterface J<C, A, B> { c: C; m(x: C): 3 }\ndeclare const j: J<1, 2, 3>;\nj; j.m;\nclass E<T, U> extends M<U, T> {}\ndeclare const e: E<1, 2>;\ne.p; e.q; e.r;\nfor (const x of ({} as It<string, number>)) x;\ninterface It<T, U> { [Symbol.iterator](): Iterator<T> }\ninterface It<U, T> { extra: U }\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare class N<T> { a: T }\ninterface N<T, U> { b: U }\ndeclare const n: N<1>;\nn.a; n.b;\ndeclare const n2: N<1, 2>;\nn2.a; n2.b;\ninterface D<T = string> { a: T }\ninterface D<T = string> { b: T }\ndeclare const d: D;\nd.a; d.b;\ninterface F<T, U = T> { a: U }\ninterface F<T, U = T> { b: U }\ndeclare const f: F<1>;\nf.a; f.b;\n"
   }
 ]

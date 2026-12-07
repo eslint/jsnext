@@ -321,7 +321,10 @@ declare const y: Y<1, 2>; y.m; export {};`).map(text => text.split(" / ")[1]),
 declare const m: M<string, number>; m.m;
 declare class N<T> { m(a: T): 1 } interface N<T, U> { m(a: U): 2 }
 declare const n: N<string>; n.m; export {};`),
-		).toEqual(["unknown / unknown", "unknown / unknown"]);
+		).toEqual([
+			"{ (string): 1; (number): 2; } / unknown",
+			"unknown / unknown",
+		]);
 	});
 
 	it("declines an interface declared on both sides of the class", () => {
@@ -554,14 +557,44 @@ declare const w: W; w.m(1); w.m("a", 1); export {};`),
 		]);
 	});
 
-	it("declines declarations whose type parameters differ", () => {
-		// An error, and each declaration's list is its own.
+	it("reads declarations whose type parameters differ by their names", () => {
+		// An error, and the names share one list in the order first written.
 		expect(
-			types(`declare class M<T, U> { a: T } interface M<U, T> { b: U }
-declare const m: M<1, 2>; m.a; m.b;
-declare class N<T> { a: T } interface N<T, U> { b: U }
-declare const n: N<1>; n.b; export {};`),
-		).toEqual(["1", "unknown", "unknown"]);
+			types(`declare class M<T, U> { a: T } interface M<U, T> { b: U; c: T }
+declare const m: M<1, 2>; m.a; m.b; m.c;
+interface I<T, U> { a: T } interface I<U, T> { b: U; c: T }
+declare const i: I<1, 2>; i.a; i.b; i.c;
+interface J<A, B, C> { a: A } declare class J<B, C, A> { b: B } interface J<C, A, B> { c: C }
+declare const j: J<1, 2, 3>; j.a; j.b; j.c;
+declare class K<T, U> { a: U; m(x: T): 1 } interface K<U> { b: U; m(x: U): 2 }
+declare const k: K<string, number>; k.a; k.b; k.m("a"); k.m(1); export {};`),
+		).toEqual([
+			"1",
+			"2",
+			"1",
+			"1",
+			"2",
+			"1",
+			"1",
+			"2",
+			"3",
+			"number",
+			"number",
+			"1",
+			"2",
+		]);
+	});
+
+	it("declines a reference that does not take every name's argument", () => {
+		// The checker has no type for it: the names add up to more.
+		expect(
+			types(`declare class N<T> { a: T } interface N<T, U> { b: U }
+declare const n: N<1>; n.a; n.b;
+declare class M<T, U> { a: T } interface M<T, V> { b: V; c: T }
+declare const m: M<1, 2>; m.a; m.b; m.c;
+interface O<T> { a: T } interface O<U, T> { b: U }
+declare const o: O<1>; o.a; o.b; export {};`),
+		).toEqual(new Array(7).fill("unknown"));
 	});
 
 	it("adds undefined to a class's optional method", () => {

@@ -3728,8 +3728,18 @@ together, outermost first.
   queries make the same function for `getPropertyTypeId()`, beside
   the buffer, in `#declaredTogether()`. Type parameters
   are each declaration's own, so what is read off another's record is
-  rewritten by `#recast()` for the first's, position by position, where
-  the two lists are as long and name the same parameters. A class's
+  rewritten by `#recast()` for the first's, each parameter for the one
+  of its name. The checker asks that every declaration write the same
+  list and reads one that does not by its names, which share one list
+  in the order first written: after `class M<T, U>`, the `U` of an
+  `interface M<U, T>` takes the second argument. `#applied()` gives
+  each declaration's parameters their arguments the same way, so a
+  member of either is read with the right ones, between two
+  interfaces as between a class and one. Where the lists differ and
+  the names do not add up to as many as the reference has arguments —
+  `N<1>` for a `class N<T>` beside an `interface N<T, U>` — the
+  checker has no type for the reference and nothing is answered. A
+  class's
   `m?()` is listed optional as an interface's is.
 - **A name read in one block may be what another exports.** Where a
   reference sits inside a block of a namespace with several, and what it

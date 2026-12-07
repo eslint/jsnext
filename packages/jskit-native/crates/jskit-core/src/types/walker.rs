@@ -8018,6 +8018,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut from: Vec<u32> = Vec::new();
         let mut to: Vec<u32> = Vec::new();
 
+        // The declarations of one name share one list of type parameters,
+        // each name where the first declaration to write it has it, and
+        // an argument is for the name at its place in that list:
+        // `interface M<U, T>` after `class M<T, U>` takes the second
+        // argument for its `U`.
+        let mut names: Vec<u32> = Vec::new();
+        let mut moved = false;
+        let mut later = false;
+
         // An imported alias has one list, and no declaration here to read.
         for i in 0..count {
             let parameters = match &imported {
@@ -8047,9 +8056,28 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             for (j, &parameter) in parameters.iter().enumerate() {
                 let mut value = TYPE_NONE;
+                let mut at = j;
 
-                if (j as u32) < given {
-                    value = self.builder.pool_item(args, j as u32);
+                if parameter != TYPE_NONE {
+                    let name = self
+                        .builder
+                        .symbol_field(self.builder.type_field(parameter, TY_SYMBOL) - 1, SY_NAME);
+
+                    at = match names.iter().position(|&known| known == name) {
+                        Some(at) => at,
+                        None => {
+                            // A name only a later declaration writes.
+                            moved |= later;
+                            names.push(name);
+                            names.len() - 1
+                        }
+                    };
+
+                    moved |= at != j;
+                }
+
+                if (at as u32) < given {
+                    value = self.builder.pool_item(args, at as u32);
                 } else if parameter != TYPE_NONE {
                     // A default may name a parameter before it: `U = T`.
                     let fallback = self.builder.type_field(parameter, TY_DATA1);
@@ -8060,12 +8088,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 from.push(parameter);
                 to.push(value);
             }
+
+            later = true;
         }
 
+        // Lists that differ take exactly the arguments their names add up
+        // to, and the checker has no type for the reference otherwise.
         let type_id = if from.is_empty() {
             found
-        } else {
+        } else if !moved || names.len() as u32 == given {
             self.instantiate(found, &from, &to, MEMBER_LOOKUP_DEPTH)
+        } else {
+            TYPE_NONE
         };
 
         self.applied_memo.insert((reference, found), type_id);
@@ -8742,26 +8776,33 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         let from = self.companion_parameters(companion);
         let to = self.companion_parameters(type_id);
+        let mut named: Vec<u32> = Vec::new();
 
-        if from.len() != to.len() {
-            return TYPE_NONE;
-        }
-
-        for i in 0..from.len() {
-            if from[i] == TYPE_NONE
-                || to[i] == TYPE_NONE
-                || self
-                    .builder
-                    .symbol_field(self.builder.type_field(from[i], TY_SYMBOL) - 1, SY_NAME)
-                    != self
-                        .builder
-                        .symbol_field(self.builder.type_field(to[i], TY_SYMBOL) - 1, SY_NAME)
-            {
+        // Each by its name: the `U` of `interface M<U, T>` is the `U` of
+        // `class M<T, U>`, and a name the second list has not is no type.
+        for &parameter in &from {
+            if parameter == TYPE_NONE {
                 return TYPE_NONE;
+            }
+
+            let name = self
+                .builder
+                .symbol_field(self.builder.type_field(parameter, TY_SYMBOL) - 1, SY_NAME);
+            let same = to.iter().copied().find(|&other| {
+                other != TYPE_NONE
+                    && self
+                        .builder
+                        .symbol_field(self.builder.type_field(other, TY_SYMBOL) - 1, SY_NAME)
+                        == name
+            });
+
+            match same {
+                Some(same) => named.push(same),
+                None => return TYPE_NONE,
             }
         }
 
-        self.instantiate(found, &from, &to, MEMBER_LOOKUP_DEPTH)
+        self.instantiate(found, &from, &named, MEMBER_LOOKUP_DEPTH)
     }
 
     /// The type parameters of the declaration a companion record was made

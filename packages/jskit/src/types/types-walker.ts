@@ -9800,6 +9800,17 @@ export class TypesWalker {
 		const to: number[] = [];
 		let lists = shared === undefined ? defs.length : shared.length;
 
+		/*
+		 * The declarations of one name share one list of type parameters,
+		 * each name where the first declaration to write it has it, and
+		 * an argument is for the name at its place in that list:
+		 * `interface M<U, T>` after `class M<T, U>` takes the second
+		 * argument for its `U`.
+		 */
+		const names: number[] = [];
+		let moved = false;
+		let later = false;
+
 		// An imported alias has one list, and no declaration here to read.
 		if (imported !== undefined) {
 			lists = 1;
@@ -9829,9 +9840,29 @@ export class TypesWalker {
 
 			for (let j = 0; j < parameters.length; j++) {
 				let value = TYPE_NONE;
+				let at = j;
 
-				if (j < given) {
-					value = builder.poolItem(args, j);
+				if (parameters[j] !== TYPE_NONE) {
+					const name = builder.symbolField(
+						builder.typeField(parameters[j], TY_SYMBOL) - 1,
+						SY_NAME,
+					);
+
+					at = names.indexOf(name);
+
+					if (at === -1) {
+						at = names.length;
+						names.push(name);
+
+						// A name only a later declaration writes.
+						moved ||= later;
+					}
+
+					moved ||= at !== j;
+				}
+
+				if (at < given) {
+					value = builder.poolItem(args, at);
 				} else if (parameters[j] !== TYPE_NONE) {
 					// A default may name a parameter before it: `U = T`.
 					value = this.#instantiate(
@@ -9845,12 +9876,21 @@ export class TypesWalker {
 				from.push(parameters[j]);
 				to.push(value);
 			}
+
+			later = true;
 		}
 
-		const type =
-			from.length === 0
-				? found
-				: this.#instantiate(found, from, to, MEMBER_LOOKUP_DEPTH);
+		/*
+		 * Lists that differ take exactly the arguments their names add up
+		 * to, and the checker has no type for the reference otherwise.
+		 */
+		let type = TYPE_NONE;
+
+		if (from.length === 0) {
+			type = found;
+		} else if (!moved || names.length === given) {
+			type = this.#instantiate(found, from, to, MEMBER_LOOKUP_DEPTH);
+		}
 
 		if (memo === undefined) {
 			memo = new Map();
@@ -11257,11 +11297,14 @@ export class TypesWalker {
 	 * Rewrites a member's type read off one declaration of a generic
 	 * name for another's type parameters: the `T` of `class Box<T>` and
 	 * of `interface Box<T>` are two records and one parameter. The
-	 * checker asks that every declaration write the same list.
+	 * checker asks that every declaration write the same list, and
+	 * reads one that does not by its names: the `U` of
+	 * `interface M<U, T>` is the `U` of `class M<T, U>`.
 	 * @param companion The record the type was read off.
 	 * @param type The record whose type parameters it is to mention.
 	 * @param found The member's type ID, or `TYPE_NONE`.
-	 * @returns The type ID, `TYPE_NONE` where the two lists differ.
+	 * @returns The type ID, `TYPE_NONE` where the first list has a name
+	 *      the second has not.
 	 */
 	#recast(companion: number, type: number, found: number): number {
 		if (found < TYPE_INTRINSIC_COUNT) {
@@ -11271,29 +11314,39 @@ export class TypesWalker {
 		const builder = this.#builder;
 		const from = this.#companionParameters(companion);
 		const to = this.#companionParameters(type);
-
-		if (from.length !== to.length) {
-			return TYPE_NONE;
-		}
+		const named: number[] = [];
 
 		for (let i = 0; i < from.length; i++) {
-			if (
-				from[i] === TYPE_NONE ||
-				to[i] === TYPE_NONE ||
-				builder.symbolField(
-					builder.typeField(from[i], TY_SYMBOL) - 1,
-					SY_NAME,
-				) !==
-					builder.symbolField(
-						builder.typeField(to[i], TY_SYMBOL) - 1,
-						SY_NAME,
-					)
-			) {
+			if (from[i] === TYPE_NONE) {
 				return TYPE_NONE;
 			}
+
+			const name = builder.symbolField(
+				builder.typeField(from[i], TY_SYMBOL) - 1,
+				SY_NAME,
+			);
+			let same = TYPE_NONE;
+
+			for (let j = 0; j < to.length && same === TYPE_NONE; j++) {
+				if (
+					to[j] !== TYPE_NONE &&
+					builder.symbolField(
+						builder.typeField(to[j], TY_SYMBOL) - 1,
+						SY_NAME,
+					) === name
+				) {
+					same = to[j];
+				}
+			}
+
+			if (same === TYPE_NONE) {
+				return TYPE_NONE;
+			}
+
+			named.push(same);
 		}
 
-		return this.#instantiate(found, from, to, MEMBER_LOOKUP_DEPTH);
+		return this.#instantiate(found, from, named, MEMBER_LOOKUP_DEPTH);
 	}
 
 	/**
