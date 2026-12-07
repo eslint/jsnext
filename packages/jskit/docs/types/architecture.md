@@ -1139,13 +1139,20 @@ x: string)` adds `x` to the class's member run where the constructor
   declaration to read members off. `f.bind(thisArg, a, b)` is a
   function of the parameters left, one fewer for each argument and
   whatever the arguments are, since the checker reports an argument
-  that does not fit and drops its parameter all the same; it has no
-  type where an argument is a spread, where there are more arguments
-  than parameters, or where the function has a rest parameter. Of an
+  that does not fit and drops its parameter all the same, and drops
+  no more than there are. A rest parameter is left as it is however
+  many arguments it takes up, where it is an array written in place:
+  the checker writes a tuple's elements out, and a read-only array as
+  one that is not, so those have no type. Neither has a call where an
+  argument is a spread. Of an
   overloaded function, `call` and `apply` are what the last signature
   returns, whatever is passed: the checker infers from a function
   with several signatures by its last, and selects among them only
-  for a call written as one. `bind` of one has no type. It answers
+  for a call written as one. `bind` with arguments is the last
+  signature's parameters left, for the same reason, and with the
+  `this` alone it is the function again with every signature it has,
+  `#boundOverloads()`, where none of them has type parameters, a
+  `this` parameter, or a type predicate. It answers
   for a function with no type parameters, no `this` parameter, and no type
   predicate, whose return type is in hand, under the conditions a
   function's other members are read by, and not where a script or the

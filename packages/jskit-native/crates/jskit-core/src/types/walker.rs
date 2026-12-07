@@ -19113,9 +19113,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return TYPE_NONE;
         }
 
-        // The last of several signatures, for a call or an apply.
-        if !binds
-            && self.builder.type_field(function, TY_SHAPE) == (TYS_FUNCTION | TYS_OVERLOADED)
+        let args = ast.field(node, NODE_B);
+        let size = ast.raw_list_size(args);
+
+        // The last of several signatures, for a call or an apply, and for
+        // a bind that binds arguments. One that binds `this` alone is the
+        // function again, with every signature it has.
+        if self.builder.type_field(function, TY_SHAPE) == (TYS_FUNCTION | TYS_OVERLOADED)
             && (self.builder.type_field(function, TY_FLAGS) & TYF_UNION) == 0
         {
             let signatures = self.builder.type_field(function, TY_DATA0);
@@ -19123,6 +19127,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             if count == 0 {
                 return TYPE_NONE;
+            }
+
+            if binds && size == 1 {
+                return if ast.kind(ast.raw_list_item(args, 0)) == N_SPREAD_ELEMENT {
+                    TYPE_NONE
+                } else {
+                    self.bound_overloads(whole)
+                };
             }
 
             function = self.builder.pool_item(signatures, count - 1);
@@ -19151,12 +19163,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         // With arguments bound as well, it takes fewer.
-        let args = ast.field(node, NODE_B);
-        let size = ast.raw_list_size(args);
         let pool = self.builder.type_field(function, TY_DATA0);
         let count = self.builder.pool_count(pool);
 
-        if size == 0 || size - 1 > count || size - 1 > 255 {
+        if size == 0 || size - 1 > 255 {
             return TYPE_NONE;
         }
 
@@ -19168,12 +19178,28 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
-        // What a rest parameter is left as is the checker's to write.
+        // A rest parameter is left as it is however many arguments it
+        // takes up, where it is an array written in place: the checker
+        // writes a tuple's elements out, and a read-only array as one that
+        // is not. Without one, an argument too many drops nothing more.
+        let mut from = bound.min(count);
+
         if bound != 0 {
             for i in 0..count {
-                if self.parameter_marker(function, i) == PARAMETER_REST {
+                if self.parameter_marker(function, i) != PARAMETER_REST {
+                    continue;
+                }
+
+                let rest = self.builder.pool_item(pool, i);
+
+                if rest < TYPE_INTRINSIC_COUNT
+                    || self.builder.type_field(rest, TY_FLAGS) != TYF_OBJECT
+                    || self.builder.type_field(rest, TY_SHAPE) != (TYS_REFERENCE | TYS_ARRAY)
+                {
                     return TYPE_NONE;
                 }
+
+                from = bound.min(i);
             }
         }
 
@@ -19193,7 +19219,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let mut marks: Vec<u32> = Vec::new();
             let mut plain = true;
 
-            for i in bound..count {
+            for i in from..count {
                 let marker = self.parameter_marker(function, i);
 
                 types.push(self.builder.pool_item(pool, i));
@@ -19216,6 +19242,64 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         if markers != 0 {
             self.builder.set_parameter_markers(copy, markers);
         }
+
+        self.bound_copies.insert(key, copy);
+        self.bound_types.insert(copy);
+
+        copy
+    }
+
+    /// What `bind` with the `this` to bind alone makes of a function
+    /// with several signatures: the function again, as it is of one with
+    /// a single signature. It answers where no signature has type
+    /// parameters, a `this` parameter, or a type predicate, and each
+    /// return type is in hand.
+    fn bound_overloads(&mut self, whole: u32) -> u32 {
+        let signatures = self.builder.type_field(whole, TY_DATA0);
+        let count = self.builder.pool_count(signatures);
+        let bind: Vec<u16> = "bind".encode_utf16().collect();
+
+        if self.builder.type_field(whole, TY_NODE) == 0
+            || self.merges_namespace(whole)
+            || self.assigns_member(&bind)
+        {
+            return TYPE_NONE;
+        }
+
+        for i in 0..count {
+            let signature = self.builder.pool_item(signatures, i);
+            let returned = if self.builder.type_field(signature, TY_SHAPE) == TYS_FUNCTION {
+                self.builder.type_field(signature, TY_DATA1)
+            } else {
+                TYPE_NONE
+            };
+
+            if returned == TYPE_NONE
+                || (self.builder.type_field(returned, TY_SHAPE) & TYS_PREDICATE) != 0
+                || !self.own_parameters(signature).is_empty()
+                || self.parameter_marker(signature, 0) == PARAMETER_THIS
+            {
+                return TYPE_NONE;
+            }
+        }
+
+        let key = whole as u64 * 256;
+
+        if let Some(&copy) = self.bound_copies.get(&key) {
+            return copy;
+        }
+
+        let returns = self.builder.type_field(whole, TY_DATA1);
+        let copy = self.builder.add_type(
+            TYF_OBJECT,
+            TYS_FUNCTION | TYS_OVERLOADED,
+            0,
+            signatures,
+            returns,
+            0,
+            0,
+            0,
+        );
 
         self.bound_copies.insert(key, copy);
         self.bound_types.insert(copy);

@@ -309,14 +309,96 @@ declare const u: string | number;
 g.bind(null, 1); g.bind(null, u); g.bind(null, {});`),
 		).toEqual(["(number) => 1", "(number) => 1", "(number) => 1"]);
 
-		// More arguments than parameters, a spread, and a rest parameter.
+		// More arguments than parameters drop no more than there are.
 		expect(
 			statements(`function g(a: string, b: number): 1 { return 1; }
-function r(a: string, ...rest: number[]): 2 { return 2; }
+declare function o(a?: string): 2;
+g.bind(null, "a", 1, 2); o.bind(null, "a", "b");`),
+		).toEqual(["() => 1", "() => 2"]);
+
+		// A spread among the arguments.
+		expect(
+			statements(`function g(a: string, b: number): 1 { return 1; }
+g.bind(null, ...["a"]); g.bind(null, "a", ...[1]);`),
+		).toEqual(["unknown", "unknown"]);
+	});
+
+	it("leaves a rest parameter as it is for bind with arguments", () => {
+		// However many arguments it takes up.
+		expect(
+			statements(`function r(a: string, ...rest: number[]): 2 { return 2; }
 declare const typed: (...a: number[]) => string;
-g.bind(null, "a", 1, 2); g.bind(null, ...["a"]); g.bind(null, "a", ...[1]);
-r.bind(null, "a"); r.bind(null, "a", 1); typed.bind(null, 1);`),
-		).toEqual(new Array(6).fill("unknown"));
+declare function opt(a: string, b?: number, ...rest: boolean[]): 3;
+r.bind(null, "a"); r.bind(null, "a", 1); r.bind(null, "a", 1, 2); r.bind(null, "a")(1, 2);
+typed.bind(null, 1); opt.bind(null, "a"); opt.bind(null, "a", 1); opt.bind(null, "a", 1, true);`),
+		).toEqual([
+			"(number[]) => 2",
+			"(number[]) => 2",
+			"(number[]) => 2",
+			"2",
+			"(number[]) => string",
+			"(number | undefined, boolean[]) => 3",
+			"(boolean[]) => 3",
+			"(boolean[]) => 3",
+		]);
+
+		// A tuple's elements are written out, and a read-only array as
+		// one that is not, which the checker is left to do.
+		expect(
+			statements(`declare function t(a: string, ...rest: [number, boolean]): 2;
+declare function q(a: string, ...rest: readonly number[]): 2;
+type Nums = number[];
+declare function z(a: string, ...rest: Nums): 2;
+t.bind(null, "a"); q.bind(null, "a"); z.bind(null, "a");`),
+		).toEqual(["unknown", "unknown", "unknown"]);
+	});
+
+	it("is the function again for bind of the this alone of overloads", () => {
+		expect(
+			statements(`function over(a: string): 1;
+function over(a: number): 2;
+function over(a: any): any { return a; }
+const bound = over.bind(null);
+bound; bound("a"); bound(1); over.bind(null)(1);`),
+		).toEqual(["{ (string): 1; (number): 2; }", "1", "2", "2"]);
+
+		// With arguments, it is the last signature's parameters left.
+		expect(
+			statements(`declare function over(a: string): 1;
+declare function over(a: number, b: boolean): 2;
+over.bind(null, 1); over.bind(null, "a"); over.bind(null, 1, true);`),
+		).toEqual(["(boolean) => 2", "(boolean) => 2", "() => 2"]);
+
+		// A signature that is generic, takes a this, or is a predicate;
+		// a function a namespace merges with; and an object's signatures.
+		expect(
+			statements(`declare function gen(a: string): 1;
+declare function gen<T>(a: T[]): T;
+declare function self(a: string): 1;
+declare function self(this: { x: 1 }, a: number): 2;
+declare function first(this: { x: 1 }, a: number): 2;
+declare function first(a: string): 1;
+declare function pred(a: string): boolean;
+declare function pred(a: unknown): a is number;
+function merged(a: string): 1;
+function merged(a: number): 2;
+function merged(a: any): any { return a; }
+namespace merged { export const v = 1; }
+interface I { m(a: string): 1; m(a: number): 2 }
+declare const i: I;
+declare const o: { (a: string): 1; (a: number): 2 };
+gen.bind(null); self.bind({ x: 1 }); first.bind({ x: 1 }); pred.bind(null);
+merged.bind(null); o.bind(null); over.bind(...[null]);
+declare function over(a: string): 1;
+declare function over(a: number): 2;`),
+		).toEqual(new Array(7).fill("unknown"));
+
+		// A method an interface overloads is one all the same.
+		expect(
+			statements(`interface I { m(a: string): 1; m(a: number): 2 }
+declare const i: I;
+i.m.bind(i); i.m.bind(i)(1); i.m.bind(i, 1);`),
+		).toEqual(["{ (string): 1; (number): 2; }", "2", "() => 2"]);
 	});
 
 	it("is what the last signature returns for call and apply of overloads", () => {
@@ -342,11 +424,9 @@ declare function self(a: string): 1;
 declare function self(this: { x: 1 }, a: number): 2;
 declare function pred(a: string): boolean;
 declare function pred(a: unknown): a is number;
-declare function over(a: string): 1;
-declare function over(a: number): 2;
 declare const o: { (a: string): 1; (a: number): 2 };
 gen.call(null, "a"); self.call({ x: 1 }, 1); pred.call(null, 1);
-over.bind(null); over.bind(null, 1); o.call(null, 1);`),
+o.call(null, 1); gen.bind(null, "a"); pred.bind(null, 1);`),
 		).toEqual(new Array(6).fill("unknown"));
 	});
 
@@ -367,7 +447,7 @@ declare const called: { (a: string): number };
 declare const either: (() => 1) | (() => 2);
 declare const opt: { m?(): number };
 own.call = (): string => "";
-gen.call(null, 1); gen.bind(null); over.call(null, "a"); over.bind(null); self.call({ x: 1 }, "a"); self.bind({ x: 1 });
+gen.call(null, 1); gen.bind(null); over.call(null, "a"); gen.bind(null, 1); self.call({ x: 1 }, "a"); self.bind({ x: 1 });
 pred.call(null, 1); pred.bind(null); own.call(null); merged.call(null); aliased.call(null, "a"); called.call(null, "a");
 either.call(null); opt.m?.call(opt); f2["call"](null); f2.call<null, [], number>(null);
 function f2(): number { return 1; }`).slice(1),

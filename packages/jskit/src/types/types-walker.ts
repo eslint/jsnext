@@ -31206,9 +31206,15 @@ export class TypesWalker {
 			return TYPE_NONE;
 		}
 
-		// The last of several signatures, for a call or an apply.
+		const args = reader.field(node, NODE_B);
+		const size = reader.listSize(args);
+
+		/*
+		 * The last of several signatures, for a call or an apply, and for
+		 * a bind that binds arguments. One that binds `this` alone is
+		 * the function again, with every signature it has.
+		 */
 		if (
-			name !== "bind" &&
 			builder.typeField(fn, TY_SHAPE) ===
 				(TYS_FUNCTION | TYS_OVERLOADED) &&
 			(builder.typeField(fn, TY_FLAGS) & TYF_UNION) === 0
@@ -31218,6 +31224,12 @@ export class TypesWalker {
 
 			if (count === 0) {
 				return TYPE_NONE;
+			}
+
+			if (name === "bind" && size === 1) {
+				return reader.kind(reader.listItem(args, 0)) === N_SpreadElement
+					? TYPE_NONE
+					: this.#boundOverloads(whole);
 			}
 
 			fn = builder.poolItem(signatures, count - 1);
@@ -31248,13 +31260,11 @@ export class TypesWalker {
 		}
 
 		// With arguments bound as well, it takes fewer.
-		const args = reader.field(node, NODE_B);
-		const size = reader.listSize(args);
 		const pool = builder.typeField(fn, TY_DATA0);
 		const count = builder.poolCount(pool);
 		const bound = size - 1;
 
-		if (size === 0 || bound > count || bound > 255) {
+		if (size === 0 || bound > 255) {
 			return TYPE_NONE;
 		}
 
@@ -31264,11 +31274,32 @@ export class TypesWalker {
 			}
 		}
 
-		// What a rest parameter is left as is the checker's to write.
+		/*
+		 * A rest parameter is left as it is however many arguments it
+		 * takes up, where it is an array written in place: the checker
+		 * writes a tuple's elements out, and a read-only array as one
+		 * that is not. Without one, an argument too many drops nothing
+		 * more.
+		 */
+		let from = bound < count ? bound : count;
+
 		for (let i = 0; bound !== 0 && i < count; i++) {
-			if (this.#parameterMarker(fn, i) === PARAMETER_REST) {
+			if (this.#parameterMarker(fn, i) !== PARAMETER_REST) {
+				continue;
+			}
+
+			const rest = builder.poolItem(pool, i);
+
+			if (
+				rest < TYPE_INTRINSIC_COUNT ||
+				builder.typeField(rest, TY_FLAGS) !== TYF_OBJECT ||
+				builder.typeField(rest, TY_SHAPE) !==
+					(TYS_REFERENCE | TYS_ARRAY)
+			) {
 				return TYPE_NONE;
 			}
+
+			from = bound < i ? bound : i;
 		}
 
 		let copy = this.#boundCopies.get(fn * 256 + bound);
@@ -31283,7 +31314,7 @@ export class TypesWalker {
 				const marks: number[] = [];
 				let plain = true;
 
-				for (let i = bound; i < count; i++) {
+				for (let i = from; i < count; i++) {
 					const marker = this.#parameterMarker(fn, i);
 
 					types.push(builder.poolItem(pool, i));
@@ -31311,6 +31342,66 @@ export class TypesWalker {
 			}
 
 			this.#boundCopies.set(fn * 256 + bound, copy);
+			this.#boundTypes.add(copy);
+		}
+
+		return copy;
+	}
+
+	/**
+	 * What `bind` with the `this` to bind alone makes of a function
+	 * with several signatures: the function again, as it is of one with
+	 * a single signature. It answers where no signature has type
+	 * parameters, a `this` parameter, or a type predicate, and each
+	 * return type is in hand.
+	 * @param whole The overloaded function's type ID.
+	 * @returns The type ID of a function of its own with the same
+	 *      signatures, `TYPE_NONE` when unknown.
+	 */
+	#boundOverloads(whole: number): number {
+		const builder = this.#builder;
+		const signatures = builder.typeField(whole, TY_DATA0);
+		const count = builder.poolCount(signatures);
+
+		if (
+			builder.typeField(whole, TY_NODE) === 0 ||
+			this.#mergesNamespace(whole) ||
+			this.#assignsMember("bind")
+		) {
+			return TYPE_NONE;
+		}
+
+		for (let i = 0; i < count; i++) {
+			const signature = builder.poolItem(signatures, i);
+			const returned =
+				builder.typeField(signature, TY_SHAPE) === TYS_FUNCTION
+					? builder.typeField(signature, TY_DATA1)
+					: TYPE_NONE;
+
+			if (
+				returned === TYPE_NONE ||
+				(builder.typeField(returned, TY_SHAPE) & TYS_PREDICATE) !== 0 ||
+				this.#ownParameters(signature).length !== 0 ||
+				this.#parameterMarker(signature, 0) === PARAMETER_THIS
+			) {
+				return TYPE_NONE;
+			}
+		}
+
+		let copy = this.#boundCopies.get(whole * 256);
+
+		if (copy === undefined) {
+			copy = builder.addType(
+				TYF_OBJECT,
+				TYS_FUNCTION | TYS_OVERLOADED,
+				0,
+				signatures,
+				builder.typeField(whole, TY_DATA1),
+				0,
+				0,
+				0,
+			);
+			this.#boundCopies.set(whole * 256, copy);
 			this.#boundTypes.add(copy);
 		}
 

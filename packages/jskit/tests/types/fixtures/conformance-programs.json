@@ -1860,5 +1860,8 @@
   {
     "box.ts": "interface Box { n(): 1; m?(): 2; get p(): 1; get q(): number; get r(): 4; set r(v: 4); s: 3 }\ninterface Gen<T> { get n(): T; m(a: T): T }\n",
     "main.ts": "export {};\ndeclare global { interface Box { get n(): number; get m(): 1; set m(v: 1); p: 2; q(): 1; set r(v: 4); get s(): number; get own(): 5 } interface Gen<T> { n: number; get m(): T } }\ndeclare const b: Box;\ndeclare const g: Gen<string>;\nb.n; b.n(); b.m; b.p; b.q; b.r; b.s; b.own; g.n; g.m; g.m(\"a\");\n"
+  },
+  {
+    "main.ts": "export {};\nfunction over(a: string): 1;\nfunction over(a: number, b: boolean): 2;\nfunction over(a: any): any { return a; }\nfunction r(a: string, ...rest: number[]): 2 { return 2; }\ndeclare function opt(a: string, b?: number, ...rest: boolean[]): 3;\ninterface I { m(a: string): 1; m(a: number): 2 }\ndeclare const i: I;\nconst bound = over.bind(null);\nbound(\"a\"); bound(1, true); over.bind(null)(1, true); over.bind(null, 1)(true); over.bind(null, 1, true)();\nr.bind(null, \"a\")(1, 2); r.bind(null, \"a\", 1)(); opt.bind(null, \"a\")(1, true); opt.bind(null, \"a\", 1)(true);\ni.m.bind(i)(1); i.m.bind(i, 1)();\ndeclare function f(a: string): 1;\nf.bind(null, \"a\")();\n"
   }
 ]
