@@ -208,7 +208,9 @@ package, or imported from a file — the same three-way provenance
     `declare global` blocks of one module are the blocks of one
     namespace: an interface two of them declare is one interface, a
     class beside it one type with it, and a namespace one namespace.
-    Any other name two of them declare is not typed. So are the
+    A function two of them declare is one function to the module that
+    writes them, with the signatures of each block in the order
+    written. Any other name two of them declare is not typed. So are the
     declarations of one ambient module, `declare module "pkg"` written
     twice in one script: an `A` both declare is read through an import
     of `"pkg"` with the members of each.

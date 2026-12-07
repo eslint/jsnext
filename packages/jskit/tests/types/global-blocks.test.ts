@@ -143,7 +143,55 @@ declare const x: A; x;`),
 declare global { class A { a: 1 } function f(a: string): string; const c: 1; }
 declare global { class A { b: 2 } function f(a: number): number; const c: 2; }
 declare const x: A; x; f; c;`),
-		).toEqual(["A / null", "unknown / null", "unknown / null"]);
+		).toEqual([
+			"A / null",
+			"{ (string): string; (number): number; } / null",
+			"unknown / null",
+		]);
+	});
+
+	it("join a function two blocks declare, in the blocks' order", () => {
+		const types = (code: string): string[] =>
+			read(code).map(text => text.split(" / ")[0]);
+
+		expect(
+			types(`export {};
+declare global { function f(a: 1): 1; function g(a: string): 1; function h(): 1; function h(a: boolean): 2; }
+declare global { function f(a: 2): 2; function g(a: number): 2; function h(a: string): 3; }
+declare global { function g(a: boolean): 3; }
+f; g; h; g("a"); g(1); g(true); h(); h(true); h("a");`),
+		).toEqual([
+			"{ (1): 1; (2): 2; }",
+			"{ (string): 1; (number): 2; (boolean): 3; }",
+			"{ (): 1; (boolean): 2; (string): 3; }",
+			"1",
+			"2",
+			"3",
+			"1",
+			"2",
+			"3",
+		]);
+
+		// A namespace or a variable of the name, and a name of the library's.
+		expect(
+			types(`export {};
+declare global { function n(): 1; var v: 1; function parseInt(a: boolean): 1; }
+declare global { namespace n { const x: 1; } var v: 1; function parseInt(a: symbol): 2; }
+n; v; n(); parseInt;`),
+		).toEqual([
+			"unknown",
+			"unknown",
+			"unknown",
+			"(string, number | undefined) => number",
+		]);
+
+		// A block that lists its exports declares no global without one.
+		expect(
+			types(`export {};
+declare global { function f(a: string): 1; export {}; }
+declare global { function f(a: number): 2; }
+f; f(1);`),
+		).toEqual(["unknown", "unknown"]);
 	});
 
 	it("decline a block that lists its exports, and one inside a module", () => {

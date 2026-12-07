@@ -1336,6 +1336,15 @@ pub struct TypesWalker<'a, 'b> {
     /// with no such block.
     own_globals: Option<HashMap<Vec<u16>, i64>>,
 
+    /// Every scope symbol each of those names has, one for each block
+    /// that declares it, in the blocks' order.
+    own_global_parts: HashMap<Vec<u16>, Vec<i64>>,
+
+    /// The function two or more of those blocks declare under a name
+    /// between them, once it has been joined: `TYPE_NONE` where it is
+    /// not one function.
+    own_global_functions: HashMap<Vec<u16>, u32>,
+
     /// Symbol ID of a name one of those buffers declares without making
     /// it a global, to that buffer. A global is found by its name; one of
     /// these can only be found here.
@@ -1778,6 +1787,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             sources,
             globals: global_sources,
             own_globals: None,
+            own_global_parts: HashMap::new(),
+            own_global_functions: HashMap::new(),
             global_hidden: HashMap::new(),
             library: library.map(|_| 0),
             imports: imports
@@ -2155,6 +2166,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             for (statement, _) in self.namespace_statements(block) {
                 for id in self.declared_names(statement) {
                     let symbol = self.declared_symbol(id);
+                    let parts = self.own_global_parts.entry(ast.name(id)).or_default();
+
+                    if !parts.contains(&symbol) {
+                        parts.push(symbol);
+                    }
 
                     // Each block has a scope, so two make two symbols.
                     own.entry(ast.name(id))
@@ -2169,6 +2185,80 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         self.own_globals = Some(own);
+    }
+
+    /// The function a name is as a global two or more of the file's own
+    /// `declare global` blocks declare: one function, with the
+    /// signatures of each block in the order they are written, as
+    /// `block_function()` joins what the blocks of an ambient module
+    /// declare. `TYPE_NONE` for a name fewer than two blocks declare, and
+    /// where the blocks do not declare one function.
+    fn own_global_function(&mut self, name: &[u16]) -> u32 {
+        let twice = self
+            .own_globals
+            .as_ref()
+            .is_some_and(|own| own.get(name) == Some(&-1));
+
+        if !twice
+            || is_well_known_lib_type(name)
+            || self
+                .library
+                .is_some_and(|library| self.sources[library].types.export_of(name).is_some())
+            || self.global_named(name).is_some()
+        {
+            return TYPE_NONE;
+        }
+
+        if let Some(&joined) = self.own_global_functions.get(name) {
+            return joined;
+        }
+
+        let parts = self.own_global_parts.get(name).cloned().unwrap_or_default();
+        let joined = if parts.iter().any(|&part| part < 0) || self.global_block_lists() {
+            TYPE_NONE
+        } else {
+            let symbols: Vec<u32> = parts.iter().map(|&part| part as u32).collect();
+
+            self.block_function(&symbols)
+        };
+
+        self.own_global_functions.insert(name.to_vec(), joined);
+
+        joined
+    }
+
+    /// Whether one of the file's `declare global` blocks lists its
+    /// exports, with `export { }`, `export * from`, `export =`, or
+    /// `export default`: what such a block declares without `export` is
+    /// not a global, as the checker reads it.
+    fn global_block_lists(&self) -> bool {
+        let ast = self.ast;
+
+        for block in self.global_blocks() {
+            let body = ast.field(block, NODE_B);
+
+            if body == 0 || ast.kind(body) != N_TS_MODULE_BLOCK {
+                continue;
+            }
+
+            let list = ast.field(body, NODE_A);
+
+            for j in 0..ast.raw_list_size(list) {
+                let statement = ast.raw_list_item(list, j);
+
+                match ast.kind(statement) {
+                    N_EXPORT_ALL_DECLARATION
+                    | N_TS_EXPORT_ASSIGNMENT
+                    | N_EXPORT_DEFAULT_DECLARATION => return true,
+                    N_EXPORT_NAMED_DECLARATION if ast.field(statement, NODE_A) == 0 => {
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        false
     }
 
     /// The scope symbol a name has as a global this file itself declares,
@@ -13802,7 +13892,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     type_id
                 };
 
-                self.record(node, recorded);
+                // A name another `declare global` block declares as
+                // something else merges with that, which is not read here.
+                let split = ast.kind(id) == N_IDENTIFIER
+                    && self
+                        .own_globals
+                        .as_ref()
+                        .is_some_and(|own| own.get(&ast.name(id)) == Some(&-1));
+
+                if !split {
+                    self.record(node, recorded);
+                }
             }
 
             N_VARIABLE_DECLARATOR => {
@@ -20435,7 +20535,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let own = self.own_global(name);
 
             return if own == -1 {
-                TYPE_NONE
+                self.own_global_function(name)
             } else {
                 self.builder.symbol_type(own as u32)
             };

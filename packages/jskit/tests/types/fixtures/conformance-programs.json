@@ -1833,5 +1833,18 @@
   },
   {
     "main.ts": "export {};\nclass X<T> { m(a: T): 1 { return 1; } n(): T { return null!; } }\ninterface X<T> { m(): T; o(a: T): 2 }\ndeclare const x: X<string>;\nclass Y<T, U> { m(a: T): U { return null!; } }\ninterface Y<T, U> { m(a: U): T }\ndeclare const y: Y<1, 2>;\ninterface Z<T> { m(a: T): 1 }\nclass Z<T> { m(): T { return null!; } }\ndeclare const z: Z<boolean>;\nclass W<T> { m(a: T): 1 { return 1; } }\ninterface W<T> { m?(): T }\ndeclare const w: W<string>;\nclass V<T = number> { m(a: T): 1 { return 1; } }\ninterface V<T = number> { m(): T }\ndeclare const v: V;\ndeclare class O<T, U> { m(a: T): U; m(a: U[]): T }\ninterface O<T, U> { m(): [T, U]; m<K>(a: K, b: T): K }\ndeclare const o: O<string, number>;\ndeclare class M<T, U> { m(a: T): 1 }\ninterface M<U, T> { m(a: U): 2 }\ndeclare const mm: M<string, number>;\ndeclare class N<T> { m(a: T): 1 }\ninterface N<T, U> { m(a: U): 2 }\ndeclare const nn: N<string>;\nclass In<T> { m(a: T): 1 { return 1; } read() { return this.m; } }\ninterface In<T> { m(): T }\ndeclare const inn: In<In<string>>;\nclass Sub<T> extends X<T[]> {}\ndeclare const sub: Sub<number>;\nx; y; z; w; v; o; mm; nn; inn; sub;\nx.m; y.m; z.m; w.m; v.m; o.m; mm.m; nn.m; inn.m; sub.m; inn.read();\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { function f(a: 1): 1; function g(a: string): 1; function h(): 1; function h(a: boolean): 2; }\ndeclare global { function f(a: 2): 2; function g(a: number): 2; function h(a: string): 3; }\ndeclare global { function g(a: boolean): 3; }\nf; g; h; g(\"a\"); g(1); g(true); h(); h(true); h(\"a\"); typeof g; const k = g; k; k(1);\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { function f(a: string): 1; /** @deprecated */ function d(): 1; function n(): 1; var v: 1; class C { a: 1 } function gen<T>(a: T): T; function parseInt(a: boolean): 1; }\ndeclare global { function f(a: number): 2; function d(a: string): 2; namespace n { const x: 1; } var v: 1; interface C { b: 2 } function gen(a: string, b: string): 2; function parseInt(a: symbol): 2; }\ndeclare const c: C;\nf; d; n; v; c; gen; parseInt; f(1); d(); n(); gen(1); gen(\"a\", \"b\"); c.a; c.b;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare global { function f(a: string): 1; export {}; }\ndeclare global { function f(a: number): 2; }\ndeclare global { function g(a: string): 1; export { g }; }\ndeclare global { function g(a: number): 2; }\ndeclare global { export function e(a: string): 1; }\ndeclare global { function e(a: number): 2; }\nf; g; e; f(1); g(1); e(1);\n"
+  },
+  {
+    "a.ts": "export {};\ndeclare global { function f(a: string): 1; }\ndeclare global { function f(a: number): 2; }\n",
+    "main.ts": "export {};\nf; f(1);\n"
   }
 ]

@@ -1650,6 +1650,19 @@ export class TypesWalker {
 	#ownGlobals: Map<string, number> | null | undefined = undefined;
 
 	/**
+	 * Every scope symbol each of those names has, one for each block
+	 * that declares it, in the blocks' order.
+	 */
+	readonly #ownGlobalParts = new Map<string, number[]>();
+
+	/**
+	 * The function two or more of those blocks declare under a name
+	 * between them, once it has been joined: `TYPE_NONE` where it is
+	 * not one function.
+	 */
+	readonly #ownGlobalFunctions = new Map<string, number>();
+
+	/**
 	 * Symbol ID of a name a buffer of `#globals` declares without making
 	 * it a global, to that buffer. A global is found by its name; one of
 	 * these can only be found here.
@@ -2877,6 +2890,91 @@ export class TypesWalker {
 	}
 
 	/**
+	 * The function a name is as a global two or more of the file's own
+	 * `declare global` blocks declare: one function, with the
+	 * signatures of each block in the order they are written, as
+	 * `#blockFunction()` joins what the blocks of an ambient module
+	 * declare. It is asked on the terms `#ownGlobal()` is.
+	 * @param name The name.
+	 * @returns The type ID, `TYPE_NONE` for a name fewer than two blocks
+	 *      declare, and where the blocks do not declare one function.
+	 */
+	#ownGlobalFunction(name: string): number {
+		const own = this.#ownGlobalNames();
+
+		if (
+			own === null ||
+			own.get(name) !== -1 ||
+			isWellKnownLibType(name) ||
+			(this.#library !== null &&
+				this.#library.types.exportOf(name) !== -1) ||
+			this.#globalNamed(name) !== null
+		) {
+			return TYPE_NONE;
+		}
+
+		let joined = this.#ownGlobalFunctions.get(name);
+
+		if (joined === undefined) {
+			const parts = this.#ownGlobalParts.get(name)!;
+
+			joined =
+				parts.indexOf(-1) === -1 && !this.#globalBlockLists()
+					? this.#blockFunction(parts)
+					: TYPE_NONE;
+			this.#ownGlobalFunctions.set(name, joined);
+		}
+
+		return joined;
+	}
+
+	/**
+	 * Whether one of the file's `declare global` blocks lists its
+	 * exports, with `export { }`, `export * from`, `export =`, or
+	 * `export default`: what such a block declares without `export` is
+	 * not a global, as the checker reads it.
+	 * @returns `true` when one does.
+	 */
+	#globalBlockLists(): boolean {
+		const reader = this.#reader;
+		const blocks = this.#globalBlocks();
+
+		for (let i = 0; i < blocks.length; i++) {
+			const body = reader.field(blocks[i], NODE_B);
+
+			if (body === 0 || reader.kind(body) !== N_TSModuleBlock) {
+				continue;
+			}
+
+			const list = reader.field(body, NODE_A);
+			const size = reader.listSize(list);
+
+			for (let j = 0; j < size; j++) {
+				const statement = reader.listItem(list, j);
+
+				switch (reader.kind(statement)) {
+					case N_ExportAllDeclaration:
+					case N_TSExportAssignment:
+					case N_ExportDefaultDeclaration:
+						return true;
+
+					case N_ExportNamedDeclaration:
+						if (reader.field(statement, NODE_A) === 0) {
+							return true;
+						}
+
+						break;
+
+					default:
+						break;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	/**
 	 * Every name the file's `declare global` blocks declare, whoever
 	 * else declares it.
 	 * @returns Each name's scope symbol ID, `-1` for one two blocks
@@ -2904,6 +3002,14 @@ export class TypesWalker {
 								? symbol
 								: -1,
 						);
+
+						const parts = this.#ownGlobalParts.get(text);
+
+						if (parts === undefined) {
+							this.#ownGlobalParts.set(text, [symbol]);
+						} else if (parts.indexOf(symbol) === -1) {
+							parts.push(symbol);
+						}
 					});
 				});
 			}
@@ -16403,10 +16509,18 @@ export class TypesWalker {
 					}
 				}
 
-				this.#record(
-					node,
-					merged ? this.#builder.symbolType(symbol) : type,
-				);
+				// A name another `declare global` block declares as
+				// something else merges with that, which is not read here.
+				if (
+					reader.kind(id) !== N_Identifier ||
+					this.#ownGlobalNames()?.get(this.#ast.name(id)) !== -1
+				) {
+					this.#record(
+						node,
+						merged ? this.#builder.symbolType(symbol) : type,
+					);
+				}
+
 				break;
 			}
 
@@ -23737,7 +23851,9 @@ export class TypesWalker {
 
 			const own = this.#ownGlobal(name);
 
-			return own === -1 ? TYPE_NONE : this.#builder.symbolType(own);
+			return own === -1
+				? this.#ownGlobalFunction(name)
+				: this.#builder.symbolType(own);
 		}
 
 		return this.#importType(

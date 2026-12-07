@@ -2596,7 +2596,12 @@ declare that are not one — `#shareBlocks()` reads the file's blocks
 as the blocks of one namespace, so an interface two of them declare
 has one symbol and one record — and answers only for a name neither the library nor a buffer of
 `globals` declares, so the order a global is asked for stays the
-library, the buffers given, the file. It is asked in four places and no
+library, the buffers given, the file. A function two blocks declare
+is two symbols and one function: `#globalValue()` asks
+`#ownGlobalFunction()` for it, which joins the signatures of each
+block in the order written as `#blockFunction()` joins those of an
+ambient module's declarations, and not where a block lists its
+exports. `#ownGlobal()` is asked in four places and no
 others: `#resolvedSymbol()` when a type's name resolved to nothing,
 `#classType()` for an `extends`, `#globalValue()` for a value, and
 `#noteDeprecated()` for a reference. A type read this way is the local
