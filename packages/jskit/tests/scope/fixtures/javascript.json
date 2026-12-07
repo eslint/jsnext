@@ -82,5 +82,13 @@
 	"var x = 1; function x() {}",
 	"let a; { function a() {} }",
 	"let attrs; attrs = { with: { type: 'json' } }; import('./m.json', attrs);",
-	"const spec = './m'; import(spec);"
+	"const spec = './m'; import(spec);",
+	"using a = b; a;",
+	"await using a = b; a;",
+	"{ using a = b, c = a; c; } a;",
+	"for (using a of b) a;",
+	"for (await using a of b) { a; }",
+	"for (using a = b; a;) break;",
+	"async function f() { await using a = b; return () => a; }",
+	"class C { static { using a = b; a; } }"
 ]

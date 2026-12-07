@@ -2376,6 +2376,41 @@ class Validator {
 	}
 
 	/**
+	 * Reports a `using` declaration written after `export`.
+	 *
+	 * An export hands a binding to other modules, and a `using` is disposed
+	 * of when the module's own body finishes — before any importer could
+	 * read it. The grammar closes that off by leaving `using` out of the
+	 * declarations `export` takes.
+	 * @param node The `ExportNamedDeclaration` node index.
+	 * @returns Nothing.
+	 */
+	private checkExportedUsing(node: number): void {
+		const reader = this.reader;
+		const declaration = reader.field(node, NODE_A);
+
+		if (
+			declaration === 0 ||
+			reader.kind(declaration) !== N_VariableDeclaration
+		) {
+			return;
+		}
+
+		const declarationKind =
+			(reader.flags(declaration) & DECL_MASK) >>> DECL_SHIFT;
+
+		if (
+			declarationKind === DECL_USING ||
+			declarationKind === DECL_AWAIT_USING
+		) {
+			this.report(
+				`A '${DECL_KIND_NAMES[declarationKind]}' declaration may not be exported.`,
+				reader.start(declaration),
+			);
+		}
+	}
+
+	/**
 	 * Declares every name introduced by a variable declaration.
 	 * @param node The `VariableDeclaration` node index.
 	 * @param checkInitializer Whether a `const` here needs an initializer,
@@ -2399,6 +2434,31 @@ class Validator {
 		const previousAmbient = this.ambient;
 
 		this.ambient = previousAmbient || (flags & NF_DECLARE) !== 0;
+
+		/*
+		 * An `await using` awaits its disposal as the scope ends, and a
+		 * static block runs while the class is being defined, with nothing
+		 * to suspend — the same reason an `await` expression is refused
+		 * there.
+		 */
+		if (declarationKind === DECL_AWAIT_USING && this.inStaticBlock) {
+			this.report(
+				"An await using declaration may not appear in a class static block.",
+				reader.start(node),
+			);
+		}
+
+		/*
+		 * An ambient declaration describes something that exists elsewhere
+		 * and runs nothing, so it has no scope to end and no value to
+		 * dispose of.
+		 */
+		if (isUsing && this.ambient) {
+			this.report(
+				`A '${DECL_KIND_NAMES[declarationKind]}' declaration may not appear in an ambient context.`,
+				reader.start(node),
+			);
+		}
 
 		for (let i = 0; i < size; i++) {
 			const declarator = reader.listItem(declarations, i);
@@ -5295,6 +5355,8 @@ class Validator {
 			case N_ExportAllDeclaration:
 				if (kind === N_ImportDeclaration) {
 					this.checkTypeOnlyImport(node);
+				} else if (kind === N_ExportNamedDeclaration) {
+					this.checkExportedUsing(node);
 				}
 
 				/*
@@ -5584,6 +5646,20 @@ class Validator {
 					this.reader.kind(left) !== N_VariableDeclaration
 				) {
 					this.checkAssignmentTarget(left, true);
+				}
+
+				/*
+				 * A `for await` awaits each value it is handed, and a static
+				 * block has nothing to suspend.
+				 */
+				if (
+					this.inStaticBlock &&
+					(this.reader.flags(node) & NF_ASYNC) !== 0
+				) {
+					this.report(
+						"A for await loop may not appear in a class static block.",
+						this.reader.start(node),
+					);
 				}
 
 				this.checkForHead(node, kind === N_ForOfStatement);

@@ -161,7 +161,7 @@ impl<'a> Parser<'a> {
                 }
             }
             k if k == T_USING => {
-                if self.using_starts_binding()? {
+                if self.using_starts_binding(false)? {
                     return self.parse_variable_statement(DECL_USING, start);
                 }
             }
@@ -508,6 +508,14 @@ impl<'a> Parser<'a> {
 
         self.next()?;
 
+        // Where `await` is not an operator it is an ordinary name, and a name
+        // cannot stand between `for` and its parenthesis.
+        if self.at(T_AWAIT) && !self.in_async {
+            return Err(self.error(
+                "'for await' is only a loop inside an async function, or at the top level of a module.",
+            ));
+        }
+
         let is_await = self.eat(T_AWAIT)?;
 
         self.enter_statement_paren()?;
@@ -629,7 +637,7 @@ impl<'a> Parser<'a> {
             } else {
                 -1
             }),
-            k if k == T_USING => Ok(if self.using_starts_binding()? {
+            k if k == T_USING => Ok(if self.using_starts_binding(true)? {
                 DECL_USING as i32
             } else {
                 -1
@@ -1654,12 +1662,25 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether `using` introduces a `using` declaration.
-    fn using_starts_binding(&mut self) -> PRes<bool> {
+    ///
+    /// A `for` head adds one case. `for (using of xs)` iterates into the
+    /// identifier `using`, so the grammar gives the declaration reading up
+    /// wherever `of` follows, and a `for-in` head takes no `using` at all.
+    /// That leaves the three-part loop as the only head where `using of`
+    /// declares a resource named `of`, and what marks it is what follows the
+    /// name: the `=` of its initializer, the `:` of a type annotation, or
+    /// the `;` that ends a declaration missing both.
+    fn using_starts_binding(&mut self, in_for_head: bool) -> PRes<bool> {
         let state = self.tokenizer.save();
 
         self.next()?;
 
-        let result = self.at_binding_name() && !self.newline_before();
+        let mut result = self.at_binding_name() && !self.newline_before();
+
+        if result && in_for_head && self.at(T_OF) {
+            self.next()?;
+            result = self.at(T_ASSIGN) || self.at(T_COLON) || self.at(T_SEMICOLON);
+        }
 
         self.tokenizer.restore(&state);
 
@@ -1693,6 +1714,14 @@ impl<'a> Parser<'a> {
         }
 
         self.tokenizer.restore(&state);
+
+        // Where `await` is not an operator it is an ordinary name, and three
+        // names in a row on one line are not a statement of any kind.
+        if result && !self.in_async {
+            return Err(self.error(
+                "'await using' is only a declaration inside an async function, or at the top level of a module.",
+            ));
+        }
 
         Ok(result)
     }

@@ -1596,6 +1596,28 @@ impl<'a> Validator<'a> {
         }
     }
 
+    /// Reports a `using` declaration written after `export`.
+    fn check_exported_using(&mut self, node: u32) {
+        let ast = self.ast;
+        let declaration = ast.field(node, NODE_A);
+
+        if declaration == 0 || ast.kind(declaration) != N_VARIABLE_DECLARATION {
+            return;
+        }
+
+        let declaration_kind = (ast.flags(declaration) & DECL_MASK) >> DECL_SHIFT;
+
+        if declaration_kind == DECL_USING || declaration_kind == DECL_AWAIT_USING {
+            self.report_string(
+                format!(
+                    "A '{}' declaration may not be exported.",
+                    DECL_KIND_NAMES[declaration_kind as usize]
+                ),
+                ast.start(declaration),
+            );
+        }
+    }
+
     /// Declares every name introduced by a variable declaration.
     fn declare_variable_declaration(&mut self, node: u32, check_initializer: bool) {
         let ast = self.ast;
@@ -1612,6 +1634,27 @@ impl<'a> Validator<'a> {
         let previous_ambient = self.ambient;
 
         self.ambient = previous_ambient || (flags & NF_DECLARE) != 0;
+
+        // An `await using` awaits its disposal as the scope ends, and a
+        // static block has nothing to suspend.
+        if declaration_kind == DECL_AWAIT_USING && self.in_static_block {
+            self.report_str(
+                "An await using declaration may not appear in a class static block.",
+                ast.start(node),
+            );
+        }
+
+        // An ambient declaration runs nothing, so it has no scope to end and
+        // no value to dispose of.
+        if is_using && self.ambient {
+            self.report_string(
+                format!(
+                    "A '{}' declaration may not appear in an ambient context.",
+                    DECL_KIND_NAMES[declaration_kind as usize]
+                ),
+                ast.start(node),
+            );
+        }
 
         for i in 0..size {
             let declarator = ast.list_item(declarations, i);
@@ -3647,6 +3690,8 @@ impl<'a> Validator<'a> {
             {
                 if kind == N_IMPORT_DECLARATION {
                     self.check_type_only_import(node);
+                } else if kind == N_EXPORT_NAMED_DECLARATION {
+                    self.check_exported_using(node);
                 }
 
                 if kind == N_EXPORT_DEFAULT_DECLARATION {
@@ -3840,6 +3885,15 @@ impl<'a> Validator<'a> {
 
                 if left != 0 && ast.kind(left) != N_VARIABLE_DECLARATION {
                     self.check_assignment_target(left, true, true);
+                }
+
+                // A `for await` awaits each value it is handed, and a static
+                // block has nothing to suspend.
+                if self.in_static_block && (ast.flags(node) & NF_ASYNC) != 0 {
+                    self.report_str(
+                        "A for await loop may not appear in a class static block.",
+                        ast.start(node),
+                    );
                 }
 
                 self.check_for_head(node, kind == N_FOR_OF_STATEMENT);

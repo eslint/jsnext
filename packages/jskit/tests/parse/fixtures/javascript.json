@@ -210,5 +210,19 @@
  "var 𐌏 = 1;",
  "class C { #𝑓; m() { return this.#𝑓; } }",
  "function* g() { s = `1${yield}3${4}5`; }",
- "1_0 + 0x1_2 + 0b1_1 + 0o1_7 + 1_0.2_5e1_0 + 1_0n;"
+ "1_0 + 0x1_2 + 0b1_1 + 0o1_7 + 1_0.2_5e1_0 + 1_0n;",
+ "using a = b;",
+ "await using a = b;",
+ "{ using a = b, c = d; }",
+ "for (using a of b) {}",
+ "for (await using a of b) {}",
+ "for await (using a of b) {}",
+ "for await (await using a of b) {}",
+ "for (using a = b;;) break;",
+ "for (using of = null;;) break;",
+ "for (await using of of []) {}",
+ "async function f() { await using a = b; for (await using c of d) {} }",
+ "class C { static { using a = b; } }",
+ "{ using using = a; }",
+ "{ using of = a, async = b; }"
 ]

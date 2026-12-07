@@ -1699,6 +1699,49 @@ describe("private names", () => {
 	});
 });
 
+describe("for await loops", () => {
+	const script = { sourceType: "script" } as const;
+
+	/*
+	 * Where `await` is not an operator it is a name, and a name cannot
+	 * stand between `for` and its parenthesis — so this is `parse()`'s to
+	 * refuse, the same as `await x` is.
+	 */
+	it("leaves one outside an async function to parse()", () => {
+		const message = /'for await' is only a loop/u;
+
+		expect(() =>
+			parse("function f() { for await (a of b) ; }", script),
+		).toThrow(message);
+		expect(() => parse("function f() { for await (a of b) ; }")).toThrow(
+			message,
+		);
+		expect(() => parse("for await (a of b) ;", script)).toThrow(message);
+	});
+
+	it("takes one wherever await is an operator", () => {
+		expect(messages("for await (a of b) ;")).toEqual([]);
+		expect(
+			messages("async function f() { for await (a of b) ; }", script),
+		).toEqual([]);
+		expect(
+			messages("async function* f() { for await (a of b) ; }", script),
+		).toEqual([]);
+	});
+
+	// A static block has nothing to suspend, so nothing in it may await.
+	it("refuses one in a class static block", () => {
+		expect(messages("class C { static { for await (a of b) ; } }")).toEqual(
+			["A for await loop may not appear in a class static block."],
+		);
+		expect(
+			messages(
+				"class C { static { async () => { for await (a of b) ; }; } }",
+			),
+		).toEqual([]);
+	});
+});
+
 describe("using declarations", () => {
 	const script = { sourceType: "script" } as const;
 
@@ -1737,7 +1780,7 @@ describe("using declarations", () => {
 		expect(messages("for (using a in {}) ;", script)).toEqual([
 			"A 'using' declaration may not head a for-in loop.",
 		]);
-		expect(messages("for (await using a in {}) ;", script)).toHaveLength(1);
+		expect(messages("for (await using a in {}) ;")).toHaveLength(1);
 	});
 
 	/*
@@ -1771,6 +1814,82 @@ describe("using declarations", () => {
 			[],
 		);
 		expect(messages("for (using a = 1;;) ;", script)).toEqual([]);
+	});
+
+	/*
+	 * A `using` is disposed of when the module's own body finishes, which
+	 * is before any importer could read it.
+	 */
+	it("refuses an export", () => {
+		expect(messages("export using a = 1;")).toEqual([
+			"A 'using' declaration may not be exported.",
+		]);
+		expect(messages("export await using a = 1;")).toEqual([
+			"A 'await using' declaration may not be exported.",
+		]);
+		expect(messages("using a = 1; export { a };")).toEqual([]);
+	});
+
+	// An ambient declaration runs nothing, so it has nothing to dispose of.
+	it("refuses an ambient context", () => {
+		expect(messages("declare namespace N { using a: null; }")).toEqual([
+			"A 'using' declaration may not appear in an ambient context.",
+		]);
+		expect(
+			messages("declare module 'm' { await using a: null; }"),
+		).toHaveLength(1);
+		expect(messages("using a: null;", { declaration: true })).toHaveLength(
+			1,
+		);
+		expect(messages("namespace N { using a = null; }")).toEqual([]);
+	});
+
+	// A static block has nothing to suspend, so nothing in it may await.
+	it("refuses an await using in a class static block", () => {
+		expect(messages("class C { static { await using a = 1; } }")).toEqual([
+			"An await using declaration may not appear in a class static block.",
+		]);
+		expect(
+			messages("class C { static { for (await using a of []) ; } }"),
+		).toHaveLength(1);
+		expect(
+			messages(
+				"class C { static { async () => { await using a = 1; }; } }",
+			),
+		).toEqual([]);
+	});
+
+	/*
+	 * Where `await` is not an operator it is a name, and three names in a
+	 * row are not a statement — so this one is `parse()`'s to refuse.
+	 */
+	it("leaves an await using outside an async function to parse()", () => {
+		const message = /'await using' is only a declaration/u;
+
+		expect(() =>
+			parse("function f() { await using a = 1; }", script),
+		).toThrow(message);
+		expect(() => parse("{ await using a = 1; }", script)).toThrow(message);
+		expect(() =>
+			parse("function f() { for (await using a of []) ; }"),
+		).toThrow(message);
+		expect(messages("{ await using a = 1; }")).toEqual([]);
+		expect(
+			messages("async function f() { await using a = 1; }", script),
+		).toEqual([]);
+	});
+
+	/*
+	 * `for (using of xs)` iterates into the name `using`, so `using of`
+	 * declares only in a three-part head, where its initializer follows.
+	 */
+	it("reads using of in a for head as a declaration only before =", () => {
+		expect(messages("for (using of []) ;", script)).toEqual([]);
+		expect(messages("for (using of = null;;) break;", script)).toEqual([]);
+		expect(messages("for (using of;;) ;", script)).toEqual([
+			"Missing initializer in using declaration.",
+		]);
+		expect(() => parse("for (using of of []) ;", script)).toThrow();
 	});
 });
 

@@ -772,6 +772,16 @@ export class Parser extends JsxParser {
 
 		this.next();
 
+		/*
+		 * Where `await` is not an operator it is an ordinary name, and a
+		 * name cannot stand between `for` and its parenthesis.
+		 */
+		if (this.at(T_await) && !this.inAsync) {
+			throw this.error(
+				"'for await' is only a loop inside an async function, or at the top level of a module.",
+			);
+		}
+
 		const isAwait = this.eat(T_await);
 
 		this.enterStatementParen();
@@ -885,7 +895,7 @@ export class Parser extends JsxParser {
 				return this.nextStartsBinding() ? DECL_LET : -1;
 
 			case T_using:
-				return this.usingStartsBinding() ? DECL_USING : -1;
+				return this.usingStartsBinding(true) ? DECL_USING : -1;
 
 			case T_await:
 				return this.awaitStartsUsing() ? DECL_AWAIT_USING : -1;
@@ -1918,14 +1928,29 @@ export class Parser extends JsxParser {
 	 * expression. The line to check is therefore the one *after* `using`, not
 	 * the one before it: a `using` declaration that opens a block written on
 	 * its own line is perfectly ordinary.
+	 *
+	 * A `for` head adds one case. `for (using of xs)` iterates into the
+	 * identifier `using`, so the grammar gives the declaration reading up
+	 * wherever `of` follows — `[lookahead ≠ using of]` — and a `for-in` head
+	 * takes no `using` at all. That leaves the three-part loop as the only
+	 * head where `using of` declares a resource named `of`, and what marks it
+	 * is what follows the name: the `=` of its initializer, the `:` of a type
+	 * annotation, or the `;` that ends a declaration missing both.
+	 * @param inForHead Whether the `using` opens a `for` head.
 	 * @returns `true` when `using x` follows on the same line.
 	 */
-	private usingStartsBinding(): boolean {
+	private usingStartsBinding(inForHead = false): boolean {
 		const state = this.tokenizer.save();
 
 		this.next();
 
-		const result = this.atBindingName() && !this.newlineBefore;
+		let result = this.atBindingName() && !this.newlineBefore;
+
+		if (result && inForHead && this.at(T_of)) {
+			this.next();
+			result =
+				this.at(T_ASSIGN) || this.at(T_COLON) || this.at(T_SEMICOLON);
+		}
 
 		this.tokenizer.restore(state);
 
@@ -1950,7 +1975,14 @@ export class Parser extends JsxParser {
 
 	/**
 	 * Determines whether `await` introduces an `await using` declaration.
+	 *
+	 * Where `await` is not an operator it is an ordinary name, and three
+	 * names in a row on one line are not a statement of any kind — so the
+	 * declaration is refused here, the same way `await x` is refused where
+	 * nothing can be awaited.
 	 * @returns `true` when `await using x` follows.
+	 * @throws {ParseError} When the declaration is written where `await` is
+	 *      not an operator.
 	 */
 	private awaitStartsUsing(): boolean {
 		const state = this.tokenizer.save();
@@ -1965,6 +1997,12 @@ export class Parser extends JsxParser {
 		}
 
 		this.tokenizer.restore(state);
+
+		if (result && !this.inAsync) {
+			throw this.error(
+				"'await using' is only a declaration inside an async function, or at the top level of a module.",
+			);
+		}
 
 		return result;
 	}

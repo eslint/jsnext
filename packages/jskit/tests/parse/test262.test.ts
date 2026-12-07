@@ -88,6 +88,13 @@ const valid: [string, "script" | "module"][] = [
 	["using\nx = y;", "script"],
 	["using[x] = y;", "script"],
 
+	// `using of` in a `for` head declares only where an initializer follows.
+	["for (using of []) ;", "script"],
+	["for (using of of) ;", "script"],
+	["for (using in {}) ;", "script"],
+	["for (using of = null;;) break;", "script"],
+	["async function f() { for (await using of of []) ; }", "script"],
+
 	// `await` is an ordinary name in a script, so anything may follow it.
 	["var await = 1; await instanceof Object;", "script"],
 	["await = 1;", "script"],
