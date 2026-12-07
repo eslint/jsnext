@@ -8836,7 +8836,9 @@ export class Types<TNode extends number = number> {
 	 * object literals of plain values, though, the checker reads a `{}`
 	 * as one of them, with every member to lack: `{ a?: undefined }`
 	 * beside an `{ a: 1 }`. That is answered where nothing else stands
-	 * with them but `null` and `undefined`.
+	 * with them but `null`, `undefined`, and the primitives each
+	 * literal stands apart from, which are listed first:
+	 * `number | { a?: undefined } | { a: number }`.
 	 * @param types The types, `null` when not known.
 	 * @returns The same types in order, `null` as it was given and where
 	 *      the union is not one this can reduce.
@@ -8940,7 +8942,7 @@ export class Types<TNode extends number = number> {
 		// An object literal beside `{}` is read with it, member by member.
 		if (empty !== TYPE_NONE && plain) {
 			const together =
-				reduced && ordered.length === 0 && array === TYPE_NONE
+				reduced && array === TYPE_NONE
 					? this.#widenedRecords(literals)
 					: null;
 
@@ -8948,7 +8950,7 @@ export class Types<TNode extends number = number> {
 				return null;
 			}
 
-			ordered = together;
+			ordered = ordered.concat(together);
 		} else if (empty !== TYPE_NONE) {
 			ordered = [empty];
 		} else if (!reduced || (array !== TYPE_NONE && object !== TYPE_NONE)) {

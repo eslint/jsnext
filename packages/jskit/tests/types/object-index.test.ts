@@ -488,9 +488,30 @@ describe("an object literal's index signature", () => {
 			"[string]: { a: number; b?: undefined } | { a?: undefined; b?: undefined } | { b: string; a?: undefined }",
 		]);
 
+		// The primitives beside them come first.
+		expect(indexesOf(`{ [k]: {}, z: { a: 1 }, y: 1 }`)).toEqual([
+			"[string]: number | { a?: undefined } | { a: number }",
+		]);
+		expect(indexesOf(`{ [k]: 1, z: { a: 1 }, y: {}, x: "s" }`)).toEqual([
+			"[string]: string | number | { a: number } | { a?: undefined }",
+		]);
+		expect(
+			indexesOf(
+				`{ [k]: {}, z: { a: 1 }, y: { b: "s" }, x: true, w: null }`,
+			),
+		).toEqual([
+			"[string]: boolean | { a?: undefined; b?: undefined } | { a: number; b?: undefined } | { b: string; a?: undefined } | null",
+		]);
+		expect(
+			indexesOf(`{ [k]: {}, z: { a: { x: 1 } }, y: { a: {} }, x: 1n }`),
+		).toEqual([
+			"[string]: bigint | { a?: undefined } | { a: { x: number } } | { a: { x?: undefined } }",
+		]);
+
 		// Anything else beside them is compared by the checker.
 		for (const literal of [
-			`{ [k]: {}, z: { a: 1 }, y: 1 }`,
+			`{ [k]: {}, z: { length: 1 }, y: "s" }`,
+			`{ [k]: {}, z: { toFixed: 1 }, y: 1 }`,
 			`{ [k]: {}, z: { a: 1 }, y: [1] }`,
 			`{ [k]: {}, z: { a: 1 }, y: x }`,
 			`{ [k]: {}, z: { a: 1 }, y: () => 1 }`,
