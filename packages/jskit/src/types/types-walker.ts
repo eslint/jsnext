@@ -3184,20 +3184,28 @@ export class TypesWalker {
 
 		const written = kinds & (TMF_METHOD | DECLARED_PROPERTY);
 
-		// An accessor on either side, or a method and a property here.
-		if (
-			((flags | kinds) & (TMF_GETTER | TMF_SETTER)) !== 0 ||
-			(written !== TMF_METHOD && written !== DECLARED_PROPERTY)
-		) {
-			return TYPE_NONE;
-		}
+		const accessors = TMF_GETTER | TMF_SETTER;
 
 		/*
 		 * A property there is the one read, whatever is written here:
 		 * the checker reads the first declaration and reports the rest.
+		 * So is an accessor, but for one that only sets.
 		 */
 		if ((flags & TMF_METHOD) === 0) {
-			return others;
+			return (flags & accessors) === TMF_SETTER ? TYPE_NONE : others;
+		}
+
+		/*
+		 * An accessor here adds nothing to the method there, where it is
+		 * all the block writes under the name.
+		 */
+		if ((kinds & accessors) !== 0) {
+			return (kinds & TMF_METHOD) === 0 ? others : TYPE_NONE;
+		}
+
+		// A method and a property here.
+		if (written !== TMF_METHOD && written !== DECLARED_PROPERTY) {
+			return TYPE_NONE;
 		}
 
 		const here = this.#declaredFlags(declared, name) & TMF_OPTIONAL;

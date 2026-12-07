@@ -620,24 +620,72 @@ describe("what a file itself adds to a global other files declare", () => {
 		]);
 	});
 
+	it("reads the script's where either side writes an accessor", () => {
+		const types = (code: string, scripts: string[]): string[] =>
+			answers(code, scripts).map(answer => answer.type);
+		const block = (members: string, uses: string): string =>
+			`export {};\ndeclare global { interface Settings { ${members} } }\ndeclare const s: Settings; ${uses}`;
+
+		// An accessor of the script's is the one read, whatever is here.
+		expect(
+			types(
+				block(
+					"p: 2; g?: 1; n(): 1; set o(v: string); q: 1; q(): 2",
+					"s.p; s.g; s.n; s.o; s.q; s.r;",
+				),
+				[
+					"interface Settings { get p(): 1; get g(): 1; get n(): number; get o(): 1; q: 3; get r(): 4; set r(v: 4) }",
+				],
+			),
+		).toEqual(["1", "1", "number", "1", "3", "4"]);
+
+		// A method of the script's, which an accessor here adds nothing to.
+		expect(
+			types(
+				block(
+					"get n(): number; get m(): 1; set m(v: 1); get o(): 3; get own(): 5",
+					"s.n; s.n(); s.m; s.o; s.own;",
+				),
+				[
+					"interface Settings { n(): 1; m?(): 2; o(): 1; o(a: string): 2 }",
+				],
+			),
+		).toEqual([
+			"() => 1",
+			"1",
+			"(() => 2) | undefined",
+			"{ (): 1; (string): 2; }",
+			"5",
+		]);
+
+		// For the type arguments.
+		expect(
+			types(
+				"export {};\ndeclare global { interface Box<T> { n: number; get m(): T } }\ndeclare const b: Box<string>; b.n; b.m;",
+				["interface Box<T> { get n(): T; m(a: T): T }"],
+			),
+		).toEqual(["string", "(string) => string"]);
+	});
+
 	it("does not type a read of a member the two sides write another way", () => {
 		const types = (code: string, scripts: string[]): string[] =>
 			answers(code, scripts).map(answer => answer.type);
 		const block = (members: string, uses: string): string =>
 			`export {};\ndeclare global { interface Settings { ${members} } }\ndeclare const s: Settings; ${uses}`;
 
-		// An accessor on either side, and a method and a property here.
+		// A method there, beside a method and a property or an accessor
+		// here, and an accessor there that only sets.
 		expect(
 			types(
 				block(
-					"p: 1; g?: 1; get n(): number; m: number; m(a: string): 2; q: 1; q(): 2",
-					"s.p; s.g; s.n; s.m; s.q;",
+					"m: number; m(a: string): 2; n(a: string): 2; get n(): number; s: 6; t: 2",
+					"s.m; s.n; s.s; s.t;",
 				),
 				[
-					"interface Settings { get p(): 1; get g(): 1; n(): 1; m(a: number): 1; q: 3 }",
+					"interface Settings { m(a: number): 1; n(): 1; set s(v: 5); set t(v: string); get t(): 1 }",
 				],
 			),
-		).toEqual(["unknown", "unknown", "unknown", "unknown", "unknown"]);
+		).toEqual(["unknown", "unknown", "unknown", "unknown"]);
 
 		// A method two scripts write, beside a property here.
 		expect(

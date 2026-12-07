@@ -1856,5 +1856,9 @@
   {
     "other.ts": "namespace N { export namespace M { export const v = 1; export namespace K { export function f(): 2 { return 2 } } } }\nimport deep = N.M;\nimport deeper = N.M.K;\nexport { deep, deeper, deeper as again };\nexport const own = 1;\n",
     "main.ts": "import * as ns from \"./other\";\nimport { deep, again } from \"./other\";\nns; ns.deep; ns.deep.v; ns.deeper.f(); ns.again.f; ns.own; deep.v; again.f();\n"
+  },
+  {
+    "box.ts": "interface Box { n(): 1; m?(): 2; get p(): 1; get q(): number; get r(): 4; set r(v: 4); s: 3 }\ninterface Gen<T> { get n(): T; m(a: T): T }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { get n(): number; get m(): 1; set m(v: 1); p: 2; q(): 1; set r(v: 4); get s(): number; get own(): 5 } interface Gen<T> { n: number; get m(): T } }\ndeclare const b: Box;\ndeclare const g: Gen<string>;\nb.n; b.n(); b.m; b.p; b.q; b.r; b.s; b.own; g.n; g.m; g.m(\"a\");\n"
   }
 ]

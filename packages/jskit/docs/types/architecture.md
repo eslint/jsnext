@@ -2628,8 +2628,7 @@ other declaration has or inherits, is the block's, read with
 `#applied()` for the reference's type arguments as a local interface's
 is. The block has to write the type parameters the others write. A
 member another declaration has too is a repeat or an overload. It is
-read where one script alone declares the global and neither side
-writes the name as an accessor. A method of both is an overload: `#joinedOverloads()` makes
+read where one script alone declares the global. A method of both is an overload: `#joinedOverloads()` makes
 one method of the two, the script's signatures first, since every
 script is bound before any block, and a call selects among them as it
 does among a function's overloads. Written as optional by either side,
@@ -2644,12 +2643,17 @@ script's beside a method here is the script's in the same way. A method
 of the script's beside a property here is the script's method, to
 which the property adds no signature; but written as optional the
 property makes the method one that may be absent, since the name is
-optional where any declaration of it says so. Both are read for the reference's type arguments,
+optional where any declaration of it says so. An accessor counts as a
+property on the script's side, and is the one read whatever the block
+writes, unless it only sets, which gives nothing to read; on the
+block's side it adds nothing to a method of the script's, where it is
+all the block writes under the name. Both are read for the reference's type arguments,
 each side's member rewritten before the two are joined, so a parameter
 a type argument makes a literal declines as one written as a literal
 does. Any other member the two sides both have is not read from
 either, here or in the buffers: a name the block writes as both a
-method and a property, an accessor, a member the script's interface inherits, a member of
+method and a property beside a method of the script's, or as a
+method and an accessor, an accessor of the script's that only sets, a member the script's interface inherits, a member of
 the library's interface, and a global that two scripts or another
 module's block declare as well.
 

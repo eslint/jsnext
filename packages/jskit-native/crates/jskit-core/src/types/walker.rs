@@ -2420,17 +2420,28 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let kinds = self.declared_kinds(declared, name);
         let written = kinds & (TMF_METHOD | DECLARED_PROPERTY);
 
-        // An accessor on either side, or a method and a property here.
-        if ((flags | kinds) & (TMF_GETTER | TMF_SETTER)) != 0
-            || (written != TMF_METHOD && written != DECLARED_PROPERTY)
-        {
-            return Some(TYPE_NONE);
-        }
+        let accessors = TMF_GETTER | TMF_SETTER;
 
         // A property there is the one read, whatever is written here: the
-        // checker reads the first declaration and reports the rest.
+        // checker reads the first declaration and reports the rest. So is
+        // an accessor, but for one that only sets.
         if (flags & TMF_METHOD) == 0 {
-            return Some(others);
+            return Some(if (flags & accessors) == TMF_SETTER {
+                TYPE_NONE
+            } else {
+                others
+            });
+        }
+
+        // An accessor here adds nothing to the method there, where it is
+        // all the block writes under the name.
+        if (kinds & accessors) != 0 {
+            return Some(if (kinds & TMF_METHOD) == 0 { others } else { TYPE_NONE });
+        }
+
+        // A method and a property here.
+        if written != TMF_METHOD && written != DECLARED_PROPERTY {
+            return Some(TYPE_NONE);
         }
 
         let here = self.declared_flags(declared, name);

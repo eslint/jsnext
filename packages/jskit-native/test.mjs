@@ -1112,6 +1112,7 @@ x; b.d; N.v; L.y; L.z;`,
 			"interface Settings { p: string; own?: 1; n: 1; readonly m: 2 }\ninterface Box<T> { m(a: T): T; p: T; q: T[]; r?: T }\ninterface Base { a: 1 }",
 			"declare class Settings { p: 1; get own(): 9 }\ndeclare class Box<T = string> { m<U>(a: U): [T, U]; p: T; q: this }",
 			"interface Settings { m?(a: number): 1; n?(a: number): 1; p?: 1; own: 2; only?: 3 }\ninterface Box<T> { m?(a: T): 1; p?: T; q: T; r?(): T }",
+			"interface Settings { get m(): number; set m(v: number); get p(): 1; set own(v: 2); get own(): 2; n(): 1; only?(): 2; set q(v: 3) }\ninterface Box<T> { get m(): T; p(a: T): T; get q(): T[]; set q(v: T[]); r: T }",
 		].map(code => typesOf(code));
 		const other = typesOf(
 			"export {};\ndeclare global { interface Settings { m(a: boolean): 3 } }",
@@ -1125,6 +1126,7 @@ x; b.d; N.v; L.y; L.z;`,
 			'export {};\ndeclare global { interface Box<T = string> { m<V>(a: V, b: V): T; p: T; q: T } }\ndeclare const b: Box; declare const c: Box<number>; b.m(1, 2); b.m(1); c.m("a"); b.p; c.p; b.q; c.q;',
 			'export {};\ndeclare global { interface Settings { m?(a: string): 2; n(a: string): 2; p?: 1; own?: 2; only?(): 3 } interface Box<T> { m?(a: T[]): 2; p: T; q?: T; r?: () => T } }\ndeclare const s: Settings; declare const b: Box<string>; s.m; s.m!(1); s.m?.("a"); s.n; s.n!("a"); s.p; s.own; s.only; b.m; b.m!(["a"]); b.p; b.q; b.r;',
 			'export {};\ndeclare global { interface Settings { m: number; n?: (a: string) => 2; p(): 1; own?(): 2; only?: 3; get q(): 1 } interface Box<T> { m?: T; p(): T; q?(): T; r: T; r(): T } }\ndeclare const s: Settings; declare const b: Box<string>; s.m; s.m!(1); s.n; s.n!("a"); s.p; s.own; s.only; s.q; b.m; b.m!("a"); b.p; b.q; b.r;',
+			'export {};\ndeclare global { interface Settings { get m(): 1; set p(v: string); get own(): 9; get n(): number; set n(v: number); get only(): 1; only(): 3; q: 4; get fresh(): 5 } interface Box<T> { m: number; get p(): T; q(): T; get r(): T; set r(v: T) } }\ndeclare const s: Settings; declare const b: Box<string>; s.m; s.p; s.own; s.n; s.n(); s.only; s.q; s.fresh; b.m; b.p; b.p("a"); b.q; b.r; s; b;',
 		];
 
 		for (const code of sources) {
