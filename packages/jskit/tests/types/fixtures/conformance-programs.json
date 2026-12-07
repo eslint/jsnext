@@ -1852,5 +1852,9 @@
     "mid.ts": "import { I } from \"./keys\";\nexport { pub as again, pub as more, I } from \"./keys\";\nexport interface K extends I { k: 3 }\nexport declare const made: I;\n",
     "top.ts": "export { again as one, more as two, I, K, made } from \"./mid\";\n",
     "main.ts": "import { one, two, I, K, made } from \"./top\";\nimport { again } from \"./mid\";\ndeclare const i: I;\ndeclare const k: K;\ni[one]; i[two]; i[again]; k[one]; k[two]; made[again]; made[two]; k.k; i.other;\n"
+  },
+  {
+    "other.ts": "namespace N { export namespace M { export const v = 1; export namespace K { export function f(): 2 { return 2 } } } }\nimport deep = N.M;\nimport deeper = N.M.K;\nexport { deep, deeper, deeper as again };\nexport const own = 1;\n",
+    "main.ts": "import * as ns from \"./other\";\nimport { deep, again } from \"./other\";\nns; ns.deep; ns.deep.v; ns.deeper.f(); ns.again.f; ns.own; deep.v; again.f();\n"
   }
 ]

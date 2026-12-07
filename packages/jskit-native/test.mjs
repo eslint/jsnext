@@ -1342,6 +1342,8 @@ x; b.d; N.v; L.y; L.z;`,
 			'namespace N { export const a = 1; }\nimport al = N;\nimport far = require("./far");\nexport { al, far };',
 			"namespace N { export const a = 1; }\nimport al = N;\nexport { al, al as again };\nexport const own = 1;",
 			"import al = N;\nexport { al };\nnamespace N { export interface I { a: 1 } }",
+			"namespace N { export namespace M { export const v = 1; export namespace K { export type T = 1 } } namespace P { export const p = 1 } export class Q {} export namespace Q { export const q = 1 } }\nimport deep = N.M;\nimport deeper = N.M.K;\nimport hid = N.P;\nimport both = N.Q;\nimport val = N.M.v;\nexport { deep, deep as again, deeper, hid, both, val };\nexport const own = 1;",
+			"declare namespace N { namespace M { namespace K { function f(): 1 } } }\nimport deep = N.M.K;\nexport { deep };",
 			"namespace N { export const a = 1; }\nimport al = N;\nexport type { al };\nexport default al;",
 			"namespace N { export const a = 1; export namespace M { export const b = 1 } }\nimport type al = N;\nimport two = al;\nimport deep = N.M;\nfunction F() {}\nnamespace F { export const x = 1 }\nimport fa = F;\nexport { al, two, deep, fa };",
 		];

@@ -343,7 +343,10 @@ export function late() {}`,
 			"namespace N { export const v = 1 }\nimport type r = N;\nexport { r };",
 			"namespace N { export const v = 1 }\nimport r = N;\nexport default r;",
 			"namespace N { export const v = 1 }\nimport r = N;\nimport two = r;\nexport { two };",
-			"namespace N { export namespace M { export const v = 1 } }\nimport r = N.M;\nexport { r };",
+			"namespace N { namespace M { export const v = 1 } }\nimport r = N.M;\nexport { r };",
+			"namespace N { export class M {} export namespace M { export const v = 1 } }\nimport r = N.M;\nexport { r };",
+			"namespace N { export const v = 1 }\nimport r = N.v;\nexport { r };",
+			"namespace N.M { export const v = 1 }\nimport r = N.M;\nexport { r };",
 			"function F() {}\nnamespace F { export const v = 1 }\nimport r = F;\nexport { r };",
 		]) {
 			expect(
@@ -369,6 +372,26 @@ export function late() {}`,
 					"import al = N;\nexport { al, al as again };\nexport const own = 1;\nexport namespace N { export const v = 1 }\nnamespace N { export const w = 2 }\nexport function f() {}",
 			}),
 		).toEqual([["f", "al", "again", "own", "N"]]);
+
+		// A namespace inside another, however deep.
+		expect(
+			names(MAIN, {
+				"./other":
+					"namespace N { export namespace M { export const v = 1 } }\nimport deep = N.M;\nexport { deep };\nexport const own = 1;",
+			}),
+		).toEqual([["deep", "own"]]);
+		expect(
+			names(MAIN, {
+				"./other":
+					"declare namespace N { namespace M { namespace K { function f(): 1 } } }\nimport deep = N.M.K;\nexport { deep, deep as again };\nexport const own = 1;",
+			}),
+		).toEqual([["deep", "again", "own"]]);
+		expect(
+			names(MAIN, {
+				"./other":
+					"namespace N { export namespace M { export namespace K { export type T = 1 } } }\nimport deep = N.M;\nimport deeper = N.M.K;\nexport { deep, deeper };\nexport const own = 1;",
+			}),
+		).toEqual([["own"]]);
 
 		// One of types alone is no member, under any name.
 		expect(

@@ -4345,23 +4345,56 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         let reference = ast.field(node, NODE_B);
 
-        if ast.kind(reference) != N_IDENTIFIER {
+        let mut first = reference;
+
+        while ast.kind(first) == N_TS_QUALIFIED_NAME {
+            first = ast.field(first, NODE_A);
+        }
+
+        if ast.kind(first) != N_IDENTIFIER {
             return symbol;
         }
 
-        let target = self.resolved_symbol(reference, RF_VALUE);
+        // `import al = N.M` names a namespace inside another: each name
+        // on the way is a namespace and nothing else, which exports the
+        // next.
+        let names = if first == reference {
+            Vec::new()
+        } else {
+            self.qualified_names(reference)
+        };
+        let resolved = self.resolved_symbol(first, RF_VALUE);
 
-        if target == -1 || target as u32 == symbol {
+        if resolved == -1 {
             return symbol;
         }
 
-        let target = target as u32;
-        let kinds = scope_symbol_field(self.scope_words, target, V_FLAGS) >> VF_DEFINITION_SHIFT;
+        let mut target = resolved as u32;
+        let mut i = 0;
 
-        if kinds & DEFINES_NAMESPACE != 0
-            && kinds & (DEFINES_VALUE | DEFINES_TYPE | DEFINES_BOTH) == 0
-            && self.namespace_state(target) != -1
-        {
+        loop {
+            if target == symbol {
+                return symbol;
+            }
+
+            let kinds = scope_symbol_field(self.scope_words, target, V_FLAGS) >> VF_DEFINITION_SHIFT;
+
+            if kinds & DEFINES_NAMESPACE == 0 || kinds & (DEFINES_VALUE | DEFINES_TYPE | DEFINES_BOTH) != 0 {
+                return symbol;
+            }
+
+            if i + 1 >= names.len() {
+                break;
+            }
+
+            target = match self.namespace_export(target, &names[i + 1]) {
+                Some(next) => next,
+                None => return symbol,
+            };
+            i += 1;
+        }
+
+        if self.namespace_state(target) != -1 {
             target
         } else {
             symbol

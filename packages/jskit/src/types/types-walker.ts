@@ -5503,25 +5503,48 @@ export class TypesWalker {
 		}
 
 		const reference = reader.field(node, NODE_B);
+		let first = reference;
 
-		if (reader.kind(reference) !== N_Identifier) {
+		while (reader.kind(first) === N_TSQualifiedName) {
+			first = reader.field(first, NODE_A);
+		}
+
+		if (reader.kind(first) !== N_Identifier) {
 			return symbol;
 		}
 
-		const target = this.#resolvedSymbol(reference, RF_VALUE);
+		/*
+		 * `import al = N.M` names a namespace inside another: each name
+		 * on the way is a namespace and nothing else, which exports the
+		 * next.
+		 */
+		const names =
+			first === reference ? [] : this.#qualifiedNames(reference);
+		let target = this.#resolvedSymbol(first, RF_VALUE);
 
-		if (target === -1 || target === symbol) {
-			return symbol;
+		for (let i = 0; ; i++) {
+			if (target === -1 || target === symbol) {
+				return symbol;
+			}
+
+			const kinds =
+				scope.symbolField(target, V_FLAGS) >>> VF_DEFINITION_SHIFT;
+
+			if (
+				(kinds & DEFINES_NAMESPACE) === 0 ||
+				(kinds & (DEFINES_VALUE | DEFINES_TYPE | DEFINES_BOTH)) !== 0
+			) {
+				return symbol;
+			}
+
+			if (i + 1 >= names.length) {
+				break;
+			}
+
+			target = this.#namespaceExport(target, names[i + 1]);
 		}
 
-		const kinds =
-			scope.symbolField(target, V_FLAGS) >>> VF_DEFINITION_SHIFT;
-
-		return (kinds & DEFINES_NAMESPACE) !== 0 &&
-			(kinds & (DEFINES_VALUE | DEFINES_TYPE | DEFINES_BOTH)) === 0 &&
-			this.#namespaceState(target) !== -1
-			? target
-			: symbol;
+		return this.#namespaceState(target) !== -1 ? target : symbol;
 	}
 
 	/**
