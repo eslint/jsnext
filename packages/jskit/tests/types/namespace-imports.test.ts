@@ -344,7 +344,8 @@ export function late() {}`,
 			"namespace N { export const v = 1 }\nimport r = N;\nexport default r;",
 			"namespace N { export const v = 1 }\nimport r = N;\nimport two = r;\nexport { two };",
 			"namespace N { namespace M { export const v = 1 } }\nimport r = N.M;\nexport { r };",
-			"namespace N { export interface M { m: 1 } }\nimport r = N.M;\nexport { r };",
+			"namespace N { interface M { m: 1 } }\nimport r = N.M;\nexport { r };",
+			"interface M { m: 1 }\nimport r = M;\nexport { r };",
 			"namespace N { class M {} }\nimport r = N.M;\nexport { r };",
 			"namespace N { export class M {} }\nimport type r = N.M;\nexport { r };",
 			"namespace N { export class M {} }\nimport r = N.M;\nexport default r;",
@@ -420,6 +421,20 @@ export function late() {}`,
 					"namespace N { export interface M { m: 1 } export namespace M { export const v = 1 } }\nimport r = N.M;\nexport { r };",
 			}),
 		).toEqual([["r"]]);
+
+		// The last name may be a type alone, which is no member.
+		expect(
+			names(MAIN, {
+				"./other":
+					"namespace N { export interface I { a: 1 } export type T = 2; export type G<X> = X | null; export namespace Types { export interface X { x: 1 } } export namespace In { export interface Deep { d: 1 } } }\nimport i = N.I;\nimport t = N.T;\nimport g = N.G;\nimport ty = N.Types;\nimport deep = N.In.Deep;\nexport { i, t, g as again, ty, deep };\nexport const own = 1;",
+			}),
+		).toEqual([["own"]]);
+		expect(
+			names(MAIN, {
+				"./other":
+					"namespace N { export interface M { m: 1 } }\nimport r = N.M;\nexport { r, r as default };\nexport function f() {}",
+			}),
+		).toEqual([["f"]]);
 
 		// The last name may be a value with no namespace of its name.
 		expect(

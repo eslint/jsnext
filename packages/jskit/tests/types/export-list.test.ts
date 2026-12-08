@@ -185,7 +185,7 @@ export { value, Shape as Renamed, Widget, value as "quoted name" };`;
 		expect([only.isValue, only.isType]).toEqual([false, false]);
 	});
 
-	it("says what an alias of a namespace's member is, where that is a value", () => {
+	it("says what an alias of a namespace's member is, a value or a type", () => {
 		const code = `namespace Values { export const a = 1; export interface I { n: 1 } const hidden = 2; }
 import first = Values.a;
 import second = Values.I;
@@ -194,7 +194,7 @@ export { first, second, third };`;
 
 		expect(meaningsOf(code)).toEqual([
 			"first: value",
-			"second: unknown",
+			"second: type",
 			"third: unknown",
 		]);
 	});

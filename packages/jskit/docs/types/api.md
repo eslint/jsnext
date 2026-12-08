@@ -874,7 +874,8 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           which may be a class, a function, or an enum too, or a
           class, a function, an enum, or a variable such a namespace
           exports, `import only = N.Only`, which is listed as a
-          value, a default
+          value, or an interface or a type alias it exports,
+          `import i = N.I`, which is left out as a type is, a default
           it imported
           with `import type`, or `export type * as`. What
           `export type * from` exports is listed, as the checker

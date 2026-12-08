@@ -5651,9 +5651,12 @@ export class TypesWalker {
 	 * namespace. It is followed where `N` is a namespace of this file
 	 * and what it holds is known, a value or types alone, and where it
 	 * is a class, a function, or an enum besides, which is a value
-	 * whatever the namespace holds.
+	 * whatever the namespace holds. The last name of `import al = N.M`
+	 * may be no namespace at all: a value the namespace before it
+	 * exports, or a type, an interface or a type alias.
 	 * @param symbol The scope symbol ID.
-	 * @returns The namespace's scope symbol ID, or the symbol given.
+	 * @returns The scope symbol ID of what the name stands for, or the
+	 *      symbol given.
 	 */
 	#aliasedNamespace(symbol: number): number {
 		const scope = this.#scope;
@@ -5704,10 +5707,11 @@ export class TypesWalker {
 				scope.symbolField(target, V_FLAGS) >>> VF_DEFINITION_SHIFT;
 
 			if ((kinds & DEFINES_NAMESPACE) === 0) {
-				// The last may be a value with no namespace of its name.
+				// The last may be a value or a type with no namespace of its name.
 				return names.length !== 0 &&
 					i + 1 >= names.length &&
-					(kinds & (DEFINES_VALUE | DEFINES_BOTH)) !== 0 &&
+					(kinds & (DEFINES_VALUE | DEFINES_BOTH | DEFINES_TYPE)) !==
+						0 &&
 					!this.#isImported(target)
 					? target
 					: symbol;

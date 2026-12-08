@@ -2835,5 +2835,34 @@
   },
   {
     "main.ts": "declare namespace D { const key: unique symbol; export const k2: unique symbol; }\ninterface M { [D.key]: 3; [D.k2]: 4 }\ndeclare const m: M;\nm[D.key]; m[D.k2];\nenum E { a }\nnamespace Symbol2 { export const iterator = Symbol(); }\ninterface Z { [Symbol2.iterator]: 1; [Symbol.iterator]: 2 }\ndeclare const z: Z; z[Symbol2.iterator]; z[Symbol.iterator];\nexport {};"
+  },
+  {
+    "keys.ts": "namespace N { export interface I { a: 1 } export type T = 2; export const v = 3; export class C { c = 1 } export namespace Types { export interface X { x: 1 } } interface Hidden { h: 1 } }\nimport i = N.I; import t = N.T; import v = N.v; import c = N.C; import ty = N.Types;\nexport { i, t, v, c, ty };\nexport const own = 1;\n",
+    "main.ts": "import * as ns from './keys';\nimport { i, t, c, ty } from './keys';\ndeclare const a: i; declare const b: t; declare const k: c; declare const x: ty.X;\nns; a; a.a; b; k; k.c; x.x; ns.own; ns.v;\n"
+  },
+  {
+    "keys.ts": "namespace N { export interface I { a: 1 } }\nimport i = N.I;\nexport { i };\nexport const own = 1;\n",
+    "main.ts": "import * as ns from './keys';\nimport { i } from './keys';\ndeclare const a: i;\nns; a; a.a; ns.own;\n"
+  },
+  {
+    "keys.ts": "namespace N { interface H { a: 1 } export type T = string; }\nnamespace M { export namespace In { export interface I { z: 1 } } }\nimport t = N.T; import d = M.In.I; import t2 = t;\nexport { t, d };\nexport { t as again };\nexport const own = 1;\n",
+    "main.ts": "import * as ns from './keys';\nimport { t, d, again } from './keys';\ndeclare const a: t; declare const b: d; declare const g: again;\nns; a; b; b.z; g;\n"
+  },
+  {
+    "keys.ts": "namespace N { export interface I { a: 1 } export function I2() {} }\nimport i = N.I;\nexport { i as j, i as default };\nexport const own = 1;\nexport function f() {}\n",
+    "main.ts": "import * as ns from './keys';\nimport d, { j } from './keys';\ndeclare const a: j; declare const b: d;\nns; a.a; b.a;\n"
+  },
+  {
+    "keys.ts": "namespace N { export interface G<T> { v: T } export type U<T> = T | null; export type Fn = (a: string) => number; interface Hid { h: 1 } export type Via = Hid; export interface Both { b: 1 } export const Both = 1; export interface Twice { a: 1 } export interface Twice { b: 2 } }\nimport g = N.G; import u = N.U; import fn = N.Fn; import via = N.Via; import both = N.Both; import twice = N.Twice;\nexport { g, u, fn, via, both, twice };\nexport const own = 1;\n",
+    "main.ts": "import * as ns from './keys';\nimport { g, u, fn, via, both, twice } from './keys';\ndeclare const a: g<string>; declare const b: u<number>; declare const f: fn; declare const v: via; declare const bo: both; declare const tw: twice;\nns; a.v; b; f('x'); v.h; bo.b; both; tw.a; tw.b; ns.both;\n"
+  },
+  {
+    "keys.ts": "namespace N { export interface I { a: 1 } export namespace D { export interface E { e: 1 } } }\nimport type i = N.I; import e = N.D.E;\nexport { i };\nexport type { e };\nexport { e as e2 };\nexport const own = 1;\n",
+    "main.ts": "import * as ns from './keys';\nimport { i, e, e2 } from './keys';\ndeclare const a: i; declare const b: e; declare const c: e2;\nns; a.a; b.e; c.e;\n"
+  },
+  {
+    "keys.ts": "export namespace N { export interface I { a: 1 } }\nimport i = N.I;\nexport { i };\n",
+    "mid.ts": "export { i } from './keys';\nexport * from './keys';\nexport const m = 1;\n",
+    "main.ts": "import * as ns from './mid';\nimport * as keys from './keys';\nimport { i } from './mid';\ndeclare const a: i;\nns; keys; a.a;\n"
   }
 ]

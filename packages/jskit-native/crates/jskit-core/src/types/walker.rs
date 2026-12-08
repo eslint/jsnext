@@ -4531,10 +4531,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let kinds = scope_symbol_field(self.scope_words, target, V_FLAGS) >> VF_DEFINITION_SHIFT;
 
             if kinds & DEFINES_NAMESPACE == 0 {
-                // The last may be a value with no namespace of its name.
+                // The last may be a value or a type with no namespace of its name.
                 return if !names.is_empty()
                     && i + 1 >= names.len()
-                    && kinds & (DEFINES_VALUE | DEFINES_BOTH) != 0
+                    && kinds & (DEFINES_VALUE | DEFINES_BOTH | DEFINES_TYPE) != 0
                     && !self.is_imported(target)
                 {
                     target
