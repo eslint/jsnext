@@ -512,8 +512,40 @@ e.bind(null, "a")(1, "x");`),
 			"5",
 		]);
 
-		// An argument too many, a rest element that is not the last, a
-		// read-only tuple, and a union of tuples, in place or behind a name.
+		// A rest element with elements after it leaves one rest
+		// parameter, a tuple of what the arguments do not take. An
+		// argument past the elements before it has no type.
+		expect(
+			statements(`declare function m(...r: [number, ...string[], boolean]): 7;
+declare function n(a: string, ...r: [number, ...string[], boolean]): 8;
+declare function q(...r: [number, ...string[], boolean, number]): 5;
+type R = [number, ...string[], boolean];
+declare function al(a: string, ...r: R): 9;
+declare function g(a: string, ...r: [number, number, ...string[], boolean]): 4;
+declare function lead(...r: [...string[], boolean]): 3;
+m.bind(null, 1); n.bind(null, "a"); n.bind(null, "a", 1); q.bind(null, 1); al.bind(null, "a"); al.bind(null, "a", 1); g.bind(null, "a", 1); g.bind(null, "a", 1, 2);
+m.bind(null, 1)("a", true); g.bind(null, "a", 1)(2, true);
+m.bind(null, 1, "x"); n.bind(null, "a", 1, "x", true); g.bind(null, "a", 1, 2, "s"); lead.bind(null, "s"); lead.bind(null, true);`),
+		).toEqual([
+			"([...string[], boolean]) => 7",
+			"([number, ...string[], boolean]) => 8",
+			"([...string[], boolean]) => 8",
+			"([...string[], boolean, number]) => 5",
+			"([number, ...string[], boolean]) => 9",
+			"([...string[], boolean]) => 9",
+			"([number, ...string[], boolean]) => 4",
+			"([...string[], boolean]) => 4",
+			"7",
+			"4",
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+			"unknown",
+		]);
+
+		// An argument too many, a read-only tuple, and a union of tuples,
+		// in place or behind a name.
 		expect(
 			statements(`declare function a(x: string, ...rest: [boolean]): 1;
 declare function b(...rest: [number, ...string[], boolean]): 2;
@@ -523,7 +555,7 @@ type Pair = [number, string]; type Lead = [...string[], number]; type U = [1] | 
 declare function f(...rest: Pair): 6;
 declare function v(...rest: Lead): 7;
 declare function u(...rest: U): 8;
-a.bind(null, "x", true, 5); b.bind(null, 1); c.bind(null, 1); d.bind(null, 1); f.bind(null, 1, "x", 2); v.bind(null, 1); u.bind(null, 1);`),
+a.bind(null, "x", true, 5); b.bind(null, 1, "x"); c.bind(null, 1); d.bind(null, 1); f.bind(null, 1, "x", 2); v.bind(null, 1); u.bind(null, 1);`),
 		).toEqual(new Array(7).fill("unknown"));
 	});
 

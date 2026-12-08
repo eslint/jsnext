@@ -3118,5 +3118,11 @@
   },
   {
     "main.ts": "declare function f(a: \"a\"): 1; declare function f(a: string): 2;\nfunction h(p: string, q: string, r: string) { if (p === q) { f(p); f(q); } f(p); f(q); while (r) { f(r); if (r === \"a\") { break; } f(r); } f(r); }\nfunction k(p: string) { if (\"a\" === p) { return; } f(p); }\nfunction m(p: string) { if (p === \"a\") return f(p); return f(p); }\nexport {};"
+  },
+  {
+    "main.ts": "declare function m(...r: [number, ...string[], boolean]): 7;\ndeclare function n(a: string, ...r: [number, ...string[], boolean]): 8;\ndeclare function o(...r: [...string[], boolean]): 9;\ndeclare function p(...r: [number, x?: string, ...y: number[]]): 6;\ndeclare function q(...r: [number, ...string[], boolean, number]): 5;\nm.bind(null); m.bind(null, 1); m.bind(null, 1, \"x\"); m.bind(null, 1, \"x\", true); n.bind(null, \"a\"); n.bind(null, \"a\", 1); n.bind(null); o.bind(null); o.bind(null, \"s\"); o.bind(null, true); q.bind(null, 1); q.bind(null, 1, \"a\", \"b\");\nm.bind(null, 1)(\"a\", true); m.call(null, 1, true); m.apply(null, [1, true]);\nexport {};"
+  },
+  {
+    "main.ts": "type R = [number, ...string[], boolean];\ndeclare function m(...r: R): 7;\ndeclare function n(a: string, ...r: R): 8;\ndeclare function g(a: string, ...r: [number, number, ...string[], boolean]): 4;\nm.bind(null); m.bind(null, 1); n.bind(null, \"a\"); n.bind(null, \"a\", 1); g.bind(null, \"a\", 1); g.bind(null, \"a\", 1, 2); g.bind(null, \"a\", 1, 2, \"s\"); g.bind(null, \"a\", 1)(2, true); g.bind(null, \"a\", 1).length;\nexport {};"
   }
 ]

@@ -33017,7 +33017,8 @@ export class TypesWalker {
 	 *
 	 * A `this` parameter is the first argument's to fill, and a rest
 	 * parameter that is a tuple is written out once an argument is
-	 * bound, a parameter for each element. A function with type
+	 * bound, a parameter for each element, or one tuple of what is
+	 * left where a rest element has elements after it. A function with type
 	 * parameters is answered for `bind` with the `this` alone, which
 	 * is the function again. So is a type predicate there, and any
 	 * other use of one produces the plain value, a boolean or nothing:
@@ -33258,6 +33259,75 @@ export class TypesWalker {
 			const elements = builder.typeField(type, TY_DATA0);
 			const kinds = builder.typeField(type, TY_DATA1);
 			const last = builder.poolCount(elements) - 1;
+			let middle = -1;
+
+			for (let j = 0; j < last && middle === -1; j++) {
+				if (
+					kinds !== 0 &&
+					j < builder.poolCount(kinds) &&
+					builder.poolItem(kinds, j) === TUPLE_ELEMENT_REST
+				) {
+					middle = j;
+				}
+			}
+
+			/*
+			 * A rest element with elements after it leaves one rest
+			 * parameter: a tuple of what the arguments do not take. An
+			 * argument past the elements before it takes from the
+			 * rest, and the checker then has an array of everything
+			 * left, which is not read.
+			 */
+			if (middle !== -1) {
+				const taken = bound - types.length;
+				const left: number[] = [];
+				const leftKinds: number[] = [];
+
+				if (taken > middle) {
+					return TYPE_NONE;
+				}
+
+				for (let j = 0; j <= last; j++) {
+					const element = builder.poolItem(elements, j);
+					const kind =
+						j >= builder.poolCount(kinds)
+							? TUPLE_ELEMENT_FIXED
+							: builder.poolItem(kinds, j);
+
+					if (
+						j === middle
+							? builder.typeField(element, TY_SHAPE) !==
+								(TYS_REFERENCE | TYS_ARRAY)
+							: kind !== TUPLE_ELEMENT_FIXED
+					) {
+						return TYPE_NONE;
+					}
+
+					if (j >= taken) {
+						left.push(element);
+						leftKinds.push(kind);
+					}
+				}
+
+				rest = types.length;
+				types.push(
+					taken <= 0
+						? type
+						: builder.addType(
+								TYF_OBJECT,
+								TYS_TUPLE,
+								0,
+								builder.poolList(left),
+								builder.poolList(leftKinds),
+								0,
+								0,
+								0,
+							),
+				);
+				marks.push(PARAMETER_REST);
+				loosened = true;
+				continue;
+			}
 
 			for (let j = 0; j <= last; j++) {
 				const kind =

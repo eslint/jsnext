@@ -1195,9 +1195,13 @@ x: string)` adds `x` to the class's member run where the constructor
   last element that spreads an array, `[number, ...string[]]`, is a
   rest parameter after the others, so `e.bind(null, "a")` is
   `(args_0: number, ...args: string[]) => 5` and an argument past the
-  elements is one more the rest takes. A tuple with a rest element
-  that is not its last has no type, and neither has a read-only
-  tuple. An array or a tuple behind a name, `...rest: Nums` for a
+  elements is one more the rest takes. A rest element with
+  elements after it, `[number, ...string[], boolean]`, leaves one
+  rest parameter, a tuple of what the arguments do not take:
+  `m.bind(null, 1)` is `(...args: [...string[], boolean]) => 7`. An
+  argument past the elements before it takes from the rest, and the
+  checker then has an array of everything left, which has no type
+  here. Neither has a read-only tuple. An array or a tuple behind a name, `...rest: Nums` for a
   `type Nums = number[]`, is read as what the name stands for,
   through any number of such names, where none takes type arguments
   and the last is an alias: `z.bind(null, "a")` is a function of

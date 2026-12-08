@@ -20581,6 +20581,65 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let elements = self.builder.type_field(type_id, TY_DATA0);
             let kinds = self.builder.type_field(type_id, TY_DATA1);
             let size = self.builder.pool_count(elements);
+            let middle = (0..size.saturating_sub(1)).find(|&j| {
+                kinds != 0
+                    && j < self.builder.pool_count(kinds)
+                    && self.builder.pool_item(kinds, j) == TUPLE_ELEMENT_REST
+            });
+
+            // A rest element with elements after it leaves one rest
+            // parameter: a tuple of what the arguments do not take. An
+            // argument past the elements before it takes from the
+            // rest, and the checker then has an array of everything
+            // left, which is not read.
+            if let Some(middle) = middle {
+                let taken = bound as i64 - types.len() as i64;
+                let mut left: Vec<u32> = Vec::new();
+                let mut left_kinds: Vec<u32> = Vec::new();
+
+                if taken > middle as i64 {
+                    return TYPE_NONE;
+                }
+
+                for j in 0..size {
+                    let element = self.builder.pool_item(elements, j);
+                    let kind = if j >= self.builder.pool_count(kinds) {
+                        TUPLE_ELEMENT_FIXED
+                    } else {
+                        self.builder.pool_item(kinds, j)
+                    };
+
+                    if if j == middle {
+                        self.builder.type_field(element, TY_SHAPE) != (TYS_REFERENCE | TYS_ARRAY)
+                    } else {
+                        kind != TUPLE_ELEMENT_FIXED
+                    } {
+                        return TYPE_NONE;
+                    }
+
+                    if j as i64 >= taken {
+                        left.push(element);
+                        left_kinds.push(kind);
+                    }
+                }
+
+                rest = Some(types.len());
+
+                let remaining = if taken <= 0 {
+                    type_id
+                } else {
+                    let element_pool = self.builder.pool_list(&left);
+                    let marker_pool = self.builder.pool_list(&left_kinds);
+
+                    self.builder
+                        .add_type(TYF_OBJECT, TYS_TUPLE, 0, element_pool, marker_pool, 0, 0, 0)
+                };
+
+                types.push(remaining);
+                marks.push(PARAMETER_REST);
+                loosened = true;
+                continue;
+            }
 
             for j in 0..size {
                 let kind = if kinds == 0 || j >= self.builder.pool_count(kinds) {
