@@ -2834,14 +2834,17 @@ name a file imports as for a global: `b.n` is the interface's `n`
 where the class is the record exported. A name two of them write is an
 overload or a repeat and is read from neither, so it has no type
 rather than the type one record gives it — but for a method the class
-and the interface each write once, neither optional, where the class
-is written first: `#sharedMethods()` reads the two and joins them as
-`#joinedOverloads()` joins the local ones, the class's signatures
-before the interface's. The order is known by the node each record
-carries, which is the first declaration's, so a class whose node comes
-before the interface's comes before every declaration of the
-interface; an interface that comes first may be written again after
-the class, and its one record does not say. A member of another record
+and the interface each write once, neither optional:
+`#sharedMethods()` reads the two and joins them as
+`#joinedOverloads()` joins the local ones, in the order the two are
+written in. The order is known by the node each record carries, which
+is the first declaration's, so a class whose node comes before the
+interface's comes before every declaration of the interface. An
+interface that comes first may be written again after the class, and
+its one record does not say, but each signature carries its own node:
+the method is read where every signature the interface gives it is
+written before the class, and has no type where one is written after.
+A member of another record
 than the first is read only where none of them has type parameters, a
 call or a construct signature, or a member its run leaves out, which
 `#joinsHalves()` says, and a name none writes is the first's to

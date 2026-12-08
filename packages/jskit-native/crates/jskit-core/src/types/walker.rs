@@ -21792,15 +21792,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return TYPE_NONE;
         }
 
-        let records = if types.type_field(declared, TY_SHAPE) & TYS_CLASS != 0 {
+        // In the order the two are written in, whichever is the class.
+        let records = if types.type_field(declared, TY_NODE) < types.type_field(halves[0], TY_NODE)
+        {
             [declared, halves[0]]
         } else {
             [halves[0], declared]
         };
 
-        if types.type_field(records[0], TY_SHAPE) & TYS_CLASS == 0
-            || types.type_field(records[1], TY_SHAPE) & TYS_CLASS != 0
-            || types.type_field(records[0], TY_NODE) >= types.type_field(records[1], TY_NODE)
+        if (types.type_field(records[0], TY_SHAPE) ^ types.type_field(records[1], TY_SHAPE))
+            & TYS_CLASS
+            == 0
+            || types.type_field(records[0], TY_NODE) == types.type_field(records[1], TY_NODE)
         {
             return TYPE_NONE;
         }
@@ -21835,6 +21838,27 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 }
 
                 seen += 1;
+
+                // An interface written first may be written again after
+                // the class, which its one record does not say. Each
+                // signature's own node does.
+                if record == records[0] && types.type_field(records[0], TY_SHAPE) & TYS_CLASS == 0 {
+                    let member = types.member_field(first + i, TM_TYPE);
+                    let limit = types.type_field(records[1], TY_NODE);
+                    let signatures = if types.type_field(member, TY_SHAPE) & TYS_OVERLOADED != 0 {
+                        types.list_items(types.type_field(member, TY_DATA0))
+                    } else {
+                        vec![member]
+                    };
+
+                    for &signature in &signatures {
+                        let node = types.type_field(signature, TY_NODE);
+
+                        if node == 0 || node >= limit {
+                            return TYPE_NONE;
+                        }
+                    }
+                }
             }
 
             let part = if seen == 1 {

@@ -1115,11 +1115,54 @@ b.cm; b.cm(); b.cm("x"); b.im(); b.own; b.lit("q"); b.lit("lit"); b.lit("k"); b.
 		).toEqual(["made.cm() => 1", 'made.cm("x") => 2']);
 	});
 
-	it("is not read where the interface is written first, or the name is more than a method", () => {
+	it("is the overloads of both in the order they are written, the interface's first where it is", () => {
+		const other =
+			typesOf(`export interface Box { cm(a: string): 2; only(): 3 }
+export class Box { cm(): 1 { return 1; } }
+export interface A { m(a: string): 2 }
+export class A { m(a: string | number): 1 { return 1; } }
+export class B { m(a: string | number): 1 { return 1; } }
+export interface B { m(a: string): 2 }
+export interface Lit { m(a: "a"): 1 }
+export class Lit { m(a: string): 2 { return 2; } }
+export interface Two { m(a: string): 2 }
+export interface Two { m(a: string | boolean): 5; z(): 1 }
+export class Two { m(a: string | number): 1 { return 1; } }
+export interface Apart { m(a: string): 2 }
+export class Apart { m(a: string | number): 1 { return 1; } }
+export interface Apart { z(): 1 }`);
+
+		expect(
+			statements(
+				`import { Box, A, B, Lit, Two, Apart } from "./other"; declare const b: Box; declare const x: A; declare const y: B; declare const l: Lit; declare const t: Two; declare const p: Apart;
+b.cm; b.cm(); b.cm("a"); b.only(); x.m; x.m("x"); x.m(1); y.m; y.m("x"); y.m(1); l.m("a"); l.m("b"); t.m("a"); t.m(true); p.m("a"); p.z();`,
+				{ imports: { "./other": other } },
+			),
+		).toEqual([
+			"b.cm => { (string): 2; (): 1; }",
+			"b.cm() => 1",
+			'b.cm("a") => 2',
+			"b.only() => 3",
+			"x.m => { (string): 2; (string | number): 1; }",
+			// The later declaration is the one tried first.
+			'x.m("x") => 1',
+			"x.m(1) => 1",
+			"y.m => { (string | number): 1; (string): 2; }",
+			'y.m("x") => 2',
+			"y.m(1) => 1",
+			'l.m("a") => 1',
+			'l.m("b") => 2',
+			't.m("a") => 1',
+			"t.m(true) => 5",
+			'p.m("a") => 1',
+			"p.z() => 1",
+		]);
+	});
+
+	it("is not read where the interface writes it on both sides of the class, or the name is more than a method", () => {
 		for (const text of [
-			// The interface may be written on both sides of the class.
-			"export interface Box { cm(a: string): 2 }\nexport class Box { cm(): 1 { return 1; } }",
 			"export interface Box { cm(a: string): 2 }\nexport class Box { cm(): 1 { return 1; } }\nexport interface Box { cm(a: boolean): 5 }",
+			"export interface Box { cm(a: string): 2 }\nexport class Box { cm(a: string | number): 1 { return 1; } }\nexport interface Box { cm(a: string | boolean): 5 }",
 			"export class Box { cm?(): 1 }\nexport interface Box { cm(a: string): 2 }",
 			"export class Box { cm(): 1 { return 1; } }\nexport interface Box { cm?(a: string): 2 }",
 			"export class Box { cm(): 1 { return 1; } }\nexport interface Box { cm: string }",

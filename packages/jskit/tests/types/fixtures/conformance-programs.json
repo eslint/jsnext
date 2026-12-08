@@ -2995,5 +2995,27 @@
   },
   {
     "main.ts": "declare function e(a: string, ...rest: [number, ...string[]]): 5;\ndeclare function o(...rest: [number, boolean?, ...string[]]): 6;\ndeclare function m(...rest: [number, ...string[], boolean]): 7;\ndeclare function r(...rest: [number, ...readonly string[]]): 8;\ntype V = [number, ...string[]];\ndeclare function v(a: string, ...rest: V): 9;\ndeclare function l(...rest: [...string[]]): 10;\ndeclare function g(...rest: [number, ...Array<string>]): 11;\ndeclare function u(...rest: [number, ...(string | number)[]]): 12;\ndeclare function lead(...rest: [...string[], number]): 13;\ne.bind(null, \"a\"); e.bind(null, \"a\", 1); e.bind(null, \"a\", 1, \"x\"); e.bind(null, \"a\", 1, \"x\", \"y\"); e.bind(null); o.bind(null, 1); o.bind(null, 1, true); o.bind(null, 1, true, \"s\"); m.bind(null, 1); r.bind(null, 1); v.bind(null, \"a\"); v.bind(null, \"a\", 1, \"x\"); l.bind(null, \"a\"); g.bind(null, 1); u.bind(null, 1); u.bind(null); lead.bind(null, \"a\");\ne.bind(null, \"a\")(1); e.bind(null, \"a\")(1, \"x\"); o.bind(null, 1).length;\nexport {};"
+  },
+  {
+    "main.ts": "import { Box, Cls, Lit, Lit2, Gen } from \"./other\";\ndeclare const b: Box; declare const c: Cls; declare const l: Lit; declare const l2: Lit2; declare const g: Gen;\nb.cm; b.cm(); b.cm(\"a\"); b.only; b.mine; c.cm; c.cm(); c.cm(\"a\"); l.m; l.m(\"a\"); l.m(\"b\"); l2.m; l2.m(\"a\"); l2.m(\"b\"); g.m;\nexport {};",
+    "other.ts": "export interface Box { cm(a: string): 2; only(): 3 }\nexport class Box { cm(): 1 { return 1; } mine(): 4 { return 4; } }\nexport class Cls { cm(): 1 { return 1; } }\nexport interface Cls { cm(a: string): 2 }\nexport interface Lit { m(a: \"a\"): 1 }\nexport class Lit { m(a: string): 2 { return 2; } }\nexport interface Lit2 { m(a: string): 2 }\nexport class Lit2 { m(a: \"a\"): 1 { return 1; } }\nexport interface Gen { m<T>(a: T): T }\nexport class Gen { m(): 1 { return 1; } }"
+  },
+  {
+    "main.ts": "interface Box { cm(a: string): 2 }\nclass Box { cm(): 1 { return 1; } }\nclass Cls { cm(): 1 { return 1; } }\ninterface Cls { cm(a: string): 2 }\ndeclare const b: Box; declare const c: Cls;\nb.cm; b.cm(); b.cm(\"a\"); c.cm; c.cm(); c.cm(\"a\");\nexport {};"
+  },
+  {
+    "main.ts": "import { A, B } from \"./other\";\ndeclare const a: A; declare const b: B;\na.m; a.m(\"x\"); a.m(1); b.m; b.m(\"x\"); b.m(1);\nexport {};",
+    "other.ts": "export interface A { m(a: string): 2 }\nexport class A { m(a: string | number): 1 { return 1; } }\nexport class B { m(a: string | number): 1 { return 1; } }\nexport interface B { m(a: string): 2 }"
+  },
+  {
+    "main.ts": "interface A { m(a: string): 2 }\nclass A { m(a: string | number): 1 { return 1; } }\nclass B { m(a: string | number): 1 { return 1; } }\ninterface B { m(a: string): 2 }\ndeclare const a: A; declare const b: B;\na.m; a.m(\"x\"); a.m(1); b.m; b.m(\"x\"); b.m(1);\nexport {};"
+  },
+  {
+    "main.ts": "import { Box, C2, C3 } from \"./other\";\ndeclare const b: Box; declare const c: C2; declare const d: C3;\nb.cm; b.cm(); b.cm(\"a\"); b.cm(true); c.cm; c.cm(\"a\"); d.cm; d.cm(\"a\");\nexport {};",
+    "other.ts": "export interface Box { cm(a: string): 2 }\nexport class Box { cm(): 1 { return 1; } }\nexport interface Box { cm(a: boolean): 5 }\nexport interface C2 { cm(a: string): 2 }\nexport class C2 { cm(a: string | number): 1 { return 1; } }\nexport interface C2 { cm(a: string | boolean): 5 }\nexport interface C3 { cm(a: string): 2 }\nexport interface C3 { cm(a: string | boolean): 5 }\nexport class C3 { cm(a: string | number): 1 { return 1; } }"
+  },
+  {
+    "main.ts": "import { Two, Apart } from \"./other\";\ndeclare const t: Two; declare const p: Apart;\nt.m; t.m(\"a\"); t.m(true); t.z(); p.m; p.m(\"a\"); p.m(1); p.z();\nexport {};",
+    "other.ts": "export interface Two { m(a: string): 2 }\nexport interface Two { m(a: string | boolean): 5; z(): 1 }\nexport class Two { m(a: string | number): 1 { return 1; } }\nexport interface Apart { m(a: string): 2 }\nexport class Apart { m(a: string | number): 1 { return 1; } }\nexport interface Apart { z(): 1 }"
   }
 ]

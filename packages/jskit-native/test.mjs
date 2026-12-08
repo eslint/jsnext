@@ -1514,6 +1514,12 @@ x; b.d; N.v; L.y; L.z;`,
 			"export class Box { cm(a: string): 1; cm(a: 'k'): 9; cm(a: string): 1 | 9 { return 1; } }\nexport interface Box { cm(a: 'lit'): 2; cm(a: number): 3 }\n",
 			"export class Box { cm?(): 1; pm(): 1 { return 1; } gm(): 1 { return 1; } static sm(): 1 { return 1; } sm(): 7 { return 7; } }\nexport interface Box { cm(a: string): 2; pm: string; gm?(a: string): 2; sm(a: string): 8 }\n",
 			"export class Box { cm<T>(a: T): T { return a; } am = 1 }\nexport interface Box { cm(a: string, b: number): 2; im<U>(u: U): U[] }\n",
+			"export interface Box { cm(a: string): 2; im(): 3 }\nexport class Box { cm(a: string | number): 1 { return 1; } }\n",
+			"export interface Box { cm(a: string): 2 }\nexport class Box { cm(a: string | number): 1 { return 1; } }\nexport interface Box { cm(a: string | boolean): 5 }\n",
+			"export interface Box { cm(a: string): 2 }\nexport class Box { cm(a: string | number): 1 { return 1; } }\nexport interface Box { im(): 3 }\n",
+			"export interface Box { cm(a: string): 2 }\nexport interface Box { cm(a: string | boolean): 5 }\nexport class Box { cm(a: string | number): 1 { return 1; } }\n",
+			"export interface Box { cm(a: 'x'): 1 }\nexport class Box { cm(a: string): 2 { return 2; } }\n",
+			"export interface Box { cm<T>(a: T): T }\nexport class Box { cm(): 1 { return 1; } }\n",
 			"class Base { cm(a: boolean): 0 { return 0; } bm(): 5 { return 5; } }\nexport class Box extends Base { cm(): 1 { return 1; } }\nexport interface Box { cm(a: string): 2 }\nexport class Sub extends Box {}\n",
 		];
 		const code =

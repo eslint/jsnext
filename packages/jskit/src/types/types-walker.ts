@@ -24991,16 +24991,18 @@ export class TypesWalker {
 			return TYPE_NONE;
 		}
 
-		const classFirst =
-			(reader.typeField(declared, TY_SHAPE) & TYS_CLASS) !== 0;
-		const records = classFirst
-			? [declared, halves[0]]
-			: [halves[0], declared];
+		// In the order the two are written in, whichever is the class.
+		const before =
+			reader.typeField(declared, TY_NODE) <
+			reader.typeField(halves[0], TY_NODE);
+		const records = before ? [declared, halves[0]] : [halves[0], declared];
 
 		if (
-			(reader.typeField(records[0], TY_SHAPE) & TYS_CLASS) === 0 ||
-			(reader.typeField(records[1], TY_SHAPE) & TYS_CLASS) !== 0 ||
-			reader.typeField(records[0], TY_NODE) >=
+			((reader.typeField(records[0], TY_SHAPE) ^
+				reader.typeField(records[1], TY_SHAPE)) &
+				TYS_CLASS) ===
+				0 ||
+			reader.typeField(records[0], TY_NODE) ===
 				reader.typeField(records[1], TY_NODE)
 		) {
 			return TYPE_NONE;
@@ -25039,6 +25041,30 @@ export class TypesWalker {
 				}
 
 				seen++;
+
+				// An interface written first may be written again after
+				// the class, which its one record does not say. Each
+				// signature's own node does.
+				if (
+					r === 0 &&
+					(reader.typeField(records[0], TY_SHAPE) & TYS_CLASS) === 0
+				) {
+					const type = reader.memberField(first + i, TM_TYPE);
+					const limit = reader.typeField(records[1], TY_NODE);
+					const signatures =
+						(reader.typeField(type, TY_SHAPE) & TYS_OVERLOADED) !==
+						0
+							? reader.listItems(reader.typeField(type, TY_DATA0))
+							: [type];
+
+					for (let s = 0; s < signatures.length; s++) {
+						const node = reader.typeField(signatures[s], TY_NODE);
+
+						if (node === 0 || node >= limit) {
+							return TYPE_NONE;
+						}
+					}
+				}
 			}
 
 			const part =
