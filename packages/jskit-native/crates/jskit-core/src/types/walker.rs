@@ -13717,6 +13717,21 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.intern_key(&name);
         }
 
+        // A symbol a namespace of the file made and exports, `N.key`.
+        if symbol != -1 {
+            if let Some(inner) = self.namespace_export(symbol as u32, &ast.name(property)) {
+                let Some(made) = self.made_symbol_names().get(&inner) else {
+                    return 0;
+                };
+                let mut name: Vec<u16> = vec![u16::from(b'[')];
+
+                name.extend_from_slice(made);
+                name.push(u16::from(b']'));
+
+                return self.intern_key(&name);
+            }
+        }
+
         if !is_ascii_name(&ast.name(object), "Symbol") {
             return 0;
         }

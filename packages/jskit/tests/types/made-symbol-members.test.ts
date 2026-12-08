@@ -434,6 +434,43 @@ i[key]; i[copy];`,
 		).toEqual(["unknown", "unknown"]);
 	});
 
+	it("is named for a symbol a namespace of the file exports", () => {
+		expect(
+			statements(
+				`namespace N { export const key = Symbol(); export const typed: unique symbol = Symbol(); }
+namespace N { export const other = Symbol(); export interface I { [key]: 1; [other]: 2 } }
+declare namespace D { const amb: unique symbol; }
+interface M { [N.key]: 3; [N.typed]: 4; [N.other]: 5; [D.amb]: 6 } class C { [N.key] = "c"; static [N.key] = 5 } const o = { [N.key]: true };
+declare const m: M; declare const i: N.I;
+m[N.key]; m[N.typed]; m[N.other]; m[D.amb]; new C()[N.key]; C[N.key]; o[N.key]; i[N.key]; i[N.other];
+export {};`,
+			),
+		).toEqual([
+			"3",
+			"4",
+			"5",
+			"6",
+			"string",
+			"number",
+			"boolean",
+			"1",
+			"2",
+		]);
+	});
+
+	it("is not named where a namespace's symbol shares its name with another", () => {
+		expect(
+			statements(
+				`namespace N { export const key = Symbol(); } namespace P { export const key = Symbol(); }
+const top = Symbol(); namespace Q { export const top = Symbol(); }
+namespace R { export let loose = Symbol(); const hid = Symbol(); }
+interface M { [N.key]: 3; [P.key]: 4; [top]: 5; [Q.top]: 6 } declare const m: M;
+m[N.key]; m[P.key]; m[top]; m[Q.top]; m[R.loose];
+export {};`,
+			),
+		).toEqual(["unknown", "unknown", "unknown", "unknown", "unknown"]);
+	});
+
 	it("is not known once a spread is written after it", () => {
 		// The spread may write over the member; one written after is kept.
 		expect(

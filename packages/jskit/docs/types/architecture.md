@@ -3375,7 +3375,9 @@ TNext>`, has them in the library's own type parameters, and is
   handle the type carries, which is the declarator's name for
   `const key = Symbol()`, its annotation for `unique symbol`, and
   the local name of an import specifier for a symbol another file
-  made. A name
+  made. A key written `N.key`, for a namespace `N` of the file that
+  exports the constant, is named by what `#namespaceExport()` finds
+  under the name in any of the namespace's blocks. A name
   two such symbols share tells neither apart, and a name written with
   an escape is not the text the checker prints, so either leaves the
   type `null`. The walk types no expression inside a type, so a key

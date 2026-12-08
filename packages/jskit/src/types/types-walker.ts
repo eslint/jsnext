@@ -16200,6 +16200,18 @@ export class TypesWalker {
 				: 0;
 		}
 
+		// A symbol a namespace of the file made and exports, `N.key`.
+		const inner =
+			symbol === -1
+				? -1
+				: this.#namespaceExport(symbol, this.#ast.name(property));
+
+		if (inner !== -1) {
+			const made = this.#madeSymbolNames().get(inner);
+
+			return made === undefined ? 0 : this.#internKey(`[${made}]`);
+		}
+
 		if (this.#ast.name(object) !== "Symbol") {
 			return 0;
 		}

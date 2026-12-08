@@ -980,6 +980,11 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           is listed as `[key]`, where the file makes, imports from
           elsewhere, and passes on no other symbol of the name and
           no second namespace import reaches one.
+          A symbol a namespace of the file makes and exports,
+          `N.key` for `namespace N { export const key = Symbol(); }`,
+          is named the same way, `[key]`, in whichever of the
+          namespace's blocks it is declared; a namespace another file
+          declares is not followed.
           And a member
           is read off a type alias of the file the symbol came from
           as off an interface.

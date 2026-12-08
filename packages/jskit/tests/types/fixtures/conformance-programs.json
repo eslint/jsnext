@@ -2806,5 +2806,34 @@
   },
   {
     "main.ts": "function f(a: \"a\"): 1;\nfunction f(a: string): 2;\nfunction f(a: string): 1 | 2 { return 1; }\ndeclare function g(a: 1): 1;\ndeclare function g(a: number): 2;\ndeclare function h(a: \"a\" | 1 | undefined, b: number): 1;\ndeclare function h(a: string | number, b: number): 2;\ndeclare function k(a: 1n): 1;\ndeclare function k(a: bigint): 2;\ntype Lit = \"x\" | \"y\";\ndeclare function m(a: Lit): 1;\ndeclare function m(a: string): 2;\ndeclare function t(a: true): 1;\ndeclare function t(a: boolean): 2;\ndeclare function e(a: \"a\" | number): 1;\ndeclare function e(a: string): 2;\ndeclare function p<T extends \"a\">(a: T): 1;\ndeclare function p(a: string): 2;\ndeclare const s: string; declare const n: number; declare const big: bigint; declare const x: unknown; declare const lit: \"a\"; declare let i: number; declare const any1: any;\nclass C { m(a: \"a\"): 1; m(a: string): 2; m(a: string): 1 | 2 { return 1; } }\ndeclare const c: C;\nf(s + \"a\"); f(\"a\" + \"b\"); f(s as string); f(x as string); f(lit as string); f(\"a\" as string); f(s + n); f(lit + lit);\ng(n + 1); g(n * 2); g(i++); g(--i); g(n as number); g(1 + 1); g(n - n); g(n | 0);\nh(s + \"a\", 1); h(n + 1, 1); k(big + 1n); k(big as bigint); m(s + \"x\"); m(s as string);\nt(n > 1); t(s === \"a\"); e(s + \"a\"); p(s + \"a\"); c.m(s + \"a\"); c.m(s as string); new C().m(s + s);\nf(s as \"a\"); f(\"a\" as const); f(s as any); f(any1 + \"a\"); f(s satisfies string); f((s + \"a\")); f(`${s}a`); f(s.trim()); f(s);\nexport {};"
+  },
+  {
+    "keys.ts": "export const pub = Symbol();\nexport interface I { [pub]: 1; x: 3 }\nexport namespace inner { export const deep = Symbol(); }\nexport interface D { [inner.deep]: 5 }\n",
+    "main.ts": "import * as ns from './keys';\nimport { I, D } from './keys';\ndeclare const i: I; declare const d: D;\nconst { pub } = ns;\ni[pub];\nconst { pub: other } = ns;\ni[other];\nconst alias = ns.pub;\ni[alias];\nd[ns.inner.deep];\n"
+  },
+  {
+    "main.ts": "const pub = Symbol();\ninterface I { [pub]: 1 }\ndeclare const i: I;\nconst alias = pub;\ni[alias];\nconst again: typeof pub = pub;\ni[again];\nclass K { static readonly s: unique symbol = Symbol(); }\ninterface J { [K.s]: 2 }\ndeclare const j: J;\nj[K.s]; j;\nnamespace N { export const key = Symbol(); }\ninterface M { [N.key]: 3 }\ndeclare const m: M;\nm[N.key]; m;\nexport {};"
+  },
+  {
+    "keys.ts": "export const pub = Symbol();\nexport interface I { [pub]: 1 }\n",
+    "mid.ts": "export { pub as again } from './keys';\nexport const pub = Symbol();\nexport interface J { [pub]: 7 }\n",
+    "main.ts": "import { J, pub, again } from './mid';\nimport { I } from './keys';\ndeclare const j: J; declare const i: I;\nj[pub]; i[again]; j[again]; i[pub];\n"
+  },
+  {
+    "main.ts": "namespace N { export const key = Symbol(); export const typed: unique symbol = Symbol(); const hid = Symbol(); export let loose = Symbol(); export namespace In { export const deep = Symbol(); } }\ninterface M { [N.key]: 3; [N.typed]: 4; x: 1 }\nclass C { [N.key] = 'c'; static [N.key] = 5 }\nconst o = { [N.key]: true };\ndeclare const m: M;\nm[N.key]; m[N.typed]; new C()[N.key]; C[N.key]; o[N.key]; m; o;\nfunction f(a: M) { return a[N.key]; }\nf(m);\nconst { [N.key]: took } = m; took;\nexport {};"
+  },
+  {
+    "main.ts": "namespace N { export const key = Symbol(); }\nnamespace P { export const key = Symbol(); }\nconst top = Symbol();\nnamespace Q { export const top = Symbol(); }\ninterface M { [N.key]: 3; [P.key]: 4; [top]: 5; [Q.top]: 6 }\ndeclare const m: M;\nm[N.key]; m[P.key]; m[top]; m[Q.top];\nexport {};"
+  },
+  {
+    "main.ts": "namespace N { export const key = Symbol(); }\nnamespace N { export const other = Symbol(); export interface I { [key]: 1; [other]: 2 } }\ninterface M { [N.key]: 3; [N.other]: 4 }\ndeclare const m: M; declare const i: N.I;\nm[N.key]; m[N.other]; i[N.key]; i[N.other];\nnamespace N { export function g(a: M) { return a[key]; } }\nN.g(m);\nexport {};"
+  },
+  {
+    "keys.ts": "export namespace N { export const key = Symbol(); }\nexport interface M { [N.key]: 3 }\nexport const key = Symbol();\nexport interface T { [key]: 9 }\n",
+    "solo.ts": "export namespace N { export const key = Symbol(); }\nexport interface M { [N.key]: 3 }\n",
+    "main.ts": "import { N, M, key, T } from './keys';\nimport { N as N2, M as M2 } from './solo';\nimport * as solo from './solo';\ndeclare const m: M; declare const t: T; declare const m2: M2;\nm[N.key]; t[key]; m[key]; t[N.key]; m2[N2.key]; m2[solo.N.key]; m2[key];\n"
+  },
+  {
+    "main.ts": "declare namespace D { const key: unique symbol; export const k2: unique symbol; }\ninterface M { [D.key]: 3; [D.k2]: 4 }\ndeclare const m: M;\nm[D.key]; m[D.k2];\nenum E { a }\nnamespace Symbol2 { export const iterator = Symbol(); }\ninterface Z { [Symbol2.iterator]: 1; [Symbol.iterator]: 2 }\ndeclare const z: Z; z[Symbol2.iterator]; z[Symbol.iterator];\nexport {};"
   }
 ]
