@@ -1153,6 +1153,16 @@ describe("the globals of a program", () => {
 					"import { a } from './a'; export const c = a; declare global { const z: 1; }",
 			},
 
+			// The same, each with a comment that names what the others give.
+			{
+				"/a.ts":
+					"// y, z\nimport { b } from './b'; export const a = 1; declare global { const x: typeof b; }",
+				"/b.ts":
+					"import { c } from './c'; export const b = c; /** x and z */ declare global { const y: 1; }",
+				"/c.ts":
+					"import { a } from './a'; export const c = a; declare global { const z: 1; /* x, y */ }",
+			},
+
 			// Each names what the others give, so one turn would not do.
 			{
 				"/a.ts":

@@ -4,9 +4,15 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { parse } from "../parse/index.js";
+import { AstReader, parse } from "../parse/index.js";
 import { analyze } from "../scope/index.js";
-import { couldName, kept, planGlobals, writtenIn } from "./globals-plan.js";
+import {
+	couldName,
+	kept,
+	planGlobals,
+	wordsOf,
+	writtenIn,
+} from "./globals-plan.js";
 import type { GlobalsPlan } from "./globals-plan.js";
 import { declaredNamesOf, globalNamesOf } from "./program.js";
 import type { ProgramFile, ProgramHost } from "./program.js";
@@ -143,8 +149,59 @@ describe("couldName()", () => {
 			false,
 		);
 
-		// A comment and a string are text too.
-		expect(names("// Later", "interface Later {}")).toBe(true);
+		// A string or a template may be a key, and JSX names what it is.
+		expect(names('x["Later"];', "interface Later {}")).toBe(true);
+		expect(names("x[`Later`];", "interface Later {}")).toBe(true);
+		expect(
+			couldName(
+				writtenIn([
+					{
+						parsed: parse("<Later />;", {
+							source: true,
+							jsx: true,
+						}),
+					},
+				]),
+				declaredNamesOf(parse("interface Later {}", { source: true })),
+			),
+		).toBe(true);
+
+		// A comment names nothing, wherever it is written.
+		expect(names("// Later", "interface Later {}")).toBe(false);
+		expect(
+			names(
+				"/** See Later. */ declare const x: /* Later */ number;",
+				"interface Later {}",
+			),
+		).toBe(false);
+	});
+
+	it("reads the words of the code, each as often as it is written", () => {
+		const words = (text: string): string[] =>
+			wordsOf(new AstReader(parse(text, { source: true })), text).sort();
+
+		expect(
+			words(
+				"// gone\nfunction f(a: T, b?: U) { return this.a + b; } /* gone */ const s = 'in string'; type X = { k: this };",
+			),
+		).toEqual(
+			[
+				"f",
+				"a",
+				"T",
+				"b",
+				"U",
+				"this",
+				"a",
+				"b",
+				"s",
+				"in",
+				"string",
+				"X",
+				"k",
+				"this",
+			].sort(),
+		);
 	});
 
 	it("does not count the name an interface is declared with", () => {
@@ -252,6 +309,17 @@ describe("planGlobals()", () => {
 			named: [false, true],
 		});
 		expect(timesOf(plan)).toEqual([1, 1]);
+	});
+
+	it("infers once a file whose comment alone names a later one", () => {
+		expect(
+			timesOf(
+				planOf({
+					"/a.ts": "/** Holds a B. */ interface A { n: 1 }",
+					"/b.ts": "interface B { a: A }",
+				}),
+			),
+		).toEqual([1, 1]);
 	});
 
 	it("infers twice a file that names a later one and is named", () => {
@@ -632,6 +700,20 @@ describe("planGlobals()", () => {
 			named: [false, false, false],
 		});
 		expect(planOf({ "/c.ts": c, "/a.ts": a, "/b.ts": b })).toEqual({
+			order: [0],
+			ring: [0, 0, 0],
+			late: [false, false, false],
+			named: [false, false, false],
+		});
+
+		// A comment that names what another of the ring gives changes nothing.
+		expect(
+			planOf({
+				"/a.ts": `// Reads y and z, B and C.\n${a}`,
+				"/b.ts": `/** Beside x, of A. */ ${b}`,
+				"/c.ts": `${c} /* x, y, A, B */`,
+			}),
+		).toEqual({
 			order: [0],
 			ring: [0, 0, 0],
 			late: [false, false, false],

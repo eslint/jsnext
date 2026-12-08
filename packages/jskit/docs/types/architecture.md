@@ -2401,7 +2401,11 @@ globals and is more than them on purpose, and every `declare module`
 by name. `declare global` is a block and names nothing, or every two
 modules that add globals would each name the other. A file names another where a word in the text of its turn is
 one of those names, and names whatever that file names in turn, since a
-buffer brings in what its own declarations refer to. The name an
+buffer brings in what its own declarations refer to. The words are
+those of the code and not of its comments, which the walk reads for
+`@deprecated` and nothing else: `wordsOf()` takes them from the
+parse buffer's identifiers, `this`, and the text of its strings and
+templates, a word of which may be a key. The name an
 interface is declared with is not such a word: `writtenIn()` leaves
 out one occurrence of a name for each `interface` the file declares
 under it. Declaring an interface reads nothing, since its record is the

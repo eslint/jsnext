@@ -7,7 +7,9 @@
  * made from the buffers it is handed, so several such files are inferred
  * in rounds. Nothing here infers anything. It reads what files write and
  * what they declare, and answers conservatively: a file is taken to name
- * another wherever a word of its text is a name the other declares.
+ * another wherever a word of its code is a name the other declares — a
+ * name, or a word of a string or a template, which may be a key. A
+ * comment names nothing, and is not read.
  *
  * But for the name an interface is declared with. Declaring one reads
  * nothing: the buffer of `interface I { a: 1 }` is the same whatever
@@ -20,8 +22,14 @@
 import {
 	AstReader,
 	NODE_A,
+	NODE_B,
 	N_Identifier,
+	N_JSXIdentifier,
+	N_Literal,
+	N_TemplateElement,
+	N_ThisExpression,
 	N_TSInterfaceDeclaration,
+	N_TSThisType,
 } from "../parse/index.js";
 import { libTypes } from "./lib-types.js";
 import {
@@ -96,6 +104,55 @@ function interfaceNamesOf(reader: AstReader): Map<string, number> {
 	return names;
 }
 
+/**
+ * Every run of characters in a file's code that could be an identifier:
+ * each name it writes, `this`, and the words of its strings and
+ * templates, once for each time it is written. What a comment says is
+ * no part of it.
+ * @param reader The file's parse buffer.
+ * @param text The file's text.
+ * @returns The words, in no order.
+ */
+export function wordsOf(reader: AstReader, text: string): string[] {
+	const words: string[] = [];
+
+	for (let node = 1; node < reader.nodeCount; node++) {
+		let end: number;
+
+		switch (reader.kind(node)) {
+			case N_Identifier: {
+				// A parameter's name ends where its type begins.
+				const annotation = reader.field(node, NODE_B);
+
+				end =
+					annotation === 0
+						? reader.end(node)
+						: reader.start(annotation);
+				break;
+			}
+
+			case N_JSXIdentifier:
+			case N_Literal:
+			case N_TemplateElement:
+			case N_ThisExpression:
+			case N_TSThisType:
+				end = reader.end(node);
+				break;
+
+			default:
+				continue;
+		}
+
+		const found = text.slice(reader.start(node), end).match(WORD);
+
+		for (let i = 0; found !== null && i < found.length; i++) {
+			words.push(found[i]);
+		}
+	}
+
+	return words;
+}
+
 export function writtenIn(
 	files: Iterable<{ parsed: ArrayBufferLike }>,
 ): Written {
@@ -125,7 +182,7 @@ export function writtenIn(
 		written.escaped ||= text.includes("\\");
 		written.texts.push(text);
 
-		const words: string[] = text.match(WORD) ?? [];
+		const words = wordsOf(reader, text);
 		const declaring = interfaceNamesOf(reader);
 
 		/*
@@ -444,10 +501,12 @@ function ringStands<Id>(
 		}
 
 		const names = globalNamesOf(source.parsed);
+		let reader: AstReader;
 		let text: string;
 
 		try {
-			text = new AstReader(source.parsed).source;
+			reader = new AstReader(source.parsed);
+			text = reader.source;
 		} catch {
 			return false;
 		}
@@ -468,7 +527,7 @@ function ringStands<Id>(
 		}
 
 		// Written more times than it is declared, or as `this`.
-		const words: string[] = text.match(WORD) ?? [];
+		const words = wordsOf(reader, text);
 
 		for (let i = 0; i < words.length; i++) {
 			const left = names.get(words[i]);
