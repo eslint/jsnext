@@ -254,6 +254,38 @@ declare const x: A; x; export {};`;
 		expect(queries.getPropertyTypeId(node, "m")).not.toBe(0);
 	});
 
+	it("writes the type arguments into each overload of a method", () => {
+		expect(
+			typed(`interface S<A> { m(a: A): 1; m(a: number): 2; n(a: A[]): A; n(): void; q(a: A): A; q(a: A, b: A): A[] }
+class K<T> { m(a: T): 1; m(a: T, b: number): 2; m(a: T, b?: number): 1 | 2 { return 1; } }
+interface Sub extends S<boolean> {}
+declare const s: S<string>; declare const k: K<string>; declare const sub: Sub; declare const raw: S<any>;
+s.m; s.n; s.q; k.m; sub.m; raw.m; export {};`),
+		).toEqual([
+			"{ (string): 1; (number): 2; } / { (string): 1; (number): 2; }",
+			"{ (string[]): string; (): void; } / { (string[]): string; (): void; }",
+			"{ (string): string; (string, string): string[]; } / { (string): string; (string, string): string[]; }",
+			"{ (string): 1; (string, number): 2; } / { (string): 1; (string, number): 2; }",
+			"{ (boolean): 1; (number): 2; } / { (boolean): 1; (number): 2; }",
+			"{ (any): 1; (number): 2; } / { (any): 1; (number): 2; }",
+		]);
+
+		/*
+		 * As declared where an argument makes a parameter a literal or
+		 * a union, which a call may try in another order, and where a
+		 * signature has type parameters of its own.
+		 */
+		expect(
+			typed(`interface S<A> { m(a: A): 1; m(a: number): 2; p<U>(a: A, u: U): U; p(a: A): 1 }
+declare const lit: S<"a">; declare const u: S<string | number>; declare const s: S<string>;
+lit.m; u.m; s.p; export {};`),
+		).toEqual([
+			'{ ("a"): 1; (number): 2; } / { (A): 1; (number): 2; }',
+			"{ (string | number): 1; (number): 2; } / { (A): 1; (number): 2; }",
+			"{ (string, U): U; (string): 1; } / { (A, U): U; (A): 1; }",
+		]);
+	});
+
 	it("answers a member of a name with type parameters by name", () => {
 		expect(
 			typed(`class X<T, U> { a!: T }

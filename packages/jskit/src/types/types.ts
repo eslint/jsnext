@@ -12512,7 +12512,7 @@ export class Types<TNode extends number = number> {
 	 * A type that mentions none of them is answered as it is; one that
 	 * does is made here, where it is a reference, an array, a tuple, a
 	 * union, an object type written out, or a function that mentions them
-	 * in those ways.
+	 * in those ways, each signature of an overloaded one included.
 	 * @param type The type ID, `TYPE_NONE` for a part that states none.
 	 * @param own The type parameters that must be replaced: those of the
 	 *      signature being applied.
@@ -12522,9 +12522,9 @@ export class Types<TNode extends number = number> {
 	 * @returns The type's ID; `UNSUBSTITUTED` where the type mentions one
 	 *      of `own` that is not known, mentions a parameter in a way this
 	 *      does not write out — in an intersection, a template literal
-	 *      type, a predicate, an overload, an object type that is called
-	 *      or is not all in its record — or is one the walk read past,
-	 *      which may.
+	 *      type, a predicate, an overload a parameter becomes a literal
+	 *      or a union in, an object type that is called or is not all in
+	 *      its record — or is one the walk read past, which may.
 	 */
 	#substituted(
 		type: number,
@@ -12656,9 +12656,60 @@ export class Types<TNode extends number = number> {
 
 		if ((shape & (TYS_FUNCTION | TYS_CONSTRUCTOR)) !== 0) {
 			if ((shape & TYS_OVERLOADED) !== 0) {
-				return typeof through(buffer.typeField(type, TY_DATA0)) ===
-					"number"
-					? type
+				const listed = buffer.listItems(
+					buffer.typeField(type, TY_DATA0),
+				);
+				const signatures = through(buffer.typeField(type, TY_DATA0));
+
+				if (typeof signatures === "number") {
+					return type;
+				}
+
+				const together = buffer.typeField(type, TY_DATA1);
+				const returned = this.#substituted(
+					together,
+					own,
+					from,
+					to,
+					depth - 1,
+				);
+
+				if (
+					signatures === null ||
+					returned === UNSUBSTITUTED ||
+					(shape & TYS_CONSTRUCTOR) !== 0
+				) {
+					return UNSUBSTITUTED;
+				}
+
+				/*
+				 * A call tries a signature with a parameter typed as a
+				 * literal before the others, so one an argument makes
+				 * such a type of is not known to keep its place.
+				 */
+				for (let i = 0; i < signatures.length; i++) {
+					if (signatures[i] === listed[i]) {
+						continue;
+					}
+
+					const parameters = buffer.listItems(
+						buffer.typeField(signatures[i], TY_DATA0),
+					);
+
+					for (let j = 0; j < parameters.length; j++) {
+						if (!this.#isWideParameter(parameters[j])) {
+							return UNSUBSTITUTED;
+						}
+					}
+				}
+
+				// The same signatures, in the order a call tries them.
+				const order = buffer
+					.listItems(buffer.callOrder(type))
+					.map(signature => signatures[listed.indexOf(signature)]);
+
+				return order.indexOf(undefined as unknown as number) === -1
+					? buffer.overloaded(signatures, order, returned)
 					: UNSUBSTITUTED;
 			}
 
@@ -12735,6 +12786,31 @@ export class Types<TNode extends number = number> {
 			(shape & TYS_INEXACT) !== 0
 			? UNSUBSTITUTED
 			: buffer.derivedObject(type, members);
+	}
+
+	/**
+	 * Whether a parameter's type holds no literal type at its top: not
+	 * one itself, and no union with one in it.
+	 * @param type The parameter's type ID.
+	 * @returns `true` when it holds none.
+	 */
+	#isWideParameter(type: number): boolean {
+		const buffer = this.#buffer;
+		const literal =
+			TYF_STRING_LITERAL |
+			TYF_NUMBER_LITERAL |
+			TYF_BIGINT_LITERAL |
+			TYF_BOOLEAN_LITERAL |
+			TYF_UNION |
+			TYF_ENUM;
+
+		return (
+			type === TYPE_NONE ||
+			(type !== TYPE_TRUE &&
+				type !== TYPE_FALSE &&
+				(buffer.typeField(this.#resolved(type), TY_FLAGS) & literal) ===
+					0)
+		);
 	}
 
 	/**
