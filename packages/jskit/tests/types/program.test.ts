@@ -1391,6 +1391,103 @@ describe("the globals of a program", () => {
 				"/lead.ts":
 					"import { b } from './b'; import { r } from './r'; export const l = [b, r]; declare global { const viaLead: [R, typeof y]; }",
 			},
+
+			// One of the ring imports two of it.
+			{
+				"/a.ts":
+					"import { b } from './b'; import { c } from './c'; export const a = [b, c]; declare global { const x: typeof b; interface A { n: 1 } }",
+				"/b.ts":
+					"import { c } from './c'; export const b = c; declare global { const y: 1; interface B { n: 2 } }",
+				"/c.ts":
+					"import { a } from './a'; export const c = a; declare global { const z: 1; interface C { n: 3 } }",
+			},
+
+			// And the other way about, reading what the first made gives.
+			{
+				"/a.ts":
+					"import { c } from './c'; import { b } from './b'; export const a = [b, c, y, z]; declare global { const x: [C, typeof c]; }",
+				"/b.ts":
+					"import { c } from './c'; export const b: C = c; declare global { const y: C['n']; interface B { c: C } }",
+				"/c.ts":
+					"import { a } from './a'; export const c = a; declare global { const z: 1; interface C { n: 3 } }",
+			},
+
+			// One file in two pairs.
+			{
+				"/a.ts":
+					"import { b } from './b'; import { c } from './c'; export const a = 1; declare global { const x: [typeof b, typeof c] }",
+				"/b.ts":
+					"import { a } from './a'; export const b = a; declare global { const y: 1; interface B { n: 2 } }",
+				"/c.ts":
+					"import { a } from './a'; export const c = 1; declare global { const z: typeof a }",
+			},
+
+			// One file in two pairs, and not the first listed.
+			{
+				"/a.ts":
+					"import { b } from './b'; export const a = 1; declare global { const x: typeof b }",
+				"/b.ts":
+					"import { a } from './a'; import { c } from './c'; export const b = [a, c, z]; declare global { const y: [typeof a, C] }",
+				"/c.ts":
+					"import { b } from './b'; export const c = 1; declare global { const z: typeof b; interface C { n: 3 } }",
+			},
+
+			// The same, where the last made reads what the others give.
+			{
+				"/a.ts":
+					"import { b } from './b'; import { c } from './c'; export const a = [b, c, y, z]; declare global { const x: [B, C] }",
+				"/b.ts":
+					"import { a } from './a'; export const b = a; declare global { const y: 1; interface B { n: 2 } }",
+				"/c.ts":
+					"import { a } from './a'; export const c = 1; declare global { const z: 3; interface C { n: 3 } }",
+			},
+
+			// Three, each importing both others.
+			{
+				"/a.ts":
+					"import { b } from './b'; import { c } from './c'; export const a = [b, c]; declare global { const x: 1; interface A { n: 1 } }",
+				"/b.ts":
+					"import { c } from './c'; import { a } from './a'; export const b = [c, a]; declare global { const y: 2; interface B { n: 2 } }",
+				"/c.ts":
+					"import { a } from './a'; import { b } from './b'; export const c = [a, b]; declare global { const z: 3; interface C { n: 3 } }",
+			},
+
+			// And each naming what the others give, which one turn would not do.
+			{
+				"/a.ts":
+					"import { b } from './b'; import { c } from './c'; export const a = [b, c, y, z]; declare global { const x: [B, C]; interface A { n: 1 } }",
+				"/b.ts":
+					"import { c } from './c'; import { a } from './a'; export const b = [c, a, x, z]; declare global { const y: [A, C]; interface B { n: 2 } }",
+				"/c.ts":
+					"import { a } from './a'; import { b } from './b'; export const c = [a, b, x, y]; declare global { const z: [A, B]; interface C { n: 3 } }",
+			},
+
+			// Four in two rings that share a file, through files between.
+			{
+				"/a.ts":
+					"import { m } from './pm'; import { d } from './d'; export const a = [m, d, gc, gd]; declare global { const ga: 1; }",
+				"/b.ts":
+					"import { c } from './c'; export const b = [c, gc]; declare global { const gb: typeof gc; }",
+				"/c.ts":
+					"import { a } from './a'; export const c = [a]; declare global { const gc: 3; interface GC { n: 1 } }",
+				"/d.ts":
+					"import { n } from './pn'; export const d: GC = null!; export const e = [n, gc]; declare global { const gd: 4; }",
+				"/pm.ts": "import { b } from './b'; export const m = [b, gc];",
+				"/pn.ts":
+					"import { a } from './a'; import { c } from './c'; export const n = [a, c]; export const t: GC = null!;",
+			},
+
+			// A ring with a chord, and a file of globals apart that imports one.
+			{
+				"/a.ts":
+					"import { b } from './b'; import { c } from './c'; export const a = [b, c]; declare global { const x: typeof b; }",
+				"/b.ts":
+					"import { c } from './c'; export const b = c; declare global { const y: 1; interface B { n: 2 } }",
+				"/c.ts":
+					"import { a } from './a'; export const c = a; declare global { const z: 1; }",
+				"/lead.ts":
+					"import { b } from './b'; export const l = [b, y]; declare global { const viaLead: [B, typeof z]; }",
+			},
 		];
 
 		for (const sources of programs) {

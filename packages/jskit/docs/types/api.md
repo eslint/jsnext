@@ -421,9 +421,9 @@ options, and where a file lives out of the toolkit:
   are inferred once each too, in one turn, the one listed first after
   the rest, as long as none names what a file inferred after them
   declares, no other file of `globals` listed before them imports
-  any of them, each
-  imports one other of the ring and no more, and one turn is known to
-  write what two rounds would: none of them but the one listed first
+  any of them, and one turn is known to
+  write what two rounds would, however many of the ring each imports
+  and whether or not two rings share a file, which makes them one: none of them but the one listed first
   reads a global it declares itself, and a file names a global
   another of them declares only where that one was inferred before it,
   and before any file that names such a global. So of three in a ring,

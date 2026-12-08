@@ -2506,7 +2506,13 @@ import each other, and as each is made the files of the turn that
 follow are given its buffer among their globals, in its listed place.
 The plan names the ring each file is in by its first listed file, in
 `ring`, and lists only that file in `order`. The ring counts as one
-file for what the turn could name and for what could name it.
+file for what the turn could name and for what could name it. A ring
+is every file that leads back to another of it, found as the strongly
+connected files of the imports are: one of them may import two of the
+others, and two rings that share a file are one ring. The order the
+turn makes them in is the order `inferFile()` follows the imports in,
+which is a round's order too, so the shape changes nothing
+`ringStands()` has to know.
 
 A round gives the files of that turn other globals: the first round's
 buffer of every file of the ring but the first listed, each made
@@ -2554,8 +2560,8 @@ is itself inferred again, since it could name what a file inferred after
 it declares, the importing file among them, or files of `globals`
 import each other in a ring and one could name what a file inferred
 after them declares, or a file of `globals` listed before the ring's
-first imports one of them, or one of them imports two of them, or a
-file is in two rings, or a file reads a first buffer the turn makes
+first imports one of them, or one of them imports a file of another
+ring, or a file reads a first buffer the turn makes
 otherwise, or the ring's one turn is not known to write what two rounds
 would, or an import leads to a cached file, whose
 buffer was made with globals nothing here knows; or one file of

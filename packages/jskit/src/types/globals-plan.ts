@@ -617,8 +617,9 @@ function ringStands<Id>(
  * imports it first of all and without its buffer, as any files that
  * import each other are. That is known where the ring names nothing a
  * file inferred after it declares, so that each keeps the one buffer
- * made, and where each imports one other of the ring and no more, so
- * the order they are inferred in is the ring's own. A file of `globals`
+ * made. A ring is every file that leads back to another of it, however
+ * many of the ring each imports: the order they are inferred in is the
+ * order the imports are followed in, which is a round's too. A file of `globals`
  * outside the ring may import one of them where it is listed after the
  * ring's first: the ring's turn comes before its own, and it reads the
  * buffers that turn made as it reads any file's. Listed before, its own
@@ -631,8 +632,8 @@ function ringStands<Id>(
  *      and read what each imports.
  * @param files The files inferred so far.
  * @returns The plan, or `null` where a file is cached, listed twice,
- *      or unreadable, a turn is not known, files of `globals` import
- *      each other in more ways than one ring each, a ring's one turn
+ *      or unreadable, a turn is not known, a ring of files of
+ *      `globals` imports another ring's file, a ring's one turn
  *      could make other buffers than two rounds, or a file reads a
  *      buffer the first round makes otherwise than the turn does.
  */
@@ -694,10 +695,20 @@ export function planGlobals<Id>(
 	const state: number[] = [];
 	const ring: number[] = [];
 
+	// When the search came to each, and the earliest it leads back to.
+	const came: number[] = [];
+	const back: number[] = [];
+
+	// The files come to whose ring is not yet closed.
+	const open: number[] = [];
+	let visits = 0;
+
 	for (let i = 0; i < count; i++) {
 		state.push(0);
 		rank.push(-1);
 		ring.push(-1);
+		came.push(-1);
+		back.push(-1);
 	}
 
 	for (let start = 0; start < count; start++) {
@@ -709,59 +720,71 @@ export function planGlobals<Id>(
 		}
 
 		state[start] = 1;
+		came[start] = back[start] = visits++;
+		open.push(start);
 
 		while (path.length !== 0) {
 			const at = path[path.length - 1];
 			const leads = imported[at];
 
 			if (next[next.length - 1] === leads.length) {
-				state[at] = 2;
 				rank[at] = sequence.length;
 				sequence.push(at);
 				path.pop();
 				next.pop();
-				continue;
-			}
 
-			const target = leads[next[next.length - 1]++];
+				if (path.length !== 0) {
+					const from = path[path.length - 1];
 
-			/*
-			 * A file on the way here imports this one back: the files
-			 * from it to here are a ring, and take one turn. A file in
-			 * two rings has no plan.
-			 */
-			if (state[target] === 1) {
-				for (let p = path.length - 1; ; p--) {
-					if (ring[path[p]] !== -1) {
-						return null;
-					}
+					back[from] = Math.min(back[from], back[at]);
+				}
 
-					ring[path[p]] = target;
+				/*
+				 * Nothing from here leads back past it: the files come to
+				 * since, that lead back here, are a ring with it, and take
+				 * one turn. A file two rings share makes them one.
+				 */
+				if (back[at] === came[at]) {
+					const alone = open[open.length - 1] === at;
 
-					if (path[p] === target) {
-						break;
+					for (;;) {
+						const member = open.pop()!;
+
+						state[member] = 2;
+
+						if (!alone) {
+							ring[member] = at;
+						}
+
+						if (member === at) {
+							break;
+						}
 					}
 				}
 
 				continue;
 			}
 
+			const target = leads[next[next.length - 1]++];
+
 			if (state[target] === 0) {
 				state[target] = 1;
+				came[target] = back[target] = visits++;
+				open.push(target);
 				path.push(target);
 				next.push(0);
+			} else if (state[target] === 1) {
+				// A file on the way here, or of a ring still open.
+				back[at] = Math.min(back[at], came[target]);
 			}
 		}
 	}
 
 	/*
-	 * A file outside a ring would enter it by another way, and so
-	 * would a file of the ring that imports two of it. The ring is
+	 * A file outside a ring would enter it by another way. The ring is
 	 * entered at the file listed first, which the search came to first.
 	 */
 	for (let i = 0; i < count; i++) {
-		let inside = 0;
-
 		for (let b = 0; b < imported[i].length; b++) {
 			const theirs = ring[imported[i][b]];
 
@@ -774,16 +797,12 @@ export function planGlobals<Id>(
 				if (theirs > i) {
 					return null;
 				}
-			} else if (theirs !== -1) {
-				if (theirs !== ring[i]) {
-					return null;
-				}
-
-				inside++;
+			} else if (theirs !== -1 && theirs !== ring[i]) {
+				return null;
 			}
 		}
 
-		if (ring[i] !== -1 && (inside !== 1 || ring[i] > i)) {
+		if (ring[i] !== -1 && ring[i] > i) {
 			return null;
 		}
 	}

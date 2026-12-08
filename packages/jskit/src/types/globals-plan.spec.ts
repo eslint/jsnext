@@ -663,7 +663,7 @@ describe("planGlobals()", () => {
 			}),
 		).toBeNull();
 
-		// A file in two pairs.
+		// A file in two pairs makes them one ring.
 		expect(
 			planOf({
 				"/a.ts":
@@ -672,7 +672,12 @@ describe("planGlobals()", () => {
 				"/c.ts":
 					"import { a } from './a'; export const c = 1; declare global { const z: typeof a }",
 			}),
-		).toBeNull();
+		).toEqual({
+			order: [0],
+			ring: [0, 0, 0],
+			late: [false, false, false],
+			named: [false, false, false],
+		});
 		expect(
 			planOf({
 				"/a.ts": a,
@@ -680,6 +685,24 @@ describe("planGlobals()", () => {
 					"import { a } from './a'; import { c } from './c'; export const b = 1; declare global { const y: [typeof a, typeof c] }",
 				"/c.ts":
 					"import { b } from './b'; export const c = 1; declare global { const z: typeof b }",
+			}),
+		).toEqual({
+			order: [0],
+			ring: [0, 0, 0],
+			late: [false, false, false],
+			named: [false, false, false],
+		});
+
+		// A pair, and a pair apart that one of the first imports.
+		expect(
+			planOf({
+				"/a.ts":
+					"import { b } from './b'; import { q } from './q'; export const a = 1; declare global { const x: [typeof b, typeof q] }",
+				"/b.ts": b,
+				"/q.ts":
+					"import { r } from './r'; export const q = 1; declare global { const v: typeof r }",
+				"/r.ts":
+					"import { q } from './q'; export const r = 1; declare global { const w: typeof q }",
 			}),
 		).toBeNull();
 	});
@@ -898,6 +921,22 @@ describe("planGlobals()", () => {
 					"import { b } from './b'; import { c } from './c'; export const a = [b, c]; declare global { const x: 1 }",
 				"/b.ts": b,
 				"/c.ts": c,
+			}),
+		).toEqual({
+			order: [0],
+			ring: [0, 0, 0],
+			late: [false, false, false],
+			named: [false, false, false],
+		});
+
+		// And reads what one made after another of the ring gives.
+		expect(
+			planOf({
+				"/a.ts":
+					"import { b } from './b'; import { c } from './c'; export const a = [b, c]; declare global { const x: 1 }",
+				"/b.ts": b,
+				"/c.ts":
+					"import { a } from './a'; export const c: B = null!; declare global { const z: 1 }",
 			}),
 		).toBeNull();
 
