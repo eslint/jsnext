@@ -1176,10 +1176,11 @@ x: string)` adds `x` to the class's member run where the constructor
   argument is bound, a parameter for each element and an optional one
   for an element that may be left out, and each argument takes one: an
   optional parameter left before one that is not has to be given, and
-  an argument too many has no type. The checker writes a read-only
-  array as one that is not, so that has no type, and neither has a
-  tuple with a rest element, a read-only tuple, or either behind a
-  name. Nor has a call where an argument is a spread. A `this`
+  an argument too many has no type. A read-only array written in
+  place is written as one that is not, as the checker writes it. A
+  tuple with a rest element has no type, and neither has a read-only
+  tuple, or an array or a tuple behind a name. Nor has a call where an
+  argument is a spread. A `this`
   parameter is the first argument's to fill: it is none of the
   parameters `bind` leaves and none `call` passes, whatever the
   argument is. Of an
@@ -1191,11 +1192,17 @@ x: string)` adds `x` to the class's member run where the constructor
   `this` alone it is the function again with every signature it has,
   `#boundOverloads()`, where none of them has type parameters, a
   `this` parameter, or a type predicate. A function with type
-  parameters or a type predicate is answered for the one use that
-  gives it back as it is, `bind` with the `this` alone where it
-  declares no `this` parameter: the copy lists the function's own
-  type parameters, so a call of it infers them as a call of the
-  function does. It answers
+  parameters is answered for the one use that gives it back as it
+  is, `bind` with the `this` alone where it declares no `this`
+  parameter: the copy lists the function's own type parameters, so a
+  call of it infers them as a call of the function does. A type
+  predicate is given back as it is there too. Any other use of one
+  produces the plain value, since the checker infers what the
+  function returns and what it asserts is no part of that:
+  `pred.call(null, v)` is `boolean`, `pred.bind(null, v)` is
+  `() => boolean`, and one that asserts produces `void`. That is
+  declined where the predicate's function has a `this` parameter or
+  is one signature of several. It answers
   for a function whose return type is in hand, under the conditions a
   function's other members are read by, and not where a script or the
   file adds to `CallableFunction`. A function is read

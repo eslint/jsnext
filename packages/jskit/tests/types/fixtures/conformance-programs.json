@@ -2728,5 +2728,23 @@
   {
     "box.ts": "declare class Box<T> { c: T }\ninterface Box<T> { n(): T }\n",
     "main.ts": "export {};\ndeclare global { interface Box<T> { n(a: T): 2; q: T } }\ndeclare const b: Box<string>;\nb.n; b.q; b.c;\n"
+  },
+  {
+    "main.ts": "declare function r(a: string, ...rest: readonly number[]): 4;\ndeclare function m(a: string, ...rest: number[]): 4;\nr.bind(null, 'a'); m.bind(null, 'a'); r.bind(null); r.bind(null, 'a', 1); m.bind(null, 'a', 1); r.call(null, 'a', 1); r.apply(null, ['a', 1]); r.bind(null, 'a')(1, 2);\ndeclare function ro(...rest: readonly number[]): 4; ro.bind(null); ro.bind(null, 1); declare function mo(...rest: number[]): 4; mo.bind(null); mo.bind(null, 1);\nexport {};"
+  },
+  {
+    "main.ts": "declare function pred(x: unknown): x is string;\ndeclare function asserts(x: unknown): asserts x is string;\ndeclare function plain(x: unknown): boolean;\npred.call(null, 1); pred.apply(null, [1]); pred.bind(null); pred.bind(null, 1); pred.bind(null)(1); pred.bind(null, 1)(); asserts.call(null, 1); asserts.bind(null); plain.call(null, 1); plain.bind(null, 1);\nclass K { is(x: unknown): x is string { return true; } isThis(): this is K { return true; } }\ndeclare const k: K; k.is.call(k, 1); k.isThis.call(k); k.is.bind(k);\nexport {};"
+  },
+  {
+    "main.ts": "declare function p2(a: number, x: unknown): x is string;\np2.bind(null, 1); p2.bind(null, 1)('q'); p2.call(null, 1, 2); p2.apply(null, [1, 2]);\ndeclare function pt(this: Date, x: unknown): x is string; pt.call(new Date(), 1); pt.bind(new Date());\ndeclare function ov(x: number): 1; declare function ov(x: unknown): x is string; ov.call(null, 1); ov.bind(null, 1);\nconst arrow = (x: unknown): x is number => typeof x === 'number'; arrow.call(null, 1); arrow.bind(null, 2);\nconst inferred = (x: unknown) => typeof x === 'string'; inferred.call(null, 1); inferred.bind(null, 1); inferred.bind(null);\ndeclare function as2(x: unknown): asserts x; as2.call(null, 1); as2.bind(null, 1); as2.apply(null, [1]);\ndeclare const x: unknown; if (pred.call(null, x)) { x; }\ndeclare function pred(x: unknown): x is string;\ndeclare function rr(a: string, ...rest: ReadonlyArray<number>): 4; rr.bind(null, 'a'); rr.bind(null);\ndeclare function rt(...rest: readonly [number, string]): 4; rt.bind(null, 1); rt.bind(null);\ntype RA = readonly number[]; declare function rn(...rest: RA): 4; rn.bind(null, 1);\ndeclare function ru(a?: string, ...rest: readonly (number | string)[]): 4; ru.bind(null, 'a'); ru.bind(null, 'a', 1, 2);\nexport {};"
+  },
+  {
+    "main.ts": "const inferred = (x: unknown) => typeof x === 'string'; inferred; inferred.bind(null); declare const u: unknown; if (inferred.call(null, u)) { u; } if (inferred(u)) { u; }\nexport {};"
+  },
+  {
+    "main.ts": "function pred(x: unknown): x is string { return true; }\ndeclare function p2(a: number, b: unknown): b is string;\nconst arrow = (x: unknown): x is number => true;\nclass K { is(x: unknown): x is 1 { return true; } isThis(): this is K { return true; } }\ndeclare const k: K;\npred.call(null, 1); pred.apply(null, [1]); pred.bind(null, 1); pred.bind(null, 1)(); p2.bind(null, 1);\narrow.call(null, 1); k.is.call(k, 1); k.isThis.call(k);\ndeclare function must(x: unknown): asserts x is string;\ndeclare function sure(x: unknown): asserts x;\nmust.call(null, 1); must.apply(null, [1]); sure.call(null, 1);\ndeclare function pt(this: unknown, a: unknown): a is string;\ndeclare function ov(a: string): 1;\ndeclare function ov(a: unknown): a is number;\npt.call(null, 1); pt.bind(null, 1); ov.call(null, 1);\nexport {};"
+  },
+  {
+    "main.ts": "declare function q(a: string, ...rest: readonly number[]): 2;\ndeclare function g(...rest: ReadonlyArray<string>): 3;\nq.bind(null, \"a\"); q.bind(null, \"a\", 1); q.bind(null, \"a\")(1); g.bind(null, \"a\"); q.call(null, \"a\", 1);\ntype Nums = number[];\ndeclare function z(a: string, ...rest: Nums): 2;\ndeclare function rt(...rest: readonly [number, string]): 4;\nz.bind(null, \"a\"); rt.bind(null, 1);\nexport {};"
   }
 ]

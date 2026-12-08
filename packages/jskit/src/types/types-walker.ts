@@ -32467,8 +32467,11 @@ export class TypesWalker {
 	 * A `this` parameter is the first argument's to fill, and a rest
 	 * parameter that is a tuple is written out once an argument is
 	 * bound, a parameter for each element. A function with type
-	 * parameters or a type predicate is answered for `bind` with the
-	 * `this` alone, which is the function again.
+	 * parameters is answered for `bind` with the `this` alone, which
+	 * is the function again. So is a type predicate there, and any
+	 * other use of one produces the plain value, a boolean or nothing:
+	 * the checker infers what the function returns, and what it
+	 * asserts is no part of that.
 	 *
 	 * It answers for a function whose return type is in hand, and only
 	 * where the three are the library's: not for a function a namespace
@@ -32565,18 +32568,29 @@ export class TypesWalker {
 		const skip = this.#parameterMarker(fn, 0) === PARAMETER_THIS ? 1 : 0;
 		const again = name === "bind" && size === 1 && skip === 0;
 
+		const predicate =
+			(builder.typeField(returned, TY_SHAPE) & TYS_PREDICATE) !== 0;
+
 		if (
 			(skip !== 0 && (fn !== whole || size === 0)) ||
-			((own.length !== 0 ||
-				(builder.typeField(returned, TY_SHAPE) & TYS_PREDICATE) !==
-					0) &&
-				!again)
+			(own.length !== 0 && !again) ||
+			(predicate && !again && (skip !== 0 || fn !== whole))
 		) {
 			return TYPE_NONE;
 		}
 
+		// What a predicate produces, but for the function given back.
+		let produced = returned;
+
+		if (predicate && !again) {
+			produced =
+				(builder.typeField(returned, TY_FLAGS) & TYF_VOID) !== 0
+					? TYPE_VOID
+					: TYPE_BOOLEAN;
+		}
+
 		if (name !== "bind") {
-			return returned;
+			return produced;
 		}
 
 		// With arguments bound as well, it takes fewer.
@@ -32605,13 +32619,15 @@ export class TypesWalker {
 		 * out as the checker writes it once an argument is bound: a
 		 * parameter for each element, optional where the element is. A
 		 * rest parameter that is an array written in place is left as it
-		 * is however many arguments it takes up. Any other is not read:
-		 * the checker writes a read-only array as one that is not.
+		 * is however many arguments it takes up, and a read-only array is
+		 * written as one that is not, as the checker writes it. Any
+		 * other is not read.
 		 */
 		const types: number[] = [];
 		const marks: number[] = [];
 		let rest = -1;
 		let spread = false;
+		let loosened = false;
 
 		for (let i = skip; i < count; i++) {
 			const marker = this.#parameterMarker(fn, i);
@@ -32636,6 +32652,22 @@ export class TypesWalker {
 				rest = types.length;
 				types.push(type);
 				marks.push(marker);
+				continue;
+			}
+
+			if (
+				shape === (TYS_REFERENCE | TYS_ARRAY | TYS_READONLY) &&
+				builder.poolCount(builder.typeField(type, TY_DATA0)) === 1
+			) {
+				rest = types.length;
+				types.push(
+					this.#arrayType(
+						builder.poolItem(builder.typeField(type, TY_DATA0), 0),
+						0,
+					),
+				);
+				marks.push(marker);
+				loosened = true;
 				continue;
 			}
 
@@ -32692,7 +32724,7 @@ export class TypesWalker {
 		let parameters = pool;
 		let markers = builder.parameterMarkers(fn);
 
-		if (from !== 0 || skip !== 0 || spread) {
+		if (from !== 0 || skip !== 0 || spread || loosened) {
 			let plain = true;
 			let required = false;
 
@@ -32719,7 +32751,7 @@ export class TypesWalker {
 			TYS_FUNCTION,
 			0,
 			parameters,
-			returned,
+			produced,
 			0,
 			0,
 			0,

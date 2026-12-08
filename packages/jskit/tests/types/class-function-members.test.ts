@@ -342,14 +342,64 @@ typed.bind(null, 1); opt.bind(null, "a"); opt.bind(null, "a", 1); opt.bind(null,
 			"(boolean[]) => 3",
 		]);
 
-		// A read-only array is written as one that is not, and an array
-		// behind a name is written out, which the checker is left to do.
+		// A read-only array is written as one that is not.
 		expect(
 			statements(`declare function q(a: string, ...rest: readonly number[]): 2;
-type Nums = number[];
+declare function g(...rest: ReadonlyArray<string>): 3;
+q.bind(null, "a"); q.bind(null, "a", 1); q.bind(null, "a")(1); g.bind(null, "a"); q.call(null, "a", 1);`),
+		).toEqual([
+			"(number[]) => 2",
+			"(number[]) => 2",
+			"2",
+			"(string[]) => 3",
+			"2",
+		]);
+
+		// An array behind a name is written out, and a read-only tuple
+		// loses the modifier, which the checker is left to do.
+		expect(
+			statements(`type Nums = number[];
 declare function z(a: string, ...rest: Nums): 2;
-q.bind(null, "a"); z.bind(null, "a");`),
+declare function rt(...rest: readonly [number, string]): 4;
+z.bind(null, "a"); rt.bind(null, 1);`),
 		).toEqual(["unknown", "unknown"]);
+	});
+
+	it("produces a boolean for a type predicate that is called, applied or bound with arguments", () => {
+		// What it asserts is no part of what the call produces.
+		expect(
+			statements(`function pred(x: unknown): x is string { return true; }
+declare function p2(a: number, b: unknown): b is string;
+const arrow = (x: unknown): x is number => true;
+class K { is(x: unknown): x is 1 { return true; } isThis(): this is K { return true; } }
+declare const k: K;
+pred.call(null, 1); pred.apply(null, [1]); pred.bind(null, 1); pred.bind(null, 1)(); p2.bind(null, 1);
+arrow.call(null, 1); k.is.call(k, 1); k.isThis.call(k);`),
+		).toEqual([
+			"boolean",
+			"boolean",
+			"() => boolean",
+			"boolean",
+			"(unknown) => boolean",
+			"boolean",
+			"boolean",
+			"boolean",
+		]);
+
+		// One that asserts produces nothing.
+		expect(
+			statements(`declare function must(x: unknown): asserts x is string;
+declare function sure(x: unknown): asserts x;
+must.call(null, 1); must.apply(null, [1]); sure.call(null, 1);`),
+		).toEqual(["void", "void", "void"]);
+
+		// Not with a this parameter, and not as one overload of several.
+		expect(
+			statements(`declare function pt(this: unknown, a: unknown): a is string;
+declare function ov(a: string): 1;
+declare function ov(a: unknown): a is number;
+pt.call(null, 1); pt.bind(null, 1); ov.call(null, 1);`),
+		).toEqual(["unknown", "unknown", "unknown"]);
 	});
 
 	it("writes out a rest parameter that is a tuple for bind with arguments", () => {
@@ -428,8 +478,8 @@ bound; bound("x"); arrow.bind(null)(1, [2]); gd.bind(null)(); gp.bind(null); pre
 declare function tg<T>(this: T, a: T): T;
 declare function tp(this: unknown, a: unknown): a is string;
 function pred(x: unknown): x is string { return true; }
-id.bind(null, 1); id.call(null, 1); id.apply(null, [1]); tg.bind(1); tg.call(1, 2); tp.bind(null); pred.call(null, 1); pred.bind(null, 1); id.bind(null).bind(null);`),
-		).toEqual(new Array(9).fill("unknown"));
+id.bind(null, 1); id.call(null, 1); id.apply(null, [1]); tg.bind(1); tg.call(1, 2); tp.bind(null); id.bind(null).bind(null);`),
+		).toEqual(new Array(7).fill("unknown"));
 	});
 
 	it("fills a this parameter with the first argument", () => {

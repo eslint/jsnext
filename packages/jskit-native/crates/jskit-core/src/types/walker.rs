@@ -20101,16 +20101,28 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let skip = u32::from(self.parameter_marker(function, 0) == PARAMETER_THIS);
         let again = binds && size == 1 && skip == 0;
 
+        let predicate = (self.builder.type_field(returned, TY_SHAPE) & TYS_PREDICATE) != 0;
+
         if (skip != 0 && (function != whole || size == 0))
-            || ((!own.is_empty()
-                || (self.builder.type_field(returned, TY_SHAPE) & TYS_PREDICATE) != 0)
-                && !again)
+            || (!own.is_empty() && !again)
+            || (predicate && !again && (skip != 0 || function != whole))
         {
             return TYPE_NONE;
         }
 
+        // What a predicate produces, but for the function given back.
+        let produced = if predicate && !again {
+            if (self.builder.type_field(returned, TY_FLAGS) & TYF_VOID) != 0 {
+                TYPE_VOID
+            } else {
+                TYPE_BOOLEAN
+            }
+        } else {
+            returned
+        };
+
         if !binds {
-            return returned;
+            return produced;
         }
 
         // With arguments bound as well, it takes fewer.
@@ -20139,12 +20151,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // out as the checker writes it once an argument is bound: a
         // parameter for each element, optional where the element is. A
         // rest parameter that is an array written in place is left as it
-        // is however many arguments it takes up. Any other is not read:
-        // the checker writes a read-only array as one that is not.
+        // is however many arguments it takes up, and a read-only array is
+        // written as one that is not, as the checker writes it. Any
+        // other is not read.
         let mut types: Vec<u32> = Vec::new();
         let mut marks: Vec<u32> = Vec::new();
         let mut rest: Option<usize> = None;
         let mut spread = false;
+        let mut loosened = false;
 
         for i in skip..count {
             let marker = self.parameter_marker(function, i);
@@ -20168,6 +20182,24 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 rest = Some(types.len());
                 types.push(type_id);
                 marks.push(marker);
+                continue;
+            }
+
+            if shape == (TYS_REFERENCE | TYS_ARRAY | TYS_READONLY)
+                && self
+                    .builder
+                    .pool_count(self.builder.type_field(type_id, TY_DATA0))
+                    == 1
+            {
+                let element = self
+                    .builder
+                    .pool_item(self.builder.type_field(type_id, TY_DATA0), 0);
+                let loose = self.array_type(element, 0, false);
+
+                rest = Some(types.len());
+                types.push(loose);
+                marks.push(marker);
+                loosened = true;
                 continue;
             }
 
@@ -20219,7 +20251,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let flags = self.builder.type_field(function, TY_FLAGS);
         let mut parameters = pool;
 
-        if from != 0 || skip != 0 || spread {
+        if from != 0 || skip != 0 || spread || loosened {
             let mut required = false;
 
             // An optional parameter before one that is not has to be given.
@@ -20246,7 +20278,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // A function of its own: no name, and no declaration to read off.
         let copy = self
             .builder
-            .add_type(flags, TYS_FUNCTION, 0, parameters, returned, 0, 0, 0);
+            .add_type(flags, TYS_FUNCTION, 0, parameters, produced, 0, 0, 0);
 
         if markers != 0 {
             self.builder.set_parameter_markers(copy, markers);
