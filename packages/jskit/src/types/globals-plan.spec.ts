@@ -891,7 +891,7 @@ describe("planGlobals()", () => {
 			}),
 		).not.toBeNull();
 
-		// One of the ring imports two of it, or a file outside imports one.
+		// One of the ring imports two of it.
 		expect(
 			planOf({
 				"/a.ts":
@@ -900,6 +900,8 @@ describe("planGlobals()", () => {
 				"/c.ts": c,
 			}),
 		).toBeNull();
+
+		// A file outside imports one, and would make the ring in its own turn.
 		expect(
 			planOf({
 				"/lead.ts":
@@ -909,6 +911,76 @@ describe("planGlobals()", () => {
 				"/c.ts": c,
 			}),
 		).toBeNull();
+
+		// Listed after the ring's first, it reads what the ring's turn made.
+		expect(
+			planOf({
+				"/a.ts": a,
+				"/lead.ts":
+					"import { c } from './c'; declare global { const l: [typeof c, B] }",
+				"/b.ts": b,
+				"/c.ts": c,
+			}),
+		).toEqual({
+			order: [0, 1],
+			ring: [0, -1, 0, 0],
+			late: [false, false, false, false],
+			named: [true, false, true, true],
+		});
+
+		/*
+		 * A file of the ring that reads another's globals in the turn is
+		 * made otherwise than a first round makes it, so no file outside
+		 * may read it.
+		 */
+		const taking =
+			"import { qv } from './q'; export const pv = qv; declare global { interface P { r: Q } }";
+		const given =
+			"import { pv } from './p'; export const qv = pv; declare global { interface Q { k: 1 } }";
+
+		expect(
+			planOf({
+				"/p.ts": taking,
+				"/q.ts": given,
+				"/l.ts": "export {}; declare global { const l: Q }",
+			}),
+		).not.toBeNull();
+		expect(
+			planOf({
+				"/p.ts": taking,
+				"/q.ts": given,
+				"/l.ts": "export {}; declare global { const l: P }",
+			}),
+		).toBeNull();
+
+		/*
+		 * A file listed between the files of a ring is given the globals
+		 * of one listed after it, which is another buffer than a first
+		 * round's where it names them, so no file may read it.
+		 */
+		const between = "export {}; declare global { interface T { b: B } }";
+
+		expect(
+			planOf({ "/a.ts": a, "/t.ts": between, "/b.ts": b, "/c.ts": c }),
+		).not.toBeNull();
+		expect(
+			planOf({
+				"/a.ts": a,
+				"/t.ts": between,
+				"/b.ts": b,
+				"/c.ts": c,
+				"/k.ts": "export {}; declare global { const k: T }",
+			}),
+		).toBeNull();
+		expect(
+			planOf({
+				"/a.ts": a,
+				"/b.ts": b,
+				"/c.ts": c,
+				"/t.ts": between,
+				"/k.ts": "export {}; declare global { const k: T }",
+			}),
+		).not.toBeNull();
 
 		// Two rings apart take a turn each.
 		expect(

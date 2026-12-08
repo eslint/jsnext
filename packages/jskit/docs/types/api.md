@@ -420,7 +420,8 @@ options, and where a file lives out of the toolkit:
   it declares. Those that import each other in a ring, two or more,
   are inferred once each too, in one turn, the one listed first after
   the rest, as long as none names what a file inferred after them
-  declares, no other file of `globals` imports any of them, each
+  declares, no other file of `globals` listed before them imports
+  any of them, each
   imports one other of the ring and no more, and one turn is known to
   write what two rounds would: none of them but the one listed first
   reads a global it declares itself, and a file names a global

@@ -1299,6 +1299,98 @@ describe("the globals of a program", () => {
 				"/b.ts":
 					"import { a } from './a'; export const b: [Y, Y] = null!; export const g = [y, a]; export let h: Y['n']; declare global { interface Y { n: 1 } const y: Y; }",
 			},
+
+			// The first listed reads the other's, and a file apart reads it.
+			{
+				"/a.ts":
+					"import { vb } from './b'; export const va = [vb] as const; declare global { interface TA { n: 0; r0: TB; r1: TM } const ga: [TB, TM]; }",
+				"/b.ts":
+					"import { va } from './a'; export const vb = [va] as const; declare global { interface TB { n: 1; r0: TA } const gb: [TA]; }",
+				"/l.ts":
+					"export const vl = 1; declare global { interface TL { n: 2; r0: TA } const gl: [TA]; }",
+				"/m.ts":
+					"export const vm = 1; declare global { interface TM { n: 3; r0: TB } const gm: [TB]; }",
+			},
+
+			// A file listed between the two reads the later, and is read.
+			{
+				"/a.ts":
+					"import { vb } from './b'; export const va = [vb] as const; declare global { interface TA { n: 0 } }",
+				"/b.ts":
+					"import { va } from './a'; export const vb = [va] as const; declare global { interface TB { n: 1; r0: TA } const gb: [TA]; }",
+				"/l.ts":
+					"export const vl = 1; declare global { interface TL { n: 2; r0: TB } const gl: [TB]; }",
+				"/m.ts":
+					"export const vm = 1; declare global { interface TM { n: 3; r0: TL } const gm: [TL]; }",
+			},
+
+			// A file of globals outside the ring imports one of it.
+			{
+				"/a.ts":
+					"import { b } from './b'; export const a = 1; declare global { const x: typeof b; }",
+				"/b.ts":
+					"import { c } from './c'; export const b = c; declare global { const y: 1; interface B { n: 2 } }",
+				"/c.ts":
+					"import { a } from './a'; export const c = a; declare global { const z: 1; }",
+				"/lead.ts":
+					"import { c } from './c'; export const l = c; declare global { const viaLead: typeof c; }",
+			},
+
+			// And reads what the ring gives, through a file between too.
+			{
+				"/a.ts":
+					"import { b } from './b'; export const a = 1; declare global { const x: typeof b; }",
+				"/b.ts":
+					"import { c } from './c'; export const b = c; declare global { const y: 1; interface B { n: 2 } }",
+				"/c.ts":
+					"import { a } from './a'; export const c = a; declare global { const z: 1; }",
+				"/lead.ts":
+					"import { m } from './pm'; import { a } from './a'; export const l = [a, m, x, y, z]; declare global { const viaLead: [typeof x, typeof y, B]; }",
+				"/pm.ts":
+					"import { b } from './b'; export const m: B = null!; export const w = [b, y];",
+			},
+
+			// The ring names what that file gives, so it is made again.
+			{
+				"/a.ts":
+					"import { b } from './b'; export const a = 1; declare global { const x: typeof b; }",
+				"/b.ts":
+					"import { c } from './c'; export const b: Lead = c; declare global { const y: 1; interface B { n: Lead } }",
+				"/c.ts":
+					"import { a } from './a'; export const c = a; declare global { const z: 1; }",
+				"/lead.ts":
+					"import { b } from './b'; export const l = b; declare global { interface Lead { n: B } }",
+			},
+
+			// Two outside, one importing the other, and a file both name.
+			{
+				"/a.ts":
+					"import { b } from './b'; export const a = 1; declare global { const x: typeof b; }",
+				"/b.ts":
+					"import { c } from './c'; export const b = c; declare global { const y: 1; interface B { n: 2 } }",
+				"/c.ts":
+					"import { a } from './a'; export const c = a; declare global { const z: 1; }",
+				"/lead.ts":
+					"import { a } from './a'; export const l = a; declare global { interface Lead { n: B; t: Tail } }",
+				"/more.ts":
+					"import { l } from './lead'; import { b } from './b'; export const m = [l, b]; declare global { const more: [Lead, Tail, typeof y]; }",
+				"/tail.ts":
+					"export {}; declare global { interface Tail { l: Lead; b: B } }",
+			},
+
+			// Two rings, and a file that imports one of each.
+			{
+				"/a.ts":
+					"import { b } from './b'; export const a = 1; declare global { const x: typeof b; }",
+				"/b.ts":
+					"import { a } from './a'; export const b = a; declare global { const y: 1; }",
+				"/q.ts":
+					"import { r } from './r'; export const q = 2; declare global { const v: typeof r; }",
+				"/r.ts":
+					"import { q } from './q'; export const r = q; declare global { interface R { n: 1 } }",
+				"/lead.ts":
+					"import { b } from './b'; import { r } from './r'; export const l = [b, r]; declare global { const viaLead: [R, typeof y]; }",
+			},
 		];
 
 		for (const sources of programs) {

@@ -2513,14 +2513,35 @@ against the declarations `globalNamesOf()` finds in its
 blocks declare and not every name in it, since the file that imports
 it writes the names it exports.
 
+That holds the last buffer of each equal. The first buffer a round
+makes of a file is read too, by the files inferred in the second
+round, and the turn makes only one. So two more things leave no plan.
+A file of the ring that reads another's globals in the turn is made
+without them by a first round, so no file outside the ring may name
+what it declares: `ringStands()` answers with those files. And a file
+listed between the files of a ring is given, after the ring's turn, the
+globals of one listed after it, which a first round does not give it,
+so where it could name those, no file may name what it declares and no
+file of `globals` may import it. Where it is listed is where a round
+would make it, which for a file another imports is that file's place.
+
+A file of `globals` outside a ring may import one of it where it is
+listed after the ring's first listed file. The ring's turn is then
+taken before its own and it reads the buffers that turn made, as it
+reads those of any file of `globals` it imports, and it counts as
+naming whatever any file of the ring names. Listed before, its own
+turn would be the one to make the ring in a round, starting at another
+file than the first listed, and there is no plan.
+
 There is no plan, and the two rounds run as described above, where a
 turn is not known ahead: an import leads to a file of `globals` that
 is itself inferred again, since it could name what a file inferred after
 it declares, the importing file among them, or files of `globals`
 import each other in a ring and one could name what a file inferred
-after them declares, or a file of `globals` outside the ring imports
-one of them, or one of them imports two of them, or a file is in two
-rings, or the ring's one turn is not known to write what two rounds
+after them declares, or a file of `globals` listed before the ring's
+first imports one of them, or one of them imports two of them, or a
+file is in two rings, or a file reads a first buffer the turn makes
+otherwise, or the ring's one turn is not known to write what two rounds
 would, or an import leads to a cached file, whose
 buffer was made with globals nothing here knows; or one file of
 `globals` declares a module while any of them imports, since a

@@ -475,10 +475,18 @@ export function inferProgramTypes<Id>(
 			 * where such a file's buffer is already the one it keeps.
 			 */
 			for (let j = 0; plan.late[i] && j < at; j++) {
-				const done = files.get(ids[plan.order[j]]);
+				const first = plan.order[j];
 
-				if (done !== undefined) {
-					scratch.set(ids[plan.order[j]], done);
+				// A ring's turn made every file of the ring.
+				for (let k = first; k < ids.length; k++) {
+					const done =
+						k === first || plan.ring[k] === first
+							? files.get(ids[k])
+							: undefined;
+
+					if (done !== undefined) {
+						scratch.set(ids[k], done);
+					}
 				}
 			}
 
