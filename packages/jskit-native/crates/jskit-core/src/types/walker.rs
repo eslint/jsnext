@@ -11313,7 +11313,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         // An interface or a class that extends an array spreads as one.
-        let base = self.array_base(named, MEMBER_LOOKUP_DEPTH);
+        let base = self.array_base(named, MEMBER_LOOKUP_DEPTH, None);
 
         if base != TYPE_NONE {
             return self.array_type(base, node, false);
@@ -11341,12 +11341,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// a rest element that spreads one: `...Strs`, for an
     /// `interface Strs extends Array<string> {}`, is `...string[]`, and a
     /// read-only array's is the same. Only where the one declaration of
-    /// the name extends the array and nothing else, takes no type
-    /// parameters, and writes no index signature of its own, which is what
-    /// the checker would read the elements from instead. The array may be
-    /// the base of its base, `interface Sub extends Strs {}`, where each
-    /// on the way is such a declaration.
-    fn array_base(&self, type_id: u32, depth: u32) -> u32 {
+    /// the name extends the array and nothing else, and writes no index
+    /// signature of its own, which is what the checker would read the
+    /// elements from instead. The array may be the base of its base,
+    /// `interface Sub extends Strs {}`, where each on the way is such a
+    /// declaration. One on the way may take type parameters where the
+    /// one below gives an argument for each: the elements are what the
+    /// arguments make of them. The name spread takes none itself.
+    fn array_base(&mut self, type_id: u32, depth: u32, given: Option<&[u32]>) -> u32 {
         let ast = self.ast;
         let shape = self.builder.type_field(type_id, TY_SHAPE);
         let symbol = self.builder.type_field(type_id, TY_SYMBOL);
@@ -11375,9 +11377,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let node = self.node_at(scope_definition_field(self.scope_words, def, D_NODE));
         let kind = ast.kind(node);
 
-        if (kind != N_TS_INTERFACE_DECLARATION && kind != N_CLASS_DECLARATION)
-            || self.type_parameters(node) != 0
-        {
+        if kind != N_TS_INTERFACE_DECLARATION && kind != N_CLASS_DECLARATION {
+            return TYPE_NONE;
+        }
+
+        // An argument for each type parameter, and none left to a default.
+        let declared = self.type_parameters(node);
+        let own = self.parameter_types(declared);
+
+        if match given {
+            None => declared != 0,
+            Some(given) => own.len() != given.len() || own.contains(&TYPE_NONE),
+        } {
             return TYPE_NONE;
         }
 
@@ -11411,6 +11422,28 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         let pool = self.builder.type_field(base, TY_DATA0);
+        let count = if pool == 0 {
+            0
+        } else {
+            self.builder.pool_count(pool)
+        };
+
+        // What it hands its base, with its own arguments in place.
+        let mut passed: Vec<u32> = Vec::new();
+
+        for i in 0..count {
+            let item = self.builder.pool_item(pool, i);
+            let argument = match given {
+                None => item,
+                Some(given) => self.instantiate(item, &own, given, MEMBER_LOOKUP_DEPTH),
+            };
+
+            if argument == TYPE_NONE {
+                return TYPE_NONE;
+            }
+
+            passed.push(argument);
+        }
 
         if !self.is_lib_type(base, &["Array", "ReadonlyArray"]) {
             // An interface or a class of this file's that extends one.
@@ -11421,15 +11454,21 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     .symbol_field(self.builder.type_field(base, TY_SYMBOL) - 1, SY_TARGET)
             };
 
-            if depth == 0 || above == 0 || (pool != 0 && self.builder.pool_count(pool) != 0) {
+            if depth == 0 || above == 0 {
                 return TYPE_NONE;
             }
 
-            return self.array_base(self.builder.declared_type(above - 1), depth - 1);
+            let next = self.builder.declared_type(above - 1);
+
+            return self.array_base(
+                next,
+                depth - 1,
+                if count == 0 { None } else { Some(&passed) },
+            );
         }
 
-        if pool != 0 && self.builder.pool_count(pool) == 1 {
-            self.builder.pool_item(pool, 0)
+        if count == 1 {
+            passed[0]
         } else {
             TYPE_NONE
         }
@@ -11521,13 +11560,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             };
 
             for j in 0..count {
-                if self.tuple_optional(spread, inner_list, j) {
-                    return TYPE_NONE;
-                }
-
                 elements.push(self.builder.pool_item(inner, j));
                 markers.push(if self.tuple_rest(spread, inner_list, j) {
                     TUPLE_ELEMENT_REST
+                } else if self.tuple_optional(spread, inner_list, j) {
+                    TUPLE_ELEMENT_OPTIONAL
                 } else {
                     TUPLE_ELEMENT_FIXED
                 });

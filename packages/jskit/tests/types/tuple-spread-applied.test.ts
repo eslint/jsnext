@@ -132,10 +132,10 @@ declare const d: Twice<[1, ...string[]]>;
 declare const e: Wrap<[1] | string[]>;
 a[1]; a.length; b[1]; b.length; c[1]; c.length; d[1]; d.length; e[1]; e.length; a[0]; c[0];`),
 		).toEqual([
-			"unknown",
-			"unknown",
-			"unknown",
-			"unknown",
+			"1 | 2",
+			"2 | 3",
+			"1 | undefined",
+			"1 | 2",
 			"unknown",
 			"unknown",
 			"unknown",
@@ -144,6 +144,63 @@ a[1]; a.length; b[1]; b.length; c[1]; c.length; d[1]; d.length; e[1]; e.length; 
 			"unknown",
 			"0",
 			"0 | undefined",
+		]);
+
+		// An element that has to be there after one that may be left out.
+		expect(
+			statements(`type Mid<T extends unknown[]> = [0, ...T, 9];
+type Two<T extends unknown[], U extends unknown[]> = [...T, ...U];
+declare const a: Mid<[1, 2?]>;
+declare const b: Two<[1, 2?], [3]>;
+a[1]; a.length; b[1]; b.length;`),
+		).toEqual(["unknown", "unknown", "unknown", "unknown"]);
+	});
+
+	it("keeps an element the argument may leave out as one", () => {
+		expect(
+			statements(`type Wrap<T extends unknown[]> = [0, ...T];
+type Two<T extends unknown[], U extends unknown[]> = [...T, ...U];
+type Tail<T extends unknown[]> = [0, ...T, 9?];
+declare const a: Wrap<[1, 2?]>;
+declare const b: Two<[1, 2?], [3?]>;
+declare const c: Tail<[1, 2?]>;
+declare const d: Wrap<[1?, ...string[]]>;
+declare const e: Wrap<[4] | [3, 2?]>;
+declare const f: Wrap<Wrap<[1?]>>;
+a; a.length; a[1]; a[2]; b.length; b[2]; c.length; c[3]; d; d.length; d[1]; d[2]; e.length; f; f.length;
+const [x, y, z] = a; z;`),
+		).toEqual([
+			"Wrap<[1, 2?]>",
+			"2 | 3",
+			"1",
+			"2 | undefined",
+			"1 | 2 | 3",
+			"3 | undefined",
+			"2 | 3 | 4",
+			"9 | undefined",
+			"Wrap<[1?, ...string[]]>",
+			"number",
+			"1 | undefined",
+			"string",
+			"2 | 3",
+			"Wrap<Wrap<[1?]>>",
+			"2 | 3",
+			"2 | undefined",
+		]);
+
+		// A member read through the arguments of its class or interface.
+		expect(
+			statements(`interface Box<T extends unknown[]> { all: [0, ...T] }
+class K<T extends unknown[]> { all!: [0, ...T]; }
+declare const b: Box<[1, 2?]>;
+declare const k: K<[1?] | [2, 3?]>;
+b.all; b.all.length; b.all[2]; k.all.length; k.all[1];`),
+		).toEqual([
+			"[0, 1, 2?]",
+			"2 | 3",
+			"2 | undefined",
+			"1 | 2 | 3",
+			"1 | 2 | undefined",
 		]);
 	});
 
@@ -231,8 +288,8 @@ a; a[1]; a.length; b; b[1]; c; c[1];`),
 			"number",
 		]);
 
-		// Not through one with an index signature, a second base, or
-		// type arguments, or one declared after the tuple.
+		// Not through one with an index signature or a second base, or
+		// one declared after the tuple.
 		expect(
 			statements(`interface Strs extends Array<string> {}
 interface Ix extends Strs { [n: number]: string }
@@ -248,7 +305,63 @@ declare const c: [0, ...OverG];
 declare const d: [0, ...Late];
 interface Late extends Strs {}
 a[1]; b[1]; c[1]; d[1];`),
-		).toEqual(["unknown", "unknown", "unknown", "unknown"]);
+		).toEqual(["unknown", "unknown", "number", "unknown"]);
+	});
+
+	it("reads the elements through the type arguments on the way", () => {
+		expect(
+			statements(`interface G<T> extends Array<T> {}
+interface Over extends G<number> {}
+interface Pair<A, B> extends Array<A | B> {}
+interface PN extends Pair<1, string> {}
+interface Deep<T> extends G<T[]> {}
+interface DN extends Deep<string> {}
+class CA<T> extends Array<T> {}
+class CB extends CA<boolean> {}
+interface Ro<T> extends ReadonlyArray<T> {}
+interface RN extends Ro<2> {}
+interface Fixed<T> extends Array<string> {}
+interface FN extends Fixed<number> {}
+declare const a: [0, ...Over];
+declare const b: [0, ...PN];
+declare const c: [0, ...DN];
+declare const d: [0, ...CB];
+declare const e: [0, ...RN];
+declare const f: [0, ...FN];
+a; a.length; a[1]; b[1]; c; c[1]; d[1]; e[1]; f[1];`),
+		).toEqual([
+			"[0, ...number[]]",
+			"number",
+			"number",
+			"string | 1",
+			"[0, ...string[][]]",
+			"string[]",
+			"boolean",
+			"2",
+			"string",
+		]);
+
+		// Not where a type parameter is left to its default, the one
+		// with them has an index signature, a second base, or a second
+		// declaration, or the name spread is given the arguments itself.
+		expect(
+			statements(`interface G<T> extends Array<T> {}
+interface Def<T = string> extends Array<T> {}
+interface DD extends Def {}
+interface Idx<T> extends Array<T> { [n: number]: T }
+interface IN extends Idx<number> {}
+interface Two<T> extends Array<T>, Iterable<T> {}
+interface TN extends Two<number> {}
+interface G2<T> extends Array<T> {}
+interface G2<T> { extra: T }
+interface G2N extends G2<number> {}
+declare const a: [0, ...DD];
+declare const b: [0, ...IN];
+declare const c: [0, ...TN];
+declare const d: [0, ...G<number>];
+declare const e: [0, ...G2N];
+a[1]; b[1]; c[1]; d[1]; e[1];`),
+		).toEqual(new Array(5).fill("unknown"));
 	});
 
 	it("spreads the array the interface or the class extends", () => {
@@ -309,6 +422,12 @@ declare const j: [0, ...Late];
 interface Late extends Array<string> {}
 declare const k: [0, ...G];
 a[1]; b[1]; c[1]; d[1]; e[1]; f[1]; g[1]; h[1]; i[1]; j[1]; k[1]; a.length; a;`),
-		).toEqual([...new Array(12).fill("unknown"), "[0, ...Ix]"]);
+		).toEqual([
+			"unknown",
+			"unknown",
+			"string",
+			...new Array(9).fill("unknown"),
+			"[0, ...Ix]",
+		]);
 	});
 });

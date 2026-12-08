@@ -491,11 +491,16 @@ The rules are fixed and conservative. The ones worth knowing:
   and one that extends `ReadonlyArray` spreads the same. `#arrayBase()`
   answers only where the name has one declaration, which is declared
   before the tuple, extends the library's array and nothing else,
-  takes no type parameters, and writes no index signature of its own
-  — the checker reads the elements from that signature where there is
-  one. The array may be the base of its base,
-  `interface Sub extends Strs {}`, where each interface on the way
-  is such a declaration and names the next with no type arguments.
+  and writes no index signature of its own — the checker reads the
+  elements from that signature where there is one. The array may be
+  the base of its base, `interface Sub extends Strs {}`, where each
+  interface on the way is such a declaration. One on the way may
+  take type parameters where the one below it gives an argument for
+  each: `[0, ...Over]`, for an `interface Over extends G<number> {}`
+  over an `interface G<T> extends Array<T> {}`, is
+  `[0, ...number[]]`, the elements being what `#instantiate()` makes
+  of them with the arguments in place. The name spread takes no type
+  parameters itself, and none is left to a default.
   A tuple whose rest element spreads a type parameter is laid
   out when the parameter is replaced: `Wrap<[1, 2]>`, for a
   `type Wrap<T extends unknown[]> = [0, ...T]`, is `[0, 1, 2]`, and so
@@ -509,12 +514,13 @@ The rules are fixed and conservative. The ones worth knowing:
   `Wrap<[1] | [2, 3]>` is `[0, 1] | [0, 2, 3]`, and two such
   spreads make a tuple for each pair. `#respread()` lays out one
   constituent at a time and hands the tuples to `#union()`, and
-  `#isTupleUnion()` is what sends a member read to that union. It
-  is left with the spread in place where the argument, or any tuple
-  of a union, has an optional element, whose lengths the checker
-  lists in an order of its own, where a union holds anything but
+  `#isTupleUnion()` is what sends a member read to that union. An
+  element the argument may leave out stays one that may be left out:
+  `Wrap<[1, 2?]>` is `[0, 1, 2?]`, with a `length` of `2 | 3`. It
+  is left with the spread in place where a union holds anything but
   tuples, or where the elements make an order the checker lays out
-  again.
+  again, as an element that has to be there does after one that may
+  be left out.
   Fixed elements may follow the rest in each tuple, so
   `[...([2] | string[]), 1]` is `[2, 1] | [...string[], 1]`.
   `#spreadTuples()` reads the union's constituents as `#union()`

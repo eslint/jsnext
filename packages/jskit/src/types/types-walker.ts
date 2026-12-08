@@ -13979,16 +13979,26 @@ export class TypesWalker {
 	 * a rest element that spreads one: `...Strs`, for an
 	 * `interface Strs extends Array<string> {}`, is `...string[]`, and a
 	 * read-only array's is the same. Only where the one declaration of
-	 * the name extends the array and nothing else, takes no type
-	 * parameters, and writes no index signature of its own, which is what
-	 * the checker would read the elements from instead. The array may be
-	 * the base of its base, `interface Sub extends Strs {}`, where each
-	 * on the way is such a declaration.
+	 * the name extends the array and nothing else, and writes no index
+	 * signature of its own, which is what the checker would read the
+	 * elements from instead. The array may be the base of its base,
+	 * `interface Sub extends Strs {}`, where each on the way is such a
+	 * declaration. One on the way may take type parameters where the
+	 * one below gives an argument for each, `interface Over extends
+	 * G<number> {}` over an `interface G<T> extends Array<T> {}`: the
+	 * elements are what the arguments make of them. The name spread
+	 * takes none itself.
 	 * @param type The declared type's ID.
 	 * @param depth How many bases remain to follow.
+	 * @param given The type arguments the declaration is extended with,
+	 *      `null` for none.
 	 * @returns The element type ID, or `TYPE_NONE` for any other type.
 	 */
-	#arrayBase(type: number, depth = MEMBER_LOOKUP_DEPTH): number {
+	#arrayBase(
+		type: number,
+		depth = MEMBER_LOOKUP_DEPTH,
+		given: number[] | null = null,
+	): number {
 		const builder = this.#builder;
 		const reader = this.#reader;
 		const scope = this.#scope;
@@ -14024,10 +14034,18 @@ export class TypesWalker {
 		const node = this.#nodeAt(scope.definitionField(defs[0], D_NODE));
 		const kind = reader.kind(node);
 
+		if (kind !== N_TSInterfaceDeclaration && kind !== N_ClassDeclaration) {
+			return TYPE_NONE;
+		}
+
+		// An argument for each type parameter, and none left to a default.
+		const declared = this.#typeParameters(node);
+		const own = this.#parameterTypes(declared);
+
 		if (
-			(kind !== N_TSInterfaceDeclaration &&
-				kind !== N_ClassDeclaration) ||
-			this.#typeParameters(node) !== 0
+			given === null
+				? declared !== 0
+				: own.length !== given.length || own.includes(TYPE_NONE)
 		) {
 			return TYPE_NONE;
 		}
@@ -14062,6 +14080,28 @@ export class TypesWalker {
 
 		const named = this.#libTypeName(base);
 		const pool = builder.typeField(base, TY_DATA0);
+		const count = pool === 0 ? 0 : builder.poolCount(pool);
+
+		// What it hands its base, with its own arguments in place.
+		const passed: number[] = [];
+
+		for (let i = 0; i < count; i++) {
+			const argument =
+				given === null
+					? builder.poolItem(pool, i)
+					: this.#instantiate(
+							builder.poolItem(pool, i),
+							own,
+							given,
+							MEMBER_LOOKUP_DEPTH,
+						);
+
+			if (argument === TYPE_NONE) {
+				return TYPE_NONE;
+			}
+
+			passed.push(argument);
+		}
 
 		if (named !== "Array" && named !== "ReadonlyArray") {
 			// An interface or a class of this file's that extends one.
@@ -14073,16 +14113,16 @@ export class TypesWalker {
 							SY_TARGET,
 						);
 
-			return depth === 0 ||
-				above === 0 ||
-				(pool !== 0 && builder.poolCount(pool) !== 0)
+			return depth === 0 || above === 0
 				? TYPE_NONE
-				: this.#arrayBase(builder.declaredType(above - 1), depth - 1);
+				: this.#arrayBase(
+						builder.declaredType(above - 1),
+						depth - 1,
+						count === 0 ? null : passed,
+					);
 		}
 
-		return pool !== 0 && builder.poolCount(pool) === 1
-			? builder.poolItem(pool, 0)
-			: TYPE_NONE;
+		return count === 1 ? passed[0] : TYPE_NONE;
 	}
 
 	/**
@@ -14095,11 +14135,10 @@ export class TypesWalker {
 	 * @param type The tuple as it was written.
 	 * @param parts What each of its elements has become.
 	 * @returns The type ID of the tuple, or of the union of them, or
-	 *      `TYPE_NONE` where no element spreads a tuple, one spread
-	 *      has an optional element — whose lengths the checker lists
-	 *      in an order of its own — a union holds anything but
-	 *      tuples, or the elements come in an order the checker lays
-	 *      out again.
+	 *      `TYPE_NONE` where no element spreads a tuple, a union
+	 *      holds anything but tuples, or the elements come in an
+	 *      order the checker lays out again, as an element that has
+	 *      to be there does after one a spread may leave out.
 	 */
 	#respread(type: number, parts: number[]): number {
 		const builder = this.#builder;
@@ -14169,15 +14208,13 @@ export class TypesWalker {
 			const count = inner === 0 ? 0 : builder.poolCount(inner);
 
 			for (let j = 0; j < count; j++) {
-				if (this.#tupleOptional(spread, innerList, j)) {
-					return TYPE_NONE;
-				}
-
 				elements.push(builder.poolItem(inner, j));
 				markers.push(
 					this.#tupleRest(spread, innerList, j)
 						? TUPLE_ELEMENT_REST
-						: TUPLE_ELEMENT_FIXED,
+						: this.#tupleOptional(spread, innerList, j)
+							? TUPLE_ELEMENT_OPTIONAL
+							: TUPLE_ELEMENT_FIXED,
 				);
 			}
 
