@@ -3157,9 +3157,12 @@ find the record by the name a reference carries — `Array` or
 the file's: through the bases the library writes, and with the
 reference's type arguments in place of the record's type parameters,
 which a record declared more than once has a set of for each
-declaration. A member whose type cannot be written out with the
-arguments, a method with type parameters of its own, is answered as the
-library declares it. A member under a well-known symbol is on the
+declaration. A method with type parameters of its own keeps them, with
+the arguments written in beside them:
+`<U>(callbackfn: (value: string, index: number, array: string[]) => U, thisArg?: any) => U[]`
+for the `map` of a `string[]`. A member whose type cannot be written
+out with the arguments, an intersection, is answered as the library
+declares it. A member under a well-known symbol is on the
 record's list, and a primitive's is read from the library's record of
 its boxing interface, since the buffer made ahead of time for the
 primitives is an object literal's and has no such list.
@@ -3571,8 +3574,11 @@ the instance made, `Box<number>`, against the class's own type parameters
 in the type index. An object type written out is entered member by
 member, where the two list the same members. Then each parameter's type
 is written out with those replaced: a type parameter itself, and one
-inside a reference, an array, a tuple, a union, a callback that has no
-type parameters of its own, or an object type's member.
+inside a reference, an array, a tuple, a union, a callback, or an
+object type's member. A callback with type parameters of its own keeps
+them, `derived()` being asked to give the copy the record's, where
+what each extends and defaults to mentions nothing that is replaced:
+a type parameter's record is not written anew.
 `TypesOverlay.derived()` makes each such type as a copy of the record it
 came from — the same flags, shape, symbol, node, and parameter markers —
 with other types in its list, and the signature the same way, returning

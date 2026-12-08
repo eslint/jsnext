@@ -339,13 +339,13 @@ describe("a property read through type arguments", () => {
 	});
 
 	it("leaves a type it cannot write out with the argument as declared", () => {
-		// A method with type parameters of its own.
+		// A method with type parameters of its own keeps them.
 		expect(
 			property(
 				`class Box<T> { map<U>(f: (x: T) => U): U { return f(null!); } } declare const b: Box<string>; b;`,
 				"map",
 			),
-		).toBe("((T) => U) => U");
+		).toBe("((string) => U) => U");
 
 		// A parameter nothing is inferred for is `unknown`, as the checker has it.
 		expect(

@@ -3106,5 +3106,11 @@
   },
   {
     "main.ts": "class K { k = 1 } declare const text: string; const o = { [text]: new K(), c: (a: string) => 2, d: () => 1 }; o;\nexport {};"
+  },
+  {
+    "main.ts": "interface S<A> { p<U>(a: A, u: U): U; p(a: A): 1; one<U>(a: A, u: U): [A, U]; con<U extends A>(u: U): U; def<U = A>(u: U): U; cb: <V>(v: V) => A; plain<U extends string>(u: U, a: A[]): U }\nclass K<A> { m<U>(a: A, u: U): U { return u; } q<U>(u: U): U; q(a: A): A; q(a: unknown): unknown { return a; } }\ndeclare const s: S<string>; declare const k: K<number>; declare const l: S<\"a\">;\ns.p; s.one; s.con; s.def; s.cb; s.plain; k.m; k.q; l.p; l.one; s.p(\"a\", 1); s.one(\"a\", true); s.cb(1); k.m(1, \"x\"); export {};"
+  },
+  {
+    "main.ts": "declare const list: string[]; declare const m: Map<string, number>; declare const p: Promise<number>;\nlist.map; list.reduce; list.filter; list.flatMap; m.forEach; p.then; list; m; p;\nclass Box<T> { map<U>(f: (x: T) => U): U { return f(null!); } wrap<U extends T>(u: U): U { return u; } } declare const b: Box<string>; b; b.map; b.wrap;\ndeclare function made<T>(f: <V>(v: V) => T): T; made<string>(null!);\nexport {};"
   }
 ]

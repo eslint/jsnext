@@ -528,9 +528,10 @@ export class TypesOverlay extends TypesBufferReader {
 	 * `string[]` or `Box<string>` such a signature takes or returns.
 	 *
 	 * The copy is what the record it is made from is — the same flags,
-	 * shape, symbol, and node, and for a function the same markers — and
-	 * it has no type parameters of its own: the type index names none for
-	 * an ID past the buffer's.
+	 * shape, symbol, and node, and for a function the same markers. It
+	 * has no type parameters of its own unless it is asked to keep the
+	 * record's: a signature whose own are replaced has none left, and
+	 * one read through another's arguments still has its own.
 	 * @param source The ID of the record copied: a function, a reference,
 	 *      an array, or a tuple.
 	 * @param items What its list holds in the copy: the parameters' types,
@@ -538,10 +539,17 @@ export class TypesOverlay extends TypesBufferReader {
 	 * @param second Its second data word in the copy: a function's return
 	 *      type, what a generic alias's arguments make of it, or a
 	 *      tuple's markers.
-	 * @returns The copy's type ID, the same for the same three.
+	 * @param generic Whether the copy keeps the record's type
+	 *      parameters.
+	 * @returns The copy's type ID, the same for the same four.
 	 */
-	derived(source: number, items: readonly number[], second: number): number {
-		const key = `${source}:${items.join(",")}:${second}`;
+	derived(
+		source: number,
+		items: readonly number[],
+		second: number,
+		generic = false,
+	): number {
+		const key = `${source}:${items.join(",")}:${second}${generic ? "<" : ""}`;
 		const known = this.#derived.get(key);
 
 		if (known !== undefined) {
@@ -575,6 +583,10 @@ export class TypesOverlay extends TypesBufferReader {
 
 		if (markers !== 0) {
 			this.#markers.set(type, markers);
+		}
+
+		if (generic) {
+			this.#parameters.set(type, this.typeParameters(source));
 		}
 
 		this.#derived.set(key, type);

@@ -691,11 +691,12 @@ const j: string = query(s, Thing);`;
 				"query(s, Thing)",
 			),
 		).toEqual([
-			// An object type is written out, and the rest is not.
+			// An object type is written out, and so is a function with
+			// type parameters of its own. The rest is not.
 			"({ value: string }) => string",
 			"(keyof T) => T",
 			"(T & { a: 1 }) => T",
-			"((V) => T) => T",
+			"((V) => string) => string",
 			"({}) => T",
 			"((unknown) => x is T) => T",
 			"(`a${T}`) => T",
@@ -774,7 +775,7 @@ const g: string = gen<string>(a);`;
 			"(string) => [string | undefined, string]",
 			"(T, T | E | undefined) => T",
 			"(W<string>) => string",
-			"((V, T) => void) => T",
+			"((V, string) => void) => string",
 		]);
 	});
 

@@ -290,13 +290,27 @@ lit.m; u.m; n.m; r.m; k.m; export {};`),
 			"{ (number): 2; (5): 1; } / { (number): 2; (5): 1; }",
 		]);
 
-		// As declared where a signature has type parameters of its own.
+		// A signature with type parameters of its own keeps them.
 		expect(
-			typed(`interface S<A> { p<U>(a: A, u: U): U; p(a: A): 1 }
-declare const s: S<string>;
-s.p; export {};`),
+			typed(`interface S<A> { p<U>(a: A, u: U): U; p(a: A): 1; one<U>(a: A, u: U): [A, U]; cb: <V>(v: V) => A }
+class K<A> { q<U>(u: U): U; q(a: A): A; q(a: unknown): unknown { return a; } }
+declare const s: S<string>; declare const k: K<number>;
+s.p; s.one; s.cb; k.q; export {};`),
 		).toEqual([
-			"{ (string, U): U; (string): 1; } / { (A, U): U; (A): 1; }",
+			"{ (string, U): U; (string): 1; } / { (string, U): U; (string): 1; }",
+			"(string, U) => [string, U] / (string, U) => [string, U]",
+			"(V) => string / (V) => string",
+			"{ (U): U; (number): number; } / { (U): U; (number): number; }",
+		]);
+
+		// Not where one of its own extends or defaults to one replaced.
+		expect(
+			typed(`interface S<A> { con<U extends A>(u: U, a: A): U; def<U = A>(u: U, a: A): U }
+declare const s: S<string>;
+s.con; s.def; export {};`),
+		).toEqual([
+			"(U, string) => U / (U, A) => U",
+			"(U, string) => U / (U, A) => U",
 		]);
 	});
 

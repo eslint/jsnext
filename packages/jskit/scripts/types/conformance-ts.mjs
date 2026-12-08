@@ -1540,8 +1540,15 @@ function gradeMadeSignature(parameters, returns, call, checker) {
 			continue;
 		}
 
+		/*
+		 * A callback with type parameters of its own is printed with
+		 * their list by the checker, `<V>(v: V) => string`, and
+		 * without by the analysis.
+		 */
 		const ours = canonical(parameters[i]);
-		const expected = canonical(theirs[i]);
+		const expected = canonical(
+			theirs[i].replace(/<(?:[^<>()]|<[^<>()]*>)*>(?=\()/gu, ""),
+		);
 
 		if (ours === expected) {
 			continue;

@@ -167,9 +167,9 @@ describe("a member of a type of the standard library", () => {
 	it("is answered as declared where the argument cannot be written in", () => {
 		const { queries } = typesOf(CODE);
 
-		// A method with type parameters of its own.
+		// A method with type parameters of its own keeps them.
 		expect(memberOf(queries, CODE, "list", "map")).toBe(
-			"((T, number, T[]) => U, any) => U[]",
+			"((string, number, string[]) => U, any) => U[]",
 		);
 	});
 

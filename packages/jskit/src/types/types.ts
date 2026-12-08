@@ -12816,16 +12816,32 @@ export class Types<TNode extends number = number> {
 				return type;
 			}
 
-			// A callback with type parameters of its own is not written out.
-			return buffer.typeParameters(type) === 0
-				? buffer.derived(
-						type,
-						typeof parameters === "number"
-							? buffer.listItems(parameters)
-							: parameters,
-						returns,
-					)
-				: UNSUBSTITUTED;
+			/*
+			 * One with type parameters of its own keeps them, where
+			 * what each extends and defaults to mentions nothing that
+			 * is replaced: the parameter's record is not written anew.
+			 */
+			const generic = buffer.listItems(buffer.typeParameters(type));
+
+			for (let i = 1; i < generic.length; i++) {
+				if (
+					buffer.typeField(generic[i], TY_FLAGS) !==
+						TYF_TYPE_PARAMETER ||
+					!kept(buffer.typeField(generic[i], TY_DATA0)) ||
+					!kept(buffer.typeField(generic[i], TY_DATA1))
+				) {
+					return UNSUBSTITUTED;
+				}
+			}
+
+			return buffer.derived(
+				type,
+				typeof parameters === "number"
+					? buffer.listItems(parameters)
+					: parameters,
+				returns,
+				generic.length !== 0,
+			);
 		}
 
 		// A class or an interface mentions its own parameters and no other.

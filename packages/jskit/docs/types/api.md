@@ -616,9 +616,12 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       `S<string>` declared `m(a: A): 1; m(a: number): 2`, and
       `{ (a: "a"): 1; (a: number): 2 }` for that of an `S<"a">`:
       the signatures keep the order they are declared in whatever
-      the argument makes of a parameter. A type the queries do not
-      write out with the argument — a method with type parameters of
-      its own, an intersection — is answered as declared.
+      the argument makes of a parameter. A signature with type
+      parameters of its own keeps them,
+      `{ <U>(a: string, u: U): U; (a: string): 1 }`, unless one of
+      them extends or defaults to a parameter that is replaced. A
+      type the queries do not write out with the argument — such a
+      signature, an intersection — is answered as declared.
       A primitive has the members of the
       interface the standard library boxes it as: `toUpperCase` on a
       `string`, a string literal, or a template literal type answers
@@ -776,7 +779,7 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       type parameter a parameter mentions is still not known — one
       behind a union, a rest parameter, or a callback, or handed a
       name whose type is a literal — and where a parameter's type mentions one inside an
-      intersection, a conditional or mapped type, a generic callback,
+      intersection, a conditional or mapped type,
       or an object type that is called, the answer is the signature as declared, which
       still mentions its type parameters. So is the answer for a
       signature that returns a type predicate about a type parameter,
