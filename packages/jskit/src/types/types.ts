@@ -8612,6 +8612,108 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
+	 * The type of a property of an object literal that is a function
+	 * the checker and the record are known to write alike: one with no
+	 * parameter and no type parameter that returns a built-in type,
+	 * `() => number`. Such a function is a subtype of no primitive and
+	 * of no array, and none is one of it.
+	 * @param value The node index of the property's value.
+	 * @returns The function's type ID, or `VALUE_FUNCTION` for any
+	 *      other function.
+	 */
+	#functionValue(value: number): number {
+		const buffer = this.#buffer;
+		const type = buffer.typeOfNode(typeNodeHandle(this.#reader, value));
+
+		return this.#isBareFunction(type) ? type : VALUE_FUNCTION;
+	}
+
+	/**
+	 * Whether a type is a function `#functionValue()` answers with.
+	 * @param type The type ID.
+	 * @returns `true` when it is.
+	 */
+	#isBareFunction(type: number): boolean {
+		const buffer = this.#buffer;
+
+		if (
+			type < TYPE_INTRINSIC_COUNT ||
+			buffer.typeField(type, TY_FLAGS) !== TYF_OBJECT ||
+			buffer.typeField(type, TY_SHAPE) !== TYS_FUNCTION ||
+			buffer.listCount(buffer.typeField(type, TY_DATA0)) !== 0 ||
+			buffer.typeParameters(type) !== 0
+		) {
+			return false;
+		}
+
+		const returned = buffer.typeField(type, TY_DATA1);
+
+		return returned !== TYPE_NONE && returned < TYPE_INTRINSIC_COUNT;
+	}
+
+	/**
+	 * Whether a class or an interface and an array are subtypes neither
+	 * of the other, so that a union keeps both: `number[] | C`. An
+	 * array is no subtype of one that declares a member an array lacks
+	 * and has to have, and one that extends nothing and declares no
+	 * `length` is no subtype of an array.
+	 * @param type The type ID, of the declaration or a reference to it.
+	 * @returns `true` when neither is; `false` where that is not known.
+	 */
+	#isApartFromArrays(type: number): boolean {
+		const buffer = this.#buffer;
+		const record = this.#resolved(type);
+
+		if (
+			record < TYPE_INTRINSIC_COUNT ||
+			(buffer.typeField(record, TY_SHAPE) &
+				(TYS_CLASS | TYS_INTERFACE)) ===
+				0 ||
+			this.#isDeclaredApart(record)
+		) {
+			return false;
+		}
+
+		const records = this.#declarationsOf(record);
+		const bases = this.#basesOf(record);
+		const array = this.#libArrayMembers("Array");
+
+		if (
+			records === null ||
+			records.length !== 1 ||
+			bases === null ||
+			bases.length !== 0 ||
+			array === null
+		) {
+			return false;
+		}
+
+		const first = buffer.typeField(record, TY_MEMBER_FIRST);
+		const count = buffer.typeField(record, TY_MEMBER_COUNT);
+		let own = false;
+
+		for (let member = first; member < first + count; member++) {
+			const flags = buffer.memberField(member, TM_FLAGS);
+
+			if ((flags & TMF_STATIC) !== 0) {
+				continue;
+			}
+
+			const name = buffer.string(buffer.memberField(member, TM_NAME));
+
+			if (name === "length") {
+				return false;
+			}
+
+			own ||=
+				(flags & TMF_OPTIONAL) === 0 &&
+				array.names.indexOf(name) === -1;
+		}
+
+		return own;
+	}
+
+	/**
 	 * The primitive an array that can be written to is an array of:
 	 * `number` for a `number[]`. Such an array is a subtype of no
 	 * primitive and of no other such array, and none is one of it, so
@@ -8948,6 +9050,7 @@ export class Types<TNode extends number = number> {
 		let object = TYPE_NONE;
 		let array = TYPE_NONE;
 		let empty = TYPE_NONE;
+		let callable = TYPE_NONE;
 		let reduced = true;
 		let plain = false;
 
@@ -8958,6 +9061,25 @@ export class Types<TNode extends number = number> {
 			}
 
 			if (types[i] < TYPE_INTRINSIC_COUNT) {
+				continue;
+			}
+
+			/*
+			 * A function with no parameter stands beside the primitives
+			 * and an array. Two that return the same are one type, and
+			 * two that do not may be a subtype one of the other, as any
+			 * is of one that returns nothing.
+			 */
+			if (this.#isBareFunction(types[i])) {
+				reduced &&=
+					callable === TYPE_NONE ||
+					this.#buffer.typeField(callable, TY_DATA1) ===
+						this.#buffer.typeField(types[i], TY_DATA1);
+
+				if (callable === TYPE_NONE) {
+					callable = types[i];
+				}
+
 				continue;
 			}
 
@@ -9018,6 +9140,9 @@ export class Types<TNode extends number = number> {
 			object = record;
 		}
 
+		// A function is a subtype of an object type with no member.
+		reduced &&= callable === TYPE_NONE || object === TYPE_NONE;
+
 		// Object literals written unlike are read together.
 		const widened =
 			reduced && records.length > 1
@@ -9045,13 +9170,20 @@ export class Types<TNode extends number = number> {
 			ordered = [empty];
 		} else if (
 			!reduced ||
-			(array !== TYPE_NONE && object !== TYPE_NONE && !plain)
+			(array !== TYPE_NONE &&
+				object !== TYPE_NONE &&
+				!plain &&
+				!this.#isApartFromArrays(object))
 		) {
 			return null;
 		} else {
 			// An array is made before the literals are widened.
 			if (array !== TYPE_NONE) {
 				ordered.push(array);
+			}
+
+			if (callable !== TYPE_NONE) {
+				ordered.push(callable);
 			}
 
 			if (widened !== null) {
@@ -9387,6 +9519,10 @@ export class Types<TNode extends number = number> {
 					reader.field(property, NODE_B),
 					property,
 				);
+
+				if (value === VALUE_FUNCTION) {
+					value = this.#functionValue(reader.field(property, NODE_B));
+				}
 
 				if (
 					value === TYPE_NONE &&

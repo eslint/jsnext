@@ -1131,7 +1131,15 @@ TNext>` for a `Generator<number>`. A base that is an array is
           instances itself, since every primitive is a subtype of one
           with none and the union drops it. What `new` makes of a
           class with a name and no type parameters is read as its
-          instance. A property
+          instance. Beside an array of one primitive it is listed
+          where neither can be a subtype of the other,
+          `number[] | C` for `{ [text]: [1], a: new C() }`: it
+          extends nothing, declares no `length`, and declares a
+          member an array lacks. A function with no parameter that
+          returns a built-in type is listed beside the primitives
+          and such an array, `number | (() => number)` for
+          `{ [text]: 1, a: () => 1 }`, and two that return the same
+          are listed once. A property
           that is the empty object literal needs no comparing: every
           type but `null` and `undefined` is a subtype of `{}`, so
           `{ [count]: 1, 5: {} }` answers `{}`, beside functions and

@@ -14,6 +14,8 @@ class None {} class Stat { static s = 1 } class Sub extends C {}
 declare const x: A; declare const y: A; declare const e: E; declare const p: C;
 declare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;
 declare const lit: 1;
+interface Len { length: number; l: 1 } interface Opt { o?: 1 } interface Pusher { push(): void }
+declare const len: Len; declare const opt: Opt; declare const pusher: Pusher;
 `;
 
 /**
@@ -78,7 +80,7 @@ describe("an object literal's index signature", () => {
 		]);
 
 		// A value under a symbol that is not known leaves the string's typed.
-		expect(indexesOf(`{ [k]: 1, [s]: () => 1 }`)).toEqual([
+		expect(indexesOf(`{ [k]: 1, [s]: (a: string) => 1 }`)).toEqual([
 			"[string]: number",
 			"[symbol]: ?",
 		]);
@@ -142,7 +144,6 @@ describe("an object literal's index signature", () => {
 		expect(indexesOf(`{ [k]: new Sub(), b: 1 }`)).toEqual(["[string]: ?"]);
 		expect(indexesOf(`{ [k]: x, b: e }`)).toEqual(["[string]: ?"]);
 		expect(indexesOf(`{ [k]: x, b: p }`)).toEqual(["[string]: ?"]);
-		expect(indexesOf(`{ [k]: x, b: [1] }`)).toEqual(["[string]: ?"]);
 		expect(indexesOf(`{ [k]: x, b: { a: 1 } }`)).toEqual(["[string]: ?"]);
 		expect(indexesOf(`{ [k]: b1, b: b3 }`)).toEqual(["[string]: ?"]);
 
@@ -660,8 +661,97 @@ describe("an object literal's index signature", () => {
 		// An array of one primitive is a subtype of `{}` like any other.
 		expect(indexesOf(`{ [k]: {}, z: [1] }`)).toEqual(["[string]: {}"]);
 
-		// A function beside anything but `{}` is compared by the checker.
-		expect(indexesOf(`{ [k]: 1, y: () => 1 }`)).toEqual(["[string]: ?"]);
-		expect(indexesOf(`{ [k]: () => 1 }`)).toEqual(["[string]: ?"]);
+		// A function with a parameter is written as the checker writes
+		// it nowhere here, and two may be a subtype one of the other.
+		for (const literal of [
+			`{ [k]: 1, y: (a: string) => a }`,
+			`{ [k]: 1, y: () => 1, z: () => "s" }`,
+			`{ [k]: 1, y: () => 1, z: () => {} }`,
+			`{ [k]: 1, y: async () => 1 }`,
+			`{ [k]: 1, y: <T,>() => 1 }`,
+			`{ [k]: 1, y: (): 1 => 1 }`,
+		]) {
+			expect(indexesOf(literal)).toEqual(["[string]: ?"]);
+		}
+
+		// A function is a subtype of an object type with no member.
+		expect(indexesOf(`{ [k]: 1, y: () => 1, z: p }`)).toEqual([
+			"[string]: ?",
+		]);
+		expect(indexesOf(`{ [k]: () => 1, z: new None() }`)).toEqual([
+			"[string]: ?",
+		]);
+	});
+
+	it("lists a function with no parameter beside the primitives", () => {
+		expect(indexesOf(`{ [k]: 1, y: () => 1 }`)).toEqual([
+			"[string]: number | (() => number)",
+		]);
+		expect(indexesOf(`{ [k]: () => 1 }`)).toEqual([
+			"[string]: () => number",
+		]);
+		expect(indexesOf(`{ [k]: "a", y: function () { return 1; } }`)).toEqual(
+			["[string]: string | (() => number)"],
+		);
+		expect(indexesOf(`{ [k]: 1, y() {} }`)).toEqual([
+			"[string]: number | (() => void)",
+		]);
+
+		// Two that return the same are one type.
+		expect(indexesOf(`{ [k]: 1, y: () => 1, z: () => 2 }`)).toEqual([
+			"[string]: number | (() => number)",
+		]);
+
+		// After an array, and before `null` and `undefined`.
+		expect(indexesOf(`{ [k]: [1], y: () => "s" }`)).toEqual([
+			"[string]: number[] | (() => string)",
+		]);
+		expect(indexesOf(`{ [k]: null, y: () => true, z: undefined }`)).toEqual(
+			["[string]: (() => boolean) | null | undefined"],
+		);
+
+		// Under a number and under a symbol as under a string.
+		expect(indexesOf(`{ [n]: () => 1, 0: 2, z: "x" }`)).toEqual([
+			"[number]: number | (() => number)",
+		]);
+		expect(indexesOf(`{ [k]: 1, [s]: () => 1 }`)).toEqual([
+			"[string]: number",
+			"[symbol]: () => number",
+		]);
+
+		// Beside `{}` it is a subtype of that, as it was.
+		expect(indexesOf(`{ [k]: 1, y: () => 1, z: {} }`)).toEqual([
+			"[string]: {}",
+		]);
+	});
+
+	it("lists a class or an interface beside an array neither is a subtype of", () => {
+		expect(indexesOf(`{ [k]: [1], z: new C() }`)).toEqual([
+			"[string]: number[] | C",
+		]);
+		expect(indexesOf(`{ [k]: x, b: ["a"] }`)).toEqual([
+			"[string]: string[] | A",
+		]);
+		expect(indexesOf(`{ [k]: [1], z: p, b: 2, c: null }`)).toEqual([
+			"[string]: number | number[] | C | null",
+		]);
+
+		/*
+		 * Not one an array may be a subtype of, which declares nothing
+		 * an array lacks, nor one that may be a subtype of an array,
+		 * which extends something or declares a `length`.
+		 */
+		for (const literal of [
+			`{ [k]: [1], z: e }`,
+			`{ [k]: [1], z: new None() }`,
+			`{ [k]: [1], z: new Stat() }`,
+			`{ [k]: [1], z: new Sub() }`,
+			`{ [k]: [1], z: len }`,
+			`{ [k]: [1], z: opt }`,
+			`{ [k]: [1], z: pusher }`,
+			`{ [k]: [1], z: p, b: x }`,
+		]) {
+			expect(indexesOf(literal)).toEqual(["[string]: ?"]);
+		}
 	});
 });

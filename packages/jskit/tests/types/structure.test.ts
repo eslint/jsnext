@@ -564,8 +564,12 @@ quoted; written; named; keyed; escaped; method; literal; object; all; under; cal
 
 		// One whose name or type is not told leaves the signature untyped.
 		expect(indexesAt(code, "escaped;")).toEqual(["[number]: unknown"]);
-		expect(indexesAt(code, "method;")).toEqual(["[number]: unknown"]);
 		expect(indexesAt(code, "literal;")).toEqual(["[number]: unknown"]);
+
+		// A method with no parameter is a function the union lists.
+		expect(indexesAt(code, "method;")).toEqual([
+			"[number]: number | (() => void)",
+		]);
 
 		// Every one of those is a subtype of `{}`.
 		expect(indexesAt(code, "object;")).toEqual([
@@ -582,7 +586,9 @@ quoted; written; named; keyed; escaped; method; literal; object; all; under; cal
 		expect(indexesAt(code, "under;")).toEqual([
 			"[symbol]: string | number",
 		]);
-		expect(indexesAt(code, "called;")).toEqual(["[symbol]: unknown"]);
+		expect(indexesAt(code, "called;")).toEqual([
+			"[symbol]: number | (() => void)",
+		]);
 	});
 
 	it("types the index signature a computed key makes by the properties", () => {
@@ -613,15 +619,13 @@ one; same; every; method; getter; named; declared; nothing; list; symbol; negati
 		]);
 
 		// A property that is none of those, or may be widened or kept.
-		for (const name of [
-			"method",
-			"getter",
-			"named",
-			"declared",
-			"negative",
-		]) {
+		for (const name of ["getter", "named", "declared", "negative"]) {
 			expect(indexesAt(code, `${name};`)).toEqual(["[string]: unknown"]);
 		}
+
+		expect(indexesAt(code, "method;")).toEqual([
+			"[string]: number | (() => void)",
+		]);
 
 		// An array of one primitive stands beside the primitives.
 		expect(indexesAt(code, "list;")).toEqual([
@@ -696,8 +700,7 @@ tuple; kept; widened; mixed; hole; none; nested; spread; object; method; getter;
 		/*
 		 * Two arrays are listed in the order the checker made them in; a
 		 * `number[]` is a subtype of a read-only one; a tuple, a kept
-		 * literal, a hole, and a union are no array of one primitive; and
-		 * an object type beside an array is compared by structure.
+		 * literal, a hole, and a union are no array of one primitive.
 		 */
 		for (const name of [
 			"two",
@@ -710,12 +713,16 @@ tuple; kept; widened; mixed; hole; none; nested; spread; object; method; getter;
 			"none",
 			"nested",
 			"spread",
-			"object",
-			"method",
 			"getter",
 		]) {
 			expect(indexesAt(code, `${name};`)).toEqual(["[string]: unknown"]);
 		}
+
+		// A class with a member no array has, and a method beside both.
+		expect(indexesAt(code, "object;")).toEqual(["[string]: number[] | K"]);
+		expect(indexesAt(code, "method;")).toEqual([
+			"[string]: number | number[] | (() => void)",
+		]);
 	});
 
 	it("lists what an object literal spreads in of a class's instance", () => {
