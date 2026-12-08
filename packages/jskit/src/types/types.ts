@@ -8664,6 +8664,8 @@ export class Types<TNode extends number = number> {
 	 * type: the same parameters, each required, optional, or a rest as
 	 * the other's is, and the same type returned. Two that differ may
 	 * be a subtype one of the other, as one with fewer parameters is.
+	 * Two arrays of one primitive are the same type wherever each is
+	 * written, which is what two rest parameters alike are.
 	 * @param first The type ID of one.
 	 * @param second The type ID of the other.
 	 * @returns `true` when they are.
@@ -8692,7 +8694,10 @@ export class Types<TNode extends number = number> {
 				(mine !== other &&
 					(this.#optionalPrimitive(mine) === TYPE_NONE ||
 						this.#optionalPrimitive(mine) !==
-							this.#optionalPrimitive(other)))
+							this.#optionalPrimitive(other)) &&
+					(this.#primitiveArray(mine) === TYPE_NONE ||
+						this.#primitiveArray(mine) !==
+							this.#primitiveArray(other)))
 			) {
 				return false;
 			}
@@ -8745,8 +8750,14 @@ export class Types<TNode extends number = number> {
 	 * has to be there, `(a?: number) => 1` of `(a: number) => 1`, and
 	 * not the other way. That is said only of a primitive's parameter,
 	 * which `undefined` is no part of, as `#optionalPrimitive()` reads
-	 * it. Neither has a rest parameter,
-	 * which the checker counts another way.
+	 * it.
+	 *
+	 * The second may end in a rest parameter of one primitive, which
+	 * stands for every parameter the first has from there on: each is
+	 * that primitive's, optional or not, so `(a: number) => 1` and
+	 * `() => 1` are subtypes of `(...a: number[]) => 1`. The first
+	 * has none, since the checker counts one that has as taking more
+	 * than any that has not, and two that both have one another way.
 	 * @param first The type ID of the one with no more.
 	 * @param second The type ID of the other.
 	 * @returns `true` when it is, and `false` where it is not or that
@@ -8757,17 +8768,39 @@ export class Types<TNode extends number = number> {
 		const ours = buffer.typeField(first, TY_DATA0);
 		const theirs = buffer.typeField(second, TY_DATA0);
 		const count = buffer.listCount(ours);
-		const longer = buffer.listCount(theirs);
+		const written = buffer.listCount(theirs);
+
+		// What the second's rest parameter is an array of, where it has one.
+		const rest =
+			written !== 0 &&
+			this.#parameterMarker(second, written - 1) === PARAMETER_REST
+				? this.#primitiveArray(buffer.listItem(theirs, written - 1))
+				: TYPE_NONE;
+		const longer = rest === TYPE_NONE ? written : written - 1;
 
 		if (
-			count > longer ||
+			(rest === TYPE_NONE && count > longer) ||
 			buffer.typeField(first, TY_DATA1) !==
 				buffer.typeField(second, TY_DATA1)
 		) {
 			return false;
 		}
 
-		let differs = count < longer;
+		let differs = count < longer || rest !== TYPE_NONE;
+
+		// Each the rest parameter stands for is one of its elements.
+		for (let i = longer; i < count; i++) {
+			const marker = this.#parameterMarker(first, i);
+			const mine = buffer.listItem(ours, i);
+
+			if (
+				(marker !== PARAMETER_REQUIRED &&
+					marker !== PARAMETER_OPTIONAL) ||
+				(mine !== rest && this.#optionalPrimitive(mine) !== rest)
+			) {
+				return false;
+			}
+		}
 
 		for (let i = 0; i < longer; i++) {
 			const theirMarker = this.#parameterMarker(second, i);

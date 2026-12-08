@@ -666,7 +666,7 @@ describe("an object literal's index signature", () => {
 		// Two functions may be a subtype one of the other.
 		for (const literal of [
 			`{ [k]: 1, y: (a: string) => 1, z: (a: number, b: number) => 1 }`,
-			`{ [k]: 1, y: () => 1, z: (...a: number[]) => 1 }`,
+			`{ [k]: 1, y: (...b: number[]) => 1, z: (a: number, ...c: number[]) => 1 }`,
 			`{ [k]: 1, y: () => 1, z: (a: number) => "s" }`,
 			`{ [k]: 1, y: (a: string) => 1, z: (a: number) => 1 }`,
 			`{ [k]: 1, y: (a) => 1 }`,
@@ -828,9 +828,58 @@ describe("an object literal's index signature", () => {
 		for (const literal of [
 			`{ [k]: 1, c: (a: number) => 2, e: (a?: number, b?: string) => 3 }`,
 			`{ [k]: 1, c: (a: string) => 2, e: (a?: number) => 3 }`,
-			`{ [k]: 1, c: () => 2, e: (...a: number[]) => 3 }`,
-			`{ [k]: 1, c: (a: number) => 2, e: (...a: number[]) => 3 }`,
 			`{ [k]: 1, c: (a: C) => 2, e: (a?: C) => 3 }`,
+		]) {
+			expect(indexesOf(literal), literal).toEqual(["[string]: ?"]);
+		}
+	});
+
+	it("lists the one with a rest parameter that stands for the other's", () => {
+		// Every parameter the other has is one of the rest's elements.
+		for (const literal of [
+			`{ [k]: 1, c: () => 2, e: (...a: number[]) => 3 }`,
+			`{ [k]: 1, e: (...a: number[]) => 3, c: () => 2 }`,
+			`{ [k]: 1, c: (a: number) => 2, e: (...a: number[]) => 3 }`,
+			`{ [k]: 1, c: (a?: number) => 2, e: (...a: number[]) => 3 }`,
+			`{ [k]: 1, c: () => 2, d: (a: number, b: number) => 2, e: (...a: number[]) => 3 }`,
+			`{ [k]: 1, e: (...a: number[]) => 3, c: () => 2, d: (a: number) => 2 }`,
+			`{ [k]: 1, e: (...a: number[]) => 3, f: (...b: number[]) => 4 }`,
+		]) {
+			expect(indexesOf(literal), literal).toEqual([
+				"[string]: number | ((number[]) => number)",
+			]);
+		}
+
+		// The ones before it are compared as any others are.
+		for (const literal of [
+			`{ [k]: 1, c: (a: number, b: number) => 2, e: (x: number, ...a: number[]) => 3 }`,
+			`{ [k]: 1, c: (a?: number) => 2, e: (x: number, ...a: number[]) => 3 }`,
+			`{ [k]: 1, e: (x: number, ...a: number[]) => 3, c: () => 2 }`,
+		]) {
+			expect(indexesOf(literal), literal).toEqual([
+				"[string]: number | ((number, number[]) => number)",
+			]);
+		}
+
+		expect(
+			indexesOf(
+				`{ [k]: 1, c: (a: number) => 2, e: (x: number, y: number, ...a: number[]) => 3 }`,
+			),
+		).toEqual([
+			"[string]: number | ((number, number, number[]) => number)",
+		]);
+	});
+
+	it("is not known beside a rest parameter that stands for another type", () => {
+		for (const literal of [
+			`{ [k]: 1, c: (a: string) => 2, e: (...a: number[]) => 3 }`,
+			`{ [k]: 1, c: (a: number, b: string) => 2, e: (x: number, ...a: number[]) => 3 }`,
+			`{ [k]: 1, c: (a: number) => 2, e: (x?: number, ...a: number[]) => 3 }`,
+			`{ [k]: 1, c: () => "x", e: (...a: number[]) => 3 }`,
+			`{ [k]: 1, e: (...a: number[]) => 3, f: (x: number, ...b: number[]) => 4 }`,
+			`{ [k]: 1, f: (x: number, ...b: number[]) => 4, e: (...a: number[]) => 3 }`,
+			`{ [k]: 1, c: () => 2, e: (...a: (number | string)[]) => 3 }`,
+			`{ [k]: 1, c: (a: C) => 2, e: (...a: C[]) => 3 }`,
 		]) {
 			expect(indexesOf(literal), literal).toEqual(["[string]: ?"]);
 		}

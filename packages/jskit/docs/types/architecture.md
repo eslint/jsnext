@@ -3312,7 +3312,13 @@ difference from the syntax tree and the library's buffer, and answer
       subtype's where the second's has to be there, since its type
       has `undefined` in it, so `(a: number) => number` alone is
       listed beside an `(a?: number) => number`, and that only for a
-      primitive's parameter. A rest parameter is left to the checker.
+      primitive's parameter. The wider of the two may end in a rest
+      parameter of one primitive, which stands for every parameter the
+      other has from there on, so `(...a: number[]) => number` alone
+      is listed beside a `() => number` and an
+      `(a: number) => number`; one with a rest parameter is a
+      subtype of none without, and two that both have one are left to
+      the checker unless they are written alike.
       Two that differ otherwise are left to the checker. A function
       stands beside a class or an interface too,
       `C | (() => number)`, where that has one declaration, extends

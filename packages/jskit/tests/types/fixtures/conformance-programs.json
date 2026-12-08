@@ -3401,5 +3401,11 @@
   },
   {
     "main.ts": "interface Named { name: string }\ninterface First extends Iterable<string>, Array<string> {}\ninterface Local extends Named, Array<string> {}\ninterface Like extends ArrayLike<string | number>, Array<string> {}\ninterface Sub extends Named, First {}\ndeclare const a: [0, ...First];\ndeclare const b: [0, ...Local];\ndeclare const c: [0, ...Like];\ndeclare const d: [0, ...Sub];\nconst a1 = a[1]; const b1 = b[1]; const c1 = c[1]; const d1 = d[1];\na1; b1; c1; d1;"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst a = { [text]: 1, c: () => 2, e: (...a: number[]) => 3 };\nconst b = { [text]: 1, e: (...a: number[]) => 3, c: (a?: number) => 2, d: (a: number, b: number) => 2 };\nconst c = { [text]: 1, c: (a: number, b: number) => 2, e: (x: number, ...a: number[]) => 3 };\nconst d = { [text]: 1, e: (...a: string[]) => 3, f: (...b: string[]) => 4 };\na; b; c; d; a[text]; b[text]; c[text]; d[text];"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst a = { [text]: 1, c: (a: string) => 2, e: (...a: number[]) => 3 };\nconst b = { [text]: 1, c: (a: number) => 2, e: (x?: number, ...a: number[]) => 3 };\nconst c = { [text]: 1, e: (...a: number[]) => 3, f: (x: number, ...b: number[]) => 4 };\nconst d = { [text]: 1, c: () => 'x', e: (...a: number[]) => 3 };\na; b; c; d; a[text]; b[text]; c[text]; d[text];"
   }
 ]
