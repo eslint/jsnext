@@ -668,8 +668,6 @@ describe("an object literal's index signature", () => {
 			`{ [k]: 1, y: (a: string) => 1, z: (a: number, b: number) => 1 }`,
 			`{ [k]: 1, y: () => 1, z: (...a: number[]) => 1 }`,
 			`{ [k]: 1, y: () => 1, z: (a: number) => "s" }`,
-			`{ [k]: 1, y: (a: string) => 1, z: (a?: string) => 1 }`,
-			`{ [k]: 1, y: (a: string) => 1, z: (a: string, b?: number) => 1 }`,
 			`{ [k]: 1, y: (a: string) => 1, z: (a: number) => 1 }`,
 			`{ [k]: 1, y: (a) => 1 }`,
 			`{ [k]: 1, y: (a = 1) => a }`,
@@ -780,6 +778,62 @@ describe("an object literal's index signature", () => {
 		expect(
 			indexesOf(`{ [k]: new C(), c: (a: string) => 2, d: () => 1 }`),
 		).toEqual(["[string]: C | ((string) => number)"]);
+	});
+
+	it("lists the one of two functions an optional parameter makes the wider", () => {
+		// One with no parameter is a subtype of one that may take one.
+		expect(
+			indexesOf(`{ [k]: 1, c: () => 2, e: (a?: number) => 3 }`),
+		).toEqual(["[string]: number | ((number | undefined) => number)"]);
+		expect(
+			indexesOf(`{ [k]: 1, e: (a?: number) => 3, c: () => 2 }`),
+		).toEqual(["[string]: number | ((number | undefined) => number)"]);
+
+		// One that may leave it out is a subtype of one that may not.
+		expect(
+			indexesOf(`{ [k]: 1, c: (a: number) => 2, e: (a?: number) => 3 }`),
+		).toEqual(["[string]: number | ((number) => number)"]);
+		expect(
+			indexesOf(`{ [k]: 1, c: (a?: number) => 2, e: (a: number) => 3 }`),
+		).toEqual(["[string]: number | ((number) => number)"]);
+
+		// The longer of two, whatever each may leave out.
+		expect(
+			indexesOf(
+				`{ [k]: 1, c: () => 2, e: (a: number, b?: string) => 3 }`,
+			),
+		).toEqual([
+			"[string]: number | ((number, string | undefined) => number)",
+		]);
+
+		// Two written alike are one type.
+		expect(
+			indexesOf(`{ [k]: 1, c: (a?: number) => 2, e: (a?: number) => 3 }`),
+		).toEqual(["[string]: number | ((number | undefined) => number)"]);
+		expect(
+			indexesOf(
+				`{ [k]: 1, c: (a?: number) => 2, e: (a?: number, b?: string) => 3 }`,
+			),
+		).toEqual([
+			"[string]: number | ((number | undefined, string | undefined) => number)",
+		]);
+		expect(
+			indexesOf(
+				`{ [k]: 1, c: (a?: number) => 2, e: (a: number, b: string) => 3, f: () => 4 }`,
+			),
+		).toEqual(["[string]: number | ((number, string) => number)"]);
+	});
+
+	it("is not known for two functions neither of which is the wider", () => {
+		for (const literal of [
+			`{ [k]: 1, c: (a: number) => 2, e: (a?: number, b?: string) => 3 }`,
+			`{ [k]: 1, c: (a: string) => 2, e: (a?: number) => 3 }`,
+			`{ [k]: 1, c: () => 2, e: (...a: number[]) => 3 }`,
+			`{ [k]: 1, c: (a: number) => 2, e: (...a: number[]) => 3 }`,
+			`{ [k]: 1, c: (a: C) => 2, e: (a?: C) => 3 }`,
+		]) {
+			expect(indexesOf(literal), literal).toEqual(["[string]: ?"]);
+		}
 	});
 
 	it("lists a function with no parameter beside the primitives", () => {

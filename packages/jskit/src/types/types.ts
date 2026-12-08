@@ -115,6 +115,7 @@ import {
 	EX_TYPE,
 	EX_VALUE,
 	NT_NODE,
+	PARAMETER_OPTIONAL,
 	PARAMETER_REQUIRED,
 	PARAMETER_REST,
 	PARAMETER_THIS,
@@ -8682,10 +8683,16 @@ export class Types<TNode extends number = number> {
 		}
 
 		for (let i = 0; i < count; i++) {
+			const mine = buffer.listItem(ours, i);
+			const other = buffer.listItem(theirs, i);
+
 			if (
-				buffer.listItem(ours, i) !== buffer.listItem(theirs, i) ||
 				this.#parameterMarker(first, i) !==
-					this.#parameterMarker(second, i)
+					this.#parameterMarker(second, i) ||
+				(mine !== other &&
+					(this.#optionalPrimitive(mine) === TYPE_NONE ||
+						this.#optionalPrimitive(mine) !==
+							this.#optionalPrimitive(other)))
 			) {
 				return false;
 			}
@@ -8695,14 +8702,55 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
+	 * The primitive an optional parameter's type is a union of with
+	 * `undefined`: the `number` of an `(a?: number) => 1`, whose
+	 * parameter is recorded as `number | undefined`.
+	 * @param type The parameter's type ID.
+	 * @returns The primitive's type ID, or `TYPE_NONE` for any other
+	 *      type.
+	 */
+	#optionalPrimitive(type: number): number {
+		if (
+			type < TYPE_INTRINSIC_COUNT ||
+			(this.#buffer.typeField(type, TY_FLAGS) & TYF_UNION) === 0
+		) {
+			return TYPE_NONE;
+		}
+
+		const parts = this.#recordedParts(type);
+
+		if (parts.length !== 2) {
+			return TYPE_NONE;
+		}
+
+		const primitive =
+			parts[0] === TYPE_UNDEFINED
+				? parts[1]
+				: parts[1] === TYPE_UNDEFINED
+					? parts[0]
+					: TYPE_NONE;
+
+		return WIDENED_VALUES.indexOf(primitive) === -1 ? TYPE_NONE : primitive;
+	}
+
+	/**
 	 * Whether one function `#functionValue()` answers with is a
-	 * subtype of another by taking fewer parameters: every parameter of
-	 * both is required, the first's are the second's first ones, and
-	 * the two return the same type. `() => string` is one of
-	 * `(a: string) => string`, and a union of the two is the second.
-	 * @param first The type ID of the one with fewer.
+	 * subtype of another by taking no more parameters: the first's are
+	 * the second's first ones, and the two return the same type.
+	 * `() => string` is one of `(a: string) => string`, and a union of
+	 * the two is the second.
+	 *
+	 * A parameter may be optional, and then its type has `undefined`
+	 * in it: one the first may leave out is one of the second's that
+	 * has to be there, `(a?: number) => 1` of `(a: number) => 1`, and
+	 * not the other way. That is said only of a primitive's parameter,
+	 * which `undefined` is no part of, as `#optionalPrimitive()` reads
+	 * it. Neither has a rest parameter,
+	 * which the checker counts another way.
+	 * @param first The type ID of the one with no more.
 	 * @param second The type ID of the other.
-	 * @returns `true` when it is.
+	 * @returns `true` when it is, and `false` where it is not or that
+	 *      is not known.
 	 */
 	#isShorterFunction(first: number, second: number): boolean {
 		const buffer = this.#buffer;
@@ -8712,25 +8760,66 @@ export class Types<TNode extends number = number> {
 		const longer = buffer.listCount(theirs);
 
 		if (
-			count >= longer ||
+			count > longer ||
 			buffer.typeField(first, TY_DATA1) !==
 				buffer.typeField(second, TY_DATA1)
 		) {
 			return false;
 		}
 
+		let differs = count < longer;
+
 		for (let i = 0; i < longer; i++) {
+			const theirMarker = this.#parameterMarker(second, i);
+
 			if (
-				this.#parameterMarker(second, i) !== PARAMETER_REQUIRED ||
-				(i < count &&
-					(buffer.listItem(ours, i) !== buffer.listItem(theirs, i) ||
-						this.#parameterMarker(first, i) !== PARAMETER_REQUIRED))
+				theirMarker !== PARAMETER_REQUIRED &&
+				theirMarker !== PARAMETER_OPTIONAL
 			) {
 				return false;
 			}
+
+			if (i >= count) {
+				continue;
+			}
+
+			const ourMarker = this.#parameterMarker(first, i);
+			const mine = buffer.listItem(ours, i);
+			const other = buffer.listItem(theirs, i);
+
+			if (
+				ourMarker !== PARAMETER_REQUIRED &&
+				ourMarker !== PARAMETER_OPTIONAL
+			) {
+				return false;
+			}
+
+			if (ourMarker === theirMarker) {
+				if (
+					mine !== other &&
+					(this.#optionalPrimitive(mine) === TYPE_NONE ||
+						this.#optionalPrimitive(mine) !==
+							this.#optionalPrimitive(other))
+				) {
+					return false;
+				}
+
+				continue;
+			}
+
+			// One that has to be there is no subtype of one that may not be.
+			if (
+				ourMarker === PARAMETER_REQUIRED ||
+				WIDENED_VALUES.indexOf(other) === -1 ||
+				this.#optionalPrimitive(mine) !== other
+			) {
+				return false;
+			}
+
+			differs = true;
 		}
 
-		return true;
+		return differs;
 	}
 
 	/**

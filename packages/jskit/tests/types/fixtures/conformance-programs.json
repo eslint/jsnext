@@ -3215,5 +3215,77 @@
   },
   {
     "main.ts": "interface D extends Array<string> {}\ntype W<X extends unknown[]> = [0, ...X];\ndeclare const w: W<D | [1]>;\nw; w[1]; w.length;"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst o = { [text]: 1, c: () => 2, e: (a?: number) => 3 };\no;"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst o = { [text]: 1, e: (a?: number) => 3, c: () => 2 };\no;"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst o = { [text]: 1, c: (a: number) => 2, e: (a?: number) => 3 };\no;"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst o = { [text]: 1, c: (a: number) => 2, e: (a: number, b?: string) => 3 };\no;"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst o = { [text]: 1, c: () => 2, e: (a: number, b?: string) => 3 };\no;"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst o = { [text]: 1, c: (a?: number) => 2, e: (a?: number, b?: string) => 3 };\no;"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst o = { [text]: 1, c: () => 2, e: (...a: number[]) => 3 };\no;"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst o = { [text]: 1, c: (a: number) => 2, e: (...a: number[]) => 3 };\no;"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst o = { [text]: 1, c: (a?: number) => 2, e: (a: number) => 3 };\no;"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst o = { [text]: 1, c: (a?: number) => 2, e: (a: number) => 3, f: () => 4 };\no;"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst o = { [text]: 1, c: (a: string) => 2, e: (a?: number) => 3 };\no;"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst o = { [text]: 1, c: (a?: number) => 2, e: (a: number, b: string) => 3 };\no;"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst o = { [text]: 1, c: (a = 1) => 2, e: (a: number) => 3 };\no;"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst o = { [text]: 1, c: (a: number | undefined) => 2, e: (a?: number) => 3 };\no;"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst o = { [text]: 1, c: (a: number | undefined) => 2, e: (a: undefined | number) => 3 };\no;"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst o = { [text]: 1, c: (a?: boolean) => 2, e: (a: boolean) => 3 };\no;"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst o = { [text]: 1, c: (a?: number) => 2, e: (a: number) => 3, f: (a?: number, b?: string) => 4 };\no;"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst o = { [text]: 1, f: (a: number, b?: string) => 4, c: (a?: number) => 2, e: (a: number) => 3, g: () => 5 };\no;"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst o = { [text]: 1, c: (a?: number | string) => 2, e: (a: number | string) => 3 };\no;"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst o = { [text]: 1, c: function (a?: number) { return 2; }, e(a: number) { return 3; } };\no;"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst o = { [text]: 1, c: (a?: string, b?: number) => 2, e: (a: string, b: number) => 3, f: (a: string, b?: number) => 3 };\no;"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst o = { [text]: 1, c: (a?: undefined) => 2, e: (a: undefined) => 3 };\no;"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst o = { [text]: 1, c: (a: number, b?: string) => 2, e: (a?: number, b?: string) => 3 };\no;"
+  },
+  {
+    "main.ts": "declare const text: string;\nconst o = { [text]: 1, c: (a: number | undefined) => 2, e: (a: number) => 3 };\no;"
   }
 ]

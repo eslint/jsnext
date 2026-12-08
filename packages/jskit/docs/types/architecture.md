@@ -3288,10 +3288,15 @@ difference from the syntax tree and the library's buffer, and answer
       `(a: string) => string`, is a subtype of no primitive and no
       array, so it is listed beside them, `number | (() => number)`:
       two with the same parameters that return the same are one type,
-      and one whose parameters are the first of another's, every one
-      required, that returns the same is a subtype of it, so the
+      and one whose parameters are the first of another's
+      that returns the same is a subtype of it, so the
       other alone is listed, which `#isShorterFunction()` says:
       `number | ((a: string) => string)` beside a `() => string`.
+      A parameter may be optional: one the first may leave out is a
+      subtype's where the second's has to be there, since its type
+      has `undefined` in it, so `(a: number) => number` alone is
+      listed beside an `(a?: number) => number`, and that only for a
+      primitive's parameter. A rest parameter is left to the checker.
       Two that differ otherwise are left to the checker. A function
       stands beside a class or an interface too,
       `C | (() => number)`, where that has one declaration, extends
