@@ -1766,7 +1766,9 @@ A binding the file imported as a type alone, `import type { K }`,
 `import type x = N` whatever `N` names, is
 exported as one however the list is written, so `export { K }` of it
 sets the bit on that record too: `#isTypeImport()` reads the binding's
-definition. Both readers leave such a name out. Where no record can
+definition. A file's default is the same, so `export default D` of
+such a binding sets the bit on the `default` record. Both readers
+leave such a name out. Where no record can
 say, the header says it for the whole file, `TYPES_F_TYPE_EXPORTS`:
 the module writes `export type *`; it exports, in a list or by
 default, a name it imported by `import =` without `type` or from a file whose
@@ -1785,8 +1787,7 @@ class, a function, an enum, or a variable, or a type it exports so,
 an interface or a type alias, which the list then exports as the type
 it is and a namespace import leaves out: `#aliasedNamespace()`
 finds it, and the list exports the namespace's symbol under the name,
-so the record is the one `export { N as al }` writes; it exports as its default a name it imported with
-`import type`; it exports again, by name or with `export *`, from
+so the record is the one `export { N as al }` writes; it exports again, by name or with `export *`, from
 such a file; or it writes `export type` of a name already listed, which
 has no record of its own. With the bit the object is inexact. The list
 of names is `null` only where `TYPES_F_TYPE_NAMES` is set beside it,

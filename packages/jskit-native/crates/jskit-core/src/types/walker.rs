@@ -2788,7 +2788,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let name: Vec<u16> = "default".encode_utf16().collect();
 
             if symbol != -1 {
+                // A binding imported as a type alone is exported so.
+                if kind == N_IDENTIFIER && self.is_type_import(symbol as u32) {
+                    if self.exported.contains(&name) {
+                        self.builder.mark_type_names();
+                    } else {
+                        self.type_only = EXF_TYPE_ONLY;
+                    }
+                }
+
                 self.export(name, symbol as u32, part);
+                self.type_only = 0;
             } else if !self.exported.contains(&name) {
                 let id = self.builder.intern(&name);
 
@@ -21331,9 +21341,6 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let ast = self.ast;
         let mut typed: HashSet<Vec<u16>> = HashSet::new();
 
-        // Imported as a type alone: a list says so on the name's record.
-        let mut only: HashSet<Vec<u16>> = HashSet::new();
-
         for i in 0..size {
             let statement = ast.raw_list_item(list, i);
 
@@ -21342,10 +21349,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 if id != 0 && ast.kind(id) == N_IDENTIFIER && !self.imports_whole_module(statement)
                 {
-                    // `import type x = N` is a type alone whatever `N` is.
-                    if ast.flags(statement) & NF_TYPE_ONLY != 0 {
-                        only.insert(ast.name(id).to_vec());
-                    } else {
+                    // `import type x = N` is a type alone whatever `N`
+                    // is, which the record of its export says.
+                    if ast.flags(statement) & NF_TYPE_ONLY == 0 {
                         typed.insert(ast.name(id).to_vec());
                     }
                 }
@@ -21358,26 +21364,22 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             let every = self.source_exports_types(ast.field(statement, NODE_B), true);
-            let all = (ast.flags(statement) & NF_TYPE_ONLY) != 0;
             let specifiers = ast.field(statement, NODE_A);
 
+            if !every {
+                continue;
+            }
+
+            // A name imported with `import type` says so on its record.
             for j in 0..ast.raw_list_size(specifiers) {
                 let specifier = ast.raw_list_item(specifiers, j);
+                let local = if ast.kind(specifier) == N_IMPORT_SPECIFIER {
+                    NODE_B
+                } else {
+                    NODE_A
+                };
 
-                if every || all || (ast.flags(specifier) & NF_TYPE_ONLY) != 0 {
-                    let local = if ast.kind(specifier) == N_IMPORT_SPECIFIER {
-                        NODE_B
-                    } else {
-                        NODE_A
-                    };
-                    let name = ast.name(ast.field(specifier, local)).to_vec();
-
-                    if every {
-                        typed.insert(name);
-                    } else {
-                        only.insert(name);
-                    }
-                }
+                typed.insert(ast.name(ast.field(specifier, local)).to_vec());
             }
         }
 
@@ -21423,8 +21425,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 N_EXPORT_DEFAULT_DECLARATION => {
                     if ast.kind(declaration) == N_IDENTIFIER
-                        && (typed.contains(&ast.name(declaration).to_vec())
-                            || only.contains(&ast.name(declaration).to_vec()))
+                        && typed.contains(&ast.name(declaration).to_vec())
                     {
                         return true;
                     }

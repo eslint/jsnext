@@ -870,7 +870,8 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           `export { type C }`, is left out, through any number of
           files that export it again, and so is a name the file
           imported with `import type`, `import type x = N` among
-          them, and lists among its exports; the
+          them, and lists among its exports or exports as its
+          default; the
           list is `null` where the file exports such a name another
           way: one it imported by `import =` that is not known to be a
           whole module or a namespace of the file itself,
@@ -880,9 +881,8 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           class, a function, an enum, or a variable such a namespace
           exports, `import only = N.Only`, which is listed as a
           value, or an interface or a type alias it exports,
-          `import i = N.I`, which is left out as a type is, a default
-          it imported
-          with `import type`, or `export type * as`. What
+          `import i = N.I`, which is left out as a type is, or
+          `export type * as`. What
           `export type * from` exports is listed, as the checker
           lists it, unless the file exports all of a second file too.
           A base may be

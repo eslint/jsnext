@@ -3582,7 +3582,17 @@ export class TypesWalker {
 			}
 
 			if (symbol !== -1) {
+				// A binding imported as a type alone is exported so.
+				if (kind === N_Identifier && this.#isTypeImport(symbol)) {
+					if (this.#exported.has("default")) {
+						this.#builder.markTypeNames();
+					} else {
+						this.#typeOnly = EXF_TYPE_ONLY;
+					}
+				}
+
 				this.#export("default", symbol, part);
+				this.#typeOnly = 0;
 			} else if (!this.#exported.has("default")) {
 				this.#exported.add("default");
 
@@ -3991,11 +4001,11 @@ export class TypesWalker {
 	 * Whether the module may export a name as a type alone that its
 	 * record does not say so of: it writes `export type *`; it exports
 	 * a name it imported by `import =` or from a file that may do the
-	 * same; it exports as its default a name it imported with
-	 * `import type`; or it exports again from such a file.
+	 * same; or it exports again from such a file.
 	 * A name written `export type` in a list, on the statement or on
 	 * the one name, has `EXF_TYPE_ONLY` on its record instead, and so
-	 * has one in a list that was imported with `import type`. The
+	 * has one that was imported with `import type`, in a list or as
+	 * the file's default. The
 	 * names are matched as written, which is exact at the top level of
 	 * a module: nothing there shadows an import.
 	 * @param list The program's statement list.
@@ -4010,9 +4020,6 @@ export class TypesWalker {
 		const reader = this.#reader;
 		const typed = new Set<string>();
 
-		// Imported as a type alone: a list says so on the name's record.
-		const only = new Set<string>();
-
 		for (let i = 0; i < size; i++) {
 			const statement = reader.listItem(list, i);
 
@@ -4024,11 +4031,13 @@ export class TypesWalker {
 					reader.kind(id) === N_Identifier &&
 					!this.#importsWholeModule(statement)
 				) {
-					// `import type x = N` is a type alone whatever `N` is.
-					((reader.flags(statement) & NF_TYPE_ONLY) !== 0
-						? only
-						: typed
-					).add(this.#ast.name(id));
+					/*
+					 * `import type x = N` is a type alone whatever `N`
+					 * is, which the record of its export says.
+					 */
+					if ((reader.flags(statement) & NF_TYPE_ONLY) === 0) {
+						typed.add(this.#ast.name(id));
+					}
 				}
 
 				continue;
@@ -4042,29 +4051,23 @@ export class TypesWalker {
 				reader.field(statement, NODE_B),
 				true,
 			);
-			const all = (reader.flags(statement) & NF_TYPE_ONLY) !== 0;
 			const specifiers = reader.field(statement, NODE_A);
 			const count = reader.listSize(specifiers);
 
-			for (let j = 0; j < count; j++) {
+			// A name imported with `import type` says so on its record.
+			for (let j = 0; every && j < count; j++) {
 				const specifier = reader.listItem(specifiers, j);
 
-				if (
-					every ||
-					all ||
-					(reader.flags(specifier) & NF_TYPE_ONLY) !== 0
-				) {
-					(every ? typed : only).add(
-						this.#ast.name(
-							reader.field(
-								specifier,
-								reader.kind(specifier) === N_ImportSpecifier
-									? NODE_B
-									: NODE_A,
-							),
+				typed.add(
+					this.#ast.name(
+						reader.field(
+							specifier,
+							reader.kind(specifier) === N_ImportSpecifier
+								? NODE_B
+								: NODE_A,
 						),
-					);
-				}
+					),
+				);
 			}
 		}
 
@@ -4118,8 +4121,7 @@ export class TypesWalker {
 				case N_ExportDefaultDeclaration:
 					if (
 						reader.kind(declaration) === N_Identifier &&
-						(typed.has(this.#ast.name(declaration)) ||
-							only.has(this.#ast.name(declaration)))
+						typed.has(this.#ast.name(declaration))
 					) {
 						return true;
 					}

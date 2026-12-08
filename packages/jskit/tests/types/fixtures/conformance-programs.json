@@ -3132,5 +3132,40 @@
   {
     "other.ts": "export interface Box { im(): 3 }\nexport class Box { own = 1; static sm(): 1 { return 1; } pm(): 2 { return 2; } }\nexport interface Box { p?: string; readonly gm: 4 }\nexport class Ix { own = 1 }\nexport interface Ix { [key: string]: unknown; p: string }\nexport class Acc { get g(): 1 { return 1; } set s(v: number) {} #priv = 1; private pv = 2; protected pt = 3 }\nexport interface Acc { z: 1 }",
     "main.ts": "import { Box, Ix, Acc } from './other';\ndeclare const b: Box; declare const x: Ix; declare const a: Acc;\nb; x; a; x.p; x.zz; a.g; a.z; b.gm; b.p;\nexport {};"
+  },
+  {
+    "other.ts": "namespace N { export const v = 1 }\nimport type r = N;\nexport default r;\nexport const own = 1;",
+    "main.ts": "import * as ns from './other';\nns;"
+  },
+  {
+    "base.ts": "export default class D { a = 1 }",
+    "other.ts": "import type D from './base';\nexport default D;\nexport const own = 1;",
+    "main.ts": "import * as ns from './other';\nns;"
+  },
+  {
+    "base.ts": "export class D { a = 1 }",
+    "other.ts": "import { type D } from './base';\nexport default D;\nexport const own = 1;",
+    "main.ts": "import * as ns from './other';\nns;"
+  },
+  {
+    "base.ts": "export class D { a = 1 }",
+    "other.ts": "import type * as B from './base';\nexport default B;\nexport const own = 1;",
+    "main.ts": "import * as ns from './other';\nns;"
+  },
+  {
+    "base.ts": "export default class D { a = 1 }",
+    "other.ts": "import type D from './base';\nexport default D;\nexport const own = 1;",
+    "mid.ts": "export * from './other';\nexport const m = 2;",
+    "main.ts": "import * as ns from './mid';\nns;"
+  },
+  {
+    "base.ts": "export interface D { a: 1 }",
+    "other.ts": "import type { D } from './base';\nexport default D;\nexport const own = 1;",
+    "main.ts": "import X, * as ns from './other';\nns; declare const x: X; x;"
+  },
+  {
+    "base.ts": "export default class D { a = 1 }",
+    "other.ts": "import D from './base';\nexport default D;\nexport const own = 1;",
+    "main.ts": "import X, * as ns from './other';\nns; X; ns.default;"
   }
 ]
