@@ -3814,9 +3814,20 @@ working as designed.
    `0x1`. A union of literals takes what any of them takes, with
    `null`, `undefined`, and the keywords of other kinds beside them,
    and so does a name for one. An argument typed by a keyword is not
-   weighed against a literal where it is a name or a member: the walk
-   may have `string` for what the checker has narrowed to `"a"`.
-   One written as what no narrowing reaches is: the result of an
+   weighed against a literal where it is a member, or a name the file
+   may narrow: the walk may have `string` for what the checker has
+   narrowed to `"a"`. A name nothing in the file narrows is weighed,
+   so `f(s)` passes the `f(a: "a"): 1` for a
+   `declare const s: string`. The checker narrows a `string` to a
+   literal by a comparison, a `switch`, or a call that is a type
+   predicate or asserts, and by nothing an assignment does, so
+   `#isUntested()` answers for a name declared once with a type
+   written for it that is an operand of no `===`, `==`, `!==`, or
+   `!=` and the subject of no `switch` anywhere in the file, and is
+   passed to no function but the one being called, none of whose
+   signatures is a predicate. One pass over the file's nodes says
+   which names those are, the first time one is asked about.
+   One written as what no narrowing reaches is weighed too: the result of an
    operator, `s + "!"` or `i++`, and an assertion, `x as string`,
    are the keyword and nothing less, so a `string`, a `number`, or
    a `bigint` written that way certainly does not fit a parameter

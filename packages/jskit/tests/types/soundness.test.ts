@@ -1099,7 +1099,7 @@ q(1);
 r(n);
 r(1.0);
 r(0x1);`),
-		).toEqual([null, null, null, null, null]);
+		).toEqual([null, null, "2", null, null]);
 	});
 
 	it("tells a literal argument from a parameter typed as another", () => {
@@ -1190,11 +1190,11 @@ m(s + "x");`),
 		).toEqual(new Array(12).fill("2"));
 
 		/*
-		 * A name, a member, and a template may be narrowed where the
-		 * walk has the keyword, and a call's result may be inferred
-		 * from the parameter. A boolean may be the two literals of a
-		 * union, and a parameter with more than literals in it may
-		 * take the argument.
+		 * A member and a template may be narrowed where the walk has
+		 * the keyword, and a call's result may be inferred from the
+		 * parameter. A boolean may be the two literals of a union, and
+		 * a parameter with more than literals in it may take the
+		 * argument.
 		 */
 		expect(
 			callTypes(`declare function f(a: "a"): 1;
@@ -1213,7 +1213,97 @@ f(s satisfies string);
 t(n > 1);
 e(s + "a");
 p(s + "a");`),
-		).toEqual(new Array(7).fill(null));
+		).toEqual(["2", null, null, null, null, null, null]);
+	});
+
+	it("passes a literal parameter for a name nothing in the file narrows", () => {
+		// Declared with a type, whatever is assigned to it after.
+		expect(
+			callTypes(`declare function f(a: "a"): 1;
+declare function f(a: string): 2;
+declare function g(a: 1): "one";
+declare function g(a: number): "num";
+declare const s: string; let t: string = "a"; let u: string; u = "a"; const w: string = "a";
+let n: number = 1; let x: string = "a"; x ||= "a";
+function h(p: string) { f(p); }
+f(s);
+f(t);
+f(u);
+f(w);
+g(n);
+f(x);
+f?.(s);
+f(s);`),
+		).toEqual(["2", "2", "2", "2", "2", '"num"', "2", "2", "2"]);
+
+		/*
+		 * Not a name that is compared or switched on anywhere, or that
+		 * is passed to another function, which may be a type predicate
+		 * or assert: the name is the literal where one of those holds,
+		 * as the walk has it there, and is left alone everywhere else.
+		 */
+		expect(
+			callTypes(`declare function f(a: "a"): 1;
+declare function f(a: string): 2;
+declare function isA(x: string): x is "a";
+declare function other(x: string): void;
+declare const o: { f(a: "a"): 1; f(a: string): 2 };
+declare const a: string; declare const b: string; declare const c: string; declare const d: string;
+declare const e: string; declare const g: string; declare const h: string;
+if (a === "a") { f(a); }
+f(a);
+if (isA(b)) { f(b); }
+f(b);
+other(c);
+f(c);
+switch (d) { case "a": f(d); }
+f(d);
+const fn = () => { if (e !== "a") {} };
+f(e);
+if (g! == "a") {}
+f(g);
+o.f(h);
+f(h);`),
+		).toEqual([
+			"1",
+			null,
+			"boolean",
+			"1",
+			null,
+			"void",
+			null,
+			"1",
+			null,
+			null,
+			null,
+			null,
+			null,
+		]);
+
+		// Not a name declared with no type written, or a destructured one.
+		expect(
+			callTypes(`declare function f(a: "a"): 1;
+declare function f(a: string): 2;
+declare const pair: { v: string };
+let v = "a"; const { v: w } = pair;
+function h(q = "a") { f(q); }
+for (const e of ["a", "b"]) { f(e); }
+f(v);
+f(w);`),
+		).toEqual([null, null, null, null]);
+
+		// Not where a signature of the function is a type predicate or
+		// asserts, which a call of it may narrow the name by.
+		expect(
+			callTypes(`declare function p(a: "a"): 1;
+declare function p(a: unknown): a is "a";
+declare function q(a: "a"): 1;
+declare function q(a: string): asserts a is "a";
+declare const a: string; declare const b: string;
+if (p(a)) { p(a); }
+q(b);
+q(b);`),
+		).toEqual([null, null, null, null]);
 
 		// An assertion to a literal is that literal.
 		expect(

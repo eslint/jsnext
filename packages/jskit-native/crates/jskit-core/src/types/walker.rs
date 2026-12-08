@@ -4,6 +4,7 @@
 //! Creation order is source order and internments are by exact key, so the
 //! buffer this produces is byte-identical to the TypeScript walk's.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 use crate::parse::node_kinds::*;
@@ -1071,6 +1072,12 @@ pub struct TypesWalker<'a, 'b> {
     /// what a spread spreads. `None` until first asked.
     plain_reads: Option<HashSet<u32>>,
 
+    /// What may narrow each name the file tests or passes to a call:
+    /// the one function every call it is passed to calls, or `-1` where
+    /// it is compared, switched on, or passed to more than one. Empty
+    /// until first asked.
+    tested_names: OnceCell<HashMap<i64, i64>>,
+
     /// The tuple each constant queried by a spread was written as.
     const_tuples: HashMap<u32, u32>,
     unknown_enum_members: HashSet<u32>,
@@ -1771,6 +1778,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             open_statics: HashSet::new(),
             assigned_members: None,
             plain_reads: None,
+            tested_names: OnceCell::new(),
             const_tuples: HashMap::new(),
             unknown_enum_members: HashSet::new(),
             enum_member_values: HashMap::new(),
@@ -15223,7 +15231,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 Some(list) => list[i as usize],
                 None => self.builder.pool_item(pool, i),
             };
-            let fit = self.signature_fit(signature, args, None, self.written_count(call), call);
+            let fit = self.signature_fit(
+                signature,
+                args,
+                None,
+                self.written_count(call),
+                call,
+                callee,
+            );
 
             if fit == FIT_NO {
                 continue;
@@ -15292,7 +15307,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 None => self.builder.pool_item(pool, i),
             };
 
-            let fit = self.signature_fit(signature, args, None, self.written_count(call), call);
+            let fit = self.signature_fit(
+                signature,
+                args,
+                None,
+                self.written_count(call),
+                call,
+                callee,
+            );
 
             if fit != FIT_NO {
                 standing.push(signature);
@@ -15321,6 +15343,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         waiting: Option<&[bool]>,
         written: u32,
         call: u32,
+        callee: u32,
     ) -> u32 {
         let count = args.len() as u32;
         let ast = self.ast;
@@ -15436,7 +15459,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 || (one == FIT_MAYBE
                     && call != 0
                     && i < plain
-                    && self.is_wide_argument(call, i, args[i as usize])
+                    && self.is_wide_argument(call, i, args[i as usize], callee)
                     && self.is_literals_only(self.builder.pool_item(pool, start + i)))
             {
                 return FIT_NO;
@@ -15455,16 +15478,131 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// literal: an operator's result, `s + "!"` or `i++`, or an
     /// assertion, `x as string`. A name or a member may be narrowed
     /// where the walk has the keyword, and what a call returns may be
-    /// inferred from the parameter it is passed to.
-    fn is_wide_argument(&self, call: u32, index: u32, type_id: u32) -> bool {
+    /// inferred from the parameter it is passed to. A name nothing in
+    /// the file can narrow is the keyword too, as `is_untested()` has
+    /// it.
+    fn is_wide_argument(&self, call: u32, index: u32, type_id: u32, callee: u32) -> bool {
         if type_id != TYPE_STRING && type_id != TYPE_NUMBER && type_id != TYPE_BIGINT {
             return false;
         }
 
         let ast = self.ast;
-        let kind = ast.kind(ast.raw_list_item(ast.field(call, NODE_B), index));
+        let node = ast.raw_list_item(ast.field(call, NODE_B), index);
+        let kind = ast.kind(node);
 
-        kind == N_BINARY_EXPRESSION || kind == N_UPDATE_EXPRESSION || kind == N_TS_AS_EXPRESSION
+        kind == N_BINARY_EXPRESSION
+            || kind == N_UPDATE_EXPRESSION
+            || kind == N_TS_AS_EXPRESSION
+            || (kind == N_IDENTIFIER && self.is_untested(node, call, callee))
+    }
+
+    /// Whether a name passed to a call is one nothing in the file can
+    /// narrow, so that it is what it is declared as wherever it is
+    /// read. The checker narrows a `string` to a literal by a
+    /// comparison, a `switch`, or a call that is a type predicate or
+    /// asserts, and by nothing an assignment does. So a name is
+    /// answered for where it is declared once, with a type written
+    /// for it, is never compared or switched on, and is passed to no
+    /// function but the one called here, none of whose signatures is
+    /// a predicate.
+    fn is_untested(&self, arg: u32, call: u32, callee: u32) -> bool {
+        let ast = self.ast;
+        let name = ast.field(call, NODE_A);
+
+        if callee == TYPE_NONE || ast.kind(name) != N_IDENTIFIER {
+            return false;
+        }
+
+        let symbol = self.resolved_symbol(arg, RF_VALUE);
+        let called = self.resolved_symbol(name, RF_VALUE);
+
+        if symbol == -1 || called == -1 {
+            return false;
+        }
+
+        let pool = self.builder.type_field(callee, TY_DATA0);
+
+        for i in 0..self.builder.pool_count(pool) {
+            let returns = self
+                .builder
+                .type_field(self.builder.pool_item(pool, i), TY_DATA1);
+
+            if returns == TYPE_NONE
+                || (returns >= TYPE_INTRINSIC_COUNT
+                    && (self.builder.type_field(returns, TY_SHAPE) & TYS_PREDICATE) != 0)
+            {
+                return false;
+            }
+        }
+
+        let idents = scope_symbol_field(self.scope_words, symbol as u32, V_IDENTIFIERS);
+        let declared = if scope_list_count(self.scope_words, idents) == 1 {
+            self.node_at(scope_list_item(self.scope_words, idents, 0))
+        } else {
+            0
+        };
+
+        if declared == 0 || ast.kind(declared) != N_IDENTIFIER || ast.field(declared, NODE_B) == 0 {
+            return false;
+        }
+
+        let tested = self.tested_names.get_or_init(|| {
+            let mut tested: HashMap<i64, i64> = HashMap::new();
+
+            // Notes what a name is tested by: the function it is passed
+            // to, `-1` for a comparison and for a call of anything else.
+            let mut note = |mut node: u32, by: i64| {
+                while node != 0 && ast.kind(node) == N_TS_NON_NULL_EXPRESSION {
+                    node = ast.field(node, NODE_A);
+                }
+
+                if node == 0 || ast.kind(node) != N_IDENTIFIER {
+                    return;
+                }
+
+                let read = self.resolved_symbol(node, RF_VALUE);
+
+                if read != -1 {
+                    let next = match tested.get(&read) {
+                        Some(&known) if known != by => -1,
+                        _ => by,
+                    };
+
+                    tested.insert(read, next);
+                }
+            };
+
+            for node in 1..ast.node_count() {
+                let kind = ast.kind(node);
+
+                if kind == N_BINARY_EXPRESSION {
+                    let operator = ast.field(node, NODE_C);
+
+                    if (T_EQ_EQ..=T_NOT_EQ_EQ).contains(&operator) {
+                        note(ast.field(node, NODE_A), -1);
+                        note(ast.field(node, NODE_B), -1);
+                    }
+                } else if kind == N_SWITCH_STATEMENT {
+                    note(ast.field(node, NODE_A), -1);
+                } else if kind == N_CALL_EXPRESSION || kind == N_NEW_EXPRESSION {
+                    let target = ast.field(node, NODE_A);
+                    let by = if kind == N_CALL_EXPRESSION && ast.kind(target) == N_IDENTIFIER {
+                        self.resolved_symbol(target, RF_VALUE)
+                    } else {
+                        -1
+                    };
+                    let list = ast.field(node, NODE_B);
+
+                    for i in 0..ast.raw_list_size(list) {
+                        note(ast.raw_list_item(list, i), by);
+                    }
+                }
+            }
+
+            tested
+        });
+
+        tested.get(&symbol) == Some(&called)
     }
 
     /// Whether a parameter's type is made of literals alone, with
@@ -28100,6 +28238,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         Some(waiting),
                         self.written_count(node),
                         0,
+                        TYPE_NONE,
                     ) == FIT_YES
                 {
                     // The checker gives the functions their parameters'

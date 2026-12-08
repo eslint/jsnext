@@ -184,7 +184,7 @@ lit; late; al; un; both; al("al"); un("p"); al(s); both(s); both(n);`;
 
 		expect(statements(code, { globals: [first, second] })).toEqual([
 			'{ (string): 1; ("a"): 2; (number): 3; (1): 4; }',
-			"unknown",
+			"3",
 		]);
 		expect(orders(code, { globals: [first, second] }, 2)).toEqual([
 			'("a") => 2 then (string) => 1',

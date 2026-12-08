@@ -2044,6 +2044,14 @@ export class TypesWalker {
 	 */
 	#plainReads: Set<number> | undefined = undefined;
 
+	/**
+	 * What may narrow each name the file tests or passes to a call:
+	 * the one function every call it is passed to calls, or `-1` where
+	 * it is compared, switched on, or passed to more than one.
+	 * `undefined` until first asked.
+	 */
+	#testedNames: Map<number, number> | undefined = undefined;
+
 	/** The tuple each constant queried by a spread was written as. */
 	readonly #constTuples = new Map<number, number>();
 
@@ -18003,6 +18011,7 @@ export class TypesWalker {
 				null,
 				this.#writtenCount(call),
 				call,
+				callee,
 			);
 
 			if (fit === FIT_NO) {
@@ -18091,6 +18100,7 @@ export class TypesWalker {
 				null,
 				this.#writtenCount(call),
 				call,
+				callee,
 			);
 
 			if (fit !== FIT_NO) {
@@ -18119,6 +18129,8 @@ export class TypesWalker {
 	 *      since its type parameters are no longer its to infer.
 	 * @param call The call's node index, for what its arguments are
 	 *      written as, or `0` to judge them by their types alone.
+	 * @param callee The type ID of the function called, every signature
+	 *      of it, or `TYPE_NONE` where that is not at hand.
 	 * @returns `FIT_NO`, `FIT_MAYBE`, or `FIT_YES`.
 	 */
 	#signatureFit(
@@ -18127,6 +18139,7 @@ export class TypesWalker {
 		waiting: boolean[] | null = null,
 		written = 0,
 		call = 0,
+		callee = TYPE_NONE,
 	): number {
 		const count = args.length;
 		const reader = this.#reader;
@@ -18245,7 +18258,7 @@ export class TypesWalker {
 				(one === FIT_MAYBE &&
 					call !== 0 &&
 					i < plain &&
-					this.#isWideArgument(call, i, args[i]) &&
+					this.#isWideArgument(call, i, args[i], callee) &&
 					this.#isLiteralsOnly(builder.poolItem(pool, start + i)))
 			) {
 				return FIT_NO;
@@ -18382,13 +18395,22 @@ export class TypesWalker {
 	 * literal: an operator's result, `s + "!"` or `i++`, or an
 	 * assertion, `x as string`. A name or a member may be narrowed
 	 * where the walk has the keyword, and what a call returns may be
-	 * inferred from the parameter it is passed to.
+	 * inferred from the parameter it is passed to. A name nothing in
+	 * the file can narrow is the keyword too, as `#isUntested()` has
+	 * it.
 	 * @param call The call's node index.
 	 * @param index Which argument.
 	 * @param type The argument's type ID.
+	 * @param callee The type ID of the function called, `TYPE_NONE`
+	 *      where that is not at hand.
 	 * @returns `true` when the keyword is all the argument can be.
 	 */
-	#isWideArgument(call: number, index: number, type: number): boolean {
+	#isWideArgument(
+		call: number,
+		index: number,
+		type: number,
+		callee: number,
+	): boolean {
 		if (
 			type !== TYPE_STRING &&
 			type !== TYPE_NUMBER &&
@@ -18398,15 +18420,151 @@ export class TypesWalker {
 		}
 
 		const reader = this.#reader;
-		const kind = reader.kind(
-			reader.listItem(reader.field(call, NODE_B), index),
-		);
+		const node = reader.listItem(reader.field(call, NODE_B), index);
+		const kind = reader.kind(node);
 
 		return (
 			kind === N_BinaryExpression ||
 			kind === N_UpdateExpression ||
-			kind === N_TSAsExpression
+			kind === N_TSAsExpression ||
+			(kind === N_Identifier && this.#isUntested(node, call, callee))
 		);
+	}
+
+	/**
+	 * Whether a name passed to a call is one nothing in the file can
+	 * narrow, so that it is what it is declared as wherever it is
+	 * read. The checker narrows a `string` to a literal by a
+	 * comparison, a `switch`, or a call that is a type predicate or
+	 * asserts, and by nothing an assignment does. So a name is
+	 * answered for where it is declared once, with a type written
+	 * for it, is never compared or switched on, and is passed to no
+	 * function but the one called here, none of whose signatures is
+	 * a predicate.
+	 * @param arg The argument's node index, an identifier.
+	 * @param call The call's node index.
+	 * @param callee The type ID of the function called, `TYPE_NONE`
+	 *      where that is not at hand.
+	 * @returns `true` when nothing narrows it.
+	 */
+	#isUntested(arg: number, call: number, callee: number): boolean {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const scope = this.#scope;
+		const name = reader.field(call, NODE_A);
+
+		if (callee === TYPE_NONE || reader.kind(name) !== N_Identifier) {
+			return false;
+		}
+
+		const symbol = this.#resolvedSymbol(arg, RF_VALUE);
+		const called = this.#resolvedSymbol(name, RF_VALUE);
+
+		if (symbol === -1 || called === -1) {
+			return false;
+		}
+
+		const pool = builder.typeField(callee, TY_DATA0);
+
+		for (let i = 0; i < builder.poolCount(pool); i++) {
+			const returns = builder.typeField(
+				builder.poolItem(pool, i),
+				TY_DATA1,
+			);
+
+			if (
+				returns === TYPE_NONE ||
+				(returns >= TYPE_INTRINSIC_COUNT &&
+					(builder.typeField(returns, TY_SHAPE) & TYS_PREDICATE) !==
+						0)
+			) {
+				return false;
+			}
+		}
+
+		const idents = scope.listItems(
+			scope.symbolField(symbol, V_IDENTIFIERS),
+		);
+		const declared = idents.length === 1 ? this.#nodeAt(idents[0]) : 0;
+
+		if (
+			declared === 0 ||
+			reader.kind(declared) !== N_Identifier ||
+			reader.field(declared, NODE_B) === 0
+		) {
+			return false;
+		}
+
+		let tested = this.#testedNames;
+
+		if (tested === undefined) {
+			tested = new Map<number, number>();
+
+			/**
+			 * Notes what a name is tested by.
+			 * @param node The node index of what is tested.
+			 * @param by The function it is passed to, `-1` for a
+			 *      comparison and for a call of anything else.
+			 */
+			const note = (node: number, by: number): void => {
+				while (
+					node !== 0 &&
+					reader.kind(node) === N_TSNonNullExpression
+				) {
+					node = reader.field(node, NODE_A);
+				}
+
+				if (node === 0 || reader.kind(node) !== N_Identifier) {
+					return;
+				}
+
+				const read = this.#resolvedSymbol(node, RF_VALUE);
+
+				if (read !== -1) {
+					const known = tested!.get(read);
+
+					tested!.set(
+						read,
+						known === undefined || known === by ? by : -1,
+					);
+				}
+			};
+
+			for (let node = 1; node < reader.nodeCount; node++) {
+				const kind = reader.kind(node);
+
+				if (kind === N_BinaryExpression) {
+					const operator = reader.field(node, NODE_C);
+
+					if (operator >= T_EQ_EQ && operator <= T_NOT_EQ_EQ) {
+						note(reader.field(node, NODE_A), -1);
+						note(reader.field(node, NODE_B), -1);
+					}
+				} else if (kind === N_SwitchStatement) {
+					note(reader.field(node, NODE_A), -1);
+				} else if (
+					kind === N_CallExpression ||
+					kind === N_NewExpression
+				) {
+					const target = reader.field(node, NODE_A);
+					const by =
+						kind === N_CallExpression &&
+						reader.kind(target) === N_Identifier
+							? this.#resolvedSymbol(target, RF_VALUE)
+							: -1;
+					const list = reader.field(node, NODE_B);
+					const size = reader.listSize(list);
+
+					for (let i = 0; i < size; i++) {
+						note(reader.listItem(list, i), by);
+					}
+				}
+			}
+
+			this.#testedNames = tested;
+		}
+
+		return tested.get(symbol) === called;
 	}
 
 	/**
