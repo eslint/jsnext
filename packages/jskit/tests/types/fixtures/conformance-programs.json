@@ -3064,5 +3064,8 @@
   {
     "keys.ts": "namespace N { export const v = 1 }\nimport type r = N;\nexport const own = 1;\nexport { r, own as r2 };\n",
     "main.ts": "import * as ns from './keys';\nns; ns.own; ns.r2;\n"
+  },
+  {
+    "main.ts": "interface D<T = string> extends Array<T> {}\ninterface E<T, U = T> extends Array<U> {}\ninterface F<T = number, U = T[]> extends ReadonlyArray<U> {}\ninterface S extends D {}\ninterface S2 extends E<boolean> {}\ninterface N<T> extends Array<T> {}\nclass K<T = 1> extends Array<T> {}\ninterface C<T extends string = \"a\"> extends Array<T> {}\ndeclare const a: [0, ...D]; declare const b: [0, ...E<number>]; declare const c: [0, ...F]; declare const d: [0, ...S]; declare const e: [0, ...S2]; declare const f: [0, ...D<number>]; declare const g: [0, ...K]; declare const h: [0, ...C]; declare const i: [0, ...E<number, string>]; declare const j: [0, ...F<string>];\na; a[1]; a.length; b; b[1]; c; c[1]; d; d[1]; e; e[1]; f; g; g[1]; h; h[1]; i; j; j[1];\ntype W<X> = [0, ...X]; declare const w: W<D>; w; w[1];\nexport {};"
   }
 ]

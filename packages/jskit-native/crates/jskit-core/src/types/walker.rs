@@ -11412,15 +11412,30 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return TYPE_NONE;
         }
 
-        // An argument for each type parameter, and none left to a default.
+        // An argument for each type parameter, or its default.
         let declared = self.type_parameters(node);
         let own = self.parameter_types(declared);
+        let mut args: Vec<u32> = given.map(|given| given.to_vec()).unwrap_or_default();
 
-        if match given {
-            None => declared != 0,
-            Some(given) => own.len() != given.len() || own.contains(&TYPE_NONE),
-        } {
+        if args.len() > own.len() || own.contains(&TYPE_NONE) {
             return TYPE_NONE;
+        }
+
+        for i in args.len()..own.len() {
+            let fallback = self.builder.type_field(own[i], TY_DATA1);
+
+            // A default may name a parameter before it: `U = T`.
+            let value = if fallback == TYPE_NONE {
+                TYPE_NONE
+            } else {
+                self.instantiate(fallback, &own[..i], &args, MEMBER_LOOKUP_DEPTH)
+            };
+
+            if value == TYPE_NONE {
+                return TYPE_NONE;
+            }
+
+            args.push(value);
         }
 
         let body = ast.field(
@@ -11464,9 +11479,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         for i in 0..count {
             let item = self.builder.pool_item(pool, i);
-            let argument = match given {
-                None => item,
-                Some(given) => self.instantiate(item, &own, given, MEMBER_LOOKUP_DEPTH),
+            let argument = if own.is_empty() {
+                item
+            } else {
+                self.instantiate(item, &own, &args, MEMBER_LOOKUP_DEPTH)
             };
 
             if argument == TYPE_NONE {

@@ -502,7 +502,10 @@ The rules are fixed and conservative. The ones worth knowing:
   of them with the arguments in place. The name spread may be given
   the arguments itself: `[0, ...G<number>]` is `[0, ...number[]]`,
   `#spreadArray()` handing `#arrayBase()` the declaration and what
-  the reference gives it. No type parameter is left to a default.
+  the reference gives it. A type parameter left without an argument
+  takes its default, which may name one before it: `[0, ...D]`, for
+  an `interface D<T = string> extends Array<T> {}`, is
+  `[0, ...string[]]`. One with neither has no answer.
   A tuple whose rest element spreads a type parameter is laid
   out when the parameter is replaced: `Wrap<[1, 2]>`, for a
   `type Wrap<T extends unknown[]> = [0, ...T]`, is `[0, 1, 2]`, and so

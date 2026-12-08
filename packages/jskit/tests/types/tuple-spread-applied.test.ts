@@ -376,12 +376,48 @@ a; a.length; a[1]; b[1]; c; c[1]; d[1]; e[1]; f[1];`),
 			"string",
 		]);
 
-		// Not where a type parameter is left to its default, the one
-		// with them has an index signature, a second base, or a second
-		// declaration, or the name spread is given the arguments itself.
+		// A type parameter left without an argument takes its default.
+		expect(
+			statements(`interface D<T = string> extends Array<T> {}
+interface E<T, U = T> extends Array<U> {}
+interface F<T = number, U = T[]> extends ReadonlyArray<U> {}
+interface S extends D {}
+interface S2 extends E<boolean> {}
+class K<T = 1> extends Array<T> {}
+interface C<T extends string = "a"> extends Array<T> {}
+declare const a: [0, ...D];
+declare const b: [0, ...E<number>];
+declare const c: [0, ...F];
+declare const d: [0, ...S];
+declare const e: [0, ...S2];
+declare const f: [0, ...D<number>];
+declare const g: [0, ...K];
+declare const h: [0, ...C];
+declare const i: [0, ...E<number, string>];
+declare const j: [0, ...F<string>];
+a; a[1]; a.length; b; c; c[1]; d; e[1]; f; g[1]; h[1]; i; j;`),
+		).toEqual([
+			"[0, ...string[]]",
+			"string",
+			"number",
+			"[0, ...number[]]",
+			"[0, ...number[][]]",
+			"number[]",
+			"[0, ...string[]]",
+			"boolean",
+			"[0, ...number[]]",
+			"1",
+			'"a"',
+			"[0, ...string[]]",
+			"[0, ...string[][]]",
+		]);
+
+		// Not where a type parameter has neither an argument nor a
+		// default, or the one with them has an index signature, a second
+		// base, or a second declaration.
 		expect(
 			statements(`interface G<T> extends Array<T> {}
-interface Def<T = string> extends Array<T> {}
+interface Def<T, U = string> extends Array<T | U> {}
 interface DD extends Def {}
 interface Idx<T> extends Array<T> { [n: number]: T }
 interface IN extends Idx<number> {}

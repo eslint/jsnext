@@ -14027,8 +14027,8 @@ export class TypesWalker {
 	 * declaration. One on the way may take type parameters where the
 	 * one below gives an argument for each, `interface Over extends
 	 * G<number> {}` over an `interface G<T> extends Array<T> {}`: the
-	 * elements are what the arguments make of them. The name spread
-	 * takes none itself.
+	 * elements are what the arguments make of them. A parameter left
+	 * without an argument takes its default.
 	 * @param type The declared type's ID.
 	 * @param depth How many bases remain to follow.
 	 * @param given The type arguments the declaration is extended with,
@@ -14079,16 +14079,33 @@ export class TypesWalker {
 			return TYPE_NONE;
 		}
 
-		// An argument for each type parameter, and none left to a default.
-		const declared = this.#typeParameters(node);
-		const own = this.#parameterTypes(declared);
+		// An argument for each type parameter, or its default.
+		const own = this.#parameterTypes(this.#typeParameters(node));
+		const args = given === null ? [] : given.slice();
 
-		if (
-			given === null
-				? declared !== 0
-				: own.length !== given.length || own.includes(TYPE_NONE)
-		) {
+		if (args.length > own.length || own.includes(TYPE_NONE)) {
 			return TYPE_NONE;
+		}
+
+		for (let i = args.length; i < own.length; i++) {
+			const fallback = builder.typeField(own[i], TY_DATA1);
+
+			// A default may name a parameter before it: `U = T`.
+			const value =
+				fallback === TYPE_NONE
+					? TYPE_NONE
+					: this.#instantiate(
+							fallback,
+							own.slice(0, i),
+							args,
+							MEMBER_LOOKUP_DEPTH,
+						);
+
+			if (value === TYPE_NONE) {
+				return TYPE_NONE;
+			}
+
+			args.push(value);
 		}
 
 		const list = reader.field(
@@ -14128,12 +14145,12 @@ export class TypesWalker {
 
 		for (let i = 0; i < count; i++) {
 			const argument =
-				given === null
+				own.length === 0
 					? builder.poolItem(pool, i)
 					: this.#instantiate(
 							builder.poolItem(pool, i),
 							own,
-							given,
+							args,
 							MEMBER_LOOKUP_DEPTH,
 						);
 
