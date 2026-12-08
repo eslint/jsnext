@@ -8695,6 +8695,45 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
+	 * Whether one function `#functionValue()` answers with is a
+	 * subtype of another by taking fewer parameters: every parameter of
+	 * both is required, the first's are the second's first ones, and
+	 * the two return the same type. `() => string` is one of
+	 * `(a: string) => string`, and a union of the two is the second.
+	 * @param first The type ID of the one with fewer.
+	 * @param second The type ID of the other.
+	 * @returns `true` when it is.
+	 */
+	#isShorterFunction(first: number, second: number): boolean {
+		const buffer = this.#buffer;
+		const ours = buffer.typeField(first, TY_DATA0);
+		const theirs = buffer.typeField(second, TY_DATA0);
+		const count = buffer.listCount(ours);
+		const longer = buffer.listCount(theirs);
+
+		if (
+			count >= longer ||
+			buffer.typeField(first, TY_DATA1) !==
+				buffer.typeField(second, TY_DATA1)
+		) {
+			return false;
+		}
+
+		for (let i = 0; i < longer; i++) {
+			if (
+				this.#parameterMarker(second, i) !== PARAMETER_REQUIRED ||
+				(i < count &&
+					(buffer.listItem(ours, i) !== buffer.listItem(theirs, i) ||
+						this.#parameterMarker(first, i) !== PARAMETER_REQUIRED))
+			) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
 	 * Whether a class or an interface and an array are subtypes neither
 	 * of the other, so that a union keeps both: `number[] | C`. An
 	 * array is no subtype of one that declares a member an array lacks
@@ -9120,18 +9159,21 @@ export class Types<TNode extends number = number> {
 
 			/*
 			 * A function stands beside the primitives and an array.
-			 * Two written alike are one type, and two that are not may
-			 * be a subtype one of the other, as any is of one that
-			 * returns nothing, and one with no parameter is of one
-			 * with any.
+			 * Two written alike are one type. One whose parameters
+			 * are the first of another's is a subtype of it, and the
+			 * union keeps the other. Two that differ otherwise may be
+			 * a subtype one of the other, as any is of one that
+			 * returns nothing.
 			 */
 			if (this.#isBareFunction(types[i])) {
-				reduced &&=
-					callable === TYPE_NONE ||
-					this.#isSameFunction(callable, types[i]);
-
 				if (callable === TYPE_NONE) {
 					callable = types[i];
+				} else if (this.#isShorterFunction(callable, types[i])) {
+					callable = types[i];
+				} else {
+					reduced &&=
+						this.#isSameFunction(callable, types[i]) ||
+						this.#isShorterFunction(types[i], callable);
 				}
 
 				continue;

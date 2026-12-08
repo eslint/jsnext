@@ -665,7 +665,9 @@ describe("an object literal's index signature", () => {
 
 		// Two functions may be a subtype one of the other.
 		for (const literal of [
-			`{ [k]: 1, y: (a: string) => a, z: () => "s" }`,
+			`{ [k]: 1, y: (a: string) => 1, z: (a: number, b: number) => 1 }`,
+			`{ [k]: 1, y: () => 1, z: (...a: number[]) => 1 }`,
+			`{ [k]: 1, y: () => 1, z: (a: number) => "s" }`,
 			`{ [k]: 1, y: (a: string) => 1, z: (a?: string) => 1 }`,
 			`{ [k]: 1, y: (a: string) => 1, z: (a: string, b?: number) => 1 }`,
 			`{ [k]: 1, y: (a: string) => 1, z: (a: number) => 1 }`,
@@ -749,6 +751,35 @@ describe("an object literal's index signature", () => {
 		expect(
 			indexesOf(`{ [k]: p, c: (a: string) => 1, d: [1], e: "s" }`),
 		).toEqual(["[string]: string | number[] | C | ((string) => number)"]);
+	});
+
+	it("lists the one of two functions whose parameters begin with the other's", () => {
+		expect(
+			indexesOf(`{ [k]: 1, y: (a: string) => a, z: () => "s" }`),
+		).toEqual(["[string]: number | ((string) => string)"]);
+		expect(
+			indexesOf(`{ [k]: 1, z: () => "s", y: (a: string) => a }`),
+		).toEqual(["[string]: number | ((string) => string)"]);
+
+		// The longest of several, wherever it is written.
+		expect(
+			indexesOf(
+				`{ [k]: 1, e: (a: string, b: number) => 3, d: () => 1, c: (a: string) => 2 }`,
+			),
+		).toEqual(["[string]: number | ((string, number) => number)"]);
+		expect(
+			indexesOf(
+				`{ [k]: 1, d: () => 1, c: (a: string) => 2, e: (a: string, b: number) => 3 }`,
+			),
+		).toEqual(["[string]: number | ((string, number) => number)"]);
+
+		// Beside an array and a class, as one function is.
+		expect(
+			indexesOf(`{ [k]: [1], c: (a: string) => 2, d: () => 1, s: "x" }`),
+		).toEqual(["[string]: string | number[] | ((string) => number)"]);
+		expect(
+			indexesOf(`{ [k]: new C(), c: (a: string) => 2, d: () => 1 }`),
+		).toEqual(["[string]: C | ((string) => number)"]);
 	});
 
 	it("lists a function with no parameter beside the primitives", () => {
