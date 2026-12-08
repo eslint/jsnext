@@ -7,7 +7,7 @@
 //! lives in another buffer — the standard library's — has neither, so
 //! everything the walk asks of it goes through here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use super::buffer::*;
@@ -31,6 +31,10 @@ struct Shared {
 
     /// Symbol ID to the first class or interface that carries it.
     records: HashMap<u32, u32>,
+
+    /// The symbols, plus one, two declarations each have a record for: a
+    /// class and an interface of one name.
+    split: HashSet<u32>,
 
     /// Type ID of a class's instances to the class's constructor.
     constructors: HashMap<u32, u32>,
@@ -106,6 +110,7 @@ impl ForeignTypes {
                 strings,
                 members: HashMap::new(),
                 records: HashMap::new(),
+                split: HashSet::new(),
                 constructors: HashMap::new(),
             }),
             exports: HashMap::new(),
@@ -119,6 +124,8 @@ impl ForeignTypes {
 
         let mut members: HashMap<u32, HashMap<Vec<u16>, u32>> = HashMap::new();
         let mut records: HashMap<u32, u32> = HashMap::new();
+        let mut nodes: HashMap<u32, u32> = HashMap::new();
+        let mut split: HashSet<u32> = HashSet::new();
         let mut constructors: HashMap<u32, u32> = HashMap::new();
 
         // Every type's member names, once: one buffer serves every file.
@@ -133,6 +140,13 @@ impl ForeignTypes {
                 && (shape & TYS_REFERENCE) == 0
             {
                 records.entry(named - 1).or_insert(type_id);
+
+                // A copy made for type arguments is of the same declaration.
+                let node = foreign.type_field(type_id, TY_NODE);
+
+                if node != 0 && *nodes.entry(named).or_insert(node) != node {
+                    split.insert(named);
+                }
             }
 
             if named != 0 && (shape & TYS_CONSTRUCTOR) != 0 {
@@ -168,6 +182,7 @@ impl ForeignTypes {
 
         shared.members = members;
         shared.records = records;
+        shared.split = split;
         shared.constructors = constructors;
 
         // Each ambient module: the records from its name to the next one.
@@ -348,6 +363,13 @@ impl ForeignTypes {
     /// from another to export it again.
     pub fn record_of(&self, symbol: u32) -> Option<u32> {
         self.shared.records.get(&symbol).copied()
+    }
+
+    /// Whether a class or an interface is one of two declarations that
+    /// make one type, each with a record of its own: a class and an
+    /// interface of one name. Neither record holds the other's members.
+    pub fn is_split(&self, type_id: u32) -> bool {
+        self.shared.split.contains(&self.type_field(type_id, TY_SYMBOL))
     }
 
     /// The constructor of a class: what the class is as a value, which

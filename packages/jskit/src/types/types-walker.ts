@@ -3117,6 +3117,10 @@ export class TypesWalker {
 	 * as optional. A property both write is the script's for the same
 	 * reason, optional or not as the script writes it: the checker
 	 * reads the first declaration of a property and reports the others.
+	 * A member the script's declaration only inherits is the block's
+	 * alone, since what a type declares comes before what a base has.
+	 * Nothing is read where a script declares the name as a class and
+	 * an interface both, whose records each hold half of its members.
 	 * @param reference The type ID of the reference the member is read
 	 *      through.
 	 * @param symbol Our symbol ID for the name it references.
@@ -3184,7 +3188,11 @@ export class TypesWalker {
 				? TYPE_NONE
 				: this.#foreignDeclared(source, global);
 
-		if (source === undefined || theirs === TYPE_NONE) {
+		if (
+			source === undefined ||
+			theirs === TYPE_NONE ||
+			source.types.isSplit(theirs)
+		) {
 			return TYPE_NONE;
 		}
 
@@ -3238,7 +3246,8 @@ export class TypesWalker {
 
 				if (
 					written !== TYPE_NONE &&
-					globals[i].types.memberOf(written, name) !== -1
+					(globals[i].types.isSplit(written) ||
+						globals[i].types.memberOf(written, name) !== -1)
 				) {
 					return TYPE_NONE;
 				}
@@ -3258,17 +3267,21 @@ export class TypesWalker {
 
 		if (
 			origin !== TYO_GLOBAL ||
-			this.#globalNamed(global)?.types.length !== 1 ||
-			member === -1
+			this.#globalNamed(global)?.types.length !== 1
 		) {
 			return TYPE_NONE;
+		}
+
+		// One the script only inherits: what is written here comes first.
+		if (member === -1) {
+			return mine;
 		}
 
 		const flags =
 			source.types.reader.memberField(member, TM_FLAGS) & methods;
 		const kinds = this.#declaredKinds(declared, name);
 
-		const written = kinds & (TMF_METHOD | DECLARED_PROPERTY);
+		let written = kinds & (TMF_METHOD | DECLARED_PROPERTY);
 
 		const accessors = TMF_GETTER | TMF_SETTER;
 
@@ -3289,12 +3302,22 @@ export class TypesWalker {
 			return (kinds & TMF_METHOD) === 0 ? others : TYPE_NONE;
 		}
 
-		// A method and a property here.
-		if (written !== TMF_METHOD && written !== DECLARED_PROPERTY) {
-			return TYPE_NONE;
-		}
+		/*
+		 * A method and a property here are one member of the block's
+		 * before they are the script's: what `#keptKinds()` keeps of
+		 * them. Led by a property they add no signature.
+		 */
+		const kept =
+			written === TMF_METHOD || written === DECLARED_PROPERTY
+				? -1
+				: this.#keptKinds(declared, name);
+		const here =
+			(kept === -1 ? this.#declaredFlags(declared, name) : kept) &
+			TMF_OPTIONAL;
 
-		const here = this.#declaredFlags(declared, name) & TMF_OPTIONAL;
+		if (kept !== -1 && (kept & TMF_METHOD) === 0) {
+			written = DECLARED_PROPERTY;
+		}
 
 		/*
 		 * A property here adds no signature to the method there, but
@@ -11349,6 +11372,52 @@ export class TypesWalker {
 		}
 
 		return kinds;
+	}
+
+	/**
+	 * What a record's own members of a name come to where one is a
+	 * method and another a property. The first written says which the
+	 * name is. A property after a method is kept beside it and adds no
+	 * signature, and a method after a property is an error the checker
+	 * leaves out, so the methods that count are those written before
+	 * the first property.
+	 * @param type The record's type ID.
+	 * @param name The members' name.
+	 * @returns `TMF_METHOD` where the first is a method, and
+	 *      `TMF_OPTIONAL` where one that is kept is optional.
+	 */
+	#keptKinds(type: number, name: string): number {
+		const builder = this.#builder;
+		const nameId = builder.stringId(name);
+		const first = builder.typeField(type, TY_MEMBER_FIRST);
+		const count = builder.typeField(type, TY_MEMBER_COUNT);
+		let kept = 0;
+		let seen = false;
+		let property = false;
+
+		for (let i = 0; i < count; i++) {
+			const flags = builder.memberField(first + i, TM_FLAGS);
+
+			if (
+				builder.memberField(first + i, TM_NAME) !== nameId ||
+				(flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !== 0
+			) {
+				continue;
+			}
+
+			if ((flags & TMF_METHOD) === 0) {
+				property = true;
+			} else if (property) {
+				continue;
+			} else if (!seen) {
+				kept |= TMF_METHOD;
+			}
+
+			seen = true;
+			kept |= flags & TMF_OPTIONAL;
+		}
+
+		return kept;
 	}
 
 	/**
@@ -24117,6 +24186,14 @@ export class TypesWalker {
 			const saved = piece.known;
 
 			piece.known = piece.rewritten;
+
+			/*
+			 * A class and an interface of one name in one file have a
+			 * record each, and this one holds no member of the other's.
+			 */
+			if (piece.types.isSplit(pieces[p][1])) {
+				inexact = true;
+			}
 
 			// A later declaration's type parameters are the first's.
 			const theirs =

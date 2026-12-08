@@ -667,14 +667,125 @@ describe("what a file itself adds to a global other files declare", () => {
 		).toEqual(["string", "(string) => string"]);
 	});
 
+	it("reads a member the script only inherits as the block writes it", () => {
+		const types = (code: string, scripts: string[]): string[] =>
+			answers(code, scripts).map(answer => answer.type);
+		const block = (members: string, uses: string): string =>
+			`export {};\ndeclare global { interface Settings { ${members} } }\ndeclare const s: Settings; ${uses}`;
+
+		// What a type declares comes before what a base of it has.
+		expect(
+			types(
+				block(
+					'a: "x"; n(a: string): 2; o?: 3; get g(): 4',
+					"s.a; s.n; s.o; s.g; s.q; s.n('a');",
+				),
+				[
+					"interface Base { a: string; n(): 1; o: 3; g: number }\ninterface Settings extends Base { q: 1 }",
+				],
+			),
+		).toEqual(['"x"', "(string) => 2", "3 | undefined", "4", "1", "2"]);
+
+		// Through a base of a base, and for a class.
+		expect(
+			types(block("n(a: string): 2; p: 2", "s.n; s.p; s.own;"), [
+				"interface A { n(): 1 }\ninterface Base extends A { p: 1 }\ninterface Settings extends Base { own: 1 }",
+			]),
+		).toEqual(["(string) => 2", "2", "1"]);
+		expect(
+			types(block("n(a: string): 2; p: 2", "s.n; s.p;"), [
+				"class Base { n(): 1 { return 1 } p = 1 }\nclass Settings extends Base { own = 1 }",
+			]),
+		).toEqual(["(string) => 2", "2"]);
+
+		// With the type arguments the reference gives.
+		expect(
+			types(
+				`export {};\ndeclare global { interface Settings<T> { n(a: T): 2; p?: T } }\ndeclare const s: Settings<string>; s.n; s.p;`,
+				[
+					"interface Base<T> { n(): T; p: T }\ninterface Settings<T> extends Base<T> { own: 1 }",
+				],
+			),
+		).toEqual(["(string) => 2", "string | undefined"]);
+	});
+
+	it("joins the methods a block writes before a property of the name", () => {
+		const types = (code: string, scripts: string[]): string[] =>
+			answers(code, scripts).map(answer => answer.type);
+		const block = (members: string, uses: string): string =>
+			`export {};\ndeclare global { interface Settings { ${members} } }\ndeclare const s: Settings; ${uses}`;
+
+		// The property is kept beside them and adds no signature.
+		expect(
+			types(block("n(a: string): 2; n: number", "s.n; s.n('a');"), [
+				"interface Settings { n(): 1 }",
+			]),
+		).toEqual(["{ (): 1; (string): 2; }", "2"]);
+
+		// A method after it is an error the checker leaves out.
+		expect(
+			types(
+				block(
+					"o(a: number): 2; o: 1; o(a: string): 3; m: number; m(a: string): 2",
+					"s.o; s.m;",
+				),
+				["interface Settings { o(): 1; m(): 1 }"],
+			),
+		).toEqual(["{ (): 1; (number): 2; }", "() => 1"]);
+
+		// Optional where one that is kept says so.
+		expect(
+			types(
+				block(
+					"n(a: string): 2; n?: number; n(a: number): 3; o?: 1; o(a: string): 3; m(a: string): 2; m: 1",
+					"s.n; s.o; s.m;",
+				),
+				["interface Settings { n(): 1; o(): 1; m?(): 1 }"],
+			),
+		).toEqual([
+			"{ (): 1; (string): 2; } | undefined",
+			"(() => 1) | undefined",
+			"{ (): 1; (string): 2; } | undefined",
+		]);
+
+		// Two declarations in the block are one run of members.
+		expect(
+			types(
+				`export {};\ndeclare global { interface Settings { n(a: string): 2; o: 1 } interface Settings { n: number; n(a: number): 3; o(a: string): 2 } }\ndeclare const s: Settings; s.n; s.o;`,
+				["interface Settings { n(): 1; o(): 1 }"],
+			),
+		).toEqual(["{ (): 1; (string): 2; }", "() => 1"]);
+	});
+
+	it("reads nothing where a script declares a class and an interface of the name", () => {
+		const types = (code: string, scripts: string[]): string[] =>
+			answers(code, scripts).map(answer => answer.type);
+		const block = (members: string, uses: string): string =>
+			`export {};\ndeclare global { interface Settings { ${members} } }\ndeclare const s: Settings; ${uses}`;
+
+		// Each record holds half of the members, so neither says what
+		// the script writes under a name.
+		expect(
+			types(block("n(a: string): 2; p: 2; a: 2", "s.n; s.p; s.a;"), [
+				"class Settings { a = 1 }\ninterface Settings { n(): 1; p: 1 }",
+			]),
+		).toEqual(["unknown", "unknown", "unknown"]);
+		expect(
+			types(block("n(a: string): 2; p: 2; a: 2", "s.n; s.p; s.a;"), [
+				"interface Settings { n(): 1; p: 1 }\nclass Settings { a = 1 }",
+			]),
+		).toEqual(["unknown", "unknown", "unknown"]);
+	});
+
 	it("does not type a read of a member the two sides write another way", () => {
 		const types = (code: string, scripts: string[]): string[] =>
 			answers(code, scripts).map(answer => answer.type);
 		const block = (members: string, uses: string): string =>
 			`export {};\ndeclare global { interface Settings { ${members} } }\ndeclare const s: Settings; ${uses}`;
 
-		// A method there, beside a method and a property or an accessor
-		// here, and an accessor there that only sets.
+		// A method there, beside a method and an accessor here, and an
+		// accessor there that only sets. A property that leads a method
+		// here leaves the method there as it is.
 		expect(
 			types(
 				block(
@@ -685,20 +796,13 @@ describe("what a file itself adds to a global other files declare", () => {
 					"interface Settings { m(a: number): 1; n(): 1; set s(v: 5); set t(v: string); get t(): 1 }",
 				],
 			),
-		).toEqual(["unknown", "unknown", "unknown", "unknown"]);
+		).toEqual(["(number) => 1", "unknown", "unknown", "unknown"]);
 
 		// A method two scripts write, beside a property here.
 		expect(
 			types(block("m: number", "s.m;"), [
 				"interface Settings { m?(a: string): 1 }",
 				"interface Settings { m?(a: number): 2 }",
-			]),
-		).toEqual(["unknown"]);
-
-		// A property the script's interface inherits.
-		expect(
-			types(block('a: "x"', "s.a;"), [
-				"interface Base { a: string }\ninterface Settings extends Base { q: 1 }",
 			]),
 		).toEqual(["unknown"]);
 
@@ -738,12 +842,14 @@ describe("what a file itself adds to a global other files declare", () => {
 			]),
 		).toEqual(["unknown"]);
 
-		// One the script's interface inherits.
+		// One the script's interface inherits, where another module's
+		// block writes it too.
 		expect(
-			types(block("m(a: string): 2", "s.m;"), [
-				"interface Base { m(a: number): 1 }\ninterface Settings extends Base { q: 1 }",
+			types(block("m(a: string): 2; p: 2", "s.m; s.p;"), [
+				"interface Base { m(a: number): 1; p: 1 }\ninterface Settings extends Base { q: 1 }",
+				"export {};\ndeclare global { interface Settings { m(a: boolean): 3; p: 3 } }",
 			]),
-		).toEqual(["unknown"]);
+		).toEqual(["unknown", "unknown"]);
 
 		// A generic interface whose type parameters are named otherwise.
 		// A parameter a type argument makes a literal is not written as

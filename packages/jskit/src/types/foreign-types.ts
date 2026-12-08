@@ -33,6 +33,7 @@ import {
 	TY_DATA1,
 	TY_MEMBER_COUNT,
 	TY_MEMBER_FIRST,
+	TY_NODE,
 	TY_SHAPE,
 	TY_SYMBOL,
 } from "./types-buffer.js";
@@ -108,6 +109,12 @@ export class ForeignTypes {
 	 * until one is asked for.
 	 */
 	#records: Map<number, number> | undefined;
+
+	/**
+	 * The symbols two declarations each have a record for, a class and
+	 * an interface of one name, `undefined` until one is asked for.
+	 */
+	#split: Set<number> | undefined;
 
 	/**
 	 * Type ID of a class's instances to the class's constructor,
@@ -263,6 +270,57 @@ export class ForeignTypes {
 		}
 
 		return records.get(symbol) ?? -1;
+	}
+
+	/**
+	 * Whether a class or an interface is one of two declarations that
+	 * make one type, each with a record of its own: a class and an
+	 * interface of one name. Neither record holds the other's members.
+	 * @param type The class's or interface's type ID.
+	 * @returns `true` when another declaration's record carries its
+	 *      symbol.
+	 */
+	isSplit(type: number): boolean {
+		if (this.#whole !== null) {
+			return this.#whole.isSplit(type);
+		}
+
+		const reader = this.reader;
+		let split = this.#split;
+
+		if (split === undefined) {
+			const nodes = new Map<number, number>();
+
+			split = new Set();
+
+			for (let at = 0; at < reader.typeCount; at++) {
+				const shape = reader.typeField(at, TY_SHAPE);
+				const named = reader.typeField(at, TY_SYMBOL);
+				const node = reader.typeField(at, TY_NODE);
+
+				// A copy made for type arguments is of the same declaration.
+				if (
+					named === 0 ||
+					node === 0 ||
+					(shape & (TYS_CLASS | TYS_INTERFACE)) === 0 ||
+					(shape & TYS_REFERENCE) !== 0
+				) {
+					continue;
+				}
+
+				const first = nodes.get(named);
+
+				if (first === undefined) {
+					nodes.set(named, node);
+				} else if (first !== node) {
+					split.add(named);
+				}
+			}
+
+			this.#split = split;
+		}
+
+		return split.has(reader.typeField(type, TY_SYMBOL));
 	}
 
 	/**

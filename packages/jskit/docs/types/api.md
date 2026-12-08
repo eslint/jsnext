@@ -228,7 +228,15 @@ package, or imported from a file — the same three-way provenance
     script's `Settings`, or `interface Array<T> { last(): T }` — is
     read through a reference to that interface, for its type arguments,
     where no other declaration has a member of the name and the block
-    writes the same type parameters. `Types` lists what the block adds
+    writes the same type parameters. A member the script's declaration
+    only inherits is read as the block writes it, since what a type
+    declares comes before what a base of it has. A name the block
+    writes as a method and then a property adds its methods to a
+    method of the script's, `{ (): 1; (string): 2; }` for
+    `n(a: string): 2; n: number` beside a script's `n(): 1`, and one
+    it writes as a property first adds none. Nothing the block writes
+    is read where a script declares the name as a class and an
+    interface both. `Types` lists what the block adds
     to a class or an interface of a buffer's where it is given the same
     buffers, `new Types(types, parsed, { globals })`: the members the
     scripts declare and then the block's, `theirs` before `mine`, as
@@ -870,6 +878,8 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           name in one scope, and what a namespace written twice
           exports under one name. A class in a function and another
           of its name outside are two types, each listed on its own.
+          A class another file declares beside an interface of its
+          name is not listed: `null`.
           An object literal lists what it spreads in,
           `{ ...o, a: 1 }`, where that is an object type whose own
           structure is known: every member but the methods, accessors,

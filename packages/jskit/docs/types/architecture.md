@@ -2714,10 +2714,31 @@ all the block writes under the name. Both are read for the reference's type argu
 each side's member rewritten before the two are joined. A parameter
 a type argument makes a literal is not one written as a literal, and
 its signature is tried in its declaration's turn; one that is written
-as a literal is tried first, whichever side writes it. Any other member the two sides both have is not read from
-either, here or in the buffers: a name the block writes as both a
-method and a property beside a method of the script's, or as a
-method and an accessor, an accessor of the script's that only sets, a member the script's interface inherits, a member of
+as a literal is tried first, whichever side writes it.
+
+A name the block writes as both a method and a property is one member
+of the block's before it is the script's, and `#keptKinds()` says
+what the checker keeps of it. The first written says which the name
+is. A property after a method is kept beside it and adds no signature,
+and a method after a property is an error that is left out, so the
+methods that count are those written before the first property: led by
+a method they overload the script's method, and led by a property they
+add nothing to it. The name is optional where one that is kept says so.
+
+A member the script's declaration does not write but inherits is the
+block's alone, since what a type declares comes before what a base of
+it has.
+
+A script that declares the name as a class and an interface both has a
+record for each, and exports the first. Neither holds the other's
+members, so nothing the block writes is read against either:
+`ForeignTypes.isSplit()` finds such a record, by a second class or
+interface that carries its symbol from another declaration, and
+`#copyDeclared()` marks the copy of one as not listing every member.
+
+Any other member the two sides both have is not read from
+either, here or in the buffers: a name the block writes as a
+method and an accessor, an accessor of the script's that only sets, a member of
 the library's interface, and a global that two scripts or another
 module's block declare as well.
 

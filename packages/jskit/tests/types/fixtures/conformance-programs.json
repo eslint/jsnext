@@ -2089,5 +2089,120 @@
   {
     "other.ts": "function F() {}\nimport r = F;\nexport { r };\n",
     "main.ts": "import * as ns from \"./other\";\nns; ns.r();\n"
+  },
+  {
+    "box.ts": "class Box { a = 1 }\ninterface Box { n(): 1; p: 1 }\n",
+    "main.ts": "export {};\ndeclare const b: Box;\nb; b.n(); new Box().p;\n"
+  },
+  {
+    "box.ts": "class Box { a = 1 }\ninterface Box { n(): 1; p: 1 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { z: 1 } }\ndeclare const b: Box;\nb; b.n(); new Box().p;\n"
+  },
+  {
+    "box.ts": "export class Box { a = 1 }\nexport interface Box { n(): 1; p: 1 }\n",
+    "main.ts": "import { Box } from \"./box\";\ndeclare const b: Box;\nb; b.n(); new Box().p; b.a;\n"
+  },
+  {
+    "main.ts": "interface X { n(): 1; n?: number; m?(): 1; m: 2; o(): 1; o(a: string): 2; o: 1; o?(a: number): 3; p?: 1; p(): 2; q(): 1; q: 1; q?: 2 }\ndeclare const x: X;\nx.n; x.m; x.o; x.p; x.q;\n"
+  },
+  {
+    "box.ts": "class Box { a = 1 }\ninterface Box { n(): 1; p: 1 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { n(a: string): 2; p: 2; a: 2 } }\ndeclare const b: Box;\nb.n; b.p; b.a;\n"
+  },
+  {
+    "box.ts": "class Base { n(): 1 { return 1 } p = 1 }\nclass Box extends Base { own = 1 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { n(a: string): 2; p: 2 } }\ndeclare const b: Box;\nb.n; b.p; b.own;\n"
+  },
+  {
+    "box.ts": "interface Box { own: 1 }\ninterface Box { n(): 1; p: 1 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { n(a: string): 2; p: 2 } }\ndeclare const b: Box;\nb.n; b.p;\n"
+  },
+  {
+    "box.ts": "interface Box { n(): 1; o(): 1 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { n(a: string): 2; o: 1 } interface Box { n: number; n(a: number): 3; o(a: string): 2 } }\ndeclare const b: Box;\nb.n; b.o;\n"
+  },
+  {
+    "box.ts": "interface A { n(): 1 }\ninterface B { n(): 1; p: 1 }\ninterface Box extends A, B { own: 1 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { n(a: string): 2; p?: 1 } }\ndeclare const b: Box;\nb.n; b.p; b.n(\"a\");\n"
+  },
+  {
+    "box.ts": "interface Box { n(): 1; m?(): 1 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { n(a: string): 2; n?: number; n(a: number): 3; m(a: string): 2; m: 1 } }\ndeclare const b: Box;\nb.n; b.m;\n"
+  },
+  {
+    "box.ts": "interface Box<T> { n(): T }\n",
+    "main.ts": "export {};\ndeclare global { interface Box<T> { n(a: T): 2; n: T } }\ndeclare const b: Box<string>;\nb.n; b.n(\"a\");\n"
+  },
+  {
+    "box.ts": "class Box { a = 1 }\ninterface Box { n(): 1; p: 1 }\n",
+    "main.ts": "export {};\ndeclare const b: Box;\nb.n; b.p; b.a;\n"
+  },
+  {
+    "box.ts": "class Box { a = 1 }\ninterface Box { n(): 1; p: 1 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { z: 1 } }\ndeclare const b: Box;\nb.n; b.p; b.a; b.z;\n"
+  },
+  {
+    "box.ts": "interface Box { n(): 1; p: 1 }\nclass Box { a = 1 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { n(a: string): 2; p: 2; a: 2 } }\ndeclare const b: Box;\nb.n; b.p; b.a;\n"
+  },
+  {
+    "box.ts": "interface Box { q: 1 }\ninterface Box { n(): 1; p: 1 }\ndeclare namespace Box { const v: 1 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { n(a: string): 2; p: 2; q: 2 } }\ndeclare const b: Box;\nb.n; b.p; b.q;\n"
+  },
+  {
+    "main.ts": "interface X { n(a: string): 2; n: number; m: number; m(): 1; o(): 1; o: 2; o(a: string): 3 }\ndeclare const x: X;\nx.n; x.m; x.o;\n"
+  },
+  {
+    "box.ts": "interface Box { n(): 1; o(): 1 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { n: number; n(a: string): 2; o(a: number): 2; o: 1; o(a: string): 3 } }\ndeclare const b: Box;\nb.n; b.o; b.n(\"a\"); b.o(1);\n"
+  },
+  {
+    "box.ts": "interface Box { n?(): 1; o(): 1 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { n(a: string): 2; n?: number; o?: 1; o(a: string): 3 } }\ndeclare const b: Box;\nb.n; b.o;\n"
+  },
+  {
+    "box.ts": "interface Base { n(): 1; p: 1; q?: 2; get r(): 3 }\ninterface Box extends Base { own: 1 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { n(a: string): 2; p: 1; q: 2; r: 3; own: 1 } }\ndeclare const b: Box;\nb.n; b.p; b.q; b.r; b.own;\n"
+  },
+  {
+    "box.ts": "interface Base<T> { n(): T; p: T; q: 2; s: 1 }\ninterface Box<T> extends Base<T> { own: 1 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box<T> { n?(a: T): 2; p?: T; get q(): 2; s(): 1; s: 1 } }\ndeclare const b: Box<string>;\nb.n; b.p; b.q; b.s; b.own;\n"
+  },
+  {
+    "box.ts": "interface Box { [k: string]: number; own: 1 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { n: 1 } }\ndeclare const b: Box;\nb.n; b.other;\n"
+  },
+  {
+    "box.ts": "interface Base { n(): 1; p: 1 }\ninterface Box extends Base { own: 1 }\n",
+    "main.ts": "export {};\ninterface Mine { p: 2 }\ndeclare global { interface Box extends Other { n(a: string): 2 } interface Other { p: 1; z: 1 } }\ndeclare const b: Box;\nb.n; b.p; b.z;\n"
+  },
+  {
+    "main.ts": "class Box { a = 1 }\ninterface Box { n(): 1; p: 1 }\ndeclare const b: Box;\nb; b.n(); b.p;\n"
+  },
+  {
+    "box.ts": "export interface Box { n(): 1; p: 1 }\nexport class Box { a = 1 }\n",
+    "main.ts": "import { Box } from \"./box\";\ndeclare const b: Box;\nb; b.n(); b.p; b.a;\n"
+  },
+  {
+    "box.ts": "interface Base { n(): 1; p: 1 }\ninterface Box extends Base { own: 1 }\n",
+    "other.ts": "export const o = 1;\ndeclare global { interface Box { n(b: number): 3; p: 3 } }\n",
+    "main.ts": "import { o } from \"./other\";\no;\ndeclare global { interface Box { n(a: string): 2; p: 2 } }\ndeclare const b: Box;\nb.n; b.p;\n"
+  },
+  {
+    "box.ts": "interface Base { n(): 1; p: 1 }\ninterface Box extends Base { own: 1 }\n",
+    "other.ts": "export const o = 1;\ndeclare global { interface Box { n(b: number): 3; p: 3 } }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { n(a: string): 2; p: 2 } }\ndeclare const b: Box;\nb.n; b.p;\n"
+  },
+  {
+    "box.ts": "interface Box extends Array<string> { own: 1 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { push(a: number): 2; length: 3; own2: 1 } }\ndeclare const b: Box;\nb.push; b.length; b.own2; b.pop;\n"
+  },
+  {
+    "box.ts": "interface A { n(): 1 }\ninterface Base extends A { p: 1 }\ninterface Box extends Base { own: 1 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { n?: 2; p(): 3; p: 1 } interface A { z: 1 } }\ndeclare const b: Box;\nb.n; b.p; b.z; b.p();\n"
+  },
+  {
+    "box.ts": "class Base { get n(): 1 { return 1 } static s = 1; m(): 1 { return 1 } }\nclass Box extends Base { own = 1 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { n: 2; s: 2; m(a: string): 2; m: 1 } }\ndeclare const b: Box;\nb.n; b.s; b.m; new Box().m;\n"
   }
 ]

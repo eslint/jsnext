@@ -856,3 +856,49 @@ describe("the flag for a type exported alone", () => {
 		).toBe(false);
 	});
 });
+
+describe("the names of a class another file declares with an interface", () => {
+	const main = 'import { Box } from "./other";\ndeclare const b: Box;\nb;';
+
+	it("lists the members of a class that is the whole of its type", () => {
+		expect(
+			names(main, {
+				"./other": "export class Box { a = 1; n(): 1 { return 1 } }",
+			}),
+		).toEqual([["a", "n"]]);
+	});
+
+	it("is null where an interface of the name holds the rest", () => {
+		// Each declaration has a record, and the file exports the first.
+		expect(
+			names(main, {
+				"./other":
+					"export class Box { a = 1 }\nexport interface Box { n(): 1; p: 1 }",
+			}),
+		).toEqual([null]);
+		expect(
+			names(main, {
+				"./other":
+					"export interface Box { n(): 1; p: 1 }\nexport class Box { a = 1 }",
+			}),
+		).toEqual([null]);
+
+		// Through a file that exports it again.
+		expect(
+			names('import { Box } from "./mid";\ndeclare const b: Box;\nb;', {
+				"./other":
+					"export class Box { a = 1 }\nexport interface Box { n(): 1 }",
+				"./mid": 'export { Box } from "./other";',
+			}),
+		).toEqual([null]);
+	});
+
+	it("still lists an interface written twice, which is one record", () => {
+		expect(
+			names(main, {
+				"./other":
+					"export interface Box { a: 1 }\nexport interface Box { n(): 1 }",
+			}),
+		).toEqual([["a", "n"]]);
+	});
+});

@@ -2428,7 +2428,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         };
         let theirs = self.foreign_declared(source, &global);
 
-        if theirs == TYPE_NONE {
+        if theirs == TYPE_NONE || self.sources[source].types.is_split(theirs) {
             return Some(TYPE_NONE);
         }
 
@@ -2465,7 +2465,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let written = self.foreign_declared(script, &global);
 
                 if written != TYPE_NONE
-                    && self.sources[script].types.member_of(written, name).is_some()
+                    && (self.sources[script].types.is_split(written)
+                        || self.sources[script].types.member_of(written, name).is_some())
                 {
                     return Some(TYPE_NONE);
                 }
@@ -2489,16 +2490,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             .member_of(theirs, name)
             .map(|member| self.sources[source].types.member_field(member, TM_FLAGS) & methods);
 
-        let Some(flags) = theirs_flags else {
-            return Some(TYPE_NONE);
-        };
-
         if origin != TYO_GLOBAL || !single {
             return Some(TYPE_NONE);
         }
 
+        // One the script only inherits: what is written here comes first.
+        let Some(flags) = theirs_flags else {
+            return Some(mine);
+        };
+
         let kinds = self.declared_kinds(declared, name);
-        let written = kinds & (TMF_METHOD | DECLARED_PROPERTY);
+        let mut written = kinds & (TMF_METHOD | DECLARED_PROPERTY);
 
         let accessors = TMF_GETTER | TMF_SETTER;
 
@@ -2519,16 +2521,25 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return Some(if (kinds & TMF_METHOD) == 0 { others } else { TYPE_NONE });
         }
 
-        // A method and a property here.
-        if written != TMF_METHOD && written != DECLARED_PROPERTY {
-            return Some(TYPE_NONE);
-        }
+        // A method and a property here are one member of the block's
+        // before they are the script's: what `kept_kinds()` keeps of
+        // them. Led by a property they add no signature.
+        let here = if written == TMF_METHOD || written == DECLARED_PROPERTY {
+            let here = self.declared_flags(declared, name);
 
-        let here = self.declared_flags(declared, name);
-        let here = if here < 0 {
-            0
+            if here < 0 {
+                0
+            } else {
+                (here as u32) & TMF_OPTIONAL
+            }
         } else {
-            (here as u32) & TMF_OPTIONAL
+            let kept = self.kept_kinds(declared, name);
+
+            if (kept & TMF_METHOD) == 0 {
+                written = DECLARED_PROPERTY;
+            }
+
+            kept & TMF_OPTIONAL
         };
 
         // A property here adds no signature to the method there, but
@@ -8823,6 +8834,45 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         kinds
+    }
+
+    /// What a record's own members of a name come to where one is a
+    /// method and another a property. The first written says which the
+    /// name is. A property after a method is kept beside it and adds no
+    /// signature, and a method after a property is an error the checker
+    /// leaves out, so the methods that count are those written before the
+    /// first property. `TMF_METHOD` where the first is a method, and
+    /// `TMF_OPTIONAL` where one that is kept is optional.
+    fn kept_kinds(&self, type_id: u32, name: &[u16]) -> u32 {
+        let name_id = self.builder.string_id(name);
+        let first = self.builder.type_field(type_id, TY_MEMBER_FIRST);
+        let count = self.builder.type_field(type_id, TY_MEMBER_COUNT);
+        let mut kept = 0;
+        let mut seen = false;
+        let mut property = false;
+
+        for i in 0..count {
+            let flags = self.builder.member_field(first + i, TM_FLAGS);
+
+            if i64::from(self.builder.member_field(first + i, TM_NAME)) != name_id
+                || (flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) != 0
+            {
+                continue;
+            }
+
+            if (flags & TMF_METHOD) == 0 {
+                property = true;
+            } else if property {
+                continue;
+            } else if !seen {
+                kept |= TMF_METHOD;
+            }
+
+            seen = true;
+            kept |= flags & TMF_OPTIONAL;
+        }
+
+        kept
     }
 
     /// The flags of the member of a name among a record's own — whether
@@ -20881,6 +20931,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let part = self.sources[piece].types;
             let bases = part.list_items(part.type_field(record, TY_DATA0));
             let entered = self.enter_copy(piece);
+
+            // A class and an interface of one name in one file have a
+            // record each, and this one holds no member of the other's.
+            if part.is_split(record) {
+                inexact = true;
+            }
 
             // A later declaration's type parameters are the first's.
             let theirs = if p == 0 || own.is_empty() {

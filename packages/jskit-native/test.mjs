@@ -1128,6 +1128,9 @@ x; b.d; N.v; L.y; L.z;`,
 			"declare class Settings { p: 1; get own(): 9 }\ndeclare class Box<T = string> { m<U>(a: U): [T, U]; p: T; q: this }",
 			"interface Settings { m?(a: number): 1; n?(a: number): 1; p?: 1; own: 2; only?: 3 }\ninterface Box<T> { m?(a: T): 1; p?: T; q: T; r?(): T }",
 			"interface Settings { get m(): number; set m(v: number); get p(): 1; set own(v: 2); get own(): 2; n(): 1; only?(): 2; set q(v: 3) }\ninterface Box<T> { get m(): T; p(a: T): T; get q(): T[]; set q(v: T[]); r: T }",
+			"class Settings { a = 1 }\ninterface Settings { m(): 1; p: 1 }\ninterface Box<T> { z: T }\ndeclare class Box<T> { m(): T }",
+			"interface Base { m(a: number): 1; p: 1; n(): 1; own: 2; only(): 2; q: 1 }\ninterface Settings extends Base { z: 1 }\ninterface Wide<T> { m(): T; p: T; q: T; r: T }\ninterface Box<T> extends Wide<T> { z: T }",
+			"interface Settings { m(): 1; n(): 1; p(): 1; only?(): 1; own(): 2 }\ninterface Box<T> { m(): T; p(): T }",
 		].map(code => typesOf(code));
 		const other = typesOf(
 			"export {};\ndeclare global { interface Settings { m(a: boolean): 3 } }",
@@ -1142,6 +1145,7 @@ x; b.d; N.v; L.y; L.z;`,
 			'export {};\ndeclare global { interface Settings { m?(a: string): 2; n(a: string): 2; p?: 1; own?: 2; only?(): 3 } interface Box<T> { m?(a: T[]): 2; p: T; q?: T; r?: () => T } }\ndeclare const s: Settings; declare const b: Box<string>; s.m; s.m!(1); s.m?.("a"); s.n; s.n!("a"); s.p; s.own; s.only; b.m; b.m!(["a"]); b.p; b.q; b.r;',
 			'export {};\ndeclare global { interface Settings { m: number; n?: (a: string) => 2; p(): 1; own?(): 2; only?: 3; get q(): 1 } interface Box<T> { m?: T; p(): T; q?(): T; r: T; r(): T } }\ndeclare const s: Settings; declare const b: Box<string>; s.m; s.m!(1); s.n; s.n!("a"); s.p; s.own; s.only; s.q; b.m; b.m!("a"); b.p; b.q; b.r;',
 			'export {};\ndeclare global { interface Settings { get m(): 1; set p(v: string); get own(): 9; get n(): number; set n(v: number); get only(): 1; only(): 3; q: 4; get fresh(): 5 } interface Box<T> { m: number; get p(): T; q(): T; get r(): T; set r(v: T) } }\ndeclare const s: Settings; declare const b: Box<string>; s.m; s.p; s.own; s.n; s.n(); s.only; s.q; s.fresh; b.m; b.p; b.p("a"); b.q; b.r; s; b;',
+			"export {};\ndeclare global { interface Settings { m(a: string): 2; m: number; n: 1; n(a: string): 2; p?: 1; p(): 2; only(a: 1): 3; only?: 2; only(): 4; own(a: string): 3 } interface Settings { own: 1; own(a: number): 4 } interface Box<T> { m(a: T): 2; m?: T; p: T; p(): T; a: 1 } }\ndeclare const s: Settings; declare const b: Box<string>; s.m; s.n; s.p; s.only; s.own; s.a; s.z; b.m; b.p; b.q; b.z; b.a; s; b;",
 		];
 
 		for (const code of sources) {
