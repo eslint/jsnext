@@ -271,17 +271,31 @@ s.m; s.n; s.q; k.m; sub.m; raw.m; export {};`),
 		]);
 
 		/*
-		 * As declared where an argument makes a parameter a literal or
-		 * a union, which a call may try in another order, and where a
-		 * signature has type parameters of its own.
+		 * An argument that makes a parameter a literal or a union too:
+		 * a call tries the signatures in the order they are declared
+		 * in, whatever the arguments make of them.
 		 */
 		expect(
-			typed(`interface S<A> { m(a: A): 1; m(a: number): 2; p<U>(a: A, u: U): U; p(a: A): 1 }
-declare const lit: S<"a">; declare const u: S<string | number>; declare const s: S<string>;
-lit.m; u.m; s.p; export {};`),
+			typed(`interface S<A> { m(a: A): 1; m(a: number): 2 }
+interface R<A, B> { m(a: number): B; m(a: A, b: B): A }
+class K<A> { m(a: number): 2; m(a: A): 1; m(a: unknown): number { return 1; } }
+declare const lit: S<"a">; declare const u: S<string | number>; declare const n: S<1 | 2>;
+declare const r: R<5, "x" | "y">; declare const k: K<5>;
+lit.m; u.m; n.m; r.m; k.m; export {};`),
 		).toEqual([
-			'{ ("a"): 1; (number): 2; } / { (A): 1; (number): 2; }',
-			"{ (string | number): 1; (number): 2; } / { (A): 1; (number): 2; }",
+			'{ ("a"): 1; (number): 2; } / { ("a"): 1; (number): 2; }',
+			"{ (string | number): 1; (number): 2; } / { (string | number): 1; (number): 2; }",
+			"{ (1 | 2): 1; (number): 2; } / { (1 | 2): 1; (number): 2; }",
+			'{ (number): "x" | "y"; (5, "x" | "y"): 5; } / { (number): "x" | "y"; (5, "x" | "y"): 5; }',
+			"{ (number): 2; (5): 1; } / { (number): 2; (5): 1; }",
+		]);
+
+		// As declared where a signature has type parameters of its own.
+		expect(
+			typed(`interface S<A> { p<U>(a: A, u: U): U; p(a: A): 1 }
+declare const s: S<string>;
+s.p; export {};`),
+		).toEqual([
 			"{ (string, U): U; (string): 1; } / { (A, U): U; (A): 1; }",
 		]);
 	});

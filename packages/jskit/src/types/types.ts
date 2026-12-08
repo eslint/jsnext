@@ -12741,27 +12741,12 @@ export class Types<TNode extends number = number> {
 				}
 
 				/*
-				 * A call tries a signature with a parameter typed as a
-				 * literal before the others, so one an argument makes
-				 * such a type of is not known to keep its place.
+				 * The same signatures, in the order a call tries them.
+				 * That is the order of the declaration: the checker puts
+				 * a signature first for a parameter written as a
+				 * literal, and one an argument makes a literal of keeps
+				 * its place.
 				 */
-				for (let i = 0; i < signatures.length; i++) {
-					if (signatures[i] === listed[i]) {
-						continue;
-					}
-
-					const parameters = buffer.listItems(
-						buffer.typeField(signatures[i], TY_DATA0),
-					);
-
-					for (let j = 0; j < parameters.length; j++) {
-						if (!this.#isWideParameter(parameters[j])) {
-							return UNSUBSTITUTED;
-						}
-					}
-				}
-
-				// The same signatures, in the order a call tries them.
 				const order = buffer
 					.listItems(buffer.callOrder(type))
 					.map(signature => signatures[listed.indexOf(signature)]);
@@ -12844,31 +12829,6 @@ export class Types<TNode extends number = number> {
 			(shape & TYS_INEXACT) !== 0
 			? UNSUBSTITUTED
 			: buffer.derivedObject(type, members);
-	}
-
-	/**
-	 * Whether a parameter's type holds no literal type at its top: not
-	 * one itself, and no union with one in it.
-	 * @param type The parameter's type ID.
-	 * @returns `true` when it holds none.
-	 */
-	#isWideParameter(type: number): boolean {
-		const buffer = this.#buffer;
-		const literal =
-			TYF_STRING_LITERAL |
-			TYF_NUMBER_LITERAL |
-			TYF_BIGINT_LITERAL |
-			TYF_BOOLEAN_LITERAL |
-			TYF_UNION |
-			TYF_ENUM;
-
-		return (
-			type === TYPE_NONE ||
-			(type !== TYPE_TRUE &&
-				type !== TYPE_FALSE &&
-				(buffer.typeField(this.#resolved(type), TY_FLAGS) & literal) ===
-					0)
-		);
 	}
 
 	/**

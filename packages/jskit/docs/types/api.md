@@ -613,11 +613,12 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       no argument answers with its default, or with nothing. A method
       with overloads has the argument written into each signature,
       `{ (a: string): 1; (a: number): 2 }` for the `m` of an
-      `S<string>` declared `m(a: A): 1; m(a: number): 2`. A type the
-      queries do not write out with the argument — a method with type
-      parameters of its own, an intersection, overloads an argument
-      makes a parameter a literal or a union in — is answered as
-      declared.
+      `S<string>` declared `m(a: A): 1; m(a: number): 2`, and
+      `{ (a: "a"): 1; (a: number): 2 }` for that of an `S<"a">`:
+      the signatures keep the order they are declared in whatever
+      the argument makes of a parameter. A type the queries do not
+      write out with the argument — a method with type parameters of
+      its own, an intersection — is answered as declared.
       A primitive has the members of the
       interface the standard library boxes it as: `toUpperCase` on a
       `string`, a string literal, or a template literal type answers

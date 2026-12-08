@@ -2967,5 +2967,14 @@
   },
   {
     "main.ts": "declare const k: string; interface A { a: 1 } class C { c = 1 } interface Len { length: number; l: 1 } interface Named { name: string; apply: 1 } interface Called { (): number; z: 1 } class Stat { static s = 1 }\ndeclare const x: A; declare const p: C; declare const len: Len; declare const named: Named; declare const called: Called;\nconst a = { [k]: () => 1, z: len }; const b = { [k]: () => 1, z: named }; const c = { [k]: x, c: (a: string) => 1 }; const d = { [k]: p, c: (a: string) => 1, d: [1], e: \"s\" }; const e = { [k]: () => 1, z: new Stat() }; const f = { [k]: 1, c: () => 1, d: p };\na; b; c; d; e; f;"
+  },
+  {
+    "main.ts": "interface S<A> { m(a: A): 1; m(a: number): 2; one(a: A): A }\ndeclare const s: S<\"a\">; declare const t: S<string>; declare const u: S<1 | 2>; declare const v: S<string[]>; declare const w: S<string | number>;\ninterface G<A> { m<T>(a: A, t: T): 1; m(a: number): 2 }\ndeclare const g: G<string>; declare const g2: G<\"a\">;\nclass K<A> { m(a: A): 1; m(a: number): 2; m(a: unknown): number { return 1; } }\ndeclare const k: K<\"a\">; declare const k2: K<string>;\ninterface Two<A, B> { m(a: A): B; m(a: B, b: A): A }\ndeclare const two: Two<\"x\", 1 | 2>;\ns.m; t.m; u.m; v.m; w.m; s.one; g.m; g2.m; k.m; k2.m; two.m;\nexport {};"
+  },
+  {
+    "main.ts": "interface R<A> { m(a: number): 2; m(a: A): 1 }\ndeclare const r: R<5>; declare const r2: R<1 | 2>; declare const r3: R<\"x\">;\ninterface S<A> { m(a: A): 1; m(a: number): 2 }\ndeclare const s: S<5>; declare const s2: S<number>;\ninterface W { m(a: number): 2; m(a: 5): 1 }\ndeclare const w: W;\nclass K<A> { m(a: number): 2; m(a: A): 1; m(a: unknown): number { return 1; } }\ndeclare const k: K<5>;\nr.m; r.m(5); r2.m; r2.m(1); r3.m; r3.m(\"x\"); s.m; s.m(5); s2.m; s2.m(5); w.m; w.m(5); k.m; k.m(5);\nexport {};"
+  },
+  {
+    "main.ts": "interface S<A> { m(a: A): 1; m(a: number): 2 }\ninterface R<A, B> { m(a: number): B; m(a: A, b: B): A }\nclass K<A> { m(a: number): 2; m(a: A): 1; m(a: unknown): number { return 1; } }\ndeclare const lit: S<\"a\">; declare const u: S<string | number>; declare const n: S<1 | 2>;\ndeclare const r: R<5, \"x\" | \"y\">; declare const k: K<5>;\nlit.m; u.m; n.m; r.m; k.m; r.m(5, \"x\"); r.m(1); export {};"
   }
 ]
