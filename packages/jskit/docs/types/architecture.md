@@ -1742,7 +1742,9 @@ or names one inside another, `N.M`, each a namespace, whatever else
 it is, that exports the next,
 whose declarations say whether it holds a value, or which is a class,
 a function, or an enum besides and so a value whatever the namespace
-holds: `#aliasedNamespace()`
+holds, or where the last name is a value the namespace before it
+exports with no namespace of its name, `import only = N.Only` for a
+class, a function, an enum, or a variable: `#aliasedNamespace()`
 finds it, and the list exports the namespace's symbol under the name,
 so the record is the one `export { N as al }` writes; it exports as its default a name it imported with
 `import type`; it exports again, by name or with `export *`, from

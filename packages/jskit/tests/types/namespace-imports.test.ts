@@ -344,10 +344,14 @@ export function late() {}`,
 			"namespace N { export const v = 1 }\nimport r = N;\nexport default r;",
 			"namespace N { export const v = 1 }\nimport r = N;\nimport two = r;\nexport { two };",
 			"namespace N { namespace M { export const v = 1 } }\nimport r = N.M;\nexport { r };",
-			"namespace N { export class M {} }\nimport r = N.M;\nexport { r };",
+			"namespace N { export interface M { m: 1 } }\nimport r = N.M;\nexport { r };",
+			"namespace N { class M {} }\nimport r = N.M;\nexport { r };",
+			"namespace N { export class M {} }\nimport type r = N.M;\nexport { r };",
+			"namespace N { export class M {} }\nimport r = N.M;\nexport default r;",
 			"namespace N { class M {} namespace M { export const v = 1 } }\nimport r = N.M;\nexport { r };",
 			"class C {}\nnamespace C { export const v = 1 }\nexport import r = C;",
-			"namespace N { export const v = 1 }\nimport r = N.v;\nexport { r };",
+			"namespace N { const v = 1 }\nimport r = N.v;\nexport { r };",
+			"class C {}\nimport r = C;\nexport { r };",
 			"namespace N.M { export const v = 1 }\nimport r = N.M;\nexport { r };",
 			"function F() {}\nimport r = F;\nexport { r };",
 		]) {
@@ -416,6 +420,28 @@ export function late() {}`,
 					"namespace N { export interface M { m: 1 } export namespace M { export const v = 1 } }\nimport r = N.M;\nexport { r };",
 			}),
 		).toEqual([["r"]]);
+
+		// The last name may be a value with no namespace of its name.
+		expect(
+			names(MAIN, {
+				"./other":
+					"namespace N { export class Only { m = 1 } export const v = 1; export function f(): 1 { return 1 } export enum E { A } export let l = 2; }\nimport only = N.Only;\nimport v = N.v;\nimport f = N.f;\nimport e = N.E;\nimport l = N.l;\nexport { only, v, f, e, l as again };\nexport const own = 1;",
+			}),
+		).toEqual([["only", "v", "f", "e", "again", "own"]]);
+		expect(
+			names(MAIN, {
+				"./other":
+					"namespace A { export namespace B { export class D { m = 1 } } }\nimport d = A.B.D;\nexport { d };",
+			}),
+		).toEqual([["d"]]);
+
+		// A value and an interface of one name are both exported.
+		expect(
+			names(MAIN, {
+				"./other":
+					"namespace N { export interface X { q: 1 } export const X: { s: 2 } = null!; }\nimport x = N.X;\nexport { x };",
+			}),
+		).toEqual([["x"]]);
 
 		// And so may each name on the way be.
 		expect(

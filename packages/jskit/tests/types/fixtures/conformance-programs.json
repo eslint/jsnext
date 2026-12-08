@@ -2578,5 +2578,70 @@
   {
     "keys.ts": "export const pub = Symbol();\nconst hid = Symbol();\nexport { hid as shown };\nexport interface I { [pub]: 1; [hid]: 2; x: 3 }\nexport class C { [pub] = 'c'; static [pub] = 4 }\nexport const o = { [pub]: true };\n",
     "main.ts": "import * as ns from './keys';\nfunction f() { const ns = { pub: Symbol() }; interface L { [x: string]: 1 } return ns.pub; }\nnamespace N { export const pub = Symbol(); export interface NI { [pub]: 6 } }\ndeclare const n: N.NI; declare const i: ns.I;\nn[ns.pub]; i[N.pub]; i[ns.pub]; n[N.pub];\n"
+  },
+  {
+    "main.ts": "import * as ns from './o'; import { only, v, f, e } from './o'; ns; ns.only; ns.v; ns.f; ns.e; new ns.only(); only; v; f; e; new only().m; f(1); declare const t: only; t; t.m; declare const u: e; u;",
+    "o.ts": "namespace N { export class Only { m = 1 } export const v = 'a'; export function f(a: number): string { return ''; } export enum E { A, B } export interface I { q: 1 } }\nimport only = N.Only; import v = N.v; import f = N.f; import e = N.E;\nexport { only, v, f, e }; export const own = 1;"
+  },
+  {
+    "main.ts": "import * as ns from './o'; import { c, g, en, w } from './o'; ns; ns.c; ns.g; ns.en; ns.w; c; g; en; w; declare const t: c; t; t.m;",
+    "o.ts": "class C { m = 1 } function g(): 1 { return 1; } enum En { A } const w = 2;\nimport c = C; import g2 = g; import en = En; import w2 = w;\nexport { c, g2 as g, en, w2 as w }; export const own = 1;"
+  },
+  {
+    "main.ts": "import * as ns from './o'; ns; import { i, t2 } from './o'; declare const a: i; a; a.q; declare const b: t2; b;",
+    "o.ts": "namespace N { export interface I { q: 1 } export type T = string; export class Hidden {} class NotExp { z = 1 } export const k = 1; }\nimport i = N.I; import t2 = N.T;\nexport { i, t2 }; export const own = 1;"
+  },
+  {
+    "main.ts": "import * as ns from './o'; ns; ns.x;",
+    "o.ts": "namespace N { class NotExp { z = 1 } export const k = 1; }\nimport x = N.NotExp;\nexport { x }; export const own = 1;"
+  },
+  {
+    "main.ts": "import * as ns from './o'; ns; ns.x; import { x } from './o'; declare const a: x; a; a.q; x; x.s;",
+    "o.ts": "namespace N { export interface X { q: 1 } export const X: { s: 2 } = null!; }\nimport x = N.X;\nexport { x }; export const own = 1;"
+  },
+  {
+    "main.ts": "import * as ns from './o'; ns; ns.default; import d from './o'; d; new d().m;",
+    "o.ts": "namespace N { export class Only { m = 1 } }\nimport only = N.Only;\nexport default only; export const own = 1;"
+  },
+  {
+    "main.ts": "import * as ns from './o'; ns; import { b } from './o'; declare const a: b<string>; a; a.v; new b(1).v; new ns.b('s');",
+    "o.ts": "namespace N { export class Box<T> { constructor(public v: T) {} } }\nimport b = N.Box;\nexport { b }; export const own = 1;"
+  },
+  {
+    "main.ts": "import * as ns from './o'; new ns.Box('s'); import { Box } from './o'; new Box(1).v;",
+    "o.ts": "export class Box<T> { constructor(public v: T) {} }"
+  },
+  {
+    "main.ts": "import * as ns from './o'; ns.d; ns.h; new ns.d().m; ns.viaAlias; ns.imp;",
+    "o.ts": "import { Z } from './z'; namespace A { export namespace B { export class D { m = 1 } export const h = [1]; } export import Zed = Z; }\nimport d = A.B.D; import h = A.B.h; import al = A.B; import viaAlias = al.D; import imp = A.Zed;\nexport { d, h, viaAlias, imp };",
+    "z.ts": "export class Z {}"
+  },
+  {
+    "main.ts": "import * as ns from './o'; ns.d; ns.q;",
+    "o.ts": "namespace A.B { export class D { m = 1 } }\nnamespace Q { const q = 1; export { q } }\nimport d = A.B.D; import q = Q.q;\nexport { d, q };"
+  },
+  {
+    "main.ts": "import * as ns from './o'; ns.d;",
+    "o.ts": "namespace A { export class D { m = 1 } }\nimport type d = A.D;\nexport { d }; export const own = 1;"
+  },
+  {
+    "main.ts": "import * as ns from './o'; ns.d; ns.fn; ns.ov(1); ns.ov('a');",
+    "o.ts": "namespace A { export class D { m = 1 } export namespace D { export const s = 1 } export function fn(): void {} export namespace fn { export const p = 2 } export function ov(a: number): 1; export function ov(a: string): 2; export function ov(a: any): any {} export let lt = 1; export var { pa, pb } = { pa: 1, pb: 2 }; }\nimport d = A.D; import fn = A.fn; import ov = A.ov; import lt = A.lt; import pa = A.pa;\nexport { d, fn, ov, lt, pa };"
+  },
+  {
+    "main.ts": "import * as ns from './o'; ns.lt; ns.pa; ns.ab; new ns.ab(); ns.gf(1); ns.gf; ns.acc; ns.dc; ns.dv; import { ab, dc } from './o'; declare const x: ab; x; declare const y: dc; y; y.m;",
+    "o.ts": "namespace A { export let lt = 1; export var { pa, pb } = { pa: 1, pb: 2 }; export abstract class Ab { abstract m(): void } export function gf<T>(a: T): T[] { return [a]; } export const acc = { get g() { return 1; } }; export declare class DC { m: string } export declare const dv: Map<string, number>; }\nimport lt = A.lt; import pa = A.pa; import ab = A.Ab; import gf = A.gf; import acc = A.acc; import dc = A.DC; import dv = A.dv;\nexport { lt, pa, ab, gf, acc, dc, dv };"
+  },
+  {
+    "main.ts": "import * as ns from './o'; ns.c; new ns.c().other; new ns.c().make(); ns.k; ns.k.a;",
+    "o.ts": "namespace A { interface Hidden { h: 1 } export class Other { o = 1 } export class C { other = new Other(); make(): Hidden { return null!; } } const inner = 5; export const k = { a: inner, b: new Other() }; }\nimport c = A.C; import k = A.k;\nexport { c, k };"
+  },
+  {
+    "main.ts": "import * as ns from './o'; ns; ns.z; ns.default; import dd, { z } from './o'; z; dd;",
+    "o.ts": "namespace A { export class C { m = 1 } export const k = 1; }\nimport c = A.C; import k = A.k;\nexport { c as z, k as default };"
+  },
+  {
+    "main.ts": "import * as ns from './o'; ns.c; ns.made; ns.made.m;",
+    "o.ts": "namespace A { export class C { m = 1 } }\nimport c = A.C;\nexport const made = new c(); export { c };"
   }
 ]

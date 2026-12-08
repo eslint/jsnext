@@ -866,7 +866,10 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           whole module or a namespace of the file itself,
           `import al = N`, which is listed as `N` would be, or one
           inside such a namespace, `import al = N.M`, either of
-          which may be a class, a function, or an enum too, a default
+          which may be a class, a function, or an enum too, or a
+          class, a function, an enum, or a variable such a namespace
+          exports, `import only = N.Only`, which is listed as a
+          value, a default
           it imported
           with `import type`, or `export type * as`. What
           `export type * from` exports is listed, as the checker

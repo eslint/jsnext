@@ -185,12 +185,18 @@ export { value, Shape as Renamed, Widget, value as "quoted name" };`;
 		expect([only.isValue, only.isType]).toEqual([false, false]);
 	});
 
-	it("claims nothing for an alias of a namespace's member", () => {
-		const code = `namespace Values { export const a = 1; }
+	it("says what an alias of a namespace's member is, where that is a value", () => {
+		const code = `namespace Values { export const a = 1; export interface I { n: 1 } const hidden = 2; }
 import first = Values.a;
-export { first };`;
+import second = Values.I;
+import third = Values.hidden;
+export { first, second, third };`;
 
-		expect(meaningsOf(code)).toEqual(["first: unknown"]);
+		expect(meaningsOf(code)).toEqual([
+			"first: value",
+			"second: unknown",
+			"third: unknown",
+		]);
 	});
 
 	it("says whether anything in a namespace is a value", () => {

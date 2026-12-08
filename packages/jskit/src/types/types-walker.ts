@@ -5696,7 +5696,13 @@ export class TypesWalker {
 				scope.symbolField(target, V_FLAGS) >>> VF_DEFINITION_SHIFT;
 
 			if ((kinds & DEFINES_NAMESPACE) === 0) {
-				return symbol;
+				// The last may be a value with no namespace of its name.
+				return names.length !== 0 &&
+					i + 1 >= names.length &&
+					(kinds & (DEFINES_VALUE | DEFINES_BOTH)) !== 0 &&
+					!this.#isImported(target)
+					? target
+					: symbol;
 			}
 
 			if (i + 1 >= names.length) {
