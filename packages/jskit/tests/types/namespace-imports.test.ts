@@ -344,10 +344,12 @@ export function late() {}`,
 			"namespace N { export const v = 1 }\nimport r = N;\nexport default r;",
 			"namespace N { export const v = 1 }\nimport r = N;\nimport two = r;\nexport { two };",
 			"namespace N { namespace M { export const v = 1 } }\nimport r = N.M;\nexport { r };",
-			"namespace N { export class M {} export namespace M { export const v = 1 } }\nimport r = N.M;\nexport { r };",
+			"namespace N { export class M {} }\nimport r = N.M;\nexport { r };",
+			"namespace N { class M {} namespace M { export const v = 1 } }\nimport r = N.M;\nexport { r };",
+			"class C {}\nnamespace C { export const v = 1 }\nexport import r = C;",
 			"namespace N { export const v = 1 }\nimport r = N.v;\nexport { r };",
 			"namespace N.M { export const v = 1 }\nimport r = N.M;\nexport { r };",
-			"function F() {}\nnamespace F { export const v = 1 }\nimport r = F;\nexport { r };",
+			"function F() {}\nimport r = F;\nexport { r };",
 		]) {
 			expect(
 				names(MAIN, {
@@ -392,6 +394,42 @@ export function late() {}`,
 					"namespace N { export namespace M { export namespace K { export type T = 1 } } }\nimport deep = N.M;\nimport deeper = N.M.K;\nexport { deep, deeper };\nexport const own = 1;",
 			}),
 		).toEqual([["own"]]);
+
+		// A class, a function, or an enum besides is a value at that.
+		expect(
+			names(MAIN, {
+				"./other":
+					"function F(): 1 { return 1 }\nnamespace F { export const v = 2 }\nenum E { A }\nnamespace E { export const w = 3 }\nclass C { c = 4 }\nnamespace C { export type T = 6 }\nimport f = F;\nimport e = E;\nimport c = C;\nexport { f, e, c, c as again };\nexport const own = 1;",
+			}),
+		).toEqual([["f", "e", "c", "again", "own"]]);
+		expect(
+			names(MAIN, {
+				"./other":
+					"namespace N { export class Q { q = 1 } export namespace Q { export const v = 3 } }\nimport both = N.Q;\nexport { both };\nexport const own = 1;",
+			}),
+		).toEqual([["both", "own"]]);
+
+		// An interface of the name changes nothing.
+		expect(
+			names(MAIN, {
+				"./other":
+					"namespace N { export interface M { m: 1 } export namespace M { export const v = 1 } }\nimport r = N.M;\nexport { r };",
+			}),
+		).toEqual([["r"]]);
+
+		// And so may each name on the way be.
+		expect(
+			names(MAIN, {
+				"./other":
+					"class A { a = 1 }\nnamespace A { export namespace B { export const v = 1 } }\nfunction G(): 1 { return 1 }\nnamespace G { export namespace H { export const w = 2 } }\nimport ab = A.B;\nimport gh = G.H;\nexport { ab, gh };",
+			}),
+		).toEqual([["ab", "gh"]]);
+		expect(
+			names(MAIN, {
+				"./other":
+					"namespace N { export class Q { q = 1 } export namespace Q { export namespace R { export const v = 3 } } }\nimport inner = N.Q.R;\nexport { inner };",
+			}),
+		).toEqual([["inner"]]);
 
 		// One of types alone is no member, under any name.
 		expect(

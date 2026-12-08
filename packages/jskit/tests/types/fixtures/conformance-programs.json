@@ -2045,5 +2045,49 @@
     "made.ts": "export const key = Symbol(\"k\");\nexport interface I { [key]: 1 }\n",
     "between.ts": "export * from \"./made\";\nfunction f() { const key = Symbol(); interface L { [key]: 7 } return null as any as L; }\nexport const l = f();\n",
     "main.ts": "import { key, I, l } from \"./between\";\ndeclare const i: I; i[key]; l[key];\n"
+  },
+  {
+    "other.ts": "namespace N { export class Q { q = 1; static s = 2 } export namespace Q { export const v = 3; export interface I { i: 4 } } }\nimport both = N.Q;\nexport { both };\nexport const own = 1;\n",
+    "main.ts": "import * as ns from \"./other\";\nimport { both } from \"./other\";\nns; ns.both; ns.both.v; ns.both.s; new ns.both().q; ns.own; both.v; new both().q;\ndeclare const i: both.I; i.i; declare const b: both; b.q;\n"
+  },
+  {
+    "other.ts": "function F(): 1 { return 1 }\nnamespace F { export const v = 2 }\nenum E { A }\nnamespace E { export const w = 3 }\nclass C { c = 4 }\nnamespace C { export const x = 5; export type T = 6 }\nimport f = F; import e = E; import c = C;\nexport { f, e, c };\n",
+    "main.ts": "import * as ns from \"./other\";\nimport { f, e, c } from \"./other\";\nns; ns.f(); ns.f.v; ns.e.A; ns.e.w; new ns.c().c; ns.c.x; f(); f.v; e.A; e.w; c.x; new c().c;\ndeclare const t: c.T; t; declare const k: c; k.c; declare const ee: e; ee;\n"
+  },
+  {
+    "other.ts": "namespace N { export class Q { q = 1 } export namespace Q { export namespace R { export const v = 3 } } }\nimport inner = N.Q.R;\nexport { inner };\n",
+    "main.ts": "import * as ns from \"./other\";\nns; ns.inner.v;\n"
+  },
+  {
+    "other.ts": "class A { a = 1 }\nnamespace A { export namespace B { export const v = 1 } export interface J { j: 2 } }\nfunction G(): 1 { return 1 }\nnamespace G { export namespace H { export const w = 2; export type T = 3 } }\nimport ab = A.B; import gh = G.H;\nexport { ab, gh };\n",
+    "main.ts": "import * as ns from \"./other\";\nimport { ab, gh } from \"./other\";\nns; ns.ab.v; ns.gh.w; ab.v; gh.w; declare const t: gh.T; t;\n"
+  },
+  {
+    "other.ts": "namespace N { class Hidden { h = 1 } namespace Hidden { export const v = 1 } export class Only { o = 1 } export interface I { i: 1 } export namespace I { export const iv = 2 } export namespace Types { export type T = 1 } export class TC {} export namespace TC { export type U = 2 } }\nimport only = N.Only; import i = N.I; import types = N.Types; import tc = N.TC;\nexport { only, i, types, tc };\nexport const own = 1;\n",
+    "main.ts": "import * as ns from \"./other\";\nns; ns.own; ns.i.iv; new ns.tc(); new ns.only().o;\ndeclare const u: ns.tc.U; u; declare const x: ns.i; x.i;\n"
+  },
+  {
+    "other.ts": "class C { c = 4 }\nnamespace C { export const x = 5 }\nimport c = C;\nexport { c as default, c as again };\nexport import direct = C;\nenum E { A, B }\nnamespace E { export function f(): 1 { return 1 } }\nimport e = E;\nexport { e };\n",
+    "main.ts": "import * as ns from \"./other\";\nimport d, { again, e } from \"./other\";\nns; ns.again.x; ns.default.x; new d().c; d.x; again.x; e.f(); e.B; ns.e.f(); ns.direct.x;\n"
+  },
+  {
+    "other.ts": "namespace N { export class M {} }\nimport r = N.M;\nexport { r };\n",
+    "main.ts": "import * as ns from \"./other\";\nns;\n"
+  },
+  {
+    "other.ts": "namespace N { export interface M { m: 1 } export namespace M { export const v = 1 } }\nimport r = N.M;\nexport { r };\n",
+    "main.ts": "import * as ns from \"./other\";\nns; ns.r.v;\n"
+  },
+  {
+    "other.ts": "namespace N { class M {} namespace M { export const v = 1 } }\nimport r = N.M;\nexport { r };\n",
+    "main.ts": "import * as ns from \"./other\";\nns;\n"
+  },
+  {
+    "other.ts": "class C {}\nnamespace C { export const v = 1 }\nexport import r = C;\n",
+    "main.ts": "import * as ns from \"./other\";\nns; ns.r.v; new ns.r();\n"
+  },
+  {
+    "other.ts": "function F() {}\nimport r = F;\nexport { r };\n",
+    "main.ts": "import * as ns from \"./other\";\nns; ns.r();\n"
   }
 ]

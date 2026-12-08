@@ -1383,6 +1383,9 @@ x; b.d; N.v; L.y; L.z;`,
 			"namespace N { export namespace M { export const v = 1; export namespace K { export type T = 1 } } namespace P { export const p = 1 } export class Q {} export namespace Q { export const q = 1 } }\nimport deep = N.M;\nimport deeper = N.M.K;\nimport hid = N.P;\nimport both = N.Q;\nimport val = N.M.v;\nexport { deep, deep as again, deeper, hid, both, val };\nexport const own = 1;",
 			"declare namespace N { namespace M { namespace K { function f(): 1 } } }\nimport deep = N.M.K;\nexport { deep };",
 			"namespace N { export const a = 1; }\nimport al = N;\nexport type { al };\nexport default al;",
+			"function F(): 1 { return 1 }\nnamespace F { export const v = 2 }\nenum E { A }\nnamespace E { export const w = 3 }\nclass C { c = 4 }\nnamespace C { export type T = 6 }\nimport f = F;\nimport e = E;\nimport c = C;\nexport { f, e, c, c as again };\nexport import direct = C;",
+			"class A { a = 1 }\nnamespace A { export namespace B { export const v = 1 } export class Only {} export interface I { i: 1 } export namespace I { export const iv = 2 } }\nimport ab = A.B;\nimport only = A.Only;\nimport i = A.I;\nexport { ab, only, i };",
+			"namespace N { export class Q { q = 1 } export namespace Q { export namespace R { export const v = 3 } } }\nimport inner = N.Q.R;\nimport both = N.Q;\nexport { inner, both };",
 			"namespace N { export const a = 1; export namespace M { export const b = 1 } }\nimport type al = N;\nimport two = al;\nimport deep = N.M;\nfunction F() {}\nnamespace F { export const x = 1 }\nimport fa = F;\nexport { al, two, deep, fa };",
 		];
 		const code =

@@ -1715,10 +1715,12 @@ buffer has the bit, but for an `import x = require("m")` that binds a
 module whole, which is a value whatever the module holds: the buffer
 given for `m` is a module's and assigns nothing with `export =`, and
 the import is not `import type`, and but for an `import al = N` in a
-list, where `N` is one name, a namespace of the file and nothing else,
-or names one inside another, `N.M`, each a namespace and nothing else
-that exports the next,
-whose declarations say whether it holds a value: `#aliasedNamespace()`
+list, where `N` is one name, a namespace of the file,
+or names one inside another, `N.M`, each a namespace, whatever else
+it is, that exports the next,
+whose declarations say whether it holds a value, or which is a class,
+a function, or an enum besides and so a value whatever the namespace
+holds: `#aliasedNamespace()`
 finds it, and the list exports the namespace's symbol under the name,
 so the record is the one `export { N as al }` writes; it exports as its default a name it imported with
 `import type`; it exports again, by name or with `export *`, from

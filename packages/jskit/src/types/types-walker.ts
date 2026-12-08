@@ -5570,9 +5570,10 @@ export class TypesWalker {
 	/**
 	 * The namespace a name stands for: `import al = N` makes `al`
 	 * another name for `N`, so a list that exports `al` exports the
-	 * namespace. It is followed where `N` is one name, a namespace of
-	 * this file and nothing else, and where what the namespace holds is
-	 * known, a value or types alone.
+	 * namespace. It is followed where `N` is a namespace of this file
+	 * and what it holds is known, a value or types alone, and where it
+	 * is a class, a function, or an enum besides, which is a value
+	 * whatever the namespace holds.
 	 * @param symbol The scope symbol ID.
 	 * @returns The namespace's scope symbol ID, or the symbol given.
 	 */
@@ -5609,8 +5610,8 @@ export class TypesWalker {
 
 		/*
 		 * `import al = N.M` names a namespace inside another: each name
-		 * on the way is a namespace and nothing else, which exports the
-		 * next.
+		 * on the way is a namespace, whatever else it is, which exports
+		 * the next.
 		 */
 		const names =
 			first === reference ? [] : this.#qualifiedNames(reference);
@@ -5624,14 +5625,16 @@ export class TypesWalker {
 			const kinds =
 				scope.symbolField(target, V_FLAGS) >>> VF_DEFINITION_SHIFT;
 
-			if (
-				(kinds & DEFINES_NAMESPACE) === 0 ||
-				(kinds & (DEFINES_VALUE | DEFINES_TYPE | DEFINES_BOTH)) !== 0
-			) {
+			if ((kinds & DEFINES_NAMESPACE) === 0) {
 				return symbol;
 			}
 
 			if (i + 1 >= names.length) {
+				// A class, a function, or an enum too is a value at that.
+				if ((kinds & (DEFINES_VALUE | DEFINES_BOTH)) !== 0) {
+					return target;
+				}
+
 				break;
 			}
 
