@@ -3314,5 +3314,14 @@
   },
   {
     "main.ts": "function f(a: \"a\"): 1;\nfunction f(a: string): 2;\nfunction f(a: string): 1 | 2 { return 1; }\nfunction g(s: string) { if (s === \"a\") { return f(s); } else { return 0; } }\nfunction h(s: string) { if (s == \"a\") { s; } else { s; } return f(s); }\nfunction i(s: string) { if (\"a\" === s) { s; } else { const x = () => 1; x; } return f(s); }\nfunction j(s: string, c: boolean) { if (s === \"a\") {} else { if (c) { return; } } return f(s); }\nfunction k(s: \"a\" | \"b\") { if (s === \"a\") {} else {} return f(s); }\ng(\"\"); h(\"\"); i(\"\"); j(\"\", true); k(\"a\");"
+  },
+  {
+    "main.ts": "declare function m(...r: [number, ...string[], boolean]): 7;\ndeclare function q(...r: [number, ...string[], boolean, number]): 5;\ndeclare function o(...r: [...string[], boolean]): 9;\ndeclare function n(a: string, ...r: [number, ...string[], boolean]): 8;\ndeclare function u(...r: [number, ...(string | number)[], boolean, string]): 4;\ndeclare function d(...r: [...Date[], RegExp]): 3;\nm.bind(null, 1, \"x\"); m.bind(null, 1, \"x\", \"y\"); m.bind(null, 1, \"x\", true); q.bind(null, 1, \"x\"); o.bind(null, \"x\"); o.bind(null, true); n.bind(null, \"a\", 1, \"x\"); u.bind(null, 1, 2); d.bind(null, new Date());\nm.bind(null, 1, \"x\")(\"y\", true); o.bind(null, \"x\")(); q.bind(null, 1, \"x\")(true, 1);"
+  },
+  {
+    "main.ts": "declare function a(...r: [1, ...(\"a\" | \"b\")[], 2]): 1;\ndeclare function b(...r: [number, ...any[], boolean]): 2;\ndeclare function c(...r: [number, ...string[], string]): 3;\ndeclare function d(...r: [number, ...string[], \"lit\"]): 4;\ndeclare function e(...r: [number, ...unknown[], boolean]): 5;\ndeclare function f(...r: [number, ...number[][], string[]]): 6;\ndeclare function g(...r: [x: number, ...y: (string | undefined)[], z: null]): 7;\ndeclare function h(...r: [number, ...never[], boolean]): 8;\na.bind(null, 1, \"a\"); b.bind(null, 1, 2); c.bind(null, 1, \"x\"); d.bind(null, 1, \"x\"); e.bind(null, 1, 2); f.bind(null, 1, [2]); g.bind(null, 1, \"x\"); h.bind(null, 1, true);\na.bind(null, 1, \"a\")(\"b\", 2); d.bind(null, 1, \"x\")(\"lit\");"
+  },
+  {
+    "main.ts": "declare function n(a: string, ...r: [number, ...string[], boolean]): 8;\ndeclare function g(a: string, ...r: [number, number, ...string[], boolean]): 4;\ndeclare function lead(...r: [...string[], boolean]): 3;\ntype Lead = [...string[], number];\ndeclare function v(...rest: Lead): 7;\ndeclare function b(...rest: [number, ...string[], boolean]): 2;\nn.bind(null, \"a\", 1, \"x\", true); g.bind(null, \"a\", 1, 2, \"s\"); lead.bind(null, \"s\"); lead.bind(null, true); v.bind(null, 1); b.bind(null, 1, \"x\");"
   }
 ]

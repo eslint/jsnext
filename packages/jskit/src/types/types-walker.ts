@@ -33415,16 +33415,15 @@ export class TypesWalker {
 			 * parameter: a tuple of what the arguments do not take. An
 			 * argument past the elements before it takes from the
 			 * rest, and the checker then has an array of everything
-			 * left, which is not read.
+			 * left: what the rest holds and each element after it.
 			 */
 			if (middle !== -1) {
 				const taken = bound - types.length;
 				const left: number[] = [];
 				const leftKinds: number[] = [];
 
-				if (taken > middle) {
-					return TYPE_NONE;
-				}
+				// What the rest holds, and each element after it.
+				const after: number[] = [];
 
 				for (let j = 0; j <= last; j++) {
 					const element = builder.poolItem(elements, j);
@@ -33446,9 +33445,28 @@ export class TypesWalker {
 						left.push(element);
 						leftKinds.push(kind);
 					}
+
+					if (j >= middle) {
+						after.push(
+							j === middle
+								? builder.poolItem(
+										builder.typeField(element, TY_DATA0),
+										0,
+									)
+								: element,
+						);
+					}
 				}
 
 				rest = types.length;
+
+				if (taken > middle) {
+					types.push(this.#arrayType(this.#union(after, 0), 0));
+					marks.push(PARAMETER_REST);
+					loosened = true;
+					continue;
+				}
+
 				types.push(
 					taken <= 0
 						? type

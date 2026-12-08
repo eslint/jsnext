@@ -20678,15 +20678,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             // parameter: a tuple of what the arguments do not take. An
             // argument past the elements before it takes from the
             // rest, and the checker then has an array of everything
-            // left, which is not read.
+            // left: what the rest holds and each element after it.
             if let Some(middle) = middle {
                 let taken = bound as i64 - types.len() as i64;
                 let mut left: Vec<u32> = Vec::new();
                 let mut left_kinds: Vec<u32> = Vec::new();
 
-                if taken > middle as i64 {
-                    return TYPE_NONE;
-                }
+                // What the rest holds, and each element after it.
+                let mut after: Vec<u32> = Vec::new();
 
                 for j in 0..size {
                     let element = self.builder.pool_item(elements, j);
@@ -20708,9 +20707,29 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         left.push(element);
                         left_kinds.push(kind);
                     }
+
+                    if j >= middle {
+                        after.push(if j == middle {
+                            let held = self.builder.type_field(element, TY_DATA0);
+
+                            self.builder.pool_item(held, 0)
+                        } else {
+                            element
+                        });
+                    }
                 }
 
                 rest = Some(types.len());
+
+                if taken > middle as i64 {
+                    let held = self.union(&after, 0);
+                    let array = self.array_type(held, 0, false);
+
+                    types.push(array);
+                    marks.push(PARAMETER_REST);
+                    loosened = true;
+                    continue;
+                }
 
                 let remaining = if taken <= 0 {
                     type_id

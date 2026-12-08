@@ -514,7 +514,8 @@ e.bind(null, "a")(1, "x");`),
 
 		// A rest element with elements after it leaves one rest
 		// parameter, a tuple of what the arguments do not take. An
-		// argument past the elements before it has no type.
+		// argument past the elements before it takes from the rest,
+		// and what is left is an array of all the rest may hold.
 		expect(
 			statements(`declare function m(...r: [number, ...string[], boolean]): 7;
 declare function n(a: string, ...r: [number, ...string[], boolean]): 8;
@@ -537,11 +538,26 @@ m.bind(null, 1, "x"); n.bind(null, "a", 1, "x", true); g.bind(null, "a", 1, 2, "
 			"([...string[], boolean]) => 4",
 			"7",
 			"4",
-			"unknown",
-			"unknown",
-			"unknown",
-			"unknown",
-			"unknown",
+			"((string | boolean)[]) => 7",
+			"((string | boolean)[]) => 8",
+			"((string | boolean)[]) => 4",
+			"((string | boolean)[]) => 3",
+			"((string | boolean)[]) => 3",
+		]);
+		expect(
+			statements(`declare function q(...r: [number, ...string[], boolean, number]): 5;
+declare function lit(...r: [1, ...("a" | "b")[], 2]): 1;
+declare function same(...r: [number, ...string[], "lit"]): 4;
+declare function any(...r: [number, ...any[], boolean]): 2;
+q.bind(null, 1, "x"); lit.bind(null, 1, "a"); same.bind(null, 1, "x"); any.bind(null, 1, 2);
+q.bind(null, 1, "x")(true, 1); lit.bind(null, 1, "a")("b", 2);`),
+		).toEqual([
+			"((string | number | boolean)[]) => 5",
+			'(("a" | "b" | 2)[]) => 1',
+			"(string[]) => 4",
+			"(any[]) => 2",
+			"5",
+			"1",
 		]);
 
 		// An argument too many, a read-only tuple, and a union of tuples,
@@ -555,8 +571,12 @@ type Pair = [number, string]; type Lead = [...string[], number]; type U = [1] | 
 declare function f(...rest: Pair): 6;
 declare function v(...rest: Lead): 7;
 declare function u(...rest: U): 8;
-a.bind(null, "x", true, 5); b.bind(null, 1, "x"); c.bind(null, 1); d.bind(null, 1); f.bind(null, 1, "x", 2); v.bind(null, 1); u.bind(null, 1);`),
-		).toEqual(new Array(7).fill("unknown"));
+a.bind(null, "x", true, 5); c.bind(null, 1); d.bind(null, 1); f.bind(null, 1, "x", 2); u.bind(null, 1); b.bind(null, 1, "x"); v.bind(null, 1);`),
+		).toEqual([
+			...new Array(5).fill("unknown"),
+			"((string | boolean)[]) => 2",
+			"((string | number)[]) => 7",
+		]);
 	});
 
 	it("is the function again for bind of the this alone of a generic function", () => {
