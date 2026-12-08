@@ -2643,5 +2643,90 @@
   {
     "main.ts": "import * as ns from './o'; ns.c; ns.made; ns.made.m;",
     "o.ts": "namespace A { export class C { m = 1 } }\nimport c = A.C;\nexport const made = new c(); export { c };"
+  },
+  {
+    "box.ts": "declare class Box { c: 1; cm(): 1 }\ninterface Box { n(): 1; p: 2 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { n(a: string): 2; q: 3; cm(a: number): 2 } }\ndeclare const b: Box;\nb.n; b.p; b.q; b.c; b.cm; b.n('a'); b.n();\n"
+  },
+  {
+    "box.ts": "declare class Box { c: 1; cm(): 1 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { n(a: string): 2; q: 3; cm(a: number): 2 } }\ndeclare const b: Box;\nb.n; b.q; b.c; b.cm; b.cm(1); b.cm();\n"
+  },
+  {
+    "box.ts": "interface Box { n(): 1; p: 2 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { n(a: string): 2; q: 3 } }\ndeclare const b: Box;\nb.n; b.p; b.q;\n"
+  },
+  {
+    "box.ts": "interface Box { n(): 1; p: 2 }\ndeclare class Box { c: 1 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { n(a: string): 2; q: 3 } }\ndeclare const b: Box;\nb.n; b.p; b.q; b.c;\n"
+  },
+  {
+    "box.ts": "interface Box { n(): 1 }\ndeclare class Box { c: 1 }\ninterface Box { n(a: number): 3 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { n(a: string): 2 } }\ndeclare const b: Box;\nb.n; b.c;\n"
+  },
+  {
+    "box.ts": "declare class Box { c: 1; cm(): 1 }\ninterface Box { n(): 1; p: 2; cm(a: string): 2 }\n",
+    "main.ts": "export {};\ndeclare const b: Box;\nb.n; b.p; b.c; b.cm;\n"
+  },
+  {
+    "box.ts": "interface Box { cm(): 1; p: 1 }\n",
+    "box2.ts": "interface Box { cm(a: string): 2; q: 2 }\n",
+    "main.ts": "export {};\ndeclare const b: Box;\nb.cm; b.p; b.q; b.cm('a');\n"
+  },
+  {
+    "box.ts": "export declare class Box { c: 1; cm(): 1 }\nexport interface Box { n(): 1; p: 2; cm(a: string): 2 }\n",
+    "main.ts": "import { Box } from './box';\ndeclare const b: Box;\nb.n; b.p; b.c; b.cm; b.cm('a'); new Box().cm;\n"
+  },
+  {
+    "main.ts": "declare class Box { c: 1; cm(): 1 }\ninterface Box { n(): 1; p: 2; cm(a: string): 2 }\ndeclare const b: Box;\nb.n; b.p; b.c; b.cm;\nexport {};"
+  },
+  {
+    "box.ts": "declare class Box { c: 1; cm(): 1 }\ninterface Box { n(): 1; p: 2 }\n",
+    "main.ts": "export {};\ndeclare const b: Box;\nb.n; b.p; b.c; b.cm; new Box().n; new Box().c;\n"
+  },
+  {
+    "box.ts": "interface Box { n(): 1; p: 2; cm(a: string): 2 }\ndeclare class Box { c: 1; cm(): 1 }\n",
+    "main.ts": "export {};\ndeclare const b: Box;\nb.n; b.p; b.c; b.cm; new Box().n; new Box().c; new Box().cm;\n"
+  },
+  {
+    "box.ts": "export declare class Box<T> { c: T; cm(): T }\nexport interface Box<T> { n(): T; p: 2; cm(a: string): 2 }\n",
+    "main.ts": "import { Box } from './box';\ndeclare const b: Box<string>;\nb.n; b.p; b.c; b.cm; new Box<number>().c;\n"
+  },
+  {
+    "box.ts": "export interface Base { inherited: 1; n(): 'base' }\nexport class Par { fromPar = 1; q(): 2 { return 2; } }\nexport declare class Box extends Par { c: 1 }\nexport interface Box extends Base { p: 2 }\n",
+    "main.ts": "import { Box } from './box';\ndeclare const b: Box;\nb.inherited; b.n; b.fromPar; b.q; b.c; b.p;\n"
+  },
+  {
+    "box.ts": "export declare class Box { c: 1; cm(): 1 }\nexport interface Box { n(): 1; p: 2; cm(a: string): 2 }\n",
+    "mid.ts": "export { Box } from './box';\nexport { Box as B2 } from './box';",
+    "main.ts": "import { Box, B2 } from './mid';\ndeclare const b: Box;\nb.n; b.p; b.c; b.cm; declare const b2: B2; b2.n; b2.cm; new Box().p;\n"
+  },
+  {
+    "box.ts": "export declare class Box { c: 1; cm(): 1 }\nexport interface Box { n(): 1; p: 2; cm(a: string): 2 }\n",
+    "main.ts": "import { Box } from './box';\nclass Sub extends Box { own = 1 }\ndeclare const s: Sub;\ns.n; s.p; s.c; s.cm; s.own;\ninterface I extends Box { i: 1 }\ndeclare const i: I; i.n; i.c; i.cm;\n"
+  },
+  {
+    "box.ts": "export declare class Box { c?: 1; [k: string]: unknown }\nexport interface Box { n?(): 1; p: 2 }\n",
+    "main.ts": "import { Box } from './box';\ndeclare const b: Box;\nb.n; b.p; b.c; b.other;\n"
+  },
+  {
+    "box.ts": "export declare class Box { c: 1 }\nexport interface Box { [k: string]: number; p: 2 }\n",
+    "main.ts": "import { Box } from './box';\ndeclare const b: Box;\nb.c; b.p; b.other;\n"
+  },
+  {
+    "box.ts": "export declare class Box { static s: 1; c: 1 }\nexport interface Box { (a: number): string; p: 2 }\n",
+    "main.ts": "import { Box } from './box';\ndeclare const b: Box;\nb.c; b.p; Box.s; b(1);\n"
+  },
+  {
+    "box.ts": "export declare class Box { c: 1 }\nexport interface Box { c: 1; p: 2 }\n",
+    "main.ts": "import { Box } from './box';\ndeclare const b: Box;\nb.c; b.p;\n"
+  },
+  {
+    "box.ts": "declare class Box { c: 1; cm(): 1 }\ninterface Box { n(): 1; p: 2; o?(): 3 }\n",
+    "main.ts": "export {};\ndeclare global { interface Box { p: 2; c: 1; o(a: number): 4; fresh(): 5; get acc(): 6 } }\ndeclare const b: Box;\nb.p; b.c; b.o; b.fresh; b.acc; b.n; new Box().fresh; new Box().n;\n"
+  },
+  {
+    "box.ts": "declare class Box<T> { c: T }\ninterface Box<T> { n(): T }\n",
+    "main.ts": "export {};\ndeclare global { interface Box<T> { n(a: T): 2; q: T } }\ndeclare const b: Box<string>;\nb.n; b.q; b.c;\n"
   }
 ]

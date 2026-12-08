@@ -1035,6 +1035,10 @@ mixin(Base)`, answers with the instance type of the class
           and the interfaces its other blocks do: a member either
           declares is read off a value of the type, `2` for `x.b`
           with `class A { a = 1 }` beside `interface A { b: 2 }`.
+          Read from another file, by an import or as a global, a
+          member one of the two declares is read the same way where
+          neither has type parameters, and a member both declare has
+          no type.
           A method both declare is its overloads, each declaration's
           signatures in the order written and a later declaration's
           tried first, and a member of a name with type parameters is

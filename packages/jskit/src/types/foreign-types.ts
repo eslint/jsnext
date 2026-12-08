@@ -362,6 +362,45 @@ export class ForeignTypes {
 	}
 
 	/**
+	 * The records of the other declarations that make one type with a
+	 * class or an interface: the interface of a class's name, or the
+	 * class of an interface's.
+	 * @param type The class's or interface's type ID.
+	 * @returns The type ID of each other declaration's record, in the
+	 *      order the buffer lists them; none for a type that is not
+	 *      split.
+	 */
+	halvesOf(type: number): number[] {
+		if (this.#whole !== null) {
+			return this.#whole.halvesOf(type);
+		}
+
+		const reader = this.reader;
+		const symbol = reader.typeField(type, TY_SYMBOL);
+		const nodes = new Set([reader.typeField(type, TY_NODE)]);
+		const halves: number[] = [];
+
+		for (let at = 0; symbol !== 0 && at < reader.typeCount; at++) {
+			const shape = reader.typeField(at, TY_SHAPE);
+			const node = reader.typeField(at, TY_NODE);
+
+			// A copy made for type arguments is of the same declaration.
+			if (
+				reader.typeField(at, TY_SYMBOL) === symbol &&
+				node !== 0 &&
+				(shape & (TYS_CLASS | TYS_INTERFACE)) !== 0 &&
+				(shape & TYS_REFERENCE) === 0 &&
+				!nodes.has(node)
+			) {
+				nodes.add(node);
+				halves.push(at);
+			}
+		}
+
+		return halves;
+	}
+
+	/**
 	 * The member of a type that has a name, among the type's own members.
 	 * @param type The type's ID.
 	 * @param name The member's name.

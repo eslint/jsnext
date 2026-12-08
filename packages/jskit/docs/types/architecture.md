@@ -2787,12 +2787,24 @@ A member the script's declaration does not write but inherits is the
 block's alone, since what a type declares comes before what a base of
 it has.
 
-A script that declares the name as a class and an interface both has a
+A file that declares a name as a class and an interface both has a
 record for each, and exports the first. Neither holds the other's
-members, so nothing the block writes is read against either:
-`ForeignTypes.isSplit()` finds such a record, by a second class or
-interface that carries its symbol from another declaration, and
-`#copyDeclared()` marks the copy of one as not listing every member.
+members. `ForeignTypes.isSplit()` finds such a record, by a second
+class or interface that carries its symbol from another declaration,
+and `halvesOf()` lists the others. A member is read from the one
+record that writes its name, which `#memberHolder()` finds, for a
+name a file imports as for a global: `b.n` is the interface's `n`
+where the class is the record exported. A name two of them write is an
+overload or a repeat and is read from neither, so it has no type
+rather than the type one record gives it. A member of another record
+than the first is read only where none of them has type parameters, a
+call or a construct signature, or a member its run leaves out, which
+`#joinsHalves()` says, and a name none writes is the first's to
+inherit only where no other has a base. What the block writes is then
+read against the record that holds the name, as against a script's one
+declaration. `#copyDeclared()` copies the records as pieces of one
+type on the same terms, leaves out the names two share, and still
+marks the copy as not listing every member.
 
 Any other member the two sides both have is not read from
 either, here or in the buffers: a name the block writes as a

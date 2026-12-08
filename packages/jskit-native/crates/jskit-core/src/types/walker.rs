@@ -2464,7 +2464,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         };
         let theirs = self.foreign_declared(source, &global);
 
-        if theirs == TYPE_NONE || self.sources[source].types.is_split(theirs) {
+        if theirs == TYPE_NONE {
+            return Some(TYPE_NONE);
+        }
+
+        // The one of a class and an interface there that writes the name.
+        let holder = self.member_holder(source, theirs, name);
+
+        if holder == TYPE_NONE {
             return Some(TYPE_NONE);
         }
 
@@ -2500,9 +2507,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let script = self.globals[at];
                 let written = self.foreign_declared(script, &global);
 
-                if written != TYPE_NONE
-                    && (self.sources[script].types.is_split(written)
-                        || self.sources[script].types.member_of(written, name).is_some())
+                if written == TYPE_NONE {
+                    continue;
+                }
+
+                let writer = self.member_holder(script, written, name);
+
+                if writer == TYPE_NONE
+                    || self.sources[script].types.member_of(writer, name).is_some()
                 {
                     return Some(TYPE_NONE);
                 }
@@ -2523,7 +2535,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             .is_some_and(|named| named.types.len() == 1);
         let theirs_flags = self.sources[source]
             .types
-            .member_of(theirs, name)
+            .member_of(holder, name)
             .map(|member| self.sources[source].types.member_field(member, TM_FLAGS) & methods);
 
         if origin != TYO_GLOBAL || !single {
@@ -21352,6 +21364,123 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         pieces
     }
 
+    /// The record a member of a class or interface another buffer holds
+    /// is read from. A class and an interface of one name in one file
+    /// have a record each: a member one of them declares is that one's,
+    /// and one two declare is an overload or a repeat, read from neither.
+    /// One none declares is the first's to inherit, where no other has a
+    /// base to inherit it from. The record given for a type with one
+    /// record, and `TYPE_NONE` where the member is not read.
+    fn member_holder(&self, source: usize, declared: u32, name: &[u16]) -> u32 {
+        let types = self.sources[source].types;
+
+        if !types.is_split(declared) {
+            return declared;
+        }
+
+        let mut holder = if types.member_of(declared, name).is_some() {
+            declared
+        } else {
+            TYPE_NONE
+        };
+        let mut based = false;
+
+        for half in types.halves_of(declared) {
+            based |= !types.list_items(types.type_field(half, TY_DATA0)).is_empty();
+
+            if types.member_of(half, name).is_some() {
+                if holder != TYPE_NONE {
+                    return TYPE_NONE;
+                }
+
+                holder = half;
+            }
+        }
+
+        if holder == declared {
+            return declared;
+        }
+
+        // Another's member is read where no type parameter stands in it.
+        if !self.joins_halves(source, declared) {
+            return TYPE_NONE;
+        }
+
+        if holder != TYPE_NONE {
+            return holder;
+        }
+
+        if based {
+            TYPE_NONE
+        } else {
+            declared
+        }
+    }
+
+    /// The names a record's members share with the other declarations
+    /// that make one type with it, a class and an interface of one name.
+    /// `None` for a record that is the whole of its type.
+    fn shared_names(&self, source: usize, id: u32) -> Option<HashSet<Vec<u16>>> {
+        let types = self.sources[source].types;
+
+        if !types.is_split(id) {
+            return None;
+        }
+
+        let halves = types.halves_of(id);
+        let mut names: HashSet<Vec<u16>> = HashSet::new();
+        let first = types.type_field(id, TY_MEMBER_FIRST);
+        let count = types.type_field(id, TY_MEMBER_COUNT);
+
+        for member in first..first + count {
+            if (types.member_field(member, TM_FLAGS) & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) != 0
+            {
+                continue;
+            }
+
+            let name = types.string(types.member_field(member, TM_NAME));
+
+            if halves
+                .iter()
+                .any(|&half| types.member_of(half, name).is_some())
+            {
+                names.insert(name.to_vec());
+            }
+        }
+
+        Some(names)
+    }
+
+    /// Whether the copy of a class or an interface takes the members of
+    /// the other declarations of its name in the file as well: where
+    /// none of them has type parameters, a call or a construct
+    /// signature, or a member its run leaves out.
+    fn joins_halves(&self, source: usize, id: u32) -> bool {
+        let types = self.sources[source].types;
+
+        if !types.is_split(id) {
+            return false;
+        }
+
+        let mut records = vec![id];
+
+        records.extend(types.halves_of(id));
+
+        for (r, &record) in records.iter().enumerate() {
+            if types.type_parameters(record) != 0
+                || types.extra_members(record) != 0
+                || (r != 0
+                    && (types.call_signature(record) != TYPE_NONE
+                        || types.construct_signature(record) != TYPE_NONE
+                        || (types.type_field(record, TY_SHAPE) & TYS_CALLABLE) != 0))
+            {
+                return false;
+            }
+        }
+
+        true
+    }
+
     /// What a name declares in another buffer, as this file re-exports it.
     /// A class or an interface is copied: a record of this buffer's own,
     /// with the members, the type parameters, and the bases it names
@@ -21422,10 +21551,27 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // declaration of a merged global where they add up to a list of
         // members. Where they do not, the copy is the first alone, marked
         // as not listing every member.
-        let pieces = self.merged_pieces(&parts, source, id);
+        let mut pieces = self.merged_pieces(&parts, source, id);
         let mut kept: Vec<u32> = Vec::new();
         let mut swaps: Vec<(Vec<u32>, Vec<u32>)> = Vec::new();
         let mut inexact = pieces.len() < parts.len() || self.is_added_to(source, id);
+
+        // A class and an interface of one name in one file have a record
+        // each. A member both declare is neither's alone, and is left
+        // out. Where the copy is of the one declaration, the other's
+        // record is a piece of it too.
+        let mut shared: Vec<Option<HashSet<Vec<u16>>>> = Vec::new();
+
+        for &(piece, record) in &pieces {
+            shared.push(self.shared_names(piece, record));
+        }
+
+        if pieces.len() == 1 && self.joins_halves(source, id) {
+            for half in self.sources[source].types.halves_of(id) {
+                pieces.push((source, half));
+                shared.push(self.shared_names(source, half));
+            }
+        }
 
         for (p, &(piece, record)) in pieces.iter().enumerate() {
             let part = self.sources[piece].types;
@@ -21518,6 +21664,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let entered = self.enter_copy(piece);
 
             for i in 0..count {
+                if let Some(both) = &shared[p] {
+                    if (part.member_field(first + i, TM_FLAGS)
+                        & (TMF_INDEX_STRING | TMF_INDEX_NUMBER))
+                        == 0
+                        && both.contains(part.string(part.member_field(first + i, TM_NAME)))
+                    {
+                        continue;
+                    }
+                }
+
                 let brought =
                     self.import_type(piece, part.member_field(first + i, TM_TYPE), FOREIGN_DEPTH);
 
@@ -22008,7 +22164,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 return added;
             }
 
-            return self.part_member(source, declared, name, depth);
+            let holder = self.member_holder(source, declared, name);
+
+            return if holder == TYPE_NONE {
+                TYPE_NONE
+            } else {
+                self.part_member(source, holder, name, depth)
+            };
         }
 
         let types = self.sources[source].types;

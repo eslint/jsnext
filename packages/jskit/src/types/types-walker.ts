@@ -3235,11 +3235,14 @@ export class TypesWalker {
 				? TYPE_NONE
 				: this.#foreignDeclared(source, global);
 
-		if (
-			source === undefined ||
-			theirs === TYPE_NONE ||
-			source.types.isSplit(theirs)
-		) {
+		if (source === undefined || theirs === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		// The one of a class and an interface there that writes the name.
+		const holder = this.#memberHolder(source, theirs, name);
+
+		if (holder === TYPE_NONE) {
 			return TYPE_NONE;
 		}
 
@@ -3291,10 +3294,15 @@ export class TypesWalker {
 			for (let i = 0; i < globals.length; i++) {
 				const written = this.#foreignDeclared(globals[i], global);
 
+				if (written === TYPE_NONE) {
+					continue;
+				}
+
+				const writer = this.#memberHolder(globals[i], written, name);
+
 				if (
-					written !== TYPE_NONE &&
-					(globals[i].types.isSplit(written) ||
-						globals[i].types.memberOf(written, name) !== -1)
+					writer === TYPE_NONE ||
+					globals[i].types.memberOf(writer, name) !== -1
 				) {
 					return TYPE_NONE;
 				}
@@ -3309,7 +3317,7 @@ export class TypesWalker {
 		 * there and not inherited, is overloaded by a method here, and
 		 * a property written there is the one a property here repeats.
 		 */
-		const member = source.types.memberOf(theirs, name);
+		const member = source.types.memberOf(holder, name);
 		const methods = TMF_METHOD | TMF_OPTIONAL | TMF_GETTER | TMF_SETTER;
 
 		if (
@@ -24548,6 +24556,138 @@ export class TypesWalker {
 	}
 
 	/**
+	 * The record a member of a class or interface another buffer holds
+	 * is read from. A class and an interface of one name in one file
+	 * have a record each: a member one of them declares is that one's,
+	 * and one two declare is an overload or a repeat, read from
+	 * neither. One none declares is the first's to inherit, where no
+	 * other has a base to inherit it from.
+	 * @param source The buffer.
+	 * @param declared The class's or interface's type ID in that buffer.
+	 * @param name The member's name.
+	 * @returns The record's type ID, which is the one given for a type
+	 *      with one record, or `TYPE_NONE` where the member is not read.
+	 */
+	#memberHolder(
+		source: ForeignSource,
+		declared: number,
+		name: string,
+	): number {
+		if (!source.types.isSplit(declared)) {
+			return declared;
+		}
+
+		const reader = source.types.reader;
+		const halves = source.types.halvesOf(declared);
+		let holder =
+			source.types.memberOf(declared, name) === -1 ? TYPE_NONE : declared;
+		let based = false;
+
+		for (let h = 0; h < halves.length; h++) {
+			based ||=
+				reader.listCount(reader.typeField(halves[h], TY_DATA0)) !== 0;
+
+			if (source.types.memberOf(halves[h], name) !== -1) {
+				if (holder !== TYPE_NONE) {
+					return TYPE_NONE;
+				}
+
+				holder = halves[h];
+			}
+		}
+
+		if (holder === declared) {
+			return declared;
+		}
+
+		// Another's member is read where no type parameter stands in it.
+		if (!this.#joinsHalves(source, declared)) {
+			return TYPE_NONE;
+		}
+
+		if (holder !== TYPE_NONE) {
+			return holder;
+		}
+
+		return based ? TYPE_NONE : declared;
+	}
+
+	/**
+	 * The names a record's members share with the other declarations
+	 * that make one type with it, a class and an interface of one name.
+	 * @param source The buffer.
+	 * @param id The record's type ID in that buffer.
+	 * @returns The names, or `null` for a record that is the whole of
+	 *      its type.
+	 */
+	#sharedNames(source: ForeignSource, id: number): Set<string> | null {
+		if (!source.types.isSplit(id)) {
+			return null;
+		}
+
+		const reader = source.types.reader;
+		const halves = source.types.halvesOf(id);
+		const names = new Set<string>();
+		const first = reader.typeField(id, TY_MEMBER_FIRST);
+		const count = reader.typeField(id, TY_MEMBER_COUNT);
+
+		for (let i = 0; i < count; i++) {
+			if (
+				(reader.memberField(first + i, TM_FLAGS) &
+					(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !==
+				0
+			) {
+				continue;
+			}
+
+			const name = reader.string(reader.memberField(first + i, TM_NAME));
+
+			for (let h = 0; h < halves.length; h++) {
+				if (source.types.memberOf(halves[h], name) !== -1) {
+					names.add(name);
+				}
+			}
+		}
+
+		return names;
+	}
+
+	/**
+	 * Whether the copy of a class or an interface takes the members of
+	 * the other declarations of its name in the file as well: where
+	 * none of them has type parameters, a call or a construct
+	 * signature, or a member its run leaves out.
+	 * @param source The buffer.
+	 * @param id The record's type ID in that buffer.
+	 * @returns `true` when it does.
+	 */
+	#joinsHalves(source: ForeignSource, id: number): boolean {
+		if (!source.types.isSplit(id)) {
+			return false;
+		}
+
+		const reader = source.types.reader;
+		const records = [id, ...source.types.halvesOf(id)];
+
+		for (let r = 0; r < records.length; r++) {
+			if (
+				reader.typeParameters(records[r]) !== 0 ||
+				reader.extraMembers(records[r]) !== 0 ||
+				(r !== 0 &&
+					(reader.callSignature(records[r]) !== TYPE_NONE ||
+						reader.constructSignature(records[r]) !== TYPE_NONE ||
+						(reader.typeField(records[r], TY_SHAPE) &
+							TYS_CALLABLE) !==
+							0))
+			) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
 	 * What a name declares in another buffer, as this file re-exports it.
 	 * A class or an interface is copied: a record of this buffer's own,
 	 * with the members, the type parameters, and the bases it names
@@ -24647,6 +24787,27 @@ export class TypesWalker {
 		const swaps: number[][] = [];
 		let inexact =
 			pieces.length < parts.length || this.#isAddedTo(source, id);
+
+		/*
+		 * A class and an interface of one name in one file have a record
+		 * each. A member both declare is neither's alone, and is left
+		 * out. Where the copy is of the one declaration, the other's
+		 * record is a piece of it too.
+		 */
+		const shared: (Set<string> | null)[] = [];
+
+		for (let p = 0; p < pieces.length; p++) {
+			shared.push(this.#sharedNames(pieces[p][0], pieces[p][1]));
+		}
+
+		if (pieces.length === 1 && this.#joinsHalves(source, id)) {
+			const halves = source.types.halvesOf(id);
+
+			for (let h = 0; h < halves.length; h++) {
+				pieces.push([source, halves[h]]);
+				shared.push(this.#sharedNames(source, halves[h]));
+			}
+		}
 
 		for (let p = 0; p < pieces.length; p++) {
 			const piece = pieces[p][0];
@@ -24767,6 +24928,18 @@ export class TypesWalker {
 			piece.known = piece.rewritten;
 
 			for (let i = 0; i < count; i++) {
+				const both = shared[p];
+
+				if (
+					both !== null &&
+					(part.memberField(first + i, TM_FLAGS) &
+						(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) ===
+						0 &&
+					both.has(part.string(part.memberField(first + i, TM_NAME)))
+				) {
+					continue;
+				}
+
 				members.push(p, first + i);
 				types.push(
 					this.#instantiate(
@@ -25421,7 +25594,11 @@ export class TypesWalker {
 				}
 			}
 
-			return this.#partMember(source, declared, name, depth);
+			const holder = this.#memberHolder(source, declared, name);
+
+			return holder === TYPE_NONE
+				? TYPE_NONE
+				: this.#partMember(source, holder, name, depth);
 		}
 
 		const reader = source.types.reader;

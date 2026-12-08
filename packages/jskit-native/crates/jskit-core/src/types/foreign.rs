@@ -372,6 +372,38 @@ impl ForeignTypes {
         self.shared.split.contains(&self.type_field(type_id, TY_SYMBOL))
     }
 
+    /// The records of the other declarations that make one type with a
+    /// class or an interface, the interface of a class's name or the
+    /// class of an interface's, in the order the buffer lists them. None
+    /// for a type that is not split.
+    pub fn halves_of(&self, type_id: u32) -> Vec<u32> {
+        let symbol = self.type_field(type_id, TY_SYMBOL);
+        let mut nodes = vec![self.type_field(type_id, TY_NODE)];
+        let mut halves = Vec::new();
+
+        if symbol == 0 {
+            return halves;
+        }
+
+        for at in 0..self.shared.words[TYPES_H_TYPE_COUNT] {
+            let shape = self.type_field(at, TY_SHAPE);
+            let node = self.type_field(at, TY_NODE);
+
+            // A copy made for type arguments is of the same declaration.
+            if self.type_field(at, TY_SYMBOL) == symbol
+                && node != 0
+                && (shape & (TYS_CLASS | TYS_INTERFACE)) != 0
+                && (shape & TYS_REFERENCE) == 0
+                && !nodes.contains(&node)
+            {
+                nodes.push(node);
+                halves.push(at);
+            }
+        }
+
+        halves
+    }
+
     /// The constructor of a class: what the class is as a value, which
     /// holds its static members. `None` when the type is no class the
     /// buffer declares.

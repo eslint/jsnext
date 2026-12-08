@@ -757,24 +757,78 @@ describe("what a file itself adds to a global other files declare", () => {
 		).toEqual(["{ (): 1; (string): 2; }", "() => 1"]);
 	});
 
-	it("reads nothing where a script declares a class and an interface of the name", () => {
+	it("reads the one of a script's class and interface that writes the name", () => {
 		const types = (code: string, scripts: string[]): string[] =>
 			answers(code, scripts).map(answer => answer.type);
 		const block = (members: string, uses: string): string =>
 			`export {};\ndeclare global { interface Settings { ${members} } }\ndeclare const s: Settings; ${uses}`;
 
-		// Each record holds half of the members, so neither says what
-		// the script writes under a name.
+		// Each record holds half of the members, and the one that
+		// writes a name is the script's side of it.
+		for (const script of [
+			"class Settings { a = 1 }\ninterface Settings { n(): 1; p: 1 }",
+			"interface Settings { n(): 1; p: 1 }\nclass Settings { a = 1 }",
+		]) {
+			expect(
+				types(
+					block(
+						"n(a: string): 2; p: 2; a: 2; fresh: 3",
+						's.n; s.p; s.a; s.fresh; s.n("a"); s.n();',
+					),
+					[script],
+				),
+			).toEqual([
+				"{ (): 1; (string): 2; }",
+				"1",
+				"number",
+				"3",
+				"2",
+				"1",
+			]);
+		}
+
+		// A name both write is an overload or a repeat, read from neither.
 		expect(
-			types(block("n(a: string): 2; p: 2; a: 2", "s.n; s.p; s.a;"), [
-				"class Settings { a = 1 }\ninterface Settings { n(): 1; p: 1 }",
+			types(block("m(a: boolean): 3; fresh: 3", "s.m; s.fresh; s.a;"), [
+				"declare class Settings { a: 1; m(): 1 }\ninterface Settings { m(a: string): 2 }",
 			]),
-		).toEqual(["unknown", "unknown", "unknown"]);
+		).toEqual(["unknown", "3", "1"]);
+
+		// Nor is any of the other's where a type parameter stands in it,
+		// or one the first might inherit where the other has a base.
 		expect(
-			types(block("n(a: string): 2; p: 2; a: 2", "s.n; s.p; s.a;"), [
-				"interface Settings { n(): 1; p: 1 }\nclass Settings { a = 1 }",
+			answers(
+				"export {};\ndeclare global { interface Box<T> { n(a: T): 2; q: T } }\ndeclare const b: Box<string>; b.n; b.q; b.c;",
+				["declare class Box<T> { c: T }\ninterface Box<T> { n(): T }"],
+			).map(answer => answer.type),
+		).toEqual(["unknown", "unknown", "string"]);
+		expect(
+			types(block("fresh: 3", "s.fresh; s.a; s.n; s.m;"), [
+				"interface Base { m(): 1 }\ndeclare class Settings { a: 1 }\ninterface Settings extends Base { n(): 1 }",
 			]),
-		).toEqual(["unknown", "unknown", "unknown"]);
+		).toEqual(["unknown", "1", "() => 1", "unknown"]);
+	});
+
+	it("reads a member of a script's class and interface with no block", () => {
+		const types = (code: string, scripts: string[]): string[] =>
+			answers(code, scripts).map(answer => answer.type);
+
+		expect(
+			types(
+				"export {};\ndeclare const b: Box; b.n; b.p; b.c; b.cm; b.cm('a'); new Box().n; new Box().cm;",
+				[
+					"declare class Box { c: 1; cm(): 1 }\ninterface Box { n(): 1; p: 2; cm(a: string): 2 }",
+				],
+			),
+		).toEqual([
+			"() => 1",
+			"2",
+			"1",
+			"unknown",
+			"unknown",
+			"() => 1",
+			"unknown",
+		]);
 	});
 
 	it("does not type a read of a member the two sides write another way", () => {
