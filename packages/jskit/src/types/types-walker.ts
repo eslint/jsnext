@@ -13977,33 +13977,7 @@ export class TypesWalker {
 			return type;
 		}
 
-		// An interface or a class that extends an array spreads as one.
-		let base = this.#arrayBase(named);
-
-		// One given type arguments, by what they make of what it extends.
-		if (
-			base === TYPE_NONE &&
-			builder.typeField(named, TY_SHAPE) === TYS_REFERENCE &&
-			builder.typeField(named, TY_DATA0) !== 0
-		) {
-			const target = builder.symbolField(
-				builder.typeField(named, TY_SYMBOL) - 1,
-				SY_TARGET,
-			);
-			const declared =
-				target === 0 ? TYPE_NONE : builder.declaredType(target - 1);
-
-			if (declared >= TYPE_INTRINSIC_COUNT) {
-				const pool = builder.typeField(named, TY_DATA0);
-				const given: number[] = [];
-
-				for (let i = 0; i < builder.poolCount(pool); i++) {
-					given.push(builder.poolItem(pool, i));
-				}
-
-				base = this.#arrayBase(declared, MEMBER_LOOKUP_DEPTH, given);
-			}
-		}
+		const base = this.#extendedElement(named);
 
 		if (base !== TYPE_NONE) {
 			return this.#arrayType(base, node);
@@ -14022,6 +13996,49 @@ export class TypesWalker {
 		return (shape & TYS_READONLY) === 0
 			? named
 			: this.#arrayType(builder.poolItem(pool, 0), node);
+	}
+
+	/**
+	 * The element type of the array an interface or a class extends,
+	 * with the type arguments it is named with or with none.
+	 * @param named The object type a rest element spreads.
+	 * @returns The element type ID, or `TYPE_NONE` where it extends no
+	 *      array that `#arrayBase()` reads.
+	 */
+	#extendedElement(named: number): number {
+		const builder = this.#builder;
+
+		// An interface or a class that extends an array spreads as one.
+		const base = this.#arrayBase(named);
+
+		// One given type arguments, by what they make of what it extends.
+		if (
+			base !== TYPE_NONE ||
+			builder.typeField(named, TY_SHAPE) !== TYS_REFERENCE ||
+			builder.typeField(named, TY_DATA0) === 0
+		) {
+			return base;
+		}
+
+		const target = builder.symbolField(
+			builder.typeField(named, TY_SYMBOL) - 1,
+			SY_TARGET,
+		);
+		const declared =
+			target === 0 ? TYPE_NONE : builder.declaredType(target - 1);
+
+		if (declared < TYPE_INTRINSIC_COUNT) {
+			return TYPE_NONE;
+		}
+
+		const pool = builder.typeField(named, TY_DATA0);
+		const given: number[] = [];
+
+		for (let i = 0; i < builder.poolCount(pool); i++) {
+			given.push(builder.poolItem(pool, i));
+		}
+
+		return this.#arrayBase(declared, MEMBER_LOOKUP_DEPTH, given);
 	}
 
 	/**
@@ -14200,7 +14217,9 @@ export class TypesWalker {
 	 * to a union of tuples makes a tuple of each, so
 	 * `Wrap<[1] | [2, 3]>` is the union `[0, 1] | [0, 2, 3]`. An
 	 * array in such a union is spread as it is, beside the tuples:
-	 * `Wrap<[1] | string[]>` is `[0, 1] | [0, ...string[]]`.
+	 * `Wrap<[1] | string[]>` is `[0, 1] | [0, ...string[]]`. An
+	 * interface or a class that extends an array is spread as that
+	 * array: `Wrap<Strs>` is `[0, ...string[]]`.
 	 * @param type The tuple as it was written.
 	 * @param parts What each of its elements has become.
 	 * @param member Whether the spread is one constituent of a union.
@@ -14268,6 +14287,32 @@ export class TypesWalker {
 			const spread = this.#aliasedType(parts[i]);
 
 			if (!this.#isWrittenTuple(spread)) {
+				const named = this.#spreadNamed(parts[i]);
+				const base =
+					named < TYPE_INTRINSIC_COUNT ||
+					builder.typeField(named, TY_FLAGS) !== TYF_OBJECT
+						? TYPE_NONE
+						: this.#extendedElement(named);
+
+				// One that extends an array, as the array it extends.
+				if (base !== TYPE_NONE) {
+					elements.push(
+						builder.addType(
+							TYF_OBJECT,
+							TYS_REFERENCE | TYS_ARRAY,
+							this.#libSymbol("Array") + 1,
+							builder.poolList([base]),
+							0,
+							0,
+							0,
+							builder.typeField(type, TY_NODE),
+						),
+					);
+					markers.push(TUPLE_ELEMENT_REST);
+					spreads = true;
+					continue;
+				}
+
 				// An array of a union is a tuple of its own, as it is.
 				const whole =
 					member &&

@@ -11330,31 +11330,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return type_id;
         }
 
-        // An interface or a class that extends an array spreads as one.
-        let mut base = self.array_base(named, MEMBER_LOOKUP_DEPTH, None);
-
-        // One given type arguments, by what they make of what it extends.
-        if base == TYPE_NONE
-            && self.builder.type_field(named, TY_SHAPE) == TYS_REFERENCE
-            && self.builder.type_field(named, TY_DATA0) != 0
-        {
-            let symbol = self.builder.type_field(named, TY_SYMBOL);
-            let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
-            let declared = if target == 0 {
-                TYPE_NONE
-            } else {
-                self.builder.declared_type(target - 1)
-            };
-
-            if declared >= TYPE_INTRINSIC_COUNT {
-                let pool = self.builder.type_field(named, TY_DATA0);
-                let given: Vec<u32> = (0..self.builder.pool_count(pool))
-                    .map(|i| self.builder.pool_item(pool, i))
-                    .collect();
-
-                base = self.array_base(declared, MEMBER_LOOKUP_DEPTH, Some(&given));
-            }
-        }
+        let base = self.extended_element(named);
 
         if base != TYPE_NONE {
             return self.array_type(base, node, false);
@@ -11376,6 +11352,40 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let inner = self.builder.pool_item(pool, 0);
 
         self.array_type(inner, node, false)
+    }
+
+    /// The element type of the array an interface or a class extends,
+    /// with the type arguments it is named with or with none.
+    fn extended_element(&mut self, named: u32) -> u32 {
+        // An interface or a class that extends an array spreads as one.
+        let base = self.array_base(named, MEMBER_LOOKUP_DEPTH, None);
+
+        // One given type arguments, by what they make of what it extends.
+        if base != TYPE_NONE
+            || self.builder.type_field(named, TY_SHAPE) != TYS_REFERENCE
+            || self.builder.type_field(named, TY_DATA0) == 0
+        {
+            return base;
+        }
+
+        let symbol = self.builder.type_field(named, TY_SYMBOL);
+        let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
+        let declared = if target == 0 {
+            TYPE_NONE
+        } else {
+            self.builder.declared_type(target - 1)
+        };
+
+        if declared < TYPE_INTRINSIC_COUNT {
+            return TYPE_NONE;
+        }
+
+        let pool = self.builder.type_field(named, TY_DATA0);
+        let given: Vec<u32> = (0..self.builder.pool_count(pool))
+            .map(|i| self.builder.pool_item(pool, i))
+            .collect();
+
+        self.array_base(declared, MEMBER_LOOKUP_DEPTH, Some(&given))
     }
 
     /// The element type of the array an interface or a class extends, for
@@ -11603,6 +11613,36 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let spread = self.aliased_type(part);
 
             if !self.is_written_tuple(spread) {
+                let named = self.spread_named(part);
+                let base = if named < TYPE_INTRINSIC_COUNT
+                    || self.builder.type_field(named, TY_FLAGS) != TYF_OBJECT
+                {
+                    TYPE_NONE
+                } else {
+                    self.extended_element(named)
+                };
+
+                // One that extends an array, as the array it extends.
+                if base != TYPE_NONE {
+                    let symbol = self.lib_symbol("Array");
+                    let pool = self.builder.pool_list(&[base]);
+                    let node = self.builder.type_field(type_id, TY_NODE);
+
+                    elements.push(self.builder.add_type(
+                        TYF_OBJECT,
+                        TYS_REFERENCE | TYS_ARRAY,
+                        symbol + 1,
+                        pool,
+                        0,
+                        0,
+                        0,
+                        node,
+                    ));
+                    markers.push(TUPLE_ELEMENT_REST);
+                    spreads = true;
+                    continue;
+                }
+
                 // An array of a union is a tuple of its own, as it is.
                 let whole = member
                     && spread >= TYPE_INTRINSIC_COUNT

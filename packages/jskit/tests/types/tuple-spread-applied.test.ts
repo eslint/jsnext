@@ -519,6 +519,60 @@ a; a[1]; a.length; b; b[1]; c; c[1]; d; d[0]; e; e[1]; f; f[1];`),
 		]);
 	});
 
+	it("spreads it where it is the argument of a generic alias", () => {
+		expect(
+			statements(`type W<X extends readonly unknown[]> = [0, ...X];
+type V<Y extends unknown[]> = W<Y>;
+type E<X extends unknown[]> = [...X, 1];
+interface Strs extends Array<string> {}
+interface Ro extends ReadonlyArray<number> {}
+interface G<T = boolean> extends Array<T> {}
+class K extends Array<bigint> {}
+interface H<X extends unknown[]> { m: [0, ...X] }
+declare const a: W<Strs>;
+declare const b: W<Ro>;
+declare const c: W<G<"g">>;
+declare const d: W<G>;
+declare const e: W<K>;
+declare const f: V<Strs>;
+declare const g: E<Strs>;
+declare const h: H<Strs>;
+declare const i: W<Strs | [1]>;
+a[0]; a[1]; a.length; b[1]; c[1]; d[1]; e[1]; f[1]; g[0]; h.m; h.m[1]; i[1];`),
+		).toEqual([
+			"0",
+			"string",
+			"number",
+			"number",
+			'"g"',
+			"boolean",
+			"bigint",
+			"string",
+			"string | 1",
+			"[0, ...string[]]",
+			"string",
+			"string | 1",
+		]);
+	});
+
+	it("is left as written for an argument whose elements are read from elsewhere", () => {
+		expect(
+			statements(`type W<X extends unknown[]> = [0, ...X];
+type Twice<X extends unknown[]> = [...X, ...X];
+interface Strs extends Array<string> {}
+interface Ix extends Array<string> { [n: number]: "a" }
+interface M extends Array<string> {}
+interface M { extra: 1 }
+interface E { e: 1 }
+interface Both extends Array<string>, E {}
+declare const a: W<Ix>;
+declare const b: W<M>;
+declare const c: W<Both>;
+declare const d: Twice<Strs>;
+a[1]; a.length; b[1]; c[1]; d[1];`),
+		).toEqual(["unknown", "unknown", "unknown", "unknown", "unknown"]);
+	});
+
 	it("is left as written where the elements are read from elsewhere", () => {
 		expect(
 			statements(`interface Ix extends Array<string> { [n: number]: "a" }

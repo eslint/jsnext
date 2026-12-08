@@ -3167,5 +3167,53 @@
     "base.ts": "export default class D { a = 1 }",
     "other.ts": "import D from './base';\nexport default D;\nexport const own = 1;",
     "main.ts": "import X, * as ns from './other';\nns; X; ns.default;"
+  },
+  {
+    "main.ts": "type W<X extends unknown[]> = [0, ...X];\ninterface D extends Array<string> {}\ndeclare const w: W<D>;\nw; w[0]; w[1]; w.length;"
+  },
+  {
+    "main.ts": "class D extends Array<string> {}\ntype W<X extends unknown[]> = [0, ...X];\ndeclare const w: W<D>;\nw; w[0]; w[1]; w.length;"
+  },
+  {
+    "main.ts": "interface D extends ReadonlyArray<string> {}\ntype W<X extends readonly unknown[]> = [0, ...X];\ndeclare const w: W<D>;\nw; w[0]; w[1]; w.length;"
+  },
+  {
+    "main.ts": "interface D<T> extends Array<T> {}\ntype W<X extends unknown[]> = [0, ...X, 1];\ndeclare const w: W<D<boolean>>;\nw; w[0]; w[1]; w.length;"
+  },
+  {
+    "main.ts": "interface D extends Array<string> {}\ntype W<X extends unknown[]> = [0, ...X];\ntype V<Y extends unknown[]> = W<Y>;\ndeclare const w: V<D>;\nw; w[1];"
+  },
+  {
+    "main.ts": "interface D extends Array<string> {}\ninterface H<X extends unknown[]> { m: [0, ...X] }\ndeclare const h: H<D>;\nh.m; h.m[1];"
+  },
+  {
+    "main.ts": "interface D extends Array<string> {}\ntype W<X extends unknown[]> = [0, ...X];\ndeclare const w: W<D | number[]>;\nw; w[1];"
+  },
+  {
+    "main.ts": "interface D extends Array<string> {}\ntype W<X extends unknown[]> = [...X, ...X];\ndeclare const w: W<D>;\nw; w[1];"
+  },
+  {
+    "main.ts": "interface D extends Array<string> { [n: number]: 'a' }\ntype W<X extends unknown[]> = [0, ...X];\ndeclare const w: W<D>;\nw[1]; w[0]; w.length;"
+  },
+  {
+    "main.ts": "interface E { e: 1 }\ninterface D extends Array<string>, E {}\ntype W<X extends unknown[]> = [0, ...X];\ndeclare const w: W<D>;\nw[1]; w.length;"
+  },
+  {
+    "main.ts": "interface D<T = number> extends Array<T> {}\ntype W<X extends unknown[]> = [0, ...X];\ndeclare const w: W<D>;\nw[1];\ndeclare const v: W<D<'a'>>;\nv[1];"
+  },
+  {
+    "main.ts": "interface D extends Array<string> {}\ntype W<X extends unknown[]> = [0, 1?, ...X];\ndeclare const w: W<D>;\nw[1]; w[2]; w.length;\ntype U<X extends unknown[]> = [...X, 1];\ndeclare const u: U<D>;\nu[0]; u.length;"
+  },
+  {
+    "main.ts": "interface S extends Array<string> {}\ninterface D extends S {}\nclass G<T> extends Array<T> {}\nclass C extends G<number> {}\ntype W<X extends unknown[]> = [0, ...X];\ndeclare const w: W<D>;\nw[1];\ndeclare const c: W<C>;\nc[1]; c[5];"
+  },
+  {
+    "main.ts": "interface D extends Array<string> {}\ntype W<X extends unknown[]> = [0, ...X];\ntype Z<Y extends unknown[]> = W<[1, ...Y]>;\ndeclare const z: Z<D>;\nz[1]; z[2]; z.length;"
+  },
+  {
+    "main.ts": "interface D extends Array<string> {}\ninterface H<X extends unknown[]> { m(): [0, ...X]; p: readonly [...X, 2] }\ndeclare const h: H<D>;\nh.m(); h.m()[1]; h.p[0]; h.p.length;"
+  },
+  {
+    "main.ts": "interface D extends Array<string> {}\ntype W<X extends unknown[]> = [0, ...X];\ndeclare const w: W<D | [1]>;\nw; w[1]; w.length;"
   }
 ]

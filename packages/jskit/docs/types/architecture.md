@@ -523,7 +523,11 @@ The rules are fixed and conservative. The ones worth knowing:
   element the argument may leave out stays one that may be left out:
   `Wrap<[1, 2?]>` is `[0, 1, 2?]`, with a `length` of `2 | 3`. An
   array in the union is spread as it is, beside the tuples:
-  `Wrap<[1] | string[]>` is `[0, 1] | [0, ...string[]]`. It
+  `Wrap<[1] | string[]>` is `[0, 1] | [0, ...string[]]`. An
+  argument that is an interface or a class that extends an array is
+  spread as that array, on the terms a rest element that names one
+  is: `Wrap<Strs>`, for an `interface Strs extends Array<string> {}`,
+  is `[0, ...string[]]`, which `#extendedElement()` reads for both. It
   is left with the spread in place where a union holds anything but
   tuples and arrays, a read-only array among them, or where the
   elements make an order the checker lays out
