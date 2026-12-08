@@ -452,6 +452,99 @@ export interface I { [key]: 1; x: 3 }`,
 	});
 });
 
+describe("a symbol read off a namespace import", () => {
+	const KEYED = `export const pub = Symbol();
+const hid = Symbol();
+export { hid as shown };
+export interface I { [pub]: 1; [hid]: 2; x: 3 }
+export class C { [pub] = "c" }
+export const o = { [pub]: true };`;
+
+	it("is the symbol of that file's types", () => {
+		expect(
+			typesOf({
+				"/main.ts": `import * as ns from "./keys"; import { I, C, o } from "./keys";
+declare const i: I; declare const n: ns.I;
+i[ns.pub]; i[ns.shown]; n[ns.pub]; new C()[ns.pub]; o[ns.pub]; ns.o[ns.pub];`,
+				"/keys.ts": KEYED,
+			}),
+		).toEqual(["1", "2", "1", "string", "boolean", "boolean"]);
+
+		// Through a file that passes everything on.
+		expect(
+			typesOf({
+				"/main.ts": `import * as ns from "./between"; import { I } from "./keys";
+declare const i: I; declare const n: ns.I; i[ns.pub]; n[ns.pub]; i[ns.shown];`,
+				"/between.ts": `export * from "./keys";`,
+				"/keys.ts": KEYED,
+			}),
+		).toEqual(["1", "1", "2"]);
+	});
+
+	it("names a member this file declares under it", () => {
+		expect(
+			typesOf({
+				"/main.ts": `import * as ns from "./keys";
+interface J { [ns.pub]: 7 }
+class D { [ns.pub] = 1; static [ns.shown] = "s" }
+const ob = { [ns.pub]: 1 };
+declare const j: J; j[ns.pub]; new D()[ns.pub]; D[ns.shown]; ob[ns.pub];`,
+				"/keys.ts": KEYED,
+			}),
+		).toEqual(["7", "number", "string", "number"]);
+	});
+
+	it("is the symbol the file imports by name too", () => {
+		expect(
+			typesOf({
+				"/main.ts": `import * as ns from "./keys"; import { I, pub } from "./keys";
+declare const i: I; i[ns.pub]; i[pub];`,
+				"/keys.ts": KEYED,
+			}),
+		).toEqual(["1", "1"]);
+	});
+
+	it("names nothing where the file has another symbol of the name", () => {
+		const other = `export const pub = Symbol();
+export interface O { [pub]: 5 }`;
+
+		for (const main of [
+			// One it makes itself.
+			`import * as ns from "./keys"; import { I } from "./keys";
+const pub = Symbol(); declare const i: I; i[ns.pub]; i[pub];`,
+			// One a second namespace import reaches.
+			`import * as ns from "./keys"; import * as os from "./other";
+declare const i: ns.I; i[ns.pub]; i[os.pub];`,
+			// One it passes on as it is, and under another name.
+			`import * as ns from "./keys"; import { I } from "./keys";
+export { pub } from "./other"; declare const i: I; i[ns.pub]; i[ns.pub];`,
+			`import * as ns from "./keys"; import { I } from "./keys";
+export { pub as again } from "./other"; declare const i: I; i[ns.pub]; i[ns.pub];`,
+		]) {
+			expect(
+				typesOf({
+					"/main.ts": main,
+					"/keys.ts": KEYED,
+					"/other.ts": other,
+				}),
+			).toEqual(["unknown", "unknown"]);
+		}
+	});
+
+	it("is not known to a file that reads this one's types", () => {
+		expect(
+			typesOf({
+				"/main.ts": `import { B, ns } from "./between"; import { pub } from "./keys";
+declare const b: B; b[pub]; b[ns.pub];`,
+				"/between.ts": `import * as ns from "./keys";
+export interface B { [ns.pub]: 8; y: 1 }
+export { ns };`,
+				"/keys.ts": KEYED,
+			}),
+		).toEqual(["unknown", "unknown"]);
+	});
+});
+
 describe("the sameFiles option of inferTypes()", () => {
 	/**
 	 * Infers a file.

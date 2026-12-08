@@ -1311,6 +1311,14 @@ pub struct TypesWalker<'a, 'b> {
     /// those two symbols share too, which name nothing.
     made_names: HashSet<Vec<u16>>,
 
+    /// The name of each made symbol a namespace import reaches,
+    /// `ns.key` for an `import * as ns from "./keys"`, to the symbol:
+    /// the buffer that made it and its name there. `None` inside for a
+    /// name two such imports reach two symbols by, or one the file names
+    /// a symbol by in another way; `None` until one is asked for.
+    #[allow(clippy::type_complexity)]
+    namespace_keys: Option<HashMap<Vec<u16>, Option<(&'b ForeignTypes, Vec<u16>)>>>,
+
     /// The name of each symbol the file exports again without binding
     /// it, `export { key } from "./keys"`, to the buffer of the file it
     /// is exported from: `None` until one is asked for.
@@ -1832,6 +1840,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             made_symbols: None,
             made_by_name: HashMap::new(),
             made_names: HashSet::new(),
+            namespace_keys: None,
             carried: None,
             passed_symbols: HashMap::new(),
             symbol_sources: HashMap::new(),
@@ -13461,6 +13470,134 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
     }
 
+    /// Whether a binding is a namespace import,
+    /// `import * as ns from "./keys"`.
+    fn is_namespace_import(&self, symbol: u32) -> bool {
+        let defs = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
+
+        if scope_list_count(self.scope_words, defs) != 1 {
+            return false;
+        }
+
+        let def = scope_list_item(self.scope_words, defs, 0);
+
+        scope_definition_field(self.scope_words, def, D_TYPE) == DEF_CODE_IMPORT
+            && self
+                .ast
+                .kind(self.node_at(scope_definition_field(self.scope_words, def, D_NODE)))
+                == N_IMPORT_NAMESPACE_SPECIFIER
+    }
+
+    /// Whether the file names a symbol a namespace import reaches by the
+    /// name it has in the file that made it: where `namespace_key()` has
+    /// it for the name, or the one symbol of the name the file imports is
+    /// the same one.
+    fn names_reached(&mut self, origin: &(&'b ForeignTypes, Vec<u16>)) -> bool {
+        if self
+            .namespace_key(&origin.1)
+            .is_some_and(|reached| std::ptr::eq(reached.0, origin.0))
+        {
+            return true;
+        }
+
+        let Some(&named) = self.made_by_name.get(&origin.1) else {
+            return false;
+        };
+
+        if self.shared_symbol_source(named).is_none() {
+            return false;
+        }
+
+        self.symbol_origins
+            .get(&named)
+            .is_some_and(|ours| std::ptr::eq(ours.0, origin.0) && ours.1 == origin.1)
+    }
+
+    /// The made symbol a name means where it is read off a namespace
+    /// import, `ns.key`: a member under it is listed as `[key]`, the
+    /// name it has in the file that made it, as that file lists it. Only
+    /// where that is the one symbol of the name the file has to do with:
+    /// every namespace import that reaches a symbol of the name reaches
+    /// this one, and the file makes, imports, and passes on no symbol of
+    /// the name.
+    fn namespace_key(&mut self, name: &[u16]) -> Option<(&'b ForeignTypes, Vec<u16>)> {
+        if self.namespace_keys.is_none() {
+            let ast = self.ast;
+            let list = ast.field(ast.root, NODE_A);
+            let mut found: HashMap<Vec<u16>, Option<(&'b ForeignTypes, Vec<u16>)>> =
+                HashMap::new();
+            let mut any: Option<usize> = None;
+
+            self.namespace_keys = Some(HashMap::new());
+            self.made_symbol_names();
+
+            for i in 0..ast.raw_list_size(list) {
+                let statement = ast.raw_list_item(list, i);
+
+                if ast.kind(statement) != N_IMPORT_DECLARATION {
+                    continue;
+                }
+
+                let specifiers = ast.field(statement, NODE_A);
+                let mut whole = false;
+
+                for j in 0..ast.raw_list_size(specifiers) {
+                    whole |=
+                        ast.kind(ast.raw_list_item(specifiers, j)) == N_IMPORT_NAMESPACE_SPECIFIER;
+                }
+
+                if !whole {
+                    continue;
+                }
+
+                let Some(from) = self.source_named(ast.field(statement, NODE_B)) else {
+                    continue;
+                };
+                let types = self.sources[from].types;
+
+                any = Some(from);
+
+                for &j in types.entries() {
+                    let exported = types.string(types.export_field(j, EX_NAME)).to_vec();
+                    let Some(origin) = self.exported_symbol(from, &exported, false) else {
+                        continue;
+                    };
+                    let same = match found.get(&origin.1) {
+                        None => true,
+                        Some(Some(before)) => std::ptr::eq(before.0, origin.0),
+                        Some(None) => false,
+                    };
+                    let key = origin.1.clone();
+
+                    found.insert(key, if same { Some(origin) } else { None });
+                }
+            }
+
+            // A name the file means a symbol by in another way is not one.
+            if let Some(any) = any {
+                self.carries_symbol(any, &[]);
+
+                for (key, reached) in found.iter_mut() {
+                    if self.made_names.contains(key)
+                        || self
+                            .carried
+                            .as_ref()
+                            .is_some_and(|carried| carried.contains_key(key))
+                        || self.passed_symbols.contains_key(key)
+                    {
+                        *reached = None;
+                    }
+                }
+            }
+
+            self.namespace_keys = Some(found);
+        }
+
+        self.namespace_keys
+            .as_ref()
+            .and_then(|keys| keys.get(name).cloned().flatten())
+    }
+
     /// The name of a member whose computed key is a well-known symbol,
     /// `[Symbol.iterator]`, with `Symbol` the global and not a name the
     /// program declares: the string ID of the name as it is written,
@@ -13494,14 +13631,37 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let object = ast.field(key, NODE_A);
         let property = ast.field(key, NODE_B);
 
-        if ast.kind(object) != N_IDENTIFIER
-            || ast.kind(property) != N_IDENTIFIER
-            || !is_ascii_name(&ast.name(object), "Symbol")
-        {
+        if ast.kind(object) != N_IDENTIFIER || ast.kind(property) != N_IDENTIFIER {
             return 0;
         }
 
         let symbol = self.resolved_symbol(object, RF_VALUE);
+
+        // A symbol another file made, read off a namespace import.
+        if symbol != -1 && self.is_namespace_import(symbol as u32) {
+            let named = self.symbol_for(symbol as u32);
+            let Some(from) = self.source_of(named) else {
+                return 0;
+            };
+            let Some(origin) = self.exported_symbol(from, &ast.name(property), false) else {
+                return 0;
+            };
+
+            if !self.names_reached(&origin) {
+                return 0;
+            }
+
+            let mut name: Vec<u16> = vec![u16::from(b'[')];
+
+            name.extend_from_slice(&origin.1);
+            name.push(u16::from(b']'));
+
+            return self.intern_key(&name);
+        }
+
+        if !is_ascii_name(&ast.name(object), "Symbol") {
+            return 0;
+        }
 
         if symbol != -1 && !self.is_symbol_constructor(symbol as u32) {
             return 0;
@@ -14036,7 +14196,26 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let key = text[1..text.len() - 1].to_vec();
         let Some(&symbol) = self.made_by_name.get(&key) else {
             // One the file exports again without binding is the same symbol.
-            return self.carries_symbol(source, &key);
+            if self.carries_symbol(source, &key) {
+                return true;
+            }
+
+            // And so is the one a namespace import reaches by the name.
+            let Some(reached) = self.namespace_key(&key) else {
+                return false;
+            };
+
+            if std::ptr::eq(reached.0, self.sources[source].types) {
+                return true;
+            }
+
+            return match self
+                .exported_symbol(source, &key, true)
+                .or_else(|| self.renamed_symbol(source, &key))
+            {
+                Some(listed) => std::ptr::eq(listed.0, reached.0) && listed.1 == reached.1,
+                None => false,
+            };
         };
 
         let Some(ours) = self.symbol_origins.get(&symbol).cloned() else {

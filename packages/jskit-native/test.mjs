@@ -1326,6 +1326,12 @@ x; b.d; N.v; L.y; L.z;`,
 			'export { key as again, I } from "./made";\nexport { key } from "./other";',
 			'export { key as again, I } from "./made";\nexport { key as more } from "./other";',
 			'import { key } from "./made";\nimport { key as q } from "./other";\nexport { q as again };\nexport interface J { [key]: 1; x: 2 }',
+			'import * as ns from "./made";\nimport { I } from "./made";\nexport interface J { [ns.key]: 1; x: 2 }\ndeclare const i: I; declare const n: ns.I; i[ns.key]; n[ns.key];\nexport const o = { [ns.key]: 3 };\nclass D { [ns.key] = 1 } new D()[ns.key];',
+			'import * as ns from "./made";\nimport * as os from "./other";\nimport { I } from "./made";\ndeclare const i: I; i[ns.key]; i[os.key];',
+			'import * as ns from "./made";\nimport { key, I } from "./made";\ndeclare const i: I; i[ns.key]; i[key];',
+			'import * as ns from "./made";\nexport { key } from "./other";\nimport { I } from "./made";\ndeclare const i: I; i[ns.key];',
+			'import * as ns from "./made";\nexport { key as again } from "./other";\nimport { I } from "./made";\ndeclare const i: I; i[ns.key];',
+			'import * as ns from "./made";\nimport { I } from "./made";\nconst key = Symbol(); export interface J { [key]: 1; x: 2 }\ndeclare const i: I; i[ns.key]; i[key];',
 		];
 		const code =
 			'import d, { again, more, I, J, o } from "./between";\ndeclare const i: I; declare const j: J; i[again]; i[more]; j[again]; j[d]; o[again]; again;';

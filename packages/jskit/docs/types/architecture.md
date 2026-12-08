@@ -1906,6 +1906,19 @@ the member, and a reader finds the symbol `[key]` means there as it
 does for a file that imports and exports it, by the one export record
 that leads back to a symbol of the name.
 
+A symbol read off a namespace import, `ns.key` for an
+`import * as ns from "./keys"`, binds nothing either, and is named
+the same way: `#symbolName()` finds the symbol the module exports by
+the property's name, and `#namespaceKey()` says whether the name it
+has in the file that made it is that one symbol's here — every
+namespace import that reaches a symbol of the name reaches this one,
+and the file makes, imports, and passes on no symbol of the name. One
+the file imports by name as well is the same symbol, and is named for
+that. `i[ns.key]` then reads the member a type from that file lists
+as `[key]`, and a member this file writes under `[ns.key]` is listed
+so too. A reader of this buffer finds no export that leads to the
+symbol, so it takes no member of this file's types for one under it.
+
 **A symbol is told apart by the record that made it**, a buffer and a
 name there, which `#exportedSymbol()` finds from an export record. The
 record of a name exported again says where it comes from, `EX_SOURCE`

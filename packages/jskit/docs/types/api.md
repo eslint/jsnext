@@ -964,6 +964,13 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           `export { key, key as again } from "./keys"`. A file that
           passes a symbol on and has another of the name it does not
           export, made in a namespace or a function, names neither.
+          A symbol read off a namespace import, `ns.key` for
+          `import * as ns from "./keys"`, is the one that module
+          exports by the name, so `i[ns.key]` reads the member
+          `[key]` and a member this file declares under `[ns.key]`
+          is listed as `[key]`, where the file makes, imports from
+          elsewhere, and passes on no other symbol of the name and
+          no second namespace import reaches one.
           And a member
           is read off a type alias of the file the symbol came from
           as off an interface.

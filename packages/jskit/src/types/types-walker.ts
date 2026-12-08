@@ -1625,6 +1625,16 @@ export class TypesWalker {
 	readonly #passedSymbols = new Map<string, ForeignSource>();
 
 	/**
+	 * The name of each made symbol a namespace import reaches,
+	 * `ns.key` for an `import * as ns from "./keys"`, to the symbol:
+	 * the buffer that made it and its name there. `null` for a name
+	 * two such imports reach two symbols by, or one the file names a
+	 * symbol by in another way. `undefined` until one is asked for.
+	 */
+	#namespaceKeys: Map<string, [ForeignTypes, string] | null> | undefined =
+		undefined;
+
+	/**
 	 * Scope symbol ID of an import binding, to the buffer of the file
 	 * that made the symbol it binds, `null` for any other binding.
 	 */
@@ -16115,17 +16125,177 @@ export class TypesWalker {
 
 		if (
 			reader.kind(object) !== N_Identifier ||
-			reader.kind(property) !== N_Identifier ||
-			this.#ast.name(object) !== "Symbol"
+			reader.kind(property) !== N_Identifier
 		) {
 			return 0;
 		}
 
 		const symbol = this.#resolvedSymbol(object, RF_VALUE);
 
+		// A symbol another file made, read off a namespace import.
+		if (symbol !== -1 && this.#isNamespaceImport(symbol)) {
+			const from = this.#sourceOf(this.#symbolFor(symbol));
+			const origin =
+				from === null
+					? null
+					: this.#exportedSymbol(
+							from,
+							this.#ast.name(property),
+							false,
+						);
+
+			return origin !== null && this.#namesReached(origin)
+				? this.#internKey(`[${origin[1]}]`)
+				: 0;
+		}
+
+		if (this.#ast.name(object) !== "Symbol") {
+			return 0;
+		}
+
 		return symbol !== -1 && !this.#isSymbolConstructor(symbol)
 			? 0
 			: this.#internKey(`[Symbol.${this.#ast.name(property)}]`);
+	}
+
+	/**
+	 * Whether a binding is a namespace import,
+	 * `import * as ns from "./keys"`.
+	 * @param symbol The binding's scope symbol ID.
+	 * @returns `true` when it is.
+	 */
+	#isNamespaceImport(symbol: number): boolean {
+		const scope = this.#scope;
+		const defs = scope.listItems(scope.symbolField(symbol, V_DEFINITIONS));
+
+		return (
+			defs.length === 1 &&
+			scope.definitionField(defs[0], D_TYPE) === this.#importCode &&
+			this.#reader.kind(
+				this.#nodeAt(scope.definitionField(defs[0], D_NODE)),
+			) === N_ImportNamespaceSpecifier
+		);
+	}
+
+	/**
+	 * Whether the file names a symbol a namespace import reaches by the
+	 * name it has in the file that made it: where `#namespaceKey()`
+	 * has it for the name, or the one symbol of the name the file
+	 * imports is the same one.
+	 * @param origin The symbol: the buffer that made it and its name.
+	 * @returns `true` when a member under it is listed by that name.
+	 */
+	#namesReached(origin: [ForeignTypes, string]): boolean {
+		if (this.#namespaceKey(origin[1])?.[0] === origin[0]) {
+			return true;
+		}
+
+		const named = this.#madeByName.get(origin[1]);
+		const ours =
+			named === undefined || this.#sharedSymbolSource(named) === null
+				? undefined
+				: this.#symbolOrigins.get(named);
+
+		return (
+			ours !== undefined && ours[0] === origin[0] && ours[1] === origin[1]
+		);
+	}
+
+	/**
+	 * The made symbol a name means where it is read off a namespace
+	 * import, `ns.key`: a member under it is listed as `[key]`, the
+	 * name it has in the file that made it, as that file lists it. Only
+	 * where that is the one symbol of the name the file has to do with:
+	 * every namespace import that reaches a symbol of the name reaches
+	 * this one, and the file makes, imports, and passes on no symbol of
+	 * the name.
+	 * @param name The symbol's name in the file that made it.
+	 * @returns The buffer that made it and the name, or `null`.
+	 */
+	#namespaceKey(name: string): [ForeignTypes, string] | null {
+		let keys = this.#namespaceKeys;
+
+		if (keys === undefined) {
+			const reader = this.#reader;
+			const list = reader.field(reader.root, NODE_A);
+			const found = new Map<string, [ForeignTypes, string] | null>();
+			let any: ForeignSource | null = null;
+
+			keys = found;
+			this.#namespaceKeys = found;
+			this.#madeSymbolNames();
+
+			for (let i = 0; i < reader.listSize(list); i++) {
+				const statement = reader.listItem(list, i);
+
+				if (reader.kind(statement) !== N_ImportDeclaration) {
+					continue;
+				}
+
+				const specifiers = reader.field(statement, NODE_A);
+				let whole = false;
+
+				for (let j = 0; j < reader.listSize(specifiers); j++) {
+					whole ||=
+						reader.kind(reader.listItem(specifiers, j)) ===
+						N_ImportNamespaceSpecifier;
+				}
+
+				const from = whole
+					? this.#sourceNamed(reader.field(statement, NODE_B))
+					: null;
+
+				if (from === null) {
+					continue;
+				}
+
+				const foreign = from.types.reader;
+				const entries = from.types.entries;
+
+				any = from;
+
+				for (let j = 0; j < entries.length; j++) {
+					const origin = this.#exportedSymbol(
+						from,
+						foreign.string(
+							foreign.exportField(entries[j], EX_NAME),
+						),
+						false,
+					);
+
+					if (origin === null) {
+						continue;
+					}
+
+					const before = found.get(origin[1]);
+
+					found.set(
+						origin[1],
+						before === undefined ||
+							(before !== null && before[0] === origin[0])
+							? origin
+							: null,
+					);
+				}
+			}
+
+			// A name the file means a symbol by in another way is not one.
+			if (any !== null) {
+				this.#carriesSymbol(any, "");
+
+				for (const key of found.keys()) {
+					if (
+						this.#madeNames.has(key) ||
+						this.#carried!.has(key) ||
+						this.#passedSymbols.has(key)
+					) {
+						found.set(key, null);
+					}
+				}
+			}
+		}
+
+		return keys.get(name) ?? null;
 	}
 
 	/**
@@ -16718,7 +16888,28 @@ export class TypesWalker {
 
 		// One the file exports again without binding is the same symbol.
 		if (symbol === undefined) {
-			return this.#carriesSymbol(source, key);
+			if (this.#carriesSymbol(source, key)) {
+				return true;
+			}
+
+			// And so is the one a namespace import reaches by the name.
+			const reached = this.#namespaceKey(key);
+
+			if (reached === null) {
+				return false;
+			}
+
+			const listed =
+				reached[0] === source.types
+					? reached
+					: (this.#exportedSymbol(source, key, true) ??
+						this.#renamedSymbol(source, key));
+
+			return (
+				listed !== null &&
+				listed[0] === reached[0] &&
+				listed[1] === reached[1]
+			);
 		}
 
 		const ours = this.#symbolOrigins.get(symbol);

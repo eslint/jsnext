@@ -2522,5 +2522,61 @@
   },
   {
     "main.ts": "export {};\ndeclare function f(a: 'a'): 1;\ndeclare function f(a: string): 2;\ndeclare function n(a: 1): 'one';\ndeclare function n(a: 2): 'two';\ndeclare function n(a: number): 'num';\ndeclare function b(a: true): 't';\ndeclare function b(a: false): 'f';\ndeclare function g(a: 1n): 'one';\ndeclare function g(a: bigint): 'big';\ndeclare function u(a: 'a' | 'b' | undefined): 1;\ndeclare function u(a: string): 2;\ntype A = 'a';\ndeclare function al(a: A): 1;\ndeclare function al(a: string): 2;\ndeclare function opt(a?: 'a'): 1;\ndeclare function opt(a: string): 2;\nconst c = 'a';\nf('a'); f('b'); f(c); n(1); n(2); n(3); n(-1); b(true); b(false); g(1n); g(2n); u('b'); u('c'); al('a'); al('b'); opt('a'); opt('b');\nenum E { A = 1, B = 'x' }\ndeclare function en(a: 1 | E): 1;\ndeclare function en(a: number): 2;\nen(1); en(2);\ndeclare function en2(a: E.B | 'y'): 1;\ndeclare function en2(a: string): 2;\nen2('x'); en2('y');\ndeclare function tp(a: 'a' | `b${string}`): 1;\ndeclare function tp(a: string): 2;\ntp('bz'); tp('c'); tp('a');\ndeclare function gn<T extends 'a'>(a: T): 1;\ndeclare function gn(a: string): 2;\ngn('a'); gn('b');\ndeclare function ob(a: 'a' | { x: 1 }): 1;\ndeclare function ob(a: string): 2;\nob('b'); ob('a');\ndeclare function nu(a: 1 | null): 1;\ndeclare function nu(a: number): 2;\nnu(2); nu(1);\ndeclare function mix(a: 1 | 'a'): 1;\ndeclare function mix(a: number | string): 2;\nmix('a'); mix(2); mix('b'); mix(1);\n"
+  },
+  {
+    "keys.ts": "export const pub = Symbol();\nconst hid = Symbol();\nexport { hid as shown };\nexport interface I { [pub]: 1; [hid]: 2; x: 3 }\nexport class C { [pub] = 'c'; static [pub] = 4 }\nexport const o = { [pub]: true };\n",
+    "main.ts": "import * as ns from './keys';\nimport { I, C, o } from './keys';\ndeclare const i: I;\ni[ns.pub]; i[ns.shown]; new C()[ns.pub]; C[ns.pub]; o[ns.pub]; ns.o[ns.pub]; i;\ninterface J { [ns.pub]: 7 }\ndeclare const jj: J; jj[ns.pub]; jj;\ndeclare const n2: ns.I; n2[ns.pub];\n"
+  },
+  {
+    "keys.ts": "export const pub = Symbol();\nconst hid = Symbol();\nexport { hid as shown };\nexport interface I { [pub]: 1; [hid]: 2; x: 3 }\nexport class C { [pub] = 'c'; static [pub] = 4 }\nexport const o = { [pub]: true };\n",
+    "main.ts": "import * as ns from './keys';\nimport { I, pub } from './keys';\ndeclare const i: I;\ni[ns.pub]; i[pub];\n"
+  },
+  {
+    "keys.ts": "export const pub = Symbol();\nconst hid = Symbol();\nexport { hid as shown };\nexport interface I { [pub]: 1; [hid]: 2; x: 3 }\nexport class C { [pub] = 'c'; static [pub] = 4 }\nexport const o = { [pub]: true };\n",
+    "main.ts": "import * as ns from './keys';\nimport { I } from './keys';\nconst pub = Symbol(); interface J { [pub]: 7 }\ndeclare const i: I; declare const jj: J;\ni[ns.pub]; jj[pub]; i[pub];\n"
+  },
+  {
+    "keys.ts": "export const pub = Symbol();\nconst hid = Symbol();\nexport { hid as shown };\nexport interface I { [pub]: 1; [hid]: 2; x: 3 }\nexport class C { [pub] = 'c'; static [pub] = 4 }\nexport const o = { [pub]: true };\n",
+    "more.ts": "export const pub = Symbol();\nexport interface M { [pub]: 9 }\n",
+    "main.ts": "import * as ns from './keys';\nimport * as ms from './more';\ndeclare const i: ns.I; declare const m: ms.M;\ni[ns.pub]; m[ms.pub]; i[ms.pub]; i[ns.shown];\n"
+  },
+  {
+    "keys.ts": "export const pub = Symbol();\nconst hid = Symbol();\nexport { hid as shown };\nexport interface I { [pub]: 1; [hid]: 2; x: 3 }\nexport class C { [pub] = 'c'; static [pub] = 4 }\nexport const o = { [pub]: true };\n",
+    "between.ts": "export * from './keys';\n",
+    "main.ts": "import * as ns from './between';\nimport { I } from './keys';\ndeclare const i: I; declare const k: ns.I;\ni[ns.pub]; k[ns.pub]; i[ns.shown];\n"
+  },
+  {
+    "keys.ts": "export const pub = Symbol();\nconst hid = Symbol();\nexport { hid as shown };\nexport interface I { [pub]: 1; [hid]: 2; x: 3 }\nexport class C { [pub] = 'c'; static [pub] = 4 }\nexport const o = { [pub]: true };\n",
+    "other.ts": "export const pub = Symbol();\nexport interface O { [pub]: 5 }\n",
+    "main.ts": "import * as ns from './keys';\nexport { pub } from './other';\nimport { I } from './keys'; import { O } from './other';\ndeclare const i: I; declare const o: O;\ni[ns.pub]; o[ns.pub];\n"
+  },
+  {
+    "keys.ts": "export const pub = Symbol();\nconst hid = Symbol();\nexport { hid as shown };\nexport interface I { [pub]: 1; [hid]: 2; x: 3 }\nexport class C { [pub] = 'c'; static [pub] = 4 }\nexport const o = { [pub]: true };\n",
+    "other.ts": "export const pub = Symbol();\nexport interface O { [pub]: 5 }\n",
+    "main.ts": "import * as ns from './keys';\nexport { pub as again } from './other';\nimport { I } from './keys'; import { O } from './other';\ndeclare const i: I; declare const o: O;\ni[ns.pub]; o[ns.pub];\n"
+  },
+  {
+    "keys.ts": "export const pub = Symbol();\nconst hid = Symbol();\nexport { hid as shown };\nexport interface I { [pub]: 1; [hid]: 2; x: 3 }\nexport class C { [pub] = 'c'; static [pub] = 4 }\nexport const o = { [pub]: true };\n",
+    "between.ts": "import * as ns from './keys';\nexport interface B { [ns.pub]: 8; y: 1 }\nexport { ns };\nexport const k = ns.pub;\n",
+    "main.ts": "import { B, ns, k } from './between';\nimport { pub, I } from './keys';\ndeclare const b: B; declare const i: I;\nb[pub]; b[ns.pub]; b[k]; i[ns.pub]; b;\n"
+  },
+  {
+    "keys.ts": "export const pub = Symbol();\nconst hid = Symbol();\nexport { hid as shown };\nexport interface I { [pub]: 1; [hid]: 2; x: 3 }\nexport class C { [pub] = 'c'; static [pub] = 4 }\nexport const o = { [pub]: true };\n",
+    "other.ts": "export const pub = Symbol();\n",
+    "between.ts": "import * as ns from './keys';\nexport interface B { [ns.pub]: 8; y: 1 }\nexport { pub } from './other';\n",
+    "main.ts": "import { B, pub } from './between';\ndeclare const b: B;\nb[pub]; b;\n"
+  },
+  {
+    "keys.ts": "export const pub = Symbol();\nconst hid = Symbol();\nexport { hid as shown };\nexport interface I { [pub]: 1; [hid]: 2; x: 3 }\nexport class C { [pub] = 'c'; static [pub] = 4 }\nexport const o = { [pub]: true };\n",
+    "main.ts": "import * as ns from './keys';\ndeclare const i: ns.I;\ntype T = ns.I[typeof ns.pub]; declare const t: T; t;\nconst { [ns.pub]: got } = i; got;\nclass D { [ns.pub] = 1; static [ns.shown] = 's' } new D()[ns.pub]; D[ns.shown];\nconst ob = { [ns.pub]: 1 }; ob[ns.pub]; ob;\nns.pub; ns.shown;\n"
+  },
+  {
+    "keys.ts": "export const pub = Symbol();\nconst hid = Symbol();\nexport { hid as shown };\nexport interface I { [pub]: 1; [hid]: 2; x: 3 }\nexport class C { [pub] = 'c'; static [pub] = 4 }\nexport const o = { [pub]: true };\n",
+    "mid.ts": "import * as inner from './keys';\nexport { inner };\n",
+    "main.ts": "import * as ns from './mid';\nimport { inner } from './mid';\ndeclare const i: inner.I;\ni[ns.inner.pub]; i[inner.pub];\n"
+  },
+  {
+    "keys.ts": "export const pub = Symbol();\nconst hid = Symbol();\nexport { hid as shown };\nexport interface I { [pub]: 1; [hid]: 2; x: 3 }\nexport class C { [pub] = 'c'; static [pub] = 4 }\nexport const o = { [pub]: true };\n",
+    "main.ts": "import * as ns from './keys';\nfunction f() { const ns = { pub: Symbol() }; interface L { [x: string]: 1 } return ns.pub; }\nnamespace N { export const pub = Symbol(); export interface NI { [pub]: 6 } }\ndeclare const n: N.NI; declare const i: ns.I;\nn[ns.pub]; i[N.pub]; i[ns.pub]; n[N.pub];\n"
   }
 ]
