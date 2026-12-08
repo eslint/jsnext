@@ -2052,6 +2052,13 @@ export class TypesWalker {
 	 */
 	#testedNames: Map<number, number> | undefined = undefined;
 
+	/**
+	 * Each name an `if` with no `else` tests by `==` or `===` and by
+	 * nothing more, to those statements: the name is narrowed inside
+	 * one and is what it was once it has ended.
+	 */
+	#shutTests = new Map<number, number[]>();
+
 	/** The tuple each constant queried by a spread was written as. */
 	readonly #constTuples = new Map<number, number>();
 
@@ -18462,6 +18469,12 @@ export class TypesWalker {
 	 * for it, is never compared or switched on, and is passed to no
 	 * function but the one called here, none of whose signatures is
 	 * a predicate.
+	 *
+	 * One comparison narrows nothing past itself: `if (s === "a") {}`
+	 * with no `else`, the whole of the test. What does not equal is
+	 * still all the name was declared as, so after the statement the
+	 * name is that again whatever the block does. Such a test counts
+	 * against a call inside the statement alone.
 	 * @param arg The argument's node index, an identifier.
 	 * @param call The call's node index.
 	 * @param callee The type ID of the function called, `TYPE_NONE`
@@ -18517,9 +18530,22 @@ export class TypesWalker {
 		}
 
 		let tested = this.#testedNames;
+		const shut = this.#shutTests;
 
 		if (tested === undefined) {
 			tested = new Map<number, number>();
+
+			// The comparisons that are all of an `if` with no `else`.
+			const whole = new Map<number, number>();
+
+			for (let node = 1; node < reader.nodeCount; node++) {
+				if (
+					reader.kind(node) === N_IfStatement &&
+					reader.field(node, NODE_C) === 0
+				) {
+					whole.set(reader.field(node, NODE_A), node);
+				}
+			}
 
 			/**
 			 * Notes what a name is tested by.
@@ -18557,7 +18583,28 @@ export class TypesWalker {
 				if (kind === N_BinaryExpression) {
 					const operator = reader.field(node, NODE_C);
 
-					if (operator >= T_EQ_EQ && operator <= T_NOT_EQ_EQ) {
+					const held = whole.get(node);
+
+					if (
+						held !== undefined &&
+						(operator === T_EQ_EQ || operator === T_EQ_EQ_EQ)
+					) {
+						for (const field of [NODE_A, NODE_B]) {
+							const side = reader.field(node, field);
+							const read =
+								reader.kind(side) === N_Identifier
+									? this.#resolvedSymbol(side, RF_VALUE)
+									: -1;
+
+							if (read === -1) {
+								note(side, -1);
+							} else if (shut.has(read)) {
+								shut.get(read)!.push(held);
+							} else {
+								shut.set(read, [held]);
+							}
+						}
+					} else if (operator >= T_EQ_EQ && operator <= T_NOT_EQ_EQ) {
 						note(reader.field(node, NODE_A), -1);
 						note(reader.field(node, NODE_B), -1);
 					}
@@ -18585,7 +18632,20 @@ export class TypesWalker {
 			this.#testedNames = tested;
 		}
 
-		return tested.get(symbol) === called;
+		if (tested.get(symbol) !== called) {
+			return false;
+		}
+
+		const spans = shut.get(symbol);
+		const at = reader.start(call);
+
+		for (let i = 0; spans !== undefined && i < spans.length; i++) {
+			if (at >= reader.start(spans[i]) && at < reader.end(spans[i])) {
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	/**

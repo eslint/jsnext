@@ -1266,7 +1266,7 @@ o.f(h);
 f(h);`),
 		).toEqual([
 			"1",
-			null,
+			"2",
 			"boolean",
 			"1",
 			null,
@@ -1278,6 +1278,50 @@ f(h);`),
 			null,
 			null,
 			null,
+		]);
+
+		/*
+		 * A comparison that is all of an `if` with no `else` narrows
+		 * nothing once the statement has ended, whatever its block
+		 * does. One that is part of a test, has an `else`, or is
+		 * written with `!==` may.
+		 */
+		expect(
+			callTypes(`declare function f(a: "a"): 1;
+declare function f(a: string): 2;
+declare const s: string; declare const t: string; declare const u: string; declare const v: string;
+declare const w: string; declare const x: string; declare const y: string;
+f(s);
+if (s === "a") { f(s); }
+f(s);
+if (t === "a") {} else {}
+f(t);
+if (u !== "a") {}
+f(u);
+if (v == "a") { throw 1; }
+f(v);
+if (w === "a" && true) {}
+f(w);
+if (x === "a") f(x);
+f(x);
+const c = y === "a";
+f(y);
+function h(p: string, q: string, r: string) { if (p === q) {} f(p); f(q); while (r) { f(r); if ("a" === r) { break; } f(r); } }`),
+		).toEqual([
+			"2",
+			"1",
+			"2",
+			null,
+			null,
+			"2",
+			null,
+			"1",
+			"2",
+			null,
+			"2",
+			"2",
+			"2",
+			"2",
 		]);
 
 		// Not a name declared with no type written, or a destructured one.

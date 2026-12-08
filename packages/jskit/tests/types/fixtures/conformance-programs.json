@@ -3112,5 +3112,11 @@
   },
   {
     "main.ts": "declare const list: string[]; declare const m: Map<string, number>; declare const p: Promise<number>;\nlist.map; list.reduce; list.filter; list.flatMap; m.forEach; p.then; list; m; p;\nclass Box<T> { map<U>(f: (x: T) => U): U { return f(null!); } wrap<U extends T>(u: U): U { return u; } } declare const b: Box<string>; b; b.map; b.wrap;\ndeclare function made<T>(f: <V>(v: V) => T): T; made<string>(null!);\nexport {};"
+  },
+  {
+    "main.ts": "declare function f(a: \"a\"): 1; declare function f(a: string): 2;\ndeclare const s: string; declare const t: string; declare const u: string; declare const v: string; declare const w: string; declare const x: string; declare const y: string; declare const z: string;\nf(s); if (s === \"a\") { f(s); }\nf(s);\nif (t === \"a\") {} else {}\nf(t);\nif (u !== \"a\") {}\nf(u);\nif (v == \"a\") { throw 1; }\nf(v);\nif (w === \"a\" && true) {}\nf(w);\nif (x === \"a\") f(x); f(x);\nconst c = y === \"a\"; if (c) { f(y); } f(y);\nfunction g() { if (z === \"a\") { return 1; } return f(z); }\nif (z === \"a\") { g(); }\nf(z);\nexport {};"
+  },
+  {
+    "main.ts": "declare function f(a: \"a\"): 1; declare function f(a: string): 2;\nfunction h(p: string, q: string, r: string) { if (p === q) { f(p); f(q); } f(p); f(q); while (r) { f(r); if (r === \"a\") { break; } f(r); } f(r); }\nfunction k(p: string) { if (\"a\" === p) { return; } f(p); }\nfunction m(p: string) { if (p === \"a\") return f(p); return f(p); }\nexport {};"
   }
 ]

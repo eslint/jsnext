@@ -3846,7 +3846,13 @@ working as designed.
    `!=` and the subject of no `switch` anywhere in the file, and is
    passed to no function but the one being called, none of whose
    signatures is a predicate. One pass over the file's nodes says
-   which names those are, the first time one is asked about.
+   which names those are, the first time one is asked about. One
+   comparison narrows nothing past itself: an `===` or `==` that is
+   the whole test of an `if` with no `else`. What does not equal is
+   still all the name was declared as, so after the statement the
+   name is that again whatever the block does, and such a test
+   counts against a call inside the statement alone: `f(s)` after
+   an `if (s === "a") {}` passes the `f(a: "a"): 1`.
    One written as what no narrowing reaches is weighed too: the result of an
    operator, `s + "!"` or `i++`, and an assertion, `x as string`,
    are the keyword and nothing less, so a `string`, a `number`, or

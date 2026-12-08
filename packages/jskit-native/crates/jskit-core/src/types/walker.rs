@@ -1076,7 +1076,7 @@ pub struct TypesWalker<'a, 'b> {
     /// the one function every call it is passed to calls, or `-1` where
     /// it is compared, switched on, or passed to more than one. Empty
     /// until first asked.
-    tested_names: OnceCell<HashMap<i64, i64>>,
+    tested_names: OnceCell<(HashMap<i64, i64>, HashMap<i64, Vec<u32>>)>,
 
     /// The tuple each constant queried by a spread was written as.
     const_tuples: HashMap<u32, u32>,
@@ -15562,8 +15562,21 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return false;
         }
 
-        let tested = self.tested_names.get_or_init(|| {
+        let (tested, shut) = self.tested_names.get_or_init(|| {
             let mut tested: HashMap<i64, i64> = HashMap::new();
+
+            // Each name an `if` with no `else` tests by `==` or `===`
+            // and by nothing more, to those statements.
+            let mut shut: HashMap<i64, Vec<u32>> = HashMap::new();
+
+            // The comparisons that are all of an `if` with no `else`.
+            let mut whole: HashMap<u32, u32> = HashMap::new();
+
+            for node in 1..ast.node_count() {
+                if ast.kind(node) == N_IF_STATEMENT && ast.field(node, NODE_C) == 0 {
+                    whole.insert(ast.field(node, NODE_A), node);
+                }
+            }
 
             // Notes what a name is tested by: the function it is passed
             // to, `-1` for a comparison and for a call of anything else.
@@ -15594,7 +15607,26 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 if kind == N_BINARY_EXPRESSION {
                     let operator = ast.field(node, NODE_C);
 
-                    if (T_EQ_EQ..=T_NOT_EQ_EQ).contains(&operator) {
+                    let held = whole.get(&node).copied();
+
+                    if let (Some(held), true) =
+                        (held, operator == T_EQ_EQ || operator == T_EQ_EQ_EQ)
+                    {
+                        for field in [NODE_A, NODE_B] {
+                            let side = ast.field(node, field);
+                            let read = if ast.kind(side) == N_IDENTIFIER {
+                                self.resolved_symbol(side, RF_VALUE)
+                            } else {
+                                -1
+                            };
+
+                            if read == -1 {
+                                note(side, -1);
+                            } else {
+                                shut.entry(read).or_default().push(held);
+                            }
+                        }
+                    } else if (T_EQ_EQ..=T_NOT_EQ_EQ).contains(&operator) {
                         note(ast.field(node, NODE_A), -1);
                         note(ast.field(node, NODE_B), -1);
                     }
@@ -15615,10 +15647,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 }
             }
 
-            tested
+            (tested, shut)
         });
 
-        tested.get(&symbol) == Some(&called)
+        if tested.get(&symbol) != Some(&called) {
+            return false;
+        }
+
+        let at = ast.start(call);
+
+        shut.get(&symbol).is_none_or(|spans| {
+            spans
+                .iter()
+                .all(|&span| at < ast.start(span) || at >= ast.end(span))
+        })
     }
 
     /// Whether a parameter's type is made of literals alone, with
