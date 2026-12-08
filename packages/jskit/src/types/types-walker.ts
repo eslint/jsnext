@@ -33063,7 +33063,9 @@ export class TypesWalker {
 		/*
 		 * The parameters, with a rest parameter that is a tuple written
 		 * out as the checker writes it once an argument is bound: a
-		 * parameter for each element, optional where the element is. A
+		 * parameter for each element, optional where the element is,
+		 * and a rest parameter for a last element that spreads an
+		 * array, `...string[]`. A
 		 * rest parameter that is an array written in place is left as it
 		 * is however many arguments it takes up, and a read-only array is
 		 * written as one that is not, as the checker writes it. Any
@@ -33148,12 +33150,29 @@ export class TypesWalker {
 
 			const elements = builder.typeField(type, TY_DATA0);
 			const kinds = builder.typeField(type, TY_DATA1);
+			const last = builder.poolCount(elements) - 1;
 
-			for (let j = 0; j < builder.poolCount(elements); j++) {
+			for (let j = 0; j <= last; j++) {
 				const kind =
 					kinds === 0 || j >= builder.poolCount(kinds)
 						? TUPLE_ELEMENT_FIXED
 						: builder.poolItem(kinds, j);
+
+				// A last element that spreads an array takes the rest.
+				if (
+					kind === TUPLE_ELEMENT_REST &&
+					j === last &&
+					builder.typeField(
+						builder.poolItem(elements, j),
+						TY_SHAPE,
+					) ===
+						(TYS_REFERENCE | TYS_ARRAY)
+				) {
+					rest = types.length;
+					types.push(builder.poolItem(elements, j));
+					marks.push(PARAMETER_REST);
+					continue;
+				}
 
 				if (
 					kind !== TUPLE_ELEMENT_FIXED &&
@@ -33182,7 +33201,7 @@ export class TypesWalker {
 		}
 
 		// An argument too many for a tuple's elements is not read.
-		if (spread && bound > types.length) {
+		if (spread && rest === -1 && bound > types.length) {
 			return TYPE_NONE;
 		}
 

@@ -490,16 +490,38 @@ f.bind(null, 1); f.bind(null); o.bind(null, "a"); o.bind(null, "a", 1);`),
 			"(string | undefined) => 7",
 		]);
 
-		// An argument too many, an element that is a rest, a read-only
-		// tuple, and a union of tuples, written in place or behind a name.
+		// A last element that spreads an array is a rest parameter, which
+		// takes every argument past the elements before it.
+		expect(
+			statements(`declare function e(a: string, ...rest: [number, ...string[]]): 5;
+declare function o(...rest: [number, boolean?, ...string[]]): 6;
+type Var = [number, ...string[]];
+declare function v(...rest: Var): 7;
+declare function l(...rest: [...(string | number)[]]): 8;
+e.bind(null, "a"); e.bind(null, "a", 1); e.bind(null, "a", 1, "x", "y"); o.bind(null, 1); o.bind(null, 1, true, "s"); v.bind(null); v.bind(null, 1); l.bind(null, 1);
+e.bind(null, "a")(1, "x");`),
+		).toEqual([
+			"(number, string[]) => 5",
+			"(string[]) => 5",
+			"(string[]) => 5",
+			"(boolean | undefined, string[]) => 6",
+			"(string[]) => 6",
+			"(Var) => 7",
+			"(string[]) => 7",
+			"((string | number)[]) => 8",
+			"5",
+		]);
+
+		// An argument too many, a rest element that is not the last, a
+		// read-only tuple, and a union of tuples, in place or behind a name.
 		expect(
 			statements(`declare function a(x: string, ...rest: [boolean]): 1;
-declare function b(...rest: [number, ...string[]]): 2;
+declare function b(...rest: [number, ...string[], boolean]): 2;
 declare function c(...rest: readonly [number, string]): 3;
 declare function d(...rest: [number, string] | [boolean]): 4;
-type Pair = [number, string]; type Var = [number, ...string[]]; type U = [1] | [2, 3];
+type Pair = [number, string]; type Lead = [...string[], number]; type U = [1] | [2, 3];
 declare function f(...rest: Pair): 6;
-declare function v(...rest: Var): 7;
+declare function v(...rest: Lead): 7;
 declare function u(...rest: U): 8;
 a.bind(null, "x", true, 5); b.bind(null, 1); c.bind(null, 1); d.bind(null, 1); f.bind(null, 1, "x", 2); v.bind(null, 1); u.bind(null, 1);`),
 		).toEqual(new Array(7).fill("unknown"));

@@ -1189,7 +1189,11 @@ x: string)` adds `x` to the class's member run where the constructor
   optional parameter left before one that is not has to be given, and
   an argument too many has no type. A read-only array written in
   place is written as one that is not, as the checker writes it. A
-  tuple with a rest element has no type, and neither has a read-only
+  last element that spreads an array, `[number, ...string[]]`, is a
+  rest parameter after the others, so `e.bind(null, "a")` is
+  `(args_0: number, ...args: string[]) => 5` and an argument past the
+  elements is one more the rest takes. A tuple with a rest element
+  that is not its last has no type, and neither has a read-only
   tuple. An array or a tuple behind a name, `...rest: Nums` for a
   `type Nums = number[]`, is read as what the name stands for,
   through any number of such names, where none takes type arguments

@@ -20522,20 +20522,32 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             let elements = self.builder.type_field(type_id, TY_DATA0);
             let kinds = self.builder.type_field(type_id, TY_DATA1);
+            let size = self.builder.pool_count(elements);
 
-            for j in 0..self.builder.pool_count(elements) {
+            for j in 0..size {
                 let kind = if kinds == 0 || j >= self.builder.pool_count(kinds) {
                     TUPLE_ELEMENT_FIXED
                 } else {
                     self.builder.pool_item(kinds, j)
                 };
+                let element = self.builder.pool_item(elements, j);
+
+                // A last element that spreads an array takes the rest.
+                if kind == TUPLE_ELEMENT_REST
+                    && j + 1 == size
+                    && self.builder.type_field(element, TY_SHAPE) == (TYS_REFERENCE | TYS_ARRAY)
+                {
+                    rest = Some(types.len());
+                    types.push(element);
+                    marks.push(PARAMETER_REST);
+                    continue;
+                }
 
                 if kind != TUPLE_ELEMENT_FIXED && kind != TUPLE_ELEMENT_OPTIONAL {
                     return TYPE_NONE;
                 }
 
                 // One that may be left out is `undefined` when it is.
-                let element = self.builder.pool_item(elements, j);
 
                 if kind == TUPLE_ELEMENT_FIXED {
                     types.push(element);
@@ -20552,7 +20564,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         // An argument too many for a tuple's elements is not read.
-        if spread && bound as usize > types.len() {
+        if spread && rest.is_none() && bound as usize > types.len() {
             return TYPE_NONE;
         }
 
