@@ -337,8 +337,7 @@ export function late() {}`,
 		for (const other of [
 			'export type * as all from "./base";\nexport const own = 1;',
 			'import r = require("./gone");\nexport { r };',
-			"namespace N { export const v = 1 }\nimport type r = N;\nimport two = r;\nexport default two;",
-			"namespace N { export const v = 1 }\nimport type r = N;\nimport two = r;\nexport { two };",
+			"namespace N { export const v = 1; export class C {} }\nimport type r = N;\nimport c = r.C;\nexport { c };",
 			"namespace N { export const v = 1 }\nimport r = N;\nexport default r;",
 			"namespace N { export const v = 1 }\nimport r = N;\nimport two = r;\nexport { two };",
 			"namespace N { namespace M { export const v = 1 } }\nimport r = N.M;\nexport { r };",
@@ -413,6 +412,31 @@ export function late() {}`,
 					'import D from "./base";\nexport default D;\nexport const own = 1;',
 			}),
 		).toEqual([["default", "own"]]);
+	});
+
+	it("leaves out another name for one imported as a type alone", () => {
+		for (const other of [
+			"namespace N { export const v = 1 }\nimport type r = N;\nimport two = r;\nexport default two;\nexport const own = 1;",
+			"namespace N { export const v = 1 }\nimport type r = N;\nimport two = r;\nexport { two, two as again };\nexport const own = 1;",
+			"namespace N { export const v = 1 }\nimport type r = N;\nimport two = r;\nimport three = two;\nexport { three };\nexport const own = 1;",
+			'import type { K } from "./base";\nimport two = K;\nexport { two };\nexport const own = 1;',
+		]) {
+			expect(
+				names(MAIN, {
+					"./base": "export class K {}\nexport default class {}",
+					"./other": other,
+				}),
+				other,
+			).toEqual([["own"]]);
+		}
+
+		// Beside one that is no type alone.
+		expect(
+			names(MAIN, {
+				"./other":
+					"namespace N { export const v = 1 }\nimport type r = N;\nimport two = r;\nimport q = N;\nexport { two, q };\nexport const own = 1;",
+			}),
+		).toEqual([["q", "own"]]);
 	});
 
 	it("leaves out a name import type = gives, whatever it names", () => {

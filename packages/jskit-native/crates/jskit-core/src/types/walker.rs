@@ -2789,7 +2789,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             if symbol != -1 {
                 // A binding imported as a type alone is exported so.
-                if kind == N_IDENTIFIER && self.is_type_import(symbol as u32) {
+                if kind == N_IDENTIFIER && self.is_type_alias(symbol as u32, INTERSECTION_NAME_DEPTH)
+                {
                     if self.exported.contains(&name) {
                         self.builder.mark_type_names();
                     } else {
@@ -3112,7 +3113,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let ast = self.ast;
 
         if (ast.flags(statement) | ast.flags(specifier)) & NF_TYPE_ONLY == 0
-            && (symbol == -1 || !self.is_type_import(symbol as u32))
+            && (symbol == -1 || !self.is_type_alias(symbol as u32, INTERSECTION_NAME_DEPTH))
         {
             return;
         }
@@ -3122,6 +3123,41 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         } else {
             self.type_only = EXF_TYPE_ONLY;
         }
+    }
+
+    /// Whether a binding is a type alone as an import is: one the file
+    /// imported so, or another name for one, `import two = r` over an
+    /// `import type r = N`, through any number of such names. A name
+    /// for something inside one, `import c = r.C`, is not.
+    fn is_type_alias(&self, symbol: u32, depth: u32) -> bool {
+        if self.is_type_import(symbol) {
+            return true;
+        }
+
+        let ast = self.ast;
+        let defs = scope_symbol_field(self.scope_words, symbol, V_DEFINITIONS);
+
+        if depth == 0 || scope_list_count(self.scope_words, defs) != 1 {
+            return false;
+        }
+
+        let def = scope_list_item(self.scope_words, defs, 0);
+        let handle = scope_definition_field(self.scope_words, def, D_NODE);
+        let node = if handle == 0 { 0 } else { self.node_at(handle) };
+
+        if node == 0 || ast.kind(node) != N_TS_IMPORT_EQUALS_DECLARATION {
+            return false;
+        }
+
+        let reference = ast.field(node, NODE_B);
+
+        if ast.kind(reference) != N_IDENTIFIER {
+            return false;
+        }
+
+        let target = self.resolved_symbol(reference, RF_VALUE);
+
+        target != -1 && target != symbol as i64 && self.is_type_alias(target as u32, depth - 1)
     }
 
     /// Whether a binding is one the file imported as a type alone:
@@ -21446,8 +21482,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 if id != 0 && ast.kind(id) == N_IDENTIFIER && !self.imports_whole_module(statement)
                 {
                     // `import type x = N` is a type alone whatever `N`
-                    // is, which the record of its export says.
-                    if ast.flags(statement) & NF_TYPE_ONLY == 0 {
+                    // is, which the record of its export says, and so
+                    // is another name for one.
+                    let bound = self.declared_symbol(id);
+
+                    if ast.flags(statement) & NF_TYPE_ONLY == 0
+                        && (bound == -1
+                            || !self.is_type_alias(bound as u32, INTERSECTION_NAME_DEPTH))
+                    {
                         typed.insert(ast.name(id).to_vec());
                     }
                 }

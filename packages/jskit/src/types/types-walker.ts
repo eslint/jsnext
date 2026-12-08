@@ -3583,7 +3583,7 @@ export class TypesWalker {
 
 			if (symbol !== -1) {
 				// A binding imported as a type alone is exported so.
-				if (kind === N_Identifier && this.#isTypeImport(symbol)) {
+				if (kind === N_Identifier && this.#isTypeAlias(symbol)) {
 					if (this.#exported.has("default")) {
 						this.#builder.markTypeNames();
 					} else {
@@ -3726,7 +3726,7 @@ export class TypesWalker {
 			((reader.flags(statement) | reader.flags(specifier)) &
 				NF_TYPE_ONLY) ===
 				0 &&
-			(symbol === -1 || !this.#isTypeImport(symbol))
+			(symbol === -1 || !this.#isTypeAlias(symbol))
 		) {
 			return;
 		}
@@ -3736,6 +3736,50 @@ export class TypesWalker {
 		} else {
 			this.#typeOnly = EXF_TYPE_ONLY;
 		}
+	}
+
+	/**
+	 * Whether a binding is a type alone as an import is: one the file
+	 * imported so, or another name for one, `import two = r` over an
+	 * `import type r = N`, through any number of such names. A name
+	 * for something inside one, `import c = r.C`, is not.
+	 * @param symbol The scope symbol ID.
+	 * @param depth How many names remain to follow.
+	 * @returns `true` for such a binding.
+	 */
+	#isTypeAlias(symbol: number, depth = INTERSECTION_NAME_DEPTH): boolean {
+		if (this.#isTypeImport(symbol)) {
+			return true;
+		}
+
+		const scope = this.#scope;
+		const reader = this.#reader;
+		const defs = scope.listItems(scope.symbolField(symbol, V_DEFINITIONS));
+
+		if (depth === 0 || defs.length !== 1) {
+			return false;
+		}
+
+		const handle = scope.definitionField(defs[0], D_NODE);
+		const node = handle === 0 ? 0 : this.#nodeAt(handle);
+
+		if (node === 0 || reader.kind(node) !== N_TSImportEqualsDeclaration) {
+			return false;
+		}
+
+		const reference = reader.field(node, NODE_B);
+
+		if (reader.kind(reference) !== N_Identifier) {
+			return false;
+		}
+
+		const target = this.#resolvedSymbol(reference, RF_VALUE);
+
+		return (
+			target !== -1 &&
+			target !== symbol &&
+			this.#isTypeAlias(target, depth - 1)
+		);
 	}
 
 	/**
@@ -4033,9 +4077,15 @@ export class TypesWalker {
 				) {
 					/*
 					 * `import type x = N` is a type alone whatever `N`
-					 * is, which the record of its export says.
+					 * is, which the record of its export says, and so
+					 * is another name for one.
 					 */
-					if ((reader.flags(statement) & NF_TYPE_ONLY) === 0) {
+					const bound = this.#declaredSymbol(id);
+
+					if (
+						(reader.flags(statement) & NF_TYPE_ONLY) === 0 &&
+						(bound === -1 || !this.#isTypeAlias(bound))
+					) {
 						typed.add(this.#ast.name(id));
 					}
 				}

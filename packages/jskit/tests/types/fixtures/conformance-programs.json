@@ -3356,5 +3356,44 @@
     "other.ts": "export class Sh { m(): 1 { return 1; } x = 1 }\nexport interface Sh { m(a: string): 2; y: 2 }",
     "mid.ts": "export { Sh } from './other';",
     "main.ts": "import { Sh } from './mid';\ndeclare const s: Sh;\ns; s.m;"
+  },
+  {
+    "other.ts": "namespace N { export const v = 1 }\nimport type r = N;\nimport two = r;\nexport default two;\nexport const own = 1;",
+    "main.ts": "import * as ns from './other';\nns;"
+  },
+  {
+    "other.ts": "namespace N { export const v = 1 }\nimport type r = N;\nimport two = r;\nexport { two, two as again };\nexport const own = 1;",
+    "main.ts": "import * as ns from './other';\nns;"
+  },
+  {
+    "other.ts": "namespace N { export const v = 1 }\nimport type r = N;\nimport two = r;\nimport three = two;\nexport { three };\nexport const own = 1;",
+    "main.ts": "import * as ns from './other';\nns;"
+  },
+  {
+    "other.ts": "namespace N { export const v = 1; export namespace M { export const w = 2 } export class C {} }\nimport type r = N;\nimport two = r.M;\nimport c = r.C;\nimport v = r.v;\nexport { two, c, v };\nexport const own = 1;",
+    "main.ts": "import * as ns from './other';\nns;"
+  },
+  {
+    "base.ts": "export namespace N { export const v = 1; export class C {} }",
+    "other.ts": "import type { N } from './base';\nimport two = N;\nimport c = N.C;\nexport { two, c };\nexport const own = 1;",
+    "main.ts": "import * as ns from './other';\nns;"
+  },
+  {
+    "base.ts": "export const v = 1; export class C {}",
+    "other.ts": "import type * as B from './base';\nimport two = B;\nimport c = B.C;\nexport { two, c };\nexport default two;\nexport const own = 1;",
+    "main.ts": "import * as ns from './other';\nns;"
+  },
+  {
+    "other.ts": "namespace N { export const v = 1 }\nimport type r = N;\nexport import two = r;\nexport const own = 1;",
+    "main.ts": "import * as ns from './other';\nns;"
+  },
+  {
+    "other.ts": "namespace N { export const v = 1 }\nimport type r = N;\nimport two = r;\nimport q = N;\nexport { two, q };\nexport const own = 1;",
+    "main.ts": "import * as ns from './other';\nns;"
+  },
+  {
+    "base.ts": "namespace N { export const v = 1 }\nimport type r = N;\nimport two = r;\nexport { two };\nexport const own = 1;",
+    "other.ts": "export * from './base';\nexport const mine = 3;",
+    "main.ts": "import * as ns from './other';\nns;"
   }
 ]

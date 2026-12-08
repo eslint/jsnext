@@ -1773,7 +1773,11 @@ A binding the file imported as a type alone, `import type { K }`,
 exported as one however the list is written, so `export { K }` of it
 sets the bit on that record too: `#isTypeImport()` reads the binding's
 definition. A file's default is the same, so `export default D` of
-such a binding sets the bit on the `default` record. Both readers
+such a binding sets the bit on the `default` record. Another name
+for such a binding is one too, `import two = r` over an
+`import type r = N`, through any number of such names, which
+`#isTypeAlias()` follows; a name for something inside one,
+`import c = r.C`, is not. Both readers
 leave such a name out. Where no record can
 say, the header says it for the whole file, `TYPES_F_TYPE_EXPORTS`:
 the module writes `export type *`; it exports, in a list or by
