@@ -2204,5 +2204,38 @@
   {
     "box.ts": "class Base { get n(): 1 { return 1 } static s = 1; m(): 1 { return 1 } }\nclass Box extends Base { own = 1 }\n",
     "main.ts": "export {};\ndeclare global { interface Box { n: 2; s: 2; m(a: string): 2; m: 1 } }\ndeclare const b: Box;\nb.n; b.s; b.m; new Box().m;\n"
+  },
+  {
+    "main.ts": "declare function gen<T>(a: T): T;\ndeclare function two<T, U extends string>(a: T, b: U): [T, U];\ngen.bind(null); two.bind(null); gen.bind(undefined); gen.bind(null)(1); gen.call(null, 1); gen.apply(null, [1]); gen.bind(null, 1);\nconst g = gen.bind(null); g; g(\"a\");\n"
+  },
+  {
+    "main.ts": "declare function t(a: string, ...rest: [number, boolean]): 2;\ndeclare function u(...rest: [a: number, b?: string]): 3;\ndeclare function r(a: string, ...rest: readonly number[]): 4;\ntype Ns = number[];\ndeclare function n(a: string, ...rest: Ns): 5;\nt.bind(null, \"a\"); t.bind(null); t.bind(null, \"a\", 1); u.bind(null, 1); u.bind(null); r.bind(null, \"a\"); n.bind(null, \"a\"); t.bind(null, \"a\", 1, true);\n"
+  },
+  {
+    "main.ts": "declare function th(this: { x: 1 }, a: number): 1;\ndeclare function pred(a: unknown): a is string;\nth.bind({ x: 1 }); th.call({ x: 1 }, 1); th.apply({ x: 1 }, [1]); pred.bind(null); pred.call(null, 1); th.bind({ x: 1 }, 1);\n"
+  },
+  {
+    "main.ts": "declare function f(a: number, b: string): 1;\ndeclare const o: { (a: number): 1 };\ndeclare const o2: { (a: number): 1; p: 2 };\nfunction m(a: number): 1 { return 1 }\nnamespace m { export const v = 1 }\nf.call; f.bind(null).length; o.bind(null); o.call(null, 1); o2.bind(null, 1); m.bind(null); m.call(null, 1); f.bind(null).name; f.bind(null, ...[1] as const);\n"
+  },
+  {
+    "main.ts": "declare function gen<T>(a: T): T;\ndeclare function q(a?: string): 1;\ndeclare function u(...rest: [a: number, b?: string]): 3;\ngen; q; u.bind(null, 1)(); u.bind(null, 1)(\"a\"); u.bind(null, 1, \"a\"); u.bind(null, 1, \"a\")();\n"
+  },
+  {
+    "main.ts": "declare function th(this: { x: 1 }, a: number): 1;\nth.bind({ y: 2 }); th.bind(null); th.call(null, 1); th.apply(undefined, [1]); th.bind(null, 1); th.bind({ x: 1 })(2); th.call({ x: 1 }); th.bind({ x: 1 }, 1, 2);\n"
+  },
+  {
+    "main.ts": "declare function tg<T>(this: T, a: T): T;\ndeclare function tp(this: unknown, a: unknown): a is string;\ndeclare function tr(this: string, a: number, ...rest: [boolean, string?]): 2;\ndeclare function tv(this: void, a: number): 3;\nfunction own(this: { n: number }, k: number) { return this.n + k; }\ntg.bind(1); tg.call(1, 2); tp.bind(null); tp.call(null, 1); tr.bind(\"s\", 1); tr.bind(\"s\", 1, true); tr.bind(\"s\"); tv.bind(undefined); tv.call(undefined, 1); own.bind({ n: 1 }); own.call({ n: 1 }, 2); own.bind({ n: 1 }, 2)();\n"
+  },
+  {
+    "main.ts": "function id<T>(a: T): T { return a; }\nconst arrow = <T,>(a: T, b: T[]): T[] => b;\ndeclare function gd<T = string>(a?: T): T;\ndeclare function gp<T>(a: unknown): a is T;\nclass C<T> { m<U>(a: T, b: U): [T, U] { return [a, b]; } }\ndeclare const c: C<string>;\nid.bind(null); id.bind(null)(\"x\"); arrow.bind(null); arrow.bind(null)(1, [2]); gd.bind(null); gd.bind(null)(); gp.bind(null); c.m.bind(c); c.m.bind(c)(\"a\", 1); id.bind(null).bind(null); id.bind(null, 1); id.call(null, 1);\n"
+  },
+  {
+    "main.ts": "declare function a(x: string, y?: number, ...rest: [boolean, string]): 1;\ndeclare function b(...rest: [number, ...string[]]): 2;\ndeclare function c(...rest: readonly [number, string]): 3;\ndeclare function d(...rest: [number, string] | [boolean]): 4;\ndeclare function e(...rest: []): 5;\ntype Pair = [number, string];\ndeclare function f(...rest: Pair): 6;\na.bind(null, \"x\"); a.bind(null, \"x\", 1, true); a.bind(null, \"x\", 1, true, \"s\"); a.bind(null, \"x\", 1, true, \"s\", 5); b.bind(null, 1); c.bind(null, 1); d.bind(null, 1); e.bind(null, 1); e.bind(null); f.bind(null, 1); a.bind(null, \"x\")(1, true, \"s\");\n"
+  },
+  {
+    "main.ts": "function gen<T>(a: T): T { return a; }\nfunction over(a: string): 1;\nfunction over(a: number): 2;\nfunction over(a: any): any { return a; }\nfunction selfish(this: { x: 1 }, a: string): number { return 1; }\nfunction pred(x: unknown): x is string { return true; }\nfunction own(): number { return 1; }\nfunction merged(): number { return 1; }\nnamespace merged { export const v = 1; }\ntype Fn = (a: string) => number;\ndeclare const aliased: Fn;\ndeclare const called: { (a: string): number };\ndeclare const either: (() => 1) | (() => 2);\ndeclare const opt: { m?(): number };\ngen.call(null, 1); gen.bind(null); over.call(null, \"a\"); gen.bind(null, 1); selfish.call({ x: 1 }, \"a\"); selfish.bind({ x: 1 });\npred.call(null, 1); pred.bind(null); merged.call(null); aliased.call(null, \"a\"); called.call(null, \"a\");\neither.call(null); opt.m?.call(opt); f2[\"call\"](null); f2.call<null, [], number>(null);\nfunction f2(): number { return 1; }\n"
+  },
+  {
+    "main.ts": "declare function selfish(a: string): 1;\ndeclare function selfish(this: { x: 1 }, a: number): 2;\ndeclare function first(this: { x: 1 }, a: number): 2;\ndeclare function first(a: string): 1;\nclass K { v = 1; m(this: K, a: number): string { return \"\"; } n(a: number): number { return a; } static s(this: typeof K, a: 1): 2 { return 2; } }\ndeclare const k: K;\nconst o = { f(this: { y: 2 }, a: string): 3 { return 3; } };\nconst arrow = (a: number): 4 => 4;\nconst fe = function (this: Date, a: number): 5 { return 5; };\nselfish.call({ x: 1 }, 1); selfish.bind({ x: 1 }); first.call({ x: 1 }, 1); first.bind({ x: 1 }); k.m.bind(k); k.m.call(k, 1); k.n.bind(k); K.s.bind(K); K.s.call(K, 1); o.f.bind({ y: 2 }); o.f.call({ y: 2 }, \"a\"); o.f.bind({ y: 2 }, \"a\"); arrow.bind(null); fe.bind(new Date()); fe.call(new Date(), 1); fe.apply(new Date(), [1]); fe.bind(new Date(), 1);\n"
   }
 ]

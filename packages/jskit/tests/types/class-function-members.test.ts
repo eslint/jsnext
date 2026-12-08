@@ -342,15 +342,137 @@ typed.bind(null, 1); opt.bind(null, "a"); opt.bind(null, "a", 1); opt.bind(null,
 			"(boolean[]) => 3",
 		]);
 
-		// A tuple's elements are written out, and a read-only array as
-		// one that is not, which the checker is left to do.
+		// A read-only array is written as one that is not, and an array
+		// behind a name is written out, which the checker is left to do.
 		expect(
-			statements(`declare function t(a: string, ...rest: [number, boolean]): 2;
-declare function q(a: string, ...rest: readonly number[]): 2;
+			statements(`declare function q(a: string, ...rest: readonly number[]): 2;
 type Nums = number[];
 declare function z(a: string, ...rest: Nums): 2;
-t.bind(null, "a"); q.bind(null, "a"); z.bind(null, "a");`),
-		).toEqual(["unknown", "unknown", "unknown"]);
+q.bind(null, "a"); z.bind(null, "a");`),
+		).toEqual(["unknown", "unknown"]);
+	});
+
+	it("writes out a rest parameter that is a tuple for bind with arguments", () => {
+		// A parameter for each element, and each argument takes one.
+		expect(
+			statements(`declare function t(a: string, ...rest: [number, boolean]): 2;
+t.bind(null, "a"); t.bind(null, "a", 1); t.bind(null, "a", 1, true); t.bind(null, "a")(1, true);`),
+		).toEqual(["(number, boolean) => 2", "(boolean) => 2", "() => 2", "2"]);
+
+		// One that may be left out is an optional parameter.
+		expect(
+			statements(`declare function u(...rest: [a: number, b?: string]): 3;
+declare function tr(this: string, a: number, ...rest: [boolean, string?]): 2;
+u.bind(null, 1); u.bind(null, 1)(); u.bind(null, 1, "a"); tr.bind("s", 1); tr.bind("s", 1, true);`),
+		).toEqual([
+			"(string | undefined) => 3",
+			"3",
+			"() => 3",
+			"(boolean, string | undefined) => 2",
+			"(string | undefined) => 2",
+		]);
+
+		// An optional parameter before the elements has to be given.
+		expect(
+			statements(`declare function a(x: string, y?: number, ...rest: [boolean, string]): 1;
+a.bind(null, "x"); a.bind(null, "x", 1, true); a.bind(null, "x", 1, true, "s");`),
+		).toEqual([
+			"(number | undefined, boolean, string) => 1",
+			"(string) => 1",
+			"() => 1",
+		]);
+
+		// With no argument bound it is the function again.
+		expect(
+			statements(`declare function t(a: string, ...rest: [number, boolean]): 2;
+t.bind(null);`),
+		).toEqual(["(string, [number, boolean]) => 2"]);
+
+		// An argument too many, an element that is a rest, a read-only
+		// tuple, a union of tuples, and a tuple behind a name.
+		expect(
+			statements(`declare function a(x: string, ...rest: [boolean]): 1;
+declare function b(...rest: [number, ...string[]]): 2;
+declare function c(...rest: readonly [number, string]): 3;
+declare function d(...rest: [number, string] | [boolean]): 4;
+type Pair = [number, string];
+declare function f(...rest: Pair): 6;
+a.bind(null, "x", true, 5); b.bind(null, 1); c.bind(null, 1); d.bind(null, 1); f.bind(null, 1);`),
+		).toEqual(new Array(5).fill("unknown"));
+	});
+
+	it("is the function again for bind of the this alone of a generic function", () => {
+		expect(
+			statements(`function id<T>(a: T): T { return a; }
+const arrow = <T,>(a: T, b: T[]): T[] => b;
+declare function gd<T = string>(a?: T): T;
+declare function gp<T>(a: unknown): a is T;
+function pred(x: unknown): x is string { return true; }
+class C<T> { m<U>(a: T, b: U): [T, U] { return [a, b]; } }
+declare const c: C<string>;
+const bound = id.bind(null);
+bound; bound("x"); arrow.bind(null)(1, [2]); gd.bind(null)(); gp.bind(null); pred.bind(null); c.m.bind(c)("a", 1);`),
+		).toEqual([
+			"(T) => T",
+			'"x"',
+			"number[]",
+			"string",
+			"(unknown) => a is T",
+			"(unknown) => x is string",
+			"[string, number]",
+		]);
+
+		// With an argument bound, a call, an apply, or a this parameter.
+		expect(
+			statements(`function id<T>(a: T): T { return a; }
+declare function tg<T>(this: T, a: T): T;
+declare function tp(this: unknown, a: unknown): a is string;
+function pred(x: unknown): x is string { return true; }
+id.bind(null, 1); id.call(null, 1); id.apply(null, [1]); tg.bind(1); tg.call(1, 2); tp.bind(null); pred.call(null, 1); pred.bind(null, 1); id.bind(null).bind(null);`),
+		).toEqual(new Array(9).fill("unknown"));
+	});
+
+	it("fills a this parameter with the first argument", () => {
+		// It is none of the parameters left, and none a call passes.
+		expect(
+			statements(`declare function th(this: { x: 1 }, a: number): 1;
+function own(this: { n: number }, k: number) { return this.n + k; }
+class K { m(this: K, a: number): string { return ""; } static s(this: typeof K, a: 1): 2 { return 2; } }
+declare const k: K;
+const o = { f(this: { y: 2 }, a: string): 3 { return 3; } };
+const fe = function (this: Date, a: number): 5 { return 5; };
+th.bind({ x: 1 }); th.bind({ x: 1 }, 1); th.call({ x: 1 }, 1); th.apply({ x: 1 }, [1]); th.bind({ x: 1 })(2);
+own.bind({ n: 1 }); own.call({ n: 1 }, 2); k.m.bind(k); k.m.call(k, 1); K.s.bind(K); o.f.bind({ y: 2 }, "a"); fe.bind(new Date()); fe.apply(new Date(), [1]);`),
+		).toEqual([
+			"(number) => 1",
+			"() => 1",
+			"1",
+			"1",
+			"1",
+			"(number) => number",
+			"number",
+			"(number) => string",
+			"string",
+			"(1) => 2",
+			"() => 3",
+			"(number) => 5",
+			"5",
+		]);
+
+		// Whatever the argument is: the checker reports one that does
+		// not fit and types the call all the same.
+		expect(
+			statements(`declare function th(this: { x: 1 }, a: number): 1;
+th.bind({ y: 2 }); th.bind(null); th.call(null, 1); th.bind(null, 1);`),
+		).toEqual(["(number) => 1", "(number) => 1", "1", "() => 1"]);
+
+		// Not of overloads, and not with no argument for it.
+		expect(
+			statements(`declare function self(a: string): 1;
+declare function self(this: { x: 1 }, a: number): 2;
+declare function th(this: { x: 1 }, a: number): 1;
+self.call({ x: 1 }, 1); self.bind({ x: 1 }); th.call(); th.bind();`),
+		).toEqual(new Array(4).fill("unknown"));
 	});
 
 	it("is the function again for bind of the this alone of overloads", () => {
@@ -451,7 +573,17 @@ gen.call(null, 1); gen.bind(null); over.call(null, "a"); gen.bind(null, 1); self
 pred.call(null, 1); pred.bind(null); own.call(null); merged.call(null); aliased.call(null, "a"); called.call(null, "a");
 either.call(null); opt.m?.call(opt); f2["call"](null); f2.call<null, [], number>(null);
 function f2(): number { return 1; }`).slice(1),
-		).toEqual(new Array(16).fill("unknown"));
+		).toEqual([
+			"unknown",
+			"(T) => T",
+			"unknown",
+			"unknown",
+			"unknown",
+			"(string) => number",
+			"unknown",
+			"(unknown) => x is string",
+			...new Array(8).fill("unknown"),
+		]);
 	});
 
 	it("is not answered where Function is added to", () => {

@@ -31816,8 +31816,13 @@ export class TypesWalker {
 	 * function with several signatures by its last, and selects among
 	 * them only for a call written as one.
 	 *
-	 * It answers for a function with no type parameters and no `this`
-	 * parameter, whose return type is in hand, and only
+	 * A `this` parameter is the first argument's to fill, and a rest
+	 * parameter that is a tuple is written out once an argument is
+	 * bound, a parameter for each element. A function with type
+	 * parameters or a type predicate is answered for `bind` with the
+	 * `this` alone, which is the function again.
+	 *
+	 * It answers for a function whose return type is in hand, and only
 	 * where the three are the library's: not for a function a namespace
 	 * merges with or the file assigns such a member of, and not where a
 	 * script or the file adds to `Function` or `CallableFunction`.
@@ -31890,18 +31895,34 @@ export class TypesWalker {
 			builder.typeField(fn, TY_SHAPE) !== TYS_FUNCTION ||
 			builder.typeField(whole, TY_NODE) === 0 ||
 			this.#mergesNamespace(whole) ||
-			this.#assignsMember(name) ||
-			this.#ownParameters(fn).length !== 0 ||
-			this.#parameterMarker(fn, 0) === PARAMETER_THIS
+			this.#assignsMember(name)
 		) {
 			return TYPE_NONE;
 		}
 
 		const returned = builder.typeField(fn, TY_DATA1);
 
+		if (returned === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		/*
+		 * A `this` parameter is the first argument's to fill, and is
+		 * none of the parameters left. It is read of a function with
+		 * one signature. Type parameters and a type predicate are kept
+		 * by the one use that gives the function back as it is, a
+		 * `bind` of `this` alone where the function declares none.
+		 */
+		const own = this.#ownParameters(fn);
+		const skip = this.#parameterMarker(fn, 0) === PARAMETER_THIS ? 1 : 0;
+		const again = name === "bind" && size === 1 && skip === 0;
+
 		if (
-			returned === TYPE_NONE ||
-			(builder.typeField(returned, TY_SHAPE) & TYS_PREDICATE) !== 0
+			(skip !== 0 && (fn !== whole || size === 0)) ||
+			((own.length !== 0 ||
+				(builder.typeField(returned, TY_SHAPE) & TYS_PREDICATE) !==
+					0) &&
+				!again)
 		) {
 			return TYPE_NONE;
 		}
@@ -31925,76 +31946,151 @@ export class TypesWalker {
 			}
 		}
 
-		/*
-		 * A rest parameter is left as it is however many arguments it
-		 * takes up, where it is an array written in place: the checker
-		 * writes a tuple's elements out, and a read-only array as one
-		 * that is not. Without one, an argument too many drops nothing
-		 * more.
-		 */
-		let from = bound < count ? bound : count;
+		let copy = this.#boundCopies.get(fn * 256 + bound);
 
-		for (let i = 0; bound !== 0 && i < count; i++) {
-			if (this.#parameterMarker(fn, i) !== PARAMETER_REST) {
+		if (copy !== undefined) {
+			return copy;
+		}
+
+		/*
+		 * The parameters, with a rest parameter that is a tuple written
+		 * out as the checker writes it once an argument is bound: a
+		 * parameter for each element, optional where the element is. A
+		 * rest parameter that is an array written in place is left as it
+		 * is however many arguments it takes up. Any other is not read:
+		 * the checker writes a read-only array as one that is not.
+		 */
+		const types: number[] = [];
+		const marks: number[] = [];
+		let rest = -1;
+		let spread = false;
+
+		for (let i = skip; i < count; i++) {
+			const marker = this.#parameterMarker(fn, i);
+			const type = builder.poolItem(pool, i);
+
+			if (marker !== PARAMETER_REST || bound === 0) {
+				types.push(type);
+				marks.push(marker);
 				continue;
 			}
 
-			const rest = builder.poolItem(pool, i);
-
 			if (
-				rest < TYPE_INTRINSIC_COUNT ||
-				builder.typeField(rest, TY_FLAGS) !== TYF_OBJECT ||
-				builder.typeField(rest, TY_SHAPE) !==
-					(TYS_REFERENCE | TYS_ARRAY)
+				type < TYPE_INTRINSIC_COUNT ||
+				builder.typeField(type, TY_FLAGS) !== TYF_OBJECT
 			) {
 				return TYPE_NONE;
 			}
 
-			from = bound < i ? bound : i;
-		}
+			const shape = builder.typeField(type, TY_SHAPE);
 
-		let copy = this.#boundCopies.get(fn * 256 + bound);
+			if (shape === (TYS_REFERENCE | TYS_ARRAY)) {
+				rest = types.length;
+				types.push(type);
+				marks.push(marker);
+				continue;
+			}
 
-		// A function of its own: no name, and no declaration to read off.
-		if (copy === undefined) {
-			let parameters = pool;
-			let markers = builder.parameterMarkers(fn);
+			if (shape !== TYS_TUPLE) {
+				return TYPE_NONE;
+			}
 
-			if (bound !== 0) {
-				const types: number[] = [];
-				const marks: number[] = [];
-				let plain = true;
+			const elements = builder.typeField(type, TY_DATA0);
+			const kinds = builder.typeField(type, TY_DATA1);
 
-				for (let i = from; i < count; i++) {
-					const marker = this.#parameterMarker(fn, i);
+			for (let j = 0; j < builder.poolCount(elements); j++) {
+				const kind =
+					kinds === 0 || j >= builder.poolCount(kinds)
+						? TUPLE_ELEMENT_FIXED
+						: builder.poolItem(kinds, j);
 
-					types.push(builder.poolItem(pool, i));
-					marks.push(marker);
-					plain &&= marker === PARAMETER_REQUIRED;
+				if (
+					kind !== TUPLE_ELEMENT_FIXED &&
+					kind !== TUPLE_ELEMENT_OPTIONAL
+				) {
+					return TYPE_NONE;
 				}
 
-				parameters = builder.poolList(types);
-				markers = plain ? 0 : builder.poolList(marks);
+				// One that may be left out is `undefined` when it is.
+				types.push(
+					kind === TUPLE_ELEMENT_FIXED
+						? builder.poolItem(elements, j)
+						: this.#union(
+								[builder.poolItem(elements, j), TYPE_UNDEFINED],
+								0,
+							),
+				);
+				marks.push(
+					kind === TUPLE_ELEMENT_FIXED
+						? PARAMETER_REQUIRED
+						: PARAMETER_OPTIONAL,
+				);
 			}
 
-			copy = builder.addType(
-				builder.typeField(fn, TY_FLAGS),
-				TYS_FUNCTION,
-				0,
-				parameters,
-				returned,
-				0,
-				0,
-				0,
-			);
-
-			if (markers !== 0) {
-				builder.setParameterMarkers(copy, markers);
-			}
-
-			this.#boundCopies.set(fn * 256 + bound, copy);
-			this.#boundTypes.add(copy);
+			spread = true;
 		}
+
+		// An argument too many for a tuple's elements is not read.
+		if (spread && bound > types.length) {
+			return TYPE_NONE;
+		}
+
+		/*
+		 * Each argument takes a parameter, up to a rest parameter, which
+		 * stays. Without one, an argument too many drops nothing more.
+		 */
+		const limit = rest === -1 ? types.length : rest;
+		const from = bound < limit ? bound : limit;
+		let parameters = pool;
+		let markers = builder.parameterMarkers(fn);
+
+		if (from !== 0 || skip !== 0 || spread) {
+			let plain = true;
+			let required = false;
+
+			// An optional parameter before one that is not has to be given.
+			for (let i = marks.length - 1; spread && i >= from; i--) {
+				if (marks[i] === PARAMETER_REQUIRED) {
+					required = true;
+				} else if (required && marks[i] === PARAMETER_OPTIONAL) {
+					marks[i] = PARAMETER_REQUIRED;
+				}
+			}
+
+			for (let i = from; i < marks.length; i++) {
+				plain &&= marks[i] === PARAMETER_REQUIRED;
+			}
+
+			parameters = builder.poolList(types.slice(from));
+			markers = plain ? 0 : builder.poolList(marks.slice(from));
+		}
+
+		// A function of its own: no name, and no declaration to read off.
+		copy = builder.addType(
+			builder.typeField(fn, TY_FLAGS),
+			TYS_FUNCTION,
+			0,
+			parameters,
+			returned,
+			0,
+			0,
+			0,
+		);
+
+		if (markers !== 0) {
+			builder.setParameterMarkers(copy, markers);
+		}
+
+		// Its type parameters are the function's own.
+		if (own.length !== 0) {
+			builder.setTypeParameters(
+				copy,
+				builder.poolList([own.length, ...own]),
+			);
+		}
+
+		this.#boundCopies.set(fn * 256 + bound, copy);
+		this.#boundTypes.add(copy);
 
 		return copy;
 	}

@@ -19652,16 +19652,29 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             || self.builder.type_field(whole, TY_NODE) == 0
             || self.merges_namespace(whole)
             || self.assigns_member(&name)
-            || !self.own_parameters(function).is_empty()
-            || self.parameter_marker(function, 0) == PARAMETER_THIS
         {
             return TYPE_NONE;
         }
 
         let returned = self.builder.type_field(function, TY_DATA1);
 
-        if returned == TYPE_NONE
-            || (self.builder.type_field(returned, TY_SHAPE) & TYS_PREDICATE) != 0
+        if returned == TYPE_NONE {
+            return TYPE_NONE;
+        }
+
+        // A `this` parameter is the first argument's to fill, and is none
+        // of the parameters left. It is read of a function with one
+        // signature. Type parameters and a type predicate are kept by the
+        // one use that gives the function back as it is, a `bind` of
+        // `this` alone where the function declares none.
+        let own = self.own_parameters(function);
+        let skip = u32::from(self.parameter_marker(function, 0) == PARAMETER_THIS);
+        let again = binds && size == 1 && skip == 0;
+
+        if (skip != 0 && (function != whole || size == 0))
+            || ((!own.is_empty()
+                || (self.builder.type_field(returned, TY_SHAPE) & TYS_PREDICATE) != 0)
+                && !again)
         {
             return TYPE_NONE;
         }
@@ -19686,69 +19699,138 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
-        // A rest parameter is left as it is however many arguments it
-        // takes up, where it is an array written in place: the checker
-        // writes a tuple's elements out, and a read-only array as one that
-        // is not. Without one, an argument too many drops nothing more.
-        let mut from = bound.min(count);
-
-        if bound != 0 {
-            for i in 0..count {
-                if self.parameter_marker(function, i) != PARAMETER_REST {
-                    continue;
-                }
-
-                let rest = self.builder.pool_item(pool, i);
-
-                if rest < TYPE_INTRINSIC_COUNT
-                    || self.builder.type_field(rest, TY_FLAGS) != TYF_OBJECT
-                    || self.builder.type_field(rest, TY_SHAPE) != (TYS_REFERENCE | TYS_ARRAY)
-                {
-                    return TYPE_NONE;
-                }
-
-                from = bound.min(i);
-            }
-        }
-
         let key = function as u64 * 256 + bound as u64;
 
         if let Some(&copy) = self.bound_copies.get(&key) {
             return copy;
         }
 
-        // A function of its own: no name, and no declaration to read off.
+        // The parameters, with a rest parameter that is a tuple written
+        // out as the checker writes it once an argument is bound: a
+        // parameter for each element, optional where the element is. A
+        // rest parameter that is an array written in place is left as it
+        // is however many arguments it takes up. Any other is not read:
+        // the checker writes a read-only array as one that is not.
+        let mut types: Vec<u32> = Vec::new();
+        let mut marks: Vec<u32> = Vec::new();
+        let mut rest: Option<usize> = None;
+        let mut spread = false;
+
+        for i in skip..count {
+            let marker = self.parameter_marker(function, i);
+            let type_id = self.builder.pool_item(pool, i);
+
+            if marker != PARAMETER_REST || bound == 0 {
+                types.push(type_id);
+                marks.push(marker);
+                continue;
+            }
+
+            if type_id < TYPE_INTRINSIC_COUNT
+                || self.builder.type_field(type_id, TY_FLAGS) != TYF_OBJECT
+            {
+                return TYPE_NONE;
+            }
+
+            let shape = self.builder.type_field(type_id, TY_SHAPE);
+
+            if shape == (TYS_REFERENCE | TYS_ARRAY) {
+                rest = Some(types.len());
+                types.push(type_id);
+                marks.push(marker);
+                continue;
+            }
+
+            if shape != TYS_TUPLE {
+                return TYPE_NONE;
+            }
+
+            let elements = self.builder.type_field(type_id, TY_DATA0);
+            let kinds = self.builder.type_field(type_id, TY_DATA1);
+
+            for j in 0..self.builder.pool_count(elements) {
+                let kind = if kinds == 0 || j >= self.builder.pool_count(kinds) {
+                    TUPLE_ELEMENT_FIXED
+                } else {
+                    self.builder.pool_item(kinds, j)
+                };
+
+                if kind != TUPLE_ELEMENT_FIXED && kind != TUPLE_ELEMENT_OPTIONAL {
+                    return TYPE_NONE;
+                }
+
+                // One that may be left out is `undefined` when it is.
+                let element = self.builder.pool_item(elements, j);
+
+                if kind == TUPLE_ELEMENT_FIXED {
+                    types.push(element);
+                    marks.push(PARAMETER_REQUIRED);
+                } else {
+                    let optional = self.union(&[element, TYPE_UNDEFINED], 0);
+
+                    types.push(optional);
+                    marks.push(PARAMETER_OPTIONAL);
+                }
+            }
+
+            spread = true;
+        }
+
+        // An argument too many for a tuple's elements is not read.
+        if spread && bound as usize > types.len() {
+            return TYPE_NONE;
+        }
+
+        // Each argument takes a parameter, up to a rest parameter, which
+        // stays. Without one, an argument too many drops nothing more.
+        let limit = rest.unwrap_or(types.len());
+        let from = (bound as usize).min(limit);
         let mut markers = self.builder.parameter_markers(function);
         let flags = self.builder.type_field(function, TY_FLAGS);
         let mut parameters = pool;
 
-        if bound != 0 {
-            let mut types: Vec<u32> = Vec::new();
-            let mut marks: Vec<u32> = Vec::new();
-            let mut plain = true;
+        if from != 0 || skip != 0 || spread {
+            let mut required = false;
 
-            for i in from..count {
-                let marker = self.parameter_marker(function, i);
-
-                types.push(self.builder.pool_item(pool, i));
-                marks.push(marker);
-                plain = plain && marker == PARAMETER_REQUIRED;
+            // An optional parameter before one that is not has to be given.
+            if spread {
+                for i in (from..marks.len()).rev() {
+                    if marks[i] == PARAMETER_REQUIRED {
+                        required = true;
+                    } else if required && marks[i] == PARAMETER_OPTIONAL {
+                        marks[i] = PARAMETER_REQUIRED;
+                    }
+                }
             }
 
-            parameters = self.builder.pool_list(&types);
+            let plain = marks[from..].iter().all(|&mark| mark == PARAMETER_REQUIRED);
+
+            parameters = self.builder.pool_list(&types[from..]);
             markers = if plain {
                 0
             } else {
-                self.builder.pool_list(&marks)
+                self.builder.pool_list(&marks[from..])
             };
         }
 
+        // A function of its own: no name, and no declaration to read off.
         let copy = self
             .builder
             .add_type(flags, TYS_FUNCTION, 0, parameters, returned, 0, 0, 0);
 
         if markers != 0 {
             self.builder.set_parameter_markers(copy, markers);
+        }
+
+        // Its type parameters are the function's own.
+        if !own.is_empty() {
+            let mut run: Vec<u32> = vec![own.len() as u32];
+
+            run.extend_from_slice(&own);
+
+            let list = self.builder.pool_list(&run);
+
+            self.builder.set_type_parameters(copy, list);
         }
 
         self.bound_copies.insert(key, copy);

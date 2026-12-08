@@ -1161,10 +1161,18 @@ x: string)` adds `x` to the class's member run where the constructor
   whatever the arguments are, since the checker reports an argument
   that does not fit and drops its parameter all the same, and drops
   no more than there are. A rest parameter is left as it is however
-  many arguments it takes up, where it is an array written in place:
-  the checker writes a tuple's elements out, and a read-only array as
-  one that is not, so those have no type. Neither has a call where an
-  argument is a spread. Of an
+  many arguments it takes up, where it is an array written in place.
+  One that is a tuple is written out as the checker writes it once an
+  argument is bound, a parameter for each element and an optional one
+  for an element that may be left out, and each argument takes one: an
+  optional parameter left before one that is not has to be given, and
+  an argument too many has no type. The checker writes a read-only
+  array as one that is not, so that has no type, and neither has a
+  tuple with a rest element, a read-only tuple, or either behind a
+  name. Nor has a call where an argument is a spread. A `this`
+  parameter is the first argument's to fill: it is none of the
+  parameters `bind` leaves and none `call` passes, whatever the
+  argument is. Of an
   overloaded function, `call` and `apply` are what the last signature
   returns, whatever is passed: the checker infers from a function
   with several signatures by its last, and selects among them only
@@ -1172,9 +1180,13 @@ x: string)` adds `x` to the class's member run where the constructor
   signature's parameters left, for the same reason, and with the
   `this` alone it is the function again with every signature it has,
   `#boundOverloads()`, where none of them has type parameters, a
-  `this` parameter, or a type predicate. It answers
-  for a function with no type parameters, no `this` parameter, and no type
-  predicate, whose return type is in hand, under the conditions a
+  `this` parameter, or a type predicate. A function with type
+  parameters or a type predicate is answered for the one use that
+  gives it back as it is, `bind` with the `this` alone where it
+  declares no `this` parameter: the copy lists the function's own
+  type parameters, so a call of it infers them as a call of the
+  function does. It answers
+  for a function whose return type is in hand, under the conditions a
   function's other members are read by, and not where a script or the
   file adds to `CallableFunction`. A function is read
   the same way, `f.name`, `f.length`, `f.toString()`,
