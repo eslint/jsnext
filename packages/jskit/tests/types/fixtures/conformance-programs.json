@@ -3124,5 +3124,13 @@
   },
   {
     "main.ts": "type R = [number, ...string[], boolean];\ndeclare function m(...r: R): 7;\ndeclare function n(a: string, ...r: R): 8;\ndeclare function g(a: string, ...r: [number, number, ...string[], boolean]): 4;\nm.bind(null); m.bind(null, 1); n.bind(null, \"a\"); n.bind(null, \"a\", 1); g.bind(null, \"a\", 1); g.bind(null, \"a\", 1, 2); g.bind(null, \"a\", 1, 2, \"s\"); g.bind(null, \"a\", 1)(2, true); g.bind(null, \"a\", 1).length;\nexport {};"
+  },
+  {
+    "other.ts": "export class Box { cm(): 1 { return 1; } own = 1; static st = 2 }\nexport interface Box { im(): 3; p: string }\nexport interface First { a: 1 }\nexport class First { b = 2 }\nexport interface First { c: 3 }\nexport class Sh { m(): 1 { return 1; } x = 1 }\nexport interface Sh { m(a: string): 2; y: 2 }\nclass Base { base = 0 }\nexport class Ext extends Base { e = 1 }\nexport interface Ext { f: 2 }\nexport interface IB { ib: 1 }\nexport class Imp { k = 1 }\nexport interface Imp extends IB { j: 2 }\nexport class Opt { a?: 1 }\nexport interface Opt { b?: 2; readonly c: 3 }",
+    "main.ts": "import { Box, First, Sh, Ext, Imp, Opt } from './other';\ndeclare const b: Box; declare const f: First; declare const s: Sh; declare const e: Ext; declare const i: Imp; declare const o: Opt;\nb; f; s; e; i; o; b.im(); f.c; e.base; i.ib; new Box(); new First(); Box.st;\nexport {};"
+  },
+  {
+    "other.ts": "export interface Box { im(): 3 }\nexport class Box { own = 1; static sm(): 1 { return 1; } pm(): 2 { return 2; } }\nexport interface Box { p?: string; readonly gm: 4 }\nexport class Ix { own = 1 }\nexport interface Ix { [key: string]: unknown; p: string }\nexport class Acc { get g(): 1 { return 1; } set s(v: number) {} #priv = 1; private pv = 2; protected pt = 3 }\nexport interface Acc { z: 1 }",
+    "main.ts": "import { Box, Ix, Acc } from './other';\ndeclare const b: Box; declare const x: Ix; declare const a: Acc;\nb; x; a; x.p; x.zz; a.g; a.z; b.gm; b.p;\nexport {};"
   }
 ]

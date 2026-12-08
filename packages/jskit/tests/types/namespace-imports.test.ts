@@ -941,20 +941,36 @@ describe("the names of a class another file declares with an interface", () => {
 		).toEqual([["a", "n"]]);
 	});
 
-	it("is null where an interface of the name holds the rest", () => {
+	it("lists the members of both where an interface of the name holds the rest", () => {
 		// Each declaration has a record, and the file exports the first.
 		expect(
 			names(main, {
 				"./other":
 					"export class Box { a = 1 }\nexport interface Box { n(): 1; p: 1 }",
 			}),
-		).toEqual([null]);
+		).toEqual([["a", "n", "p"]]);
+
+		// In the order they are written in, whichever is the class.
 		expect(
 			names(main, {
 				"./other":
 					"export interface Box { n(): 1; p: 1 }\nexport class Box { a = 1 }",
 			}),
-		).toEqual([null]);
+		).toEqual([["n", "p", "a"]]);
+		expect(
+			names(main, {
+				"./other":
+					"export interface Box { n(): 1 }\nexport class Box { a = 1; static s = 2 }\nexport interface Box { p?: 1 }",
+			}),
+		).toEqual([["n", "a", "p"]]);
+
+		// After its own, what a base of either has.
+		expect(
+			names(main, {
+				"./other":
+					"class Base { base = 0 }\nexport class Box extends Base { e = 1 }\nexport interface Box { f: 2 }",
+			}),
+		).toEqual([["e", "f", "base"]]);
 
 		// Through a file that exports it again.
 		expect(
@@ -962,6 +978,21 @@ describe("the names of a class another file declares with an interface", () => {
 				"./other":
 					"export class Box { a = 1 }\nexport interface Box { n(): 1 }",
 				"./mid": 'export { Box } from "./other";',
+			}),
+		).toEqual([["a", "n"]]);
+	});
+
+	it("is null where the class and the interface both write a name", () => {
+		expect(
+			names(main, {
+				"./other":
+					"export class Box { m(): 1 { return 1; } x = 1 }\nexport interface Box { m(a: string): 2; y: 2 }",
+			}),
+		).toEqual([null]);
+		expect(
+			names(main, {
+				"./other":
+					"export class Box<T> { a = 1 }\nexport interface Box<T> { n: T }",
 			}),
 		).toEqual([null]);
 	});

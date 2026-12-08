@@ -25351,12 +25351,32 @@ export class TypesWalker {
 			shared.push(this.#sharedNames(pieces[p][0], pieces[p][1]));
 		}
 
+		/*
+		 * Whether the records add up to every member the type has: no
+		 * name is written by two of them, and each member says where it
+		 * is declared, which is the order the checker lists them in.
+		 */
+		let joined = false;
+
 		if (pieces.length === 1 && this.#joinsHalves(source, id)) {
 			const halves = source.types.halvesOf(id);
 
 			for (let h = 0; h < halves.length; h++) {
 				pieces.push([source, halves[h]]);
 				shared.push(this.#sharedNames(source, halves[h]));
+			}
+
+			joined = true;
+
+			for (let p = 0; p < pieces.length; p++) {
+				const first = reader.typeField(pieces[p][1], TY_MEMBER_FIRST);
+				const count = reader.typeField(pieces[p][1], TY_MEMBER_COUNT);
+
+				joined &&= shared[p] === null || shared[p]!.size === 0;
+
+				for (let i = 0; i < count; i++) {
+					joined &&= reader.memberField(first + i, TM_NODE) !== 0;
+				}
 			}
 		}
 
@@ -25374,7 +25394,7 @@ export class TypesWalker {
 			 * A class and an interface of one name in one file have a
 			 * record each, and this one holds no member of the other's.
 			 */
-			if (piece.types.isSplit(pieces[p][1])) {
+			if (!joined && piece.types.isSplit(pieces[p][1])) {
 				inexact = true;
 			}
 
@@ -25511,7 +25531,23 @@ export class TypesWalker {
 
 		let run = 0;
 
+		// The members of a class and its interface, as they are written.
+		const listed: number[] = [];
+
 		for (let i = 0; i < types.length; i++) {
+			listed.push(i);
+		}
+
+		if (joined) {
+			listed.sort(
+				(a, b) =>
+					reader.memberField(members[a * 2 + 1], TM_NODE) -
+					reader.memberField(members[b * 2 + 1], TM_NODE),
+			);
+		}
+
+		for (let l = 0; l < listed.length; l++) {
+			const i = listed[l];
 			const part = pieces[members[i * 2]][0].types.reader;
 			const at = members[i * 2 + 1];
 			const flags = part.memberField(at, TM_FLAGS);
@@ -25526,7 +25562,7 @@ export class TypesWalker {
 				0,
 			);
 
-			if (i === 0) {
+			if (l === 0) {
 				run = member;
 			}
 		}

@@ -22148,10 +22148,28 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             shared.push(self.shared_names(piece, record));
         }
 
+        // Whether the records add up to every member the type has: no
+        // name is written by two of them, and each member says where it
+        // is declared, which is the order the checker lists them in.
+        let mut joined = false;
+
         if pieces.len() == 1 && self.joins_halves(source, id) {
             for half in self.sources[source].types.halves_of(id) {
                 pieces.push((source, half));
                 shared.push(self.shared_names(source, half));
+            }
+
+            joined = true;
+
+            for (p, &(_, record)) in pieces.iter().enumerate() {
+                let first = types.type_field(record, TY_MEMBER_FIRST);
+                let count = types.type_field(record, TY_MEMBER_COUNT);
+
+                joined &= shared[p].as_ref().is_none_or(|names| names.is_empty());
+
+                for i in 0..count {
+                    joined &= types.member_field(first + i, TM_NODE) != 0;
+                }
             }
         }
 
@@ -22162,7 +22180,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             // A class and an interface of one name in one file have a
             // record each, and this one holds no member of the other's.
-            if part.is_split(record) {
+            if !joined && part.is_split(record) {
                 inexact = true;
             }
 
@@ -22273,7 +22291,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         let mut run = 0;
 
-        for (i, &(piece, at)) in members.iter().enumerate() {
+        // The members of a class and its interface, as they are written.
+        let mut listed: Vec<usize> = (0..members.len()).collect();
+
+        if joined {
+            listed.sort_by_key(|&i| types.member_field(members[i].1, TM_NODE));
+        }
+
+        for (l, &i) in listed.iter().enumerate() {
+            let (piece, at) = members[i];
             let part = self.sources[piece].types;
             let flags = part.member_field(at, TM_FLAGS);
             let name = if (flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) != 0 {
@@ -22284,7 +22310,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             };
             let member = self.builder.add_member(name, member_types[i], flags, 0);
 
-            if i == 0 {
+            if l == 0 {
                 run = member;
             }
         }

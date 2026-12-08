@@ -2859,8 +2859,12 @@ call or a construct signature, or a member its run leaves out, which
 inherit only where no other has a base. What the block writes is then
 read against the record that holds the name, as against a script's one
 declaration. `#copyDeclared()` copies the records as pieces of one
-type on the same terms, leaves out the names two share, and still
-marks the copy as not listing every member.
+type on the same terms and leaves out the names two share. Where
+they share none, the copy lists every member the type has, in the
+order the declarations write them, which each member's own node
+says: `a`, `n`, `p` for a `class Box { a = 1 }` beside an
+`interface Box { n(): 1; p: 1 }`. Where they share one, the copy is
+still marked as not listing every member.
 
 Any other member the two sides both have is not read from
 either, here or in the buffers: a name the block writes as a
