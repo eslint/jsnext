@@ -2276,5 +2276,200 @@
   },
   {
     "main.ts": "type Wrap<T extends unknown[]> = [0, ...T];\ndeclare const a: Wrap<[1] | [2, 3?]>;\ndeclare const e: Wrap<[1] | string[]>;\na[1]; a.length; e[1]; e.length; a[0];\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\ndeclare const ns: number[]; declare const ss: string[]; declare const ro: readonly number[]; declare const tu: [number, string];\nclass C { x = 1 } interface I { y: string } declare const ci: C; declare const ii: I;\nconst a = { [k]: 's', c: { length: 1 }, d: [1] };\nconst b = { [k]: 's', c: { x: 1 }, d: [1] };\nconst c = { [k]: [1], c: { x: 1 } };\nconst d = { [k]: { x: 1 }, c: [1] };\nconst e = { [k]: {}, c: [1] };\nconst f = { [k]: {}, c: [1], d: { x: 1 } };\nconst g = { [k]: [1], c: ['a'] };\nconst h = { [k]: ['a'], c: [1] };\nconst i = { [k]: [1], c: ci };\nconst l = { [k]: ci, c: { x: 1 } };\nconst m = { [k]: ci, c: {} };\nconst n = { [k]: () => 1, c: 1 };\nconst o = { [k]: () => 1, c: { x: 1 } };\nconst p = { [k]: 1, c: [1, 'a'] };\nconst q = { [k]: 1, c: ro };\nconst r = { [k]: 1, c: tu };\nconst s = { [k]: 1, c: [[1]] };\nconst t = { [k]: 1, c: { x: [1] } };\nconst u = { [k]: 1, c: { m() {} } };\nconst v = { [k]: 1, c: new C() };\nconst w = { [k]: 1, get c() { return 's'; } };\nconst x = { [k]: 1, c: { x: 1 }, d: [1], e: ['a'] };\nconst y = { [k]: [1], c: { length: 1 }, d: { x: 1 } };\nconst z = { [k]: ns, c: { length: 'a' } };\na; b; c; d; e; f; g; h; i; l; m; n; o; p; q; r; s; t; u; v; w; x; y; z;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nconst d = { [k]: { x: 1 }, c: ['a'] };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nconst d = { [k]: { x: 1 }, c: [1n] };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nconst d = { [k]: { x: 1 }, c: [true], e: {} };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nclass C { x = 1 }\nconst d = { [k]: 1, c: new C() };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nclass C { x = 1 }\ndeclare const c: C;\nconst d = { [k]: 's', c, e: null, f: undefined };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\ninterface I { length: number }\ndeclare const c: I;\nconst d = { [k]: 's', c };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\ninterface I { }\ndeclare const c: I;\nconst d = { [k]: 's', c };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nclass C { }\nconst d = { [k]: 's', c: new C() };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nclass C { x = 1 }\nconst d = { [k]: new C(), c: new C(), e: 1, f: 's' };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nclass C<T> { x!: T }\nconst d = { [k]: new C<number>(), e: 1 };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nconst d = { [k]: { x: 1 }, c: [1], e: 1, f: null };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nconst d = { [k]: { x: 1 }, c: [1], e: [2], f: { x: 2 } };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\ndeclare const ns: number[];\nconst d = { [k]: { length: 1 }, c: ns, e: { y: { z: 1 } } };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\ndeclare function f(): string[];\nconst d = { [k]: { a: 's' }, c: f() };\nd; d[k];\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nconst d = { [k]: { x: 1 }, c: [1, undefined] };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nconst d = { [k]: { x: 1 }, c: [] };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nconst d = { [k]: { x: 1 }, c: [null] };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\nclass C { x = 1 }\nclass G<T> { x!: T }\nclass H<T = string> { x!: T }\nclass D extends C {}\nnew C(); new G(); new G<number>(); new H(); new D();\ndeclare const k: string;\nconst a = { [k]: 1, c: new G() }; const b = { [k]: 1, c: new H() }; const c = { [k]: 1, c: new D() }; const d = { [k]: 1, c: new C(), e: new C() }; a; b; c; d;"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nclass C { x = 1 }\nconst d = { [k]: 1, c: new C(), e: new C() };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nconst d = { [k]: 1, c: new Date() };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nclass S { static s = 1 }\nconst d = { [k]: 1, c: new S() };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nclass P { private p = 1 }\nconst d = { [k]: 's', c: new P() };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nclass K { constructor() {} }\nconst d = { [k]: 's', c: new K() };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nclass X { [n: string]: number }\nconst d = { [k]: 's', c: new X() };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nclass A { get a() { return 1; } }\nconst d = { [k]: 's', c: new A() };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nclass M { m() {} }\nconst d = { [k]: true, c: new M(), e: null };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nconst E = class { x = 1 };\nconst d = { [k]: 1, c: new E() };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nclass C { x = 1 } class D { y = 1 }\nconst d = { [k]: 1, c: new C(), e: new D() };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nclass C { x = 1 }\nconst d = { [k]: [1], c: new C() };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nclass C { x = 1 }\nconst d = { [k]: { x: 1 }, c: new C() };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nclass C { x = 1 }\nconst d = { [k]: {}, c: new C(), e: 1 };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\ninterface I { (): void }\ndeclare const i: I;\nconst d = { [k]: 1, c: i };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\ninterface I { x: 1 } interface I { y: 2 }\ndeclare const i: I;\nconst d = { [k]: 1, c: i };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nclass C { x = 1 }\ndeclare const c: C | undefined;\nconst d = { [k]: 1, c };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nclass C { declare x: number; #y = 1 }\nconst d = { [k]: 1n, c: new C() };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nclass Q { #y = 1 }\nconst d = { [k]: 1n, c: new Q() };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\ndeclare class Z { z: string }\nconst d = { [k]: 1, c: new Z };\nd;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare const k: string;\nenum En { A }\ninterface I { x: En }\ndeclare const i: I;\nconst d = { [k]: 's', c: i, e: 1 };\nd;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [k]: e, b: 1 };\no;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [k]: x, b: 1 };\no;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [k]: x, b: e };\no;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [k]: b1, b: b3 };\no;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [k]: p, z: new C() };\no;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [k]: [1], c: { a: {} } };\no;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [k]: 1, a: { b: 1 }, c: x };\no;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [k]: {}, z: { a: 1 }, y: [1] };\no;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [k]: {}, z: { a: 1 }, y: x };\no;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [k]: 1, a: { b: 1 }, c: [1] };\no;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [k]: b1, b: 's', c: 1n };\no;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [k]: new C(), b: true, c: null };\no;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [n]: new C(), 5: 1 };\no;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [k]: [1], c: { a: 1 }, d: { b: 's' } };\no;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [k]: ['a'], c: { a: { b: 1 } }, d: 1, e: undefined };\no;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [k]: [1], c: { a: 1 }, d: { a: 2 } };\no;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [k]: [1], c: {}, d: {} };\no;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [k]: p, b: 1, c: {} };\no;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [k]: new Box<string>(), b: 1 };\no;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [k]: new Box(), b: 1 };\no;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [k]: new E2(), b: 1 };\no;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [k]: [1], c: { a: 1 }, d: ['a'] };\no;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [k]: [1], c: { a: [1] } };\no;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [s]: new C(), b: 1 };\no;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [k]: [lit], c: { a: 1 } };\no;\n"
+  },
+  {
+    "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [k]: [1, 2], c: { a: 1 }, d: [3] };\no;\n"
   }
 ]

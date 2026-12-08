@@ -140,6 +140,7 @@ import {
 	TMF_OPTIONAL,
 	TMF_READONLY,
 	TMF_SETTER,
+	TMF_STATIC,
 	TMF_SYMBOL,
 	TMF_INDEX_KEYED,
 	TYF_ANY,
@@ -8438,7 +8439,8 @@ export class Types<TNode extends number = number> {
 	 * which nothing here says. `null` and `undefined` are themselves,
 	 * and so is a name, a member, or a call typed by a reference to a
 	 * class or an interface of the file, which is answered as the
-	 * reference. An object literal with no property, `{}`, is its own
+	 * reference, and what `new` makes of a class with a name and no
+	 * type parameters. An object literal with no property, `{}`, is its own
 	 * type, and so is one `#isPlainRecord()` reads whole,
 	 * `{ b: 1 }`, where each property written in it is read here as
 	 * the type its record has. A function or a method is
@@ -8523,6 +8525,7 @@ export class Types<TNode extends number = number> {
 			kind !== N_Identifier &&
 			kind !== N_MemberExpression &&
 			kind !== N_CallExpression &&
+			kind !== N_NewExpression &&
 			kind !== N_TemplateLiteral
 		) {
 			return TYPE_NONE;
@@ -8544,6 +8547,18 @@ export class Types<TNode extends number = number> {
 			buffer.typeField(type, TY_FLAGS) === TYF_OBJECT &&
 			(buffer.typeField(type, TY_SHAPE) & (TYS_CLASS | TYS_INTERFACE)) !==
 				0
+		) {
+			return stated;
+		}
+
+		// What `new` makes of a named class with no type parameters.
+		if (
+			kind === N_NewExpression &&
+			stated >= TYPE_INTRINSIC_COUNT &&
+			buffer.typeField(stated, TY_FLAGS) === TYF_OBJECT &&
+			(buffer.typeField(stated, TY_SHAPE) & TYS_CLASS) !== 0 &&
+			this.typeToStringById(stated) !== "" &&
+			buffer.typeParameters(stated) === 0
 		) {
 			return stated;
 		}
@@ -8852,8 +8867,10 @@ export class Types<TNode extends number = number> {
 	 * The checker reduces the union by subtype, and one object type
 	 * may be a subtype of another. That is not compared here, so an
 	 * object type is listed only where it is the one type there is
-	 * besides `null` and `undefined` — but for an object literal of
-	 * plain values, `{ b: 1 }`, which stands beside a primitive, and
+	 * besides `null`, `undefined`, and the primitives, which are
+	 * subtypes of none that declares a member — but for an object
+	 * literal of plain values, `{ b: 1 }`, which stands beside a
+	 * primitive and an array of one, listed after them, and
 	 * beside another written alike, which is the same type. A
 	 * primitive is never what the reduction drops, though it has every
 	 * member the literal has: `string | { length: number }` for a
@@ -8950,7 +8967,7 @@ export class Types<TNode extends number = number> {
 			}
 
 			reduced &&=
-				ordered.length === 0 &&
+				(ordered.length === 0 || this.#hasOwnMember(record)) &&
 				(object === TYPE_NONE ||
 					this.#isSameType(object, record, LOOKUP_DEPTH));
 			object = record;
@@ -8968,28 +8985,37 @@ export class Types<TNode extends number = number> {
 
 		// An object literal beside `{}` is read with it, member by member.
 		if (empty !== TYPE_NONE && plain) {
-			const together =
-				reduced && array === TYPE_NONE
-					? this.#widenedRecords(literals)
-					: null;
+			const together = reduced ? this.#widenedRecords(literals) : null;
 
 			if (together === null) {
 				return null;
 			}
 
+			if (array !== TYPE_NONE) {
+				ordered.push(array);
+			}
+
 			ordered = ordered.concat(together);
 		} else if (empty !== TYPE_NONE) {
 			ordered = [empty];
-		} else if (!reduced || (array !== TYPE_NONE && object !== TYPE_NONE)) {
+		} else if (
+			!reduced ||
+			(array !== TYPE_NONE && object !== TYPE_NONE && !plain)
+		) {
 			return null;
-		} else if (widened !== null) {
-			for (let i = 0; i < widened.length; i++) {
-				ordered.push(widened[i]);
+		} else {
+			// An array is made before the literals are widened.
+			if (array !== TYPE_NONE) {
+				ordered.push(array);
 			}
-		} else if (object !== TYPE_NONE) {
-			ordered.push(object);
-		} else if (array !== TYPE_NONE) {
-			ordered.push(array);
+
+			if (widened !== null) {
+				for (let i = 0; i < widened.length; i++) {
+					ordered.push(widened[i]);
+				}
+			} else if (object !== TYPE_NONE) {
+				ordered.push(object);
+			}
 		}
 
 		if (types.indexOf(TYPE_NULL) !== -1) {
@@ -9001,6 +9027,30 @@ export class Types<TNode extends number = number> {
 		}
 
 		return ordered;
+	}
+
+	/**
+	 * Whether a class or an interface declares a member of its instances
+	 * itself. One with none is the empty object type to the checker's
+	 * reduction, which every primitive is a subtype of, so a union
+	 * drops a primitive beside it: `C`, and not `string | C`, for a
+	 * `class C {}`.
+	 * @param type The type ID, of the declaration or a reference to it.
+	 * @returns `true` when it declares one.
+	 */
+	#hasOwnMember(type: number): boolean {
+		const buffer = this.#buffer;
+		const record = this.#resolved(type);
+		const first = buffer.typeField(record, TY_MEMBER_FIRST);
+		const count = buffer.typeField(record, TY_MEMBER_COUNT);
+
+		for (let member = first; member < first + count; member++) {
+			if ((buffer.memberField(member, TM_FLAGS) & TMF_STATIC) === 0) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**

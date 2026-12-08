@@ -1104,9 +1104,15 @@ TNext>` for a `Generator<number>`. A base that is an array is
           `null` or `undefined`, which are themselves:
           `number | null` for `{ [text]: 1, a: null }`. A property
           typed by a class or an interface of the file is answered
-          where every property is that one type, `null` and
-          `undefined` aside, since the checker reduces the union by
-          comparing structures and the queries do not. A property
+          where every other property is that one type, `null`,
+          `undefined`, or one of those primitives, since the checker
+          reduces the union by comparing structures and the queries
+          do not: `number | C` for `{ [text]: 1, a: new C() }`.
+          Beside a primitive it has to declare a member of its
+          instances itself, since every primitive is a subtype of one
+          with none and the union drops it. What `new` makes of a
+          class with a name and no type parameters is read as its
+          instance. A property
           that is the empty object literal needs no comparing: every
           type but `null` and `undefined` is a subtype of `{}`, so
           `{ [count]: 1, 5: {} }` answers `{}`, beside functions and
@@ -1119,7 +1125,10 @@ TNext>` for a `Generator<number>`. A base that is an array is
           primitive as a property's is. Two such arrays of different
           primitives are not answered, since the checker lists them
           in the order it made them in, nor one beside a class or an
-          interface. An object literal whose properties are all
+          interface. It is listed before the object literals beside
+          it, which the checker makes anew as it widens them:
+          `string | number[] | { length: number }` for
+          `{ [text]: "s", c: { length: 1 }, d: [1] }`. An object literal whose properties are all
           plain values — a primitive, `null`, `undefined`, or
           another such literal — stands beside the primitives too,
           `number | { b: number }` for `{ [text]: 1, a: { b: 1 } }`,
@@ -1153,13 +1162,14 @@ TNext>` for a `Generator<number>`. A base that is an array is
           `{}` that is a property itself beside object literals:
           `{ a?: undefined } | { a: number }` for
           `{ [text]: {}, c: { a: 1 } }`, where nothing stands with
-          them but `null`, `undefined`, and primitives, which are
+          them but `null`, `undefined`, primitives, and an array of
+          one, which are
           listed first: `number | { a?: undefined } | { a: number }`
           with a `d: 1` beside those. A member that is
           `undefined` is told from a missing one by not being
           optional: `{ a: undefined } | { a: number }`. An object
-          literal is not answered beside an array, a
-          class, or an interface. The `typeId` is `TYPE_NONE` for a
+          literal is not answered beside a
+          class or an interface. The `typeId` is `TYPE_NONE` for a
           literal with any other property — any other array, a tuple,
           any other object literal, an accessor, a function with no
           `{}` beside it — or a name whose type is a literal. A number's is made of the properties under a

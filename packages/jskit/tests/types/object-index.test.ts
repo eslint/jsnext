@@ -10,6 +10,7 @@ import { typesOf } from "./helpers.js";
 
 const KEYS = `declare const k: string; declare const n: number; declare const s: symbol;
 interface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }
+class None {} class Stat { static s = 1 } class Sub extends C {}
 declare const x: A; declare const y: A; declare const e: E; declare const p: C;
 declare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;
 declare const lit: 1;
@@ -88,7 +89,7 @@ describe("an object literal's index signature", () => {
 		expect(indexesOf(`{ [n]: x, 5: y }`)).toEqual(["[number]: A"]);
 		expect(indexesOf(`{ [k]: p, z: p }`)).toEqual(["[string]: C"]);
 
-		// What `new` makes is not read as a reference is.
+		// What `new` makes is not compared with a reference.
 		expect(indexesOf(`{ [k]: p, z: new C() }`)).toEqual(["[string]: ?"]);
 		expect(indexesOf(`{ [k]: x, z: null }`)).toEqual([
 			"[string]: A | null",
@@ -101,11 +102,48 @@ describe("an object literal's index signature", () => {
 		]);
 	});
 
+	it("lists a class or an interface that declares a member after the primitives", () => {
+		// No primitive is one of a type with a member of its own to have.
+		expect(indexesOf(`{ [k]: x, b: 1 }`)).toEqual(["[string]: number | A"]);
+		expect(indexesOf(`{ [k]: b1, b: "s", c: 1n }`)).toEqual([
+			"[string]: string | bigint | Box<string>",
+		]);
+		expect(indexesOf(`{ [k]: p, b: true, c: null, d: undefined }`)).toEqual(
+			["[string]: boolean | C | null | undefined"],
+		);
+		expect(indexesOf(`{ [n]: p, 5: 1 }`)).toEqual(["[number]: number | C"]);
+
+		// What `new` makes of a class with a name is its instance.
+		expect(indexesOf(`{ [k]: new C(), b: 1, c: new C() }`)).toEqual([
+			"[string]: number | C",
+		]);
+		expect(indexesOf(`{ [k]: new C(), b: null }`)).toEqual([
+			"[string]: C | null",
+		]);
+		expect(indexesOf(`{ [k]: new Box<string>(), b: 1 }`)).toEqual([
+			"[string]: number | Box<string>",
+		]);
+		expect(indexesOf(`{ [k]: new Box(), b: 1 }`)).toEqual([
+			"[string]: number | Box<unknown>",
+		]);
+		expect(indexesOf(`{ [s]: new C(), b: 1 }`)).toEqual(["[symbol]: C"]);
+
+		// Not of a class with none.
+		expect(indexesOf(`{ [k]: new (class { c = 1 })(), b: 1 }`)).toEqual([
+			"[string]: ?",
+		]);
+	});
+
 	it("declines an object type beside anything it may take in", () => {
-		// A number is an `E`, and is not an `A`: the checker compares.
+		// A number is an `E`, which declares nothing: the checker compares.
 		expect(indexesOf(`{ [k]: e, b: 1 }`)).toEqual(["[string]: ?"]);
-		expect(indexesOf(`{ [k]: x, b: 1 }`)).toEqual(["[string]: ?"]);
+		expect(indexesOf(`{ [k]: new None(), b: 1 }`)).toEqual(["[string]: ?"]);
+		expect(indexesOf(`{ [k]: new Stat(), b: 1 }`)).toEqual(["[string]: ?"]);
+		expect(indexesOf(`{ [k]: new Sub(), b: 1 }`)).toEqual(["[string]: ?"]);
 		expect(indexesOf(`{ [k]: x, b: e }`)).toEqual(["[string]: ?"]);
+		expect(indexesOf(`{ [k]: x, b: p }`)).toEqual(["[string]: ?"]);
+		expect(indexesOf(`{ [k]: x, b: [1] }`)).toEqual(["[string]: ?"]);
+		expect(indexesOf(`{ [k]: x, b: { a: 1 } }`)).toEqual(["[string]: ?"]);
 		expect(indexesOf(`{ [k]: b1, b: b3 }`)).toEqual(["[string]: ?"]);
 
 		// A class is not its instances.
@@ -431,7 +469,6 @@ describe("an object literal's index signature", () => {
 			// One that holds more than plain values is not read with one.
 			`{ [k]: { a: {} }, c: { a: [] } }`,
 			// One that holds more than plain values is not listed.
-			`{ [k]: [1], c: { a: {} } }`,
 			`{ [k]: { b: { n: [1] } }, c: { d: 2 } }`,
 			`{ [k]: { b: { m() {} } }, c: { d: 2 } }`,
 			`{ [k]: 1, a: { b: 1 }, c: x }`,
@@ -515,7 +552,6 @@ describe("an object literal's index signature", () => {
 
 		// Anything else beside them is compared by the checker.
 		for (const literal of [
-			`{ [k]: {}, z: { a: 1 }, y: [1] }`,
 			`{ [k]: {}, z: { a: 1 }, y: x }`,
 			`{ [k]: {}, z: { a: 1 }, y: () => 1 }`,
 			`{ [k]: {}, z: { a: 1 }, y: { m() {} } }`,
@@ -563,6 +599,38 @@ describe("an object literal's index signature", () => {
 		]);
 	});
 
+	it("lists an array of one primitive before the object literals", () => {
+		// The array is made before the literals are widened.
+		expect(indexesOf(`{ [k]: "s", c: { length: 1 }, d: [1] }`)).toEqual([
+			"[string]: string | number[] | { length: number }",
+		]);
+		expect(indexesOf(`{ [k]: { a: 1 }, c: ["a"] }`)).toEqual([
+			"[string]: string[] | { a: number }",
+		]);
+		expect(indexesOf(`{ [k]: [1], c: { a: {} } }`)).toEqual([
+			"[string]: number[] | { a: {} }",
+		]);
+		expect(
+			indexesOf(`{ [k]: ["a"], c: { a: { b: 1 } }, d: 1, e: undefined }`),
+		).toEqual([
+			"[string]: number | string[] | { a: { b: number } } | undefined",
+		]);
+		expect(indexesOf(`{ [k]: [1, 2], c: { a: 1 }, d: [3] }`)).toEqual([
+			"[string]: number[] | { a: number }",
+		]);
+
+		// Beside literals written unlike, and a {} read with them.
+		expect(indexesOf(`{ [k]: [1], c: { a: 1 }, d: { b: "s" } }`)).toEqual([
+			"[string]: number[] | { a: number; b?: undefined } | { b: string; a?: undefined }",
+		]);
+		expect(indexesOf(`{ [k]: {}, z: { a: 1 }, y: [1] }`)).toEqual([
+			"[string]: number[] | { a?: undefined } | { a: number }",
+		]);
+		expect(indexesOf(`{ [k]: [1], c: {}, d: {} }`)).toEqual([
+			"[string]: {}",
+		]);
+	});
+
 	it("declines an object literal with more than plain values in it", () => {
 		for (const literal of [
 			// A name whose type is a literal may be widened or kept.
@@ -574,7 +642,8 @@ describe("an object literal's index signature", () => {
 			`{ [k]: 1, a: { [k]: 1 } }`,
 			`{ [k]: 1, a: { ...x } }`,
 			`{ [k]: 1, a: { b: 1, b: 2 } }`,
-			`{ [k]: 1, a: { b: 1 }, c: [1] }`,
+			`{ [k]: 1, a: { b: 1 }, c: [1], d: ["a"] }`,
+			`{ [k]: 1, a: { b: 1 }, c: [lit] }`,
 			`{ [k]: 1, a: { b: 1 }, c: () => 1 }`,
 		]) {
 			expect(indexesOf(literal)).toEqual(["[string]: ?"]);
