@@ -303,14 +303,72 @@ s.p; s.one; s.cb; k.q; export {};`),
 			"{ (U): U; (number): number; } / { (U): U; (number): number; }",
 		]);
 
-		// Not where one of its own extends or defaults to one replaced.
+		// And where one of its own extends or defaults to one replaced.
 		expect(
 			typed(`interface S<A> { con<U extends A>(u: U, a: A): U; def<U = A>(u: U, a: A): U }
 declare const s: S<string>;
 s.con; s.def; export {};`),
 		).toEqual([
-			"(U, string) => U / (U, A) => U",
-			"(U, string) => U / (U, A) => U",
+			"(U, string) => U / (U, string) => U",
+			"(U, string) => U / (U, string) => U",
+		]);
+	});
+
+	it("writes the type arguments into what a method's own type parameter extends", () => {
+		const code = `interface S<A> { con<U extends A>(u: U, a: A): U; two<U extends A, V extends U>(u: U, v: V): [U, V]; keep<U extends boolean, V extends A | number>(u: U, v: V): V; cb: <V extends A>(v: V) => V; hof<U extends A>(f: <W extends U>(w: W) => A): U; ov<U extends A>(u: U): U; ov(a: A): A }
+class K<A> { m<U extends A[]>(u: U): U { return u; } }
+declare const s: S<string>; declare const k: K<number>;
+s.con; s.two; s.keep; s.cb; s.hof; s.ov; k.m; export {};`;
+		const parsed = parse(code, { source: true });
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" })),
+			parsed,
+		);
+		const found: string[] = [];
+
+		for (const statement of toAST(parsed).body) {
+			if (
+				statement.type !== "ExpressionStatement" ||
+				statement.expression.type !== "MemberExpression"
+			) {
+				continue;
+			}
+
+			const member = statement.expression;
+			const type = queries.getPropertyTypeId(
+				member.object as never,
+				(member.property as { name: string }).name,
+			);
+
+			// Each parameter, and what it is constrained to.
+			found.push(
+				queries
+					.callSignaturesById(type)
+					.map(signature =>
+						queries
+							.parameterTypeIdsById(signature)
+							.map(
+								parameter =>
+									`${queries.typeToStringById(parameter)} extends ${queries.typeToStringById(
+										queries.constrainedTypeIdById(
+											parameter,
+										),
+									)}`,
+							)
+							.join(", "),
+					)
+					.join(" ; "),
+			);
+		}
+
+		expect(found).toEqual([
+			"U extends string, string extends string",
+			"U extends string, V extends string",
+			"U extends boolean, V extends string | number",
+			"V extends string",
+			"(W) => string extends (W) => string",
+			"U extends string ; string extends string",
+			"U extends number[]",
 		]);
 	});
 

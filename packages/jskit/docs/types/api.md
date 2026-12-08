@@ -618,8 +618,11 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       the signatures keep the order they are declared in whatever
       the argument makes of a parameter. A signature with type
       parameters of its own keeps them,
-      `{ <U>(a: string, u: U): U; (a: string): 1 }`, unless one of
-      them extends or defaults to a parameter that is replaced. A
+      `{ <U>(a: string, u: U): U; (a: string): 1 }`, and one of
+      them that extends or defaults to a parameter that is replaced
+      has the argument written there too,
+      `<U extends string>(u: U, a: string) => U` for the `con` of an
+      `S<string>` declared `con<U extends A>(u: U, a: A): U`. A
       type the queries do not write out with the argument — such a
       signature, an intersection — is answered as declared.
       A primitive has the members of the

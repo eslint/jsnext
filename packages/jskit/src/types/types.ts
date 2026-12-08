@@ -12901,26 +12901,39 @@ export class Types<TNode extends number = number> {
 				return UNSUBSTITUTED;
 			}
 
-			if (typeof parameters === "number" && returns === declared) {
-				return type;
-			}
-
 			/*
 			 * One with type parameters of its own keeps them, where
 			 * what each extends and defaults to mentions nothing that
-			 * is replaced: the parameter's record is not written anew.
+			 * is replaced. Where one does, the signature is written
+			 * with type parameters made for it, whatever else it
+			 * mentions.
 			 */
 			const generic = buffer.listItems(buffer.typeParameters(type));
+			const unchanged =
+				typeof parameters === "number" && returns === declared;
 
 			for (let i = 1; i < generic.length; i++) {
 				if (
 					buffer.typeField(generic[i], TY_FLAGS) !==
-						TYF_TYPE_PARAMETER ||
+					TYF_TYPE_PARAMETER
+				) {
+					if (unchanged) {
+						break;
+					}
+
+					return UNSUBSTITUTED;
+				}
+
+				if (
 					!kept(buffer.typeField(generic[i], TY_DATA0)) ||
 					!kept(buffer.typeField(generic[i], TY_DATA1))
 				) {
-					return UNSUBSTITUTED;
+					return this.#constrained(type, own, from, to, depth);
 				}
+			}
+
+			if (unchanged) {
+				return type;
 			}
 
 			return buffer.derived(
@@ -12976,6 +12989,105 @@ export class Types<TNode extends number = number> {
 			(shape & TYS_INEXACT) !== 0
 			? UNSUBSTITUTED
 			: buffer.derivedObject(type, members);
+	}
+
+	/**
+	 * A signature whose own type parameters extend or default to what
+	 * is replaced, written with type parameters made for it:
+	 * `<U extends string>(u: U, a: string) => U` for a
+	 * `con<U extends A>(u: U, a: A): U` once `A` is `string`. Each of
+	 * its type parameters is read in order, so one may extend one
+	 * before it, and the signature is then written with the new ones
+	 * in the place of its own.
+	 * @param type The signature's type ID, which has one group of type
+	 *      parameters.
+	 * @param own The type parameters that must be replaced.
+	 * @param from The type parameters known.
+	 * @param to What each stands for.
+	 * @param depth How deep to read.
+	 * @returns The signature's ID, or `UNSUBSTITUTED`.
+	 */
+	#constrained(
+		type: number,
+		own: readonly number[],
+		from: readonly number[],
+		to: readonly number[],
+		depth: number,
+	): number {
+		const buffer = this.#buffer;
+		const generic = buffer.listItems(buffer.typeParameters(type));
+
+		if (generic[0] !== generic.length - 1) {
+			return UNSUBSTITUTED;
+		}
+
+		const known = from.slice();
+		const values = to.slice();
+		const made: number[] = [];
+
+		for (let i = 1; i < generic.length; i++) {
+			const extended = buffer.typeField(generic[i], TY_DATA0);
+			const fallback = buffer.typeField(generic[i], TY_DATA1);
+			const constraint = this.#substituted(
+				extended,
+				own,
+				known,
+				values,
+				depth - 1,
+			);
+			const instead = this.#substituted(
+				fallback,
+				own,
+				known,
+				values,
+				depth - 1,
+			);
+
+			if (
+				constraint === UNSUBSTITUTED ||
+				instead === UNSUBSTITUTED ||
+				known.indexOf(generic[i]) !== -1
+			) {
+				return UNSUBSTITUTED;
+			}
+
+			if (constraint === extended && instead === fallback) {
+				made.push(generic[i]);
+				continue;
+			}
+
+			made.push(buffer.derivedParameter(generic[i], constraint, instead));
+			known.push(generic[i]);
+			values.push(made[made.length - 1]);
+		}
+
+		const parameters = buffer.listItems(buffer.typeField(type, TY_DATA0));
+
+		for (let i = 0; i < parameters.length; i++) {
+			parameters[i] = this.#substituted(
+				parameters[i],
+				own,
+				known,
+				values,
+				depth - 1,
+			);
+
+			if (parameters[i] === UNSUBSTITUTED) {
+				return UNSUBSTITUTED;
+			}
+		}
+
+		const returns = this.#substituted(
+			buffer.typeField(type, TY_DATA1),
+			own,
+			known,
+			values,
+			depth - 1,
+		);
+
+		return returns === UNSUBSTITUTED
+			? UNSUBSTITUTED
+			: buffer.derived(type, parameters, returns, made);
 	}
 
 	/**

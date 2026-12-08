@@ -3287,5 +3287,23 @@
   },
   {
     "main.ts": "declare const text: string;\nconst o = { [text]: 1, c: (a: number | undefined) => 2, e: (a: number) => 3 };\no;"
+  },
+  {
+    "main.ts": "interface S<A> { con<U extends A>(u: U, a: A): U; def<U = A>(u: U): U; two<U extends A, V extends U>(u: U, v: V): [U, V]; arr<U extends A[]>(u: U): U[number]; keep<U extends string, V extends A>(u: U, v: V): U | V; cb: <V extends A>(v: V) => V; un<U extends A | number>(u: U): U }\ndeclare const s: S<string>; declare const l: S<\"a\" | \"b\">;\ns.con; s.def; s.two; s.arr; s.keep; s.cb; s.un; l.con; l.two; export {};"
+  },
+  {
+    "main.ts": "interface S<A> { con<U extends A>(u: U, a: A): U; def<U = A>(u?: U): U; two<U extends A, V extends U>(u: U, v: V): [U, V] }\ndeclare const s: S<string>;\ns.con(\"x\", \"y\"); s.def(); s.def(1); s.two(\"a\", \"a\"); export {};"
+  },
+  {
+    "main.ts": "class K<A> { m<U extends A>(u: U): U { return u; } static st<U extends number>(u: U): U { return u; } n<U extends keyof A>(k: U): A[U] { return null as never; } }\ndeclare const k: K<number>; declare const o: K<{ x: 1 }>;\nk.m; o.m; o.n; export {};"
+  },
+  {
+    "main.ts": "interface S<A> { hof<U extends A>(f: <W extends U>(w: W) => A): U; ov<U extends A>(u: U): U; ov(a: A): A }\ninterface T<B> extends S<B[]> {}\ndeclare const s: S<string>; declare const t: T<number>;\ns.hof; s.ov; t.con; t.hof; export {};"
+  },
+  {
+    "main.ts": "type F<A> = { con<U extends A>(u: U): U; fn: <U extends A = A>(u: U) => A };\ndeclare const f: F<boolean>;\nf.con; f.fn; export {};"
+  },
+  {
+    "main.ts": "declare const a: number[]; declare const m: Map<string, Date>; declare const p: Promise<string>; declare const s: Set<1 | 2>; declare const r: ReadonlyArray<\"x\">;\na.filter; a.find; a.every; a.map; a.reduce; a.flatMap; m.forEach; p.then; p.catch; s.forEach; r.filter; r.find; a.filter((x): x is 1 => x === 1); a.find(x => x > 1); r.every((x): x is \"x\" => true); Object.keys; Object.assign; Object.freeze; export {};"
   }
 ]

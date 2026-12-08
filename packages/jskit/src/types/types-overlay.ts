@@ -540,16 +540,22 @@ export class TypesOverlay extends TypesBufferReader {
 	 *      type, what a generic alias's arguments make of it, or a
 	 *      tuple's markers.
 	 * @param generic Whether the copy keeps the record's type
-	 *      parameters.
+	 *      parameters, or the type parameters it has in their place:
+	 *      one group, each made by `derivedParameter()` or the
+	 *      record's own.
 	 * @returns The copy's type ID, the same for the same four.
 	 */
 	derived(
 		source: number,
 		items: readonly number[],
 		second: number,
-		generic = false,
+		generic: boolean | readonly number[] = false,
 	): number {
-		const key = `${source}:${items.join(",")}:${second}${generic ? "<" : ""}`;
+		const key = `${source}:${items.join(",")}:${second}${
+			generic === false
+				? ""
+				: `<${generic === true ? "" : generic.join(",")}`
+		}`;
 		const known = this.#derived.get(key);
 
 		if (known !== undefined) {
@@ -585,10 +591,57 @@ export class TypesOverlay extends TypesBufferReader {
 			this.#markers.set(type, markers);
 		}
 
-		if (generic) {
+		if (generic === true) {
 			this.#parameters.set(type, this.typeParameters(source));
+		} else if (generic !== false) {
+			this.#parameters.set(type, this.words.length + this.#pool.length);
+			this.#pool.push(generic.length + 1, generic.length);
+
+			for (let i = 0; i < generic.length; i++) {
+				this.#pool.push(generic[i]);
+			}
 		}
 
+		this.#derived.set(key, type);
+
+		return type;
+	}
+
+	/**
+	 * A type parameter of the buffer's that extends and defaults to
+	 * other types, made the first time it is asked for: the
+	 * `U extends string` a `con<U extends A>(u: U): U` has once `A` is
+	 * `string`. The copy has the record's name and node, and is a type
+	 * parameter apart from it.
+	 * @param source The ID of the type parameter copied.
+	 * @param constraint What the copy extends, `TYPE_NONE` for nothing.
+	 * @param fallback What it defaults to, `TYPE_NONE` for nothing.
+	 * @returns The copy's type ID, the same for the same three.
+	 */
+	derivedParameter(
+		source: number,
+		constraint: number,
+		fallback: number,
+	): number {
+		const key = `${source}^${constraint},${fallback}`;
+		const known = this.#derived.get(key);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		const type = this.typeCount + this.#records.length / TYPE_WORDS;
+
+		this.#records.push(
+			this.typeField(source, TY_FLAGS),
+			this.typeField(source, TY_SHAPE),
+			this.typeField(source, TY_SYMBOL),
+			constraint,
+			fallback,
+			0,
+			0,
+			this.typeField(source, TY_NODE),
+		);
 		this.#derived.set(key, type);
 
 		return type;
