@@ -3870,7 +3870,12 @@ working as designed.
    still all the name was declared as, so after the statement the
    name is that again whatever the block does, and such a test
    counts against a call inside the statement alone: `f(s)` after
-   an `if (s === "a") {}` passes the `f(a: "a"): 1`.
+   an `if (s === "a") {}` passes the `f(a: "a"): 1`. An `else`
+   changes nothing where it runs to its end, since what follows is
+   then reached from both branches: that is said where the `else`
+   holds no `return`, `throw`, `break`, or `continue`, no `while`,
+   `do`, or `for (;;)` loop, which may not end, and no call, which
+   may return `never`.
    One written as what no narrowing reaches is weighed too: the result of an
    operator, `s + "!"` or `i++`, and an assertion, `x as string`,
    are the keyword and nothing less, so a `string`, a `number`, or

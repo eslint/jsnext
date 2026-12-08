@@ -18521,7 +18521,12 @@ export class TypesWalker {
 	 * with no `else`, the whole of the test. What does not equal is
 	 * still all the name was declared as, so after the statement the
 	 * name is that again whatever the block does. Such a test counts
-	 * against a call inside the statement alone.
+	 * against a call inside the statement alone. With an `else` the
+	 * same holds where the `else` runs to its end: what follows the
+	 * statement is then reached from both, the name as it was declared.
+	 * That is said where nothing in the `else` can leave it: no
+	 * `return`, `throw`, `break`, or `continue`, no loop, which may
+	 * not end, and no call, which may return `never`.
 	 * @param arg The argument's node index, an identifier.
 	 * @param call The call's node index.
 	 * @param callee The type ID of the function called, `TYPE_NONE`
@@ -18582,14 +18587,65 @@ export class TypesWalker {
 		if (tested === undefined) {
 			tested = new Map<number, number>();
 
-			// The comparisons that are all of an `if` with no `else`.
+			/*
+			 * The comparisons that are all of an `if` with no `else`,
+			 * or with one that runs to its end.
+			 */
 			const whole = new Map<number, number>();
 
+			// Where each node that may leave a block starts, in order.
+			const leaves: number[] = [];
+
 			for (let node = 1; node < reader.nodeCount; node++) {
-				if (
-					reader.kind(node) === N_IfStatement &&
-					reader.field(node, NODE_C) === 0
-				) {
+				switch (reader.kind(node)) {
+					case N_ReturnStatement:
+					case N_ThrowStatement:
+					case N_BreakStatement:
+					case N_ContinueStatement:
+					case N_WhileStatement:
+					case N_DoWhileStatement:
+					case N_ForStatement:
+					case N_CallExpression:
+						leaves.push(reader.start(node));
+						break;
+
+					default:
+						break;
+				}
+			}
+
+			leaves.sort((a, b) => a - b);
+
+			for (let node = 1; node < reader.nodeCount; node++) {
+				if (reader.kind(node) !== N_IfStatement) {
+					continue;
+				}
+
+				const alternate = reader.field(node, NODE_C);
+				let ends = true;
+
+				if (alternate !== 0) {
+					const from = reader.start(alternate);
+					let low = 0;
+					let high = leaves.length;
+
+					// The first that starts in the `else` or after it.
+					while (low < high) {
+						const middle = (low + high) >> 1;
+
+						if (leaves[middle] < from) {
+							low = middle + 1;
+						} else {
+							high = middle;
+						}
+					}
+
+					ends =
+						low === leaves.length ||
+						leaves[low] >= reader.end(alternate);
+				}
+
+				if (ends) {
 					whole.set(reader.field(node, NODE_A), node);
 				}
 			}

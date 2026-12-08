@@ -15619,11 +15619,48 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             // and by nothing more, to those statements.
             let mut shut: HashMap<i64, Vec<u32>> = HashMap::new();
 
-            // The comparisons that are all of an `if` with no `else`.
+            // The comparisons that are all of an `if` with no `else`,
+            // or with one that runs to its end.
             let mut whole: HashMap<u32, u32> = HashMap::new();
 
+            // Where each node that may leave a block starts, in order.
+            let mut leaves: Vec<u32> = Vec::new();
+
             for node in 1..ast.node_count() {
-                if ast.kind(node) == N_IF_STATEMENT && ast.field(node, NODE_C) == 0 {
+                if matches!(
+                    ast.kind(node),
+                    N_RETURN_STATEMENT
+                        | N_THROW_STATEMENT
+                        | N_BREAK_STATEMENT
+                        | N_CONTINUE_STATEMENT
+                        | N_WHILE_STATEMENT
+                        | N_DO_WHILE_STATEMENT
+                        | N_FOR_STATEMENT
+                        | N_CALL_EXPRESSION
+                ) {
+                    leaves.push(ast.start(node));
+                }
+            }
+
+            leaves.sort_unstable();
+
+            for node in 1..ast.node_count() {
+                if ast.kind(node) != N_IF_STATEMENT {
+                    continue;
+                }
+
+                let alternate = ast.field(node, NODE_C);
+                let mut ends = true;
+
+                if alternate != 0 {
+                    // The first that starts in the `else` or after it.
+                    let from = ast.start(alternate);
+                    let low = leaves.partition_point(|&at| at < from);
+
+                    ends = low == leaves.len() || leaves[low] >= ast.end(alternate);
+                }
+
+                if ends {
                     whole.insert(ast.field(node, NODE_A), node);
                 }
             }

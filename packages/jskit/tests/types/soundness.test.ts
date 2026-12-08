@@ -1283,8 +1283,9 @@ f(h);`),
 		/*
 		 * A comparison that is all of an `if` with no `else` narrows
 		 * nothing once the statement has ended, whatever its block
-		 * does. One that is part of a test, has an `else`, or is
-		 * written with `!==` may.
+		 * does, and neither does one with an `else` that runs to its
+		 * end. One that is part of a test or is written with `!==`
+		 * may.
 		 */
 		expect(
 			callTypes(`declare function f(a: "a"): 1;
@@ -1311,7 +1312,7 @@ function h(p: string, q: string, r: string) { if (p === q) {} f(p); f(q); while 
 			"2",
 			"1",
 			"2",
-			null,
+			"2",
 			null,
 			"2",
 			null,
@@ -1321,6 +1322,45 @@ function h(p: string, q: string, r: string) { if (p === q) {} f(p); f(q); while 
 			"2",
 			"2",
 			"2",
+			"2",
+		]);
+
+		/*
+		 * An `else` that may not run to its end leaves the name what
+		 * the test made it: one that returns, throws, breaks,
+		 * continues, loops, or calls anything, which may return
+		 * `never`. A call inside either branch is left alone.
+		 */
+		expect(
+			callTypes(`declare function f(a: "a"): 1;
+declare function f(a: string): 2;
+declare function fail(): never;
+declare const s: string; declare const t: string;
+if (s === "a") { f(s); } else { f(s); }
+f(s);
+if (t === "a") {} else if (t === "b") {} else { let n = 1; n++; }
+f(t);
+function g(p: string) { if (p === "a") {} else { return; } f(p); }
+function h(p: string) { if (p === "a") {} else { throw 1; } f(p); }
+function i(p: string) { if (p === "a") {} else { fail(); } f(p); }
+function j(p: string) { for (;;) { if (p === "a") {} else { break; } f(p); } }
+function k(p: string) { for (;;) { if (p === "a") {} else { continue; } f(p); } }
+function l(p: string) { if (p === "a") {} else { while (true) {} } f(p); }
+function m(p: string, c: boolean) { if (p === "a") {} else { if (c) { return; } } f(p); }
+function n(p: string) { if (p === "a") { return; } else { p.length; } f(p); }`),
+		).toEqual([
+			"1",
+			null,
+			null,
+			"2",
+			"1",
+			"1",
+			"never",
+			null,
+			"1",
+			"1",
+			null,
+			null,
 			"2",
 		]);
 

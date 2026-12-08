@@ -3305,5 +3305,14 @@
   },
   {
     "main.ts": "declare const a: number[]; declare const m: Map<string, Date>; declare const p: Promise<string>; declare const s: Set<1 | 2>; declare const r: ReadonlyArray<\"x\">;\na.filter; a.find; a.every; a.map; a.reduce; a.flatMap; m.forEach; p.then; p.catch; s.forEach; r.filter; r.find; a.filter((x): x is 1 => x === 1); a.find(x => x > 1); r.every((x): x is \"x\" => true); Object.keys; Object.assign; Object.freeze; export {};"
+  },
+  {
+    "main.ts": "function f(a: \"a\"): 1;\nfunction f(a: string): 2;\nfunction f(a: string): 1 | 2 { return 1; }\ndeclare const s: string;\nif (s === \"a\") {} else {}\nf(s);\ndeclare const t: string;\nif (t === \"a\") { f(t); } else { f(t); }\nf(t);\ndeclare const u: string;\nif (u === \"a\") {} else if (u === \"b\") {} else { let q = 1; q++; }\nf(u);"
+  },
+  {
+    "main.ts": "function f(a: \"a\"): 1;\nfunction f(a: string): 2;\nfunction f(a: string): 1 | 2 { return 1; }\ndeclare function fail(): never;\nfunction g(s: string) { if (s === \"a\") {} else { return; } return f(s); }\nfunction h(s: string) { if (s === \"a\") {} else { throw 1; } return f(s); }\nfunction i(s: string) { if (s === \"a\") {} else { fail(); } return f(s); }\nfunction j(s: string) { for (;;) { if (s === \"a\") {} else { break; } f(s); } }\nfunction k(s: string) { for (;;) { if (s === \"a\") {} else { continue; } f(s); } }\nfunction l(s: string) { if (s === \"a\") {} else { while (true) {} } return f(s); }\nfunction m(s: string) { if (s === \"a\") {} else if (s === \"b\") { return; } else { return; } return f(s); }\nfunction n(s: string) { if (s === \"a\") { return; } else { s.length; } return f(s); }\ng(\"\"); h(\"\"); i(\"\"); n(\"\");"
+  },
+  {
+    "main.ts": "function f(a: \"a\"): 1;\nfunction f(a: string): 2;\nfunction f(a: string): 1 | 2 { return 1; }\nfunction g(s: string) { if (s === \"a\") { return f(s); } else { return 0; } }\nfunction h(s: string) { if (s == \"a\") { s; } else { s; } return f(s); }\nfunction i(s: string) { if (\"a\" === s) { s; } else { const x = () => 1; x; } return f(s); }\nfunction j(s: string, c: boolean) { if (s === \"a\") {} else { if (c) { return; } } return f(s); }\nfunction k(s: \"a\" | \"b\") { if (s === \"a\") {} else {} return f(s); }\ng(\"\"); h(\"\"); i(\"\"); j(\"\", true); k(\"a\");"
   }
 ]
