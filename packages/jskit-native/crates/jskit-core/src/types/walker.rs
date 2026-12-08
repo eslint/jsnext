@@ -21225,7 +21225,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 if id != 0 && ast.kind(id) == N_IDENTIFIER && !self.imports_whole_module(statement)
                 {
-                    typed.insert(ast.name(id).to_vec());
+                    // `import type x = N` is a type alone whatever `N` is.
+                    if ast.flags(statement) & NF_TYPE_ONLY != 0 {
+                        only.insert(ast.name(id).to_vec());
+                    } else {
+                        typed.insert(ast.name(id).to_vec());
+                    }
                 }
 
                 continue;

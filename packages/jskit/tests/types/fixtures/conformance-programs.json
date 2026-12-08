@@ -3017,5 +3017,52 @@
   {
     "main.ts": "import { Two, Apart } from \"./other\";\ndeclare const t: Two; declare const p: Apart;\nt.m; t.m(\"a\"); t.m(true); t.z(); p.m; p.m(\"a\"); p.m(1); p.z();\nexport {};",
     "other.ts": "export interface Two { m(a: string): 2 }\nexport interface Two { m(a: string | boolean): 5; z(): 1 }\nexport class Two { m(a: string | number): 1 { return 1; } }\nexport interface Apart { m(a: string): 2 }\nexport class Apart { m(a: string | number): 1 { return 1; } }\nexport interface Apart { z(): 1 }"
+  },
+  {
+    "keys.ts": "namespace N { export const v = 1; export interface I { a: 1 } }\nimport type r = N;\nexport { r };\nexport const own = 1;\n",
+    "main.ts": "import * as ns from './keys';\nimport { r } from './keys';\ndeclare const a: r.I;\nns; ns.own; a.a;\n"
+  },
+  {
+    "keys.ts": "namespace N { export const v = 1; export interface I { a: 1 } export namespace D { export const d = 1 } }\nimport type i = N.I; import type d = N.D; import type v = N.v;\nexport { i, d, v };\nexport const own = 1;\n",
+    "main.ts": "import * as ns from './keys';\nns; ns.own;\n"
+  },
+  {
+    "keys.ts": "namespace N { export const v = 1 }\nimport r = N;\nexport type { r };\nexport const own = 1;\n",
+    "main.ts": "import * as ns from './keys';\nns; ns.own;\n"
+  },
+  {
+    "keys.ts": "namespace N { export const v = 1 }\nimport type r = N;\nexport default r;\nexport const own = 1;\n",
+    "main.ts": "import * as ns from './keys';\nns; ns.own;\n"
+  },
+  {
+    "keys.ts": "class C { x = 1 } enum E { A } function f() {}\nimport type c = C; import type e = E; import type g = f;\nexport { c, e, g };\nexport const own = 1;\n",
+    "main.ts": "import * as ns from './keys';\nns; ns.own;\n"
+  },
+  {
+    "keys.ts": "namespace N { export const v = 1 }\nimport type r = N;\nexport { r as x, r as y };\nexport const own = 1;\n",
+    "main.ts": "import * as ns from './keys';\nns; ns.own;\n"
+  },
+  {
+    "far.ts": "export const f = 1;\n",
+    "keys.ts": "import type m = require('./far');\nexport { m };\nexport const own = 1;\n",
+    "main.ts": "import * as ns from './keys';\nns; ns.own;\n"
+  },
+  {
+    "keys.ts": "namespace N { export const v = 1 }\nimport type r = N;\nexport { r };\nexport const own = 1;\n",
+    "mid.ts": "export { r } from './keys';\nexport const m = 1;\n",
+    "star.ts": "export * from './keys';\nexport const s = 1;\n",
+    "main.ts": "import * as ns from './mid';\nimport * as st from './star';\nns; st; st.own;\n"
+  },
+  {
+    "keys.ts": "namespace N { export const v = 1 }\nimport type r = N; import q = N;\nexport { r, q };\nexport const own = 1;\n",
+    "main.ts": "import * as ns from './keys';\nns; ns.own;\n"
+  },
+  {
+    "keys.ts": "namespace N { export const v = 1 }\nimport type r = N; import q = r;\nexport { q };\nexport const own = 1;\n",
+    "main.ts": "import * as ns from './keys';\nns; ns.own;\n"
+  },
+  {
+    "keys.ts": "namespace N { export const v = 1 }\nimport type r = N;\nexport const own = 1;\nexport { r, own as r2 };\n",
+    "main.ts": "import * as ns from './keys';\nns; ns.own; ns.r2;\n"
   }
 ]

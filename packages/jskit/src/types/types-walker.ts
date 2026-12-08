@@ -3723,8 +3723,8 @@ export class TypesWalker {
 
 	/**
 	 * Whether a binding is one the file imported as a type alone:
-	 * `import type { T }`, `import type D`, `import type * as N`, or
-	 * `import { type T }`.
+	 * `import type { T }`, `import type D`, `import type * as N`,
+	 * `import { type T }`, or `import type x = N`.
 	 * @param symbol The scope symbol ID.
 	 * @returns `true` for such an import.
 	 */
@@ -4017,7 +4017,11 @@ export class TypesWalker {
 					reader.kind(id) === N_Identifier &&
 					!this.#importsWholeModule(statement)
 				) {
-					typed.add(this.#ast.name(id));
+					// `import type x = N` is a type alone whatever `N` is.
+					((reader.flags(statement) & NF_TYPE_ONLY) !== 0
+						? only
+						: typed
+					).add(this.#ast.name(id));
 				}
 
 				continue;

@@ -866,7 +866,8 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
           exports as a type alone, `export type { C }` or
           `export { type C }`, is left out, through any number of
           files that export it again, and so is a name the file
-          imported with `import type` and lists among its exports; the
+          imported with `import type`, `import type x = N` among
+          them, and lists among its exports; the
           list is `null` where the file exports such a name another
           way: one it imported by `import =` that is not known to be a
           whole module or a namespace of the file itself,

@@ -339,15 +339,14 @@ export function late() {}`,
 			'export type * from "./base";\nimport type D from "./base";\nexport default D;',
 			'import type D from "./base";\nexport default D;',
 			'import r = require("./gone");\nexport { r };',
-			'import type r = require("./base");\nexport { r };',
-			"namespace N { export const v = 1 }\nimport type r = N;\nexport { r };",
+			"namespace N { export const v = 1 }\nimport type r = N;\nexport default r;",
+			"namespace N { export const v = 1 }\nimport type r = N;\nimport two = r;\nexport { two };",
 			"namespace N { export const v = 1 }\nimport r = N;\nexport default r;",
 			"namespace N { export const v = 1 }\nimport r = N;\nimport two = r;\nexport { two };",
 			"namespace N { namespace M { export const v = 1 } }\nimport r = N.M;\nexport { r };",
 			"namespace N { interface M { m: 1 } }\nimport r = N.M;\nexport { r };",
 			"interface M { m: 1 }\nimport r = M;\nexport { r };",
 			"namespace N { class M {} }\nimport r = N.M;\nexport { r };",
-			"namespace N { export class M {} }\nimport type r = N.M;\nexport { r };",
 			"namespace N { export class M {} }\nimport r = N.M;\nexport default r;",
 			"namespace N { class M {} namespace M { export const v = 1 } }\nimport r = N.M;\nexport { r };",
 			"class C {}\nnamespace C { export const v = 1 }\nexport import r = C;",
@@ -363,6 +362,39 @@ export function late() {}`,
 				}),
 			).toEqual([null]);
 		}
+	});
+
+	it("leaves out a name import type = gives, whatever it names", () => {
+		for (const other of [
+			'import type r = require("./base");\nexport { r };\nexport const own = 1;',
+			"namespace N { export const v = 1 }\nimport type r = N;\nexport { r };\nexport const own = 1;",
+			"namespace N { export const v = 1 }\nimport type r = N;\nexport { r as x, r as y };\nexport const own = 1;",
+			"namespace N { export class M {} export const v = 1; export namespace D { export const d = 1 } }\nimport type r = N.M; import type v = N.v; import type d = N.D;\nexport { r, v, d };\nexport const own = 1;",
+			"class C {}\nenum E { A }\nfunction f() {}\nimport type c = C; import type e = E; import type g = f;\nexport { c, e, g };\nexport const own = 1;",
+		]) {
+			expect(
+				names(MAIN, {
+					"./base": "export class K {}\nexport default class {}",
+					"./other": other,
+				}),
+				other,
+			).toEqual([["own"]]);
+		}
+
+		// Beside one that is no type alone, and through a file between.
+		expect(
+			names(MAIN, {
+				"./other":
+					"namespace N { export const v = 1 }\nimport type r = N; import q = N;\nexport { r, q };\nexport const own = 1;",
+			}),
+		).toEqual([["q", "own"]]);
+		expect(
+			names(MAIN, {
+				"./base":
+					"namespace N { export const v = 1 }\nimport type r = N;\nexport { r };\nexport const own = 1;",
+				"./other": 'export * from "./base";\nexport const mine = 3;',
+			}),
+		).toEqual([["mine", "own"]]);
 	});
 
 	it("lists a namespace of the file under the name import = gives it", () => {

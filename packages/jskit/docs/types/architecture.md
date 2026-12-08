@@ -1755,13 +1755,14 @@ record: `EXF_TYPE_ONLY`, beside the bits that say what the name is. A
 record copied from another file's buffer keeps the bit, so it passes
 through `export { C } from`, `export *`, and an import exported again.
 A binding the file imported as a type alone, `import type { K }`,
-`import type D`, `import type * as N`, or `import { type K }`, is
+`import type D`, `import type * as N`, `import { type K }`, or
+`import type x = N` whatever `N` names, is
 exported as one however the list is written, so `export { K }` of it
 sets the bit on that record too: `#isTypeImport()` reads the binding's
 definition. Both readers leave such a name out. Where no record can
 say, the header says it for the whole file, `TYPES_F_TYPE_EXPORTS`:
 the module writes `export type *`; it exports, in a list or by
-default, a name it imported by `import =` or from a file whose
+default, a name it imported by `import =` without `type` or from a file whose
 buffer has the bit, but for an `import x = require("m")` that binds a
 module whole, which is a value whatever the module holds: the buffer
 given for `m` is a module's and assigns nothing with `export =`, and
