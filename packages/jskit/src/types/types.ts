@@ -3060,16 +3060,17 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
-	 * Whether every declaration of a type names its type parameters as
-	 * the first does, in the same order. The checker gives the type the
+	 * Whether every declaration of a type names type parameters the
+	 * first declares, as many as it does. The checker gives the type the
 	 * first declaration's parameters and reads the others' by name, so
 	 * `interface M<U, T>` beside `class M<T, U>` has its `U` stand
-	 * for the second argument, and one with a parameter the first lacks
-	 * is an error.
+	 * for the second argument, which is how `#argumentMap()` reads
+	 * them. One with a parameter the first lacks is an error, and what
+	 * that parameter stands for is not known.
 	 * @param type The record of one of the type's declarations.
 	 * @returns `true` when they do.
 	 */
-	#namesParametersAlike(type: number): boolean {
+	#namesKnownParameters(type: number): boolean {
 		const buffer = this.#buffer;
 		const run = buffer.typeParameters(type);
 		const size = buffer.listCount(run);
@@ -3080,14 +3081,9 @@ export class Types<TNode extends number = number> {
 		}
 
 		for (let at = 1 + group; at < size; at++) {
-			const name = this.typeNameById(buffer.listItem(run, at));
-
 			if (
-				name === null ||
-				name !==
-					this.typeNameById(
-						buffer.listItem(run, 1 + ((at - 1) % group)),
-					)
+				this.typeNameById(buffer.listItem(run, at)) === null ||
+				this.#namedSlot(run, at) === -1
 			) {
 				return false;
 			}
@@ -4451,7 +4447,7 @@ export class Types<TNode extends number = number> {
 				if (declared || others > 1) {
 					if (
 						name.startsWith("[") ||
-						(map !== null && !this.#namesParametersAlike(type))
+						(map !== null && !this.#namesKnownParameters(type))
 					) {
 						return TYPE_NONE;
 					}
@@ -7355,14 +7351,31 @@ export class Types<TNode extends number = number> {
 		const map: Substitution = { own: [], from: [], to: [] };
 		const group = buffer.listItem(run, 0);
 
-		// How many one declaration has, then each declaration's.
+		/*
+		 * How many one declaration has, then each declaration's. The
+		 * type has the first declaration's, and a later declaration's
+		 * stand for those by name: the `U` of an `interface M<U, T>`
+		 * beside a `class M<T, U>` is the second argument.
+		 */
 		for (let at = 1; at + group <= size; at += group) {
-			for (let i = 0; i < group; i++) {
-				const parameter = buffer.listItem(run, at + i);
+			for (let slot = 0; slot < group; slot++) {
+				const parameter = buffer.listItem(run, at + slot);
+				const i = at === 1 ? slot : this.#namedSlot(run, at + slot);
+
+				if (i === -1) {
+					map.own.push(parameter);
+					continue;
+				}
+
 				let argument =
 					i < buffer.listCount(args)
 						? buffer.listItem(args, i)
-						: buffer.typeField(parameter, TY_DATA1);
+						: buffer.typeField(
+								i === slot
+									? parameter
+									: buffer.listItem(run, 1 + i),
+								TY_DATA1,
+							);
 
 				if (element !== TYPE_NONE && i === 0) {
 					argument = element;
@@ -7388,6 +7401,38 @@ export class Types<TNode extends number = number> {
 		}
 
 		return map;
+	}
+
+	/**
+	 * Which of the first declaration's type parameters one of a later
+	 * declaration's is, by its name.
+	 * @param run The type parameters of every declaration, behind how
+	 *      many one declaration has.
+	 * @param at Where in the run the later declaration's is.
+	 * @returns The index among the first declaration's, its own where it
+	 *      is named as the one there is, or `-1` for a name the first
+	 *      declaration lacks.
+	 */
+	#namedSlot(run: number, at: number): number {
+		const buffer = this.#buffer;
+		const group = buffer.listItem(run, 0);
+		const slot = (at - 1) % group;
+		const name = this.typeNameById(buffer.listItem(run, at));
+
+		if (
+			name === null ||
+			name === this.typeNameById(buffer.listItem(run, 1 + slot))
+		) {
+			return slot;
+		}
+
+		for (let i = 0; i < group; i++) {
+			if (name === this.typeNameById(buffer.listItem(run, 1 + i))) {
+				return i;
+			}
+		}
+
+		return -1;
 	}
 
 	/**

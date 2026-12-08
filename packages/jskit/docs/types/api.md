@@ -1042,7 +1042,11 @@ mixin(Base)`, answers with the instance type of the class
           parameters is each signature for the arguments given,
           `{ (a: string): 1; (): string }` for `m` with
           `class X<T> { m(a: T): 1 }` beside
-          `interface X<T> { m(): T }` and an `X<string>`. A method both declare
+          `interface X<T> { m(): T }` and an `X<string>`. A later
+          declaration's type parameters stand for the first's of the
+          same name, as the checker reads them, so the `U` of an
+          `interface M<U, T>` beside a `class M<T, U>` is the second
+          argument, in a method and in a property alike. A method both declare
           ends at the first property of the name, which the checker
           reports and reads no method after: `() => 1` for `x.m` with
           `class X { m(): 1 }` before `interface X { m: string }`. It

@@ -2471,5 +2471,17 @@
   },
   {
     "main.ts": "declare const k: string; declare const n: number; declare const s: symbol;\ninterface A { a: 1 } interface E {} class C { c = 1 } class Box<T> { v!: T }\ndeclare const x: A; declare const y: A; declare const e: E; declare const p: C;\ndeclare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;\ndeclare const lit: 1;\nclass E2 {}\nconst o = { [k]: [1, 2], c: { a: 1 }, d: [3] };\no;\n"
+  },
+  {
+    "main.ts": "export {};\nclass M<T, U> { m(a: T): 1 { return 1; } p!: T; }\ninterface M<U, T> { m(a: U): 2; q: U; r: T; s(a: T): U }\ndeclare const m: M<string, number>;\nm; m.m; m.p; m.q; m.r; m.s;\n"
+  },
+  {
+    "main.ts": "export {};\ninterface N<A, B> { m(a: A): 1; x: A }\ninterface N<B, A> { m(a: B): 2; y: [A, B] }\ninterface N<A, B> { m(a: B): 3; z: B }\ndeclare const n: N<string, number>;\nn; n.m; n.x; n.y; n.z;\n"
+  },
+  {
+    "main.ts": "export {};\nclass K<T> { m(a: T): 1 { return 1; } }\ninterface K<V> { m(a: V): 2; v: V }\ndeclare const k: K<string>;\nk; k.m; k.v;\n"
+  },
+  {
+    "main.ts": "export {};\nclass D<T, U = boolean> { m(a: T): 1 { return 1; } }\ninterface D<U, T = bigint> { m(a: U, b: T): 2; d: T; e: U }\ndeclare const d: D<string>;\nd; d.m; d.d; d.e;\n"
   }
 ]

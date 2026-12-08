@@ -322,8 +322,36 @@ declare const m: M<string, number>; m.m;
 declare class N<T> { m(a: T): 1 } interface N<T, U> { m(a: U): 2 }
 declare const n: N<string>; n.m; export {};`),
 		).toEqual([
-			"{ (string): 1; (number): 2; } / unknown",
+			"{ (string): 1; (number): 2; } / { (string): 1; (number): 2; }",
 			"unknown / unknown",
+		]);
+
+		// So a later declaration's stand for the first's of the same name.
+		expect(
+			typed(`class M<T, U> { m(a: T): 1 { return 1; } p!: T }
+interface M<U, T> { m(a: U): 2; q: U; r: T; s(a: T): U }
+declare const m: M<string, number>; m.m; m.p; m.q; m.r; m.s;
+interface N<A, B> { m(a: A): 1; x: A }
+interface N<B, A> { m(a: B): 2; y: [A, B] }
+interface N<A, B> { m(a: B): 3; z: B }
+declare const n: N<string, number>; n.x; n.y; n.z;
+class D<T, U = boolean> { m(a: T): 1 { return 1; } }
+interface D<U, T = bigint> { m(a: U, b: T): 2; d: T; e: U }
+declare const d: D<string>; d.m; d.d; d.e; export {};`).map(
+				text => text.split(" / ")[1],
+			),
+		).toEqual([
+			"{ (string): 1; (number): 2; }",
+			"string",
+			"number",
+			"string",
+			"(string) => number",
+			"string",
+			"[string, number]",
+			"number",
+			"{ (string): 1; (boolean, string): 2; }",
+			"string",
+			"boolean",
 		]);
 	});
 
