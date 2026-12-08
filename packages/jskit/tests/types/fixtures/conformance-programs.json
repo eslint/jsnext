@@ -2864,5 +2864,68 @@
     "keys.ts": "export namespace N { export interface I { a: 1 } }\nimport i = N.I;\nexport { i };\n",
     "mid.ts": "export { i } from './keys';\nexport * from './keys';\nexport const m = 1;\n",
     "main.ts": "import * as ns from './mid';\nimport * as keys from './keys';\nimport { i } from './mid';\ndeclare const a: i;\nns; keys; a.a;\n"
+  },
+  {
+    "other.ts": "export class Box { cm(): 1 { return 1; } own = 1; p = 'c' }\nexport interface Box { cm(a: string): 2; im(): 3; p: string }\n",
+    "main.ts": "import { Box } from './other';\ndeclare const b: Box;\nb.cm; b.cm(); b.cm('x'); b.im(); b.own; b.p; b;\n"
+  },
+  {
+    "main.ts": "class Box { cm(): 1 { return 1; } own = 1 }\ninterface Box { cm(a: string): 2; im(): 3 }\ndeclare const b: Box;\nb.cm; b.cm(); b.cm('x'); b.im(); b.own; b;\nexport {};"
+  },
+  {
+    "other.ts": "declare class Box { cm(): 1; own: 1 }\ninterface Box { cm(a: string): 2; im(): 3 }\n",
+    "main.ts": "declare const b: Box;\nb.cm; b.cm(); b.cm('x'); b.im(); b.own; b;\nexport {};"
+  },
+  {
+    "other.ts": "export interface Box { cm(a: string): 2; cm(a: number): 4 }\nexport class Box { cm(): 1 { return 1; } }\nexport interface Box { cm(a: boolean): 5 }\n",
+    "main.ts": "import { Box } from './other';\ndeclare const b: Box;\nb.cm; b.cm(); b.cm('x'); b.cm(1); b.cm(true);\n"
+  },
+  {
+    "main.ts": "class Box { cm(): 1 { return 1; } }\ninterface Box { cm(a: string): 2 }\ninterface Box { cm(a: boolean): 5 }\ndeclare const b: Box;\nb.cm; b.cm(); b.cm('x'); b.cm(true);\nexport {};"
+  },
+  {
+    "main.ts": "interface Box { cm(a: string): 2 }\ninterface Box { cm(a: boolean): 5 }\nclass Box { cm(): 1 { return 1; } }\ndeclare const b: Box;\nb.cm; b.cm(); b.cm('x'); b.cm(true);\nexport {};"
+  },
+  {
+    "main.ts": "interface Box { cm(a: string): 2; cm(a: number): 4 }\nclass Box { cm(): 1 { return 1; } }\ndeclare const b: Box;\nb.cm; b.cm(); b.cm('x');\nexport {};"
+  },
+  {
+    "main.ts": "interface Box { cm(a: string): 2 }\nclass Box { cm(): 1 { return 1; } }\ninterface Box { cm(a: boolean): 5 }\ndeclare const b: Box;\nb.cm; b.cm(); b.cm('x'); b.cm(true);\nexport {};"
+  },
+  {
+    "main.ts": "class Box { cm(): 1; cm(a: number): 4; cm(a?: number): 1 | 4 { return 1; } }\ninterface Box { cm(a: string): 2 }\ndeclare const b: Box;\nb.cm; b.cm(); b.cm(1); b.cm('x');\nexport {};"
+  },
+  {
+    "other.ts": "export interface Box { cm(a: string): 2 }\nexport class Box { cm(): 1 { return 1; } }\n",
+    "main.ts": "import { Box } from './other';\ndeclare const b: Box;\nb.cm; b.cm(); b.cm('x');\n"
+  },
+  {
+    "other.ts": "export class Box { cm(): 1 { return 1; } }\nexport interface Box { cm(a: string): 2 }\nexport interface Box { cm(a: boolean): 5 }\n",
+    "main.ts": "import { Box } from './other';\ndeclare const b: Box;\nb.cm; b.cm(); b.cm('x'); b.cm(true);\n"
+  },
+  {
+    "other.ts": "export class Box { cm(a: string): 1; cm(a: 'k'): 9; cm(a: string): 1 | 9 { return 1; } }\nexport interface Box { cm(a: 'lit'): 2; cm(a: number): 3 }\n",
+    "main.ts": "import { Box } from './other';\ndeclare const b: Box;\nb.cm; b.cm('q'); b.cm('lit'); b.cm('k'); b.cm(1);\n"
+  },
+  {
+    "other.ts": "export class Box { cm?(): 1; pm(): 1 { return 1; } gm(): 1 { return 1; } static sm(): 1 { return 1; } sm(): 7 { return 7; } }\nexport interface Box { cm(a: string): 2; pm: string; gm?(a: string): 2; sm(a: string): 8 }\n",
+    "main.ts": "import { Box } from './other';\ndeclare const b: Box;\nb.cm; b.pm; b.gm; b.sm; b.sm(); b.sm('x'); Box.sm();\n"
+  },
+  {
+    "other.ts": "export class Box { cm<T>(a: T): T { return a; } am = 1 }\nexport interface Box { cm(a: string, b: number): 2; im<U>(u: U): U[] }\n",
+    "main.ts": "import { Box } from './other';\ndeclare const b: Box;\nb.cm; b.cm(1); b.cm('x', 1); b.im(1);\n"
+  },
+  {
+    "other.ts": "class Base { cm(a: boolean): 0 { return 0; } bm(): 5 { return 5; } }\nexport class Box extends Base { cm(): 1 { return 1; } }\nexport interface Box { cm(a: string): 2 }\nexport class Sub extends Box {}\n",
+    "main.ts": "import { Box, Sub } from './other';\ndeclare const b: Box; declare const s: Sub;\nb.cm; b.cm(); b.cm('x'); b.bm(); s.cm; s.cm('x');\n"
+  },
+  {
+    "other.ts": "export class Box { cm(): 1 { return 1; } }\nexport interface Box { cm(a: string): 2 }\nexport default Box;\nexport namespace N { export class In { m(): 1 { return 1; } } export interface In { m(a: number): 2 } }\n",
+    "mid.ts": "export { Box as Crate } from './other';\nexport * from './other';\n",
+    "main.ts": "import { Crate, N } from './mid';\nimport D from './other';\nimport * as ns from './other';\ndeclare const c: Crate; declare const d: D; declare const n: N.In; declare const q: ns.Box;\nc.cm; c.cm('x'); d.cm(); n.m; n.m(1); q.cm; new Crate().cm('x');\n"
+  },
+  {
+    "other.d.ts": "export declare class Box { cm(): 1; }\nexport interface Box { cm(a: string): 2 }\ndeclare global { class G { gm(): 1 } interface G { gm(a: string): 2 } }\n",
+    "main.ts": "import { Box } from './other';\ndeclare const b: Box; declare const g: G;\nb.cm; b.cm('x'); g.gm; g.gm('x');\n"
   }
 ]

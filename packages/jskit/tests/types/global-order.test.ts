@@ -824,10 +824,10 @@ describe("what a file itself adds to a global other files declare", () => {
 			"() => 1",
 			"2",
 			"1",
-			"unknown",
-			"unknown",
+			"{ (): 1; (string): 2; }",
+			"2",
 			"() => 1",
-			"unknown",
+			"{ (): 1; (string): 2; }",
 		]);
 	});
 

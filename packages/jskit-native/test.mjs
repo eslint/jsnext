@@ -1487,6 +1487,41 @@ x; b.d; N.v; L.y; L.z;`,
 		}
 	});
 
+	test("inferTypes parity: a method another file's class and interface both write", () => {
+		const typesOf = (code, options) => {
+			const parsed = jskit.parse(code);
+
+			return jskit.inferTypes(parsed, jskit.analyze(parsed), options);
+		};
+		const others = [
+			"export class Box { cm(): 1 { return 1; } own = 1; p = 'c' }\nexport interface Box { cm(a: string): 2; im(): 3; p: string }\n",
+			"export interface Box { cm(a: string): 2; cm(a: number): 4 }\nexport class Box { cm(): 1 { return 1; } }\nexport interface Box { cm(a: boolean): 5 }\n",
+			"export interface Box { cm(a: string): 2 }\nexport class Box { cm(): 1 { return 1; } }\n",
+			"export class Box { cm(): 1 { return 1; } }\nexport interface Box { cm(a: string): 2 }\nexport interface Box { cm(a: boolean): 5 }\n",
+			"export class Box { cm(a: string): 1; cm(a: 'k'): 9; cm(a: string): 1 | 9 { return 1; } }\nexport interface Box { cm(a: 'lit'): 2; cm(a: number): 3 }\n",
+			"export class Box { cm?(): 1; pm(): 1 { return 1; } gm(): 1 { return 1; } static sm(): 1 { return 1; } sm(): 7 { return 7; } }\nexport interface Box { cm(a: string): 2; pm: string; gm?(a: string): 2; sm(a: string): 8 }\n",
+			"export class Box { cm<T>(a: T): T { return a; } am = 1 }\nexport interface Box { cm(a: string, b: number): 2; im<U>(u: U): U[] }\n",
+			"class Base { cm(a: boolean): 0 { return 0; } bm(): 5 { return 5; } }\nexport class Box extends Base { cm(): 1 { return 1; } }\nexport interface Box { cm(a: string): 2 }\nexport class Sub extends Box {}\n",
+		];
+		const code =
+			'import { Box } from "./other";\ndeclare const b: Box;\nb.cm; b.cm(); b.cm("x"); b.cm(1); b.cm(true); b.im(); b.own; b.p; b.pm; b.gm; b.sm; b.sm("x"); Box.sm(); b.bm(); new Box().cm("x"); b;';
+		const script = typesOf(
+			"declare class G { gm(): 1; own: 1 }\ninterface G { gm(a: string): 2; im(): 3 }",
+		);
+
+		for (const other of others) {
+			assertParity(() =>
+				typesOf(code, { imports: { "./other": typesOf(other) } }),
+			);
+		}
+
+		assertParity(() =>
+			typesOf('declare const g: G; g.gm; g.gm(); g.gm("x"); g.im(); g;', {
+				globals: [script],
+			}),
+		);
+	});
+
 	test("inferTypes parity: a function several scripts declare", () => {
 		const typesOf = (code, options) => {
 			const parsed = jskit.parse(code);

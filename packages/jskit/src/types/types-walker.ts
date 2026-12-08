@@ -24765,6 +24765,103 @@ export class TypesWalker {
 	}
 
 	/**
+	 * A method that a class and the interface of its name both write,
+	 * in another buffer: a set of overloads, the class's signatures and
+	 * then the interface's. It is read where the class is written before
+	 * every declaration of the interface, which the record of each says
+	 * by the node it carries: an interface written on both sides of the
+	 * class has one record, which does not keep that order. Each writes
+	 * the name once, as a method that is not optional.
+	 * @param source The buffer.
+	 * @param declared The class's or interface's type ID in that buffer.
+	 * @param name The member's name.
+	 * @param depth How many bases remain to follow.
+	 * @returns The type ID in this buffer, `TYPE_NONE` where the member
+	 *      is not read.
+	 */
+	#sharedMethods(
+		source: ForeignSource,
+		declared: number,
+		name: string,
+		depth: number,
+	): number {
+		if (depth === 0 || !this.#joinsHalves(source, declared)) {
+			return TYPE_NONE;
+		}
+
+		const reader = source.types.reader;
+		const halves = source.types.halvesOf(declared);
+
+		if (halves.length !== 1) {
+			return TYPE_NONE;
+		}
+
+		const classFirst =
+			(reader.typeField(declared, TY_SHAPE) & TYS_CLASS) !== 0;
+		const records = classFirst
+			? [declared, halves[0]]
+			: [halves[0], declared];
+
+		if (
+			(reader.typeField(records[0], TY_SHAPE) & TYS_CLASS) === 0 ||
+			(reader.typeField(records[1], TY_SHAPE) & TYS_CLASS) !== 0 ||
+			reader.typeField(records[0], TY_NODE) >=
+				reader.typeField(records[1], TY_NODE)
+		) {
+			return TYPE_NONE;
+		}
+
+		const parts: number[] = [];
+
+		for (let r = 0; r < records.length; r++) {
+			const first = reader.typeField(records[r], TY_MEMBER_FIRST);
+			const count = reader.typeField(records[r], TY_MEMBER_COUNT);
+			let seen = 0;
+
+			for (let i = 0; i < count; i++) {
+				const flags = reader.memberField(first + i, TM_FLAGS);
+
+				if (
+					(flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !== 0 ||
+					reader.string(reader.memberField(first + i, TM_NAME)) !==
+						name
+				) {
+					continue;
+				}
+
+				if (
+					(flags &
+						(TMF_METHOD |
+							TMF_OPTIONAL |
+							TMF_GETTER |
+							TMF_SETTER |
+							TMF_STATIC |
+							TMF_PRIVATE |
+							TMF_PROTECTED)) !==
+					TMF_METHOD
+				) {
+					return TYPE_NONE;
+				}
+
+				seen++;
+			}
+
+			const part =
+				seen === 1
+					? this.#partMember(source, records[r], name, depth)
+					: TYPE_NONE;
+
+			if (part === TYPE_NONE) {
+				return TYPE_NONE;
+			}
+
+			parts.push(part);
+		}
+
+		return this.#joinedOverloads(parts);
+	}
+
+	/**
 	 * The names a record's members share with the other declarations
 	 * that make one type with it, a class and an interface of one name.
 	 * @param source The buffer.
@@ -25749,7 +25846,7 @@ export class TypesWalker {
 			const holder = this.#memberHolder(source, declared, name);
 
 			return holder === TYPE_NONE
-				? TYPE_NONE
+				? this.#sharedMethods(source, declared, name, depth)
 				: this.#partMember(source, holder, name, depth);
 		}
 

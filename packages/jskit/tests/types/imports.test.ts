@@ -1061,3 +1061,78 @@ new Q3();`;
 		]);
 	});
 });
+
+describe("a method another file's class and interface of one name both write", () => {
+	it("is the overloads of both, the class's first", () => {
+		const other =
+			typesOf(`export class Box { cm(): 1 { return 1; } own = 1; lit(a: string): 1; lit(a: "k"): 9; lit(a: string): 1 | 9 { return 1; } gen<T>(a: T): T { return a; } }
+export interface Box { cm(a: string): 2; im(): 3; lit(a: "lit"): 2; lit(a: number): 3; gen(a: string, b: number): 2 }
+export class Sub extends Box {}`);
+
+		expect(
+			statements(
+				`import { Box, Sub } from "./other"; declare const b: Box; declare const s: Sub;
+b.cm; b.cm(); b.cm("x"); b.im(); b.own; b.lit("q"); b.lit("lit"); b.lit("k"); b.lit(1); b.gen(1); b.gen("x", 1); s.cm("x"); new Box().cm("x");`,
+				{ imports: { "./other": other } },
+			),
+		).toEqual([
+			"b.cm => { (): 1; (string): 2; }",
+			"b.cm() => 1",
+			'b.cm("x") => 2',
+			"b.im() => 3",
+			"b.own => number",
+			'b.lit("q") => 1',
+			'b.lit("lit") => 2',
+			'b.lit("k") => 9',
+			"b.lit(1) => 3",
+			"b.gen(1) => 1",
+			'b.gen("x", 1) => 2',
+			's.cm("x") => 2',
+			'new Box().cm("x") => 2',
+		]);
+	});
+
+	it("is the overloads of both for a global, and for the interface where that is the name exported", () => {
+		const script = typesOf(
+			"declare class G { gm(): 1 }\ninterface G { gm(a: string): 2 }",
+		);
+
+		expect(
+			statements('declare const g: G; g.gm(); g.gm("x"); export {};', {
+				globals: [script],
+			}),
+		).toEqual(["g.gm() => 1", 'g.gm("x") => 2']);
+
+		const other = typesOf(
+			"class Box { cm(): 1 { return 1; } }\ninterface Box { cm(a: string): 2 }\nexport type { Box };\nexport declare const made: Box;",
+		);
+
+		expect(
+			statements(
+				'import { made } from "./other"; made.cm(); made.cm("x");',
+				{ imports: { "./other": other } },
+			),
+		).toEqual(["made.cm() => 1", 'made.cm("x") => 2']);
+	});
+
+	it("is not read where the interface is written first, or the name is more than a method", () => {
+		for (const text of [
+			// The interface may be written on both sides of the class.
+			"export interface Box { cm(a: string): 2 }\nexport class Box { cm(): 1 { return 1; } }",
+			"export interface Box { cm(a: string): 2 }\nexport class Box { cm(): 1 { return 1; } }\nexport interface Box { cm(a: boolean): 5 }",
+			"export class Box { cm?(): 1 }\nexport interface Box { cm(a: string): 2 }",
+			"export class Box { cm(): 1 { return 1; } }\nexport interface Box { cm?(a: string): 2 }",
+			"export class Box { cm(): 1 { return 1; } }\nexport interface Box { cm: string }",
+			"export class Box { get cm(): 1 { return 1; } }\nexport interface Box { cm(a: string): 2 }",
+			"export class Box<T> { cm(): 1 { return 1; } }\nexport interface Box<T> { cm(a: T): 2 }",
+		]) {
+			expect(
+				statements(
+					'import { Box } from "./other"; declare const b: Box; b.cm;',
+					{ imports: { "./other": typesOf(text) } },
+				),
+				text,
+			).toEqual(["b.cm => unknown"]);
+		}
+	});
+});

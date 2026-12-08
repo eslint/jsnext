@@ -21575,6 +21575,85 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
     }
 
+    /// A method that a class and the interface of its name both write,
+    /// in another buffer: a set of overloads, the class's signatures and
+    /// then the interface's. It is read where the class is written before
+    /// every declaration of the interface, which the record of each says
+    /// by the node it carries. Each writes the name once, as a method
+    /// that is not optional. `TYPE_NONE` where the member is not read.
+    fn shared_methods(&mut self, source: usize, declared: u32, name: &[u16], depth: u32) -> u32 {
+        if depth == 0 || !self.joins_halves(source, declared) {
+            return TYPE_NONE;
+        }
+
+        let types = self.sources[source].types;
+        let halves = types.halves_of(declared);
+
+        if halves.len() != 1 {
+            return TYPE_NONE;
+        }
+
+        let records = if types.type_field(declared, TY_SHAPE) & TYS_CLASS != 0 {
+            [declared, halves[0]]
+        } else {
+            [halves[0], declared]
+        };
+
+        if types.type_field(records[0], TY_SHAPE) & TYS_CLASS == 0
+            || types.type_field(records[1], TY_SHAPE) & TYS_CLASS != 0
+            || types.type_field(records[0], TY_NODE) >= types.type_field(records[1], TY_NODE)
+        {
+            return TYPE_NONE;
+        }
+
+        let mut parts: Vec<u32> = Vec::new();
+
+        for &record in &records {
+            let first = types.type_field(record, TY_MEMBER_FIRST);
+            let count = types.type_field(record, TY_MEMBER_COUNT);
+            let mut seen = 0;
+
+            for i in 0..count {
+                let flags = types.member_field(first + i, TM_FLAGS);
+
+                if flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER) != 0
+                    || types.string(types.member_field(first + i, TM_NAME)) != name
+                {
+                    continue;
+                }
+
+                if flags
+                    & (TMF_METHOD
+                        | TMF_OPTIONAL
+                        | TMF_GETTER
+                        | TMF_SETTER
+                        | TMF_STATIC
+                        | TMF_PRIVATE
+                        | TMF_PROTECTED)
+                    != TMF_METHOD
+                {
+                    return TYPE_NONE;
+                }
+
+                seen += 1;
+            }
+
+            let part = if seen == 1 {
+                self.part_member(source, record, name, depth)
+            } else {
+                TYPE_NONE
+            };
+
+            if part == TYPE_NONE {
+                return TYPE_NONE;
+            }
+
+            parts.push(part);
+        }
+
+        self.joined_overloads(&parts)
+    }
+
     /// The names a record's members share with the other declarations
     /// that make one type with it, a class and an interface of one name.
     /// `None` for a record that is the whole of its type.
@@ -22325,7 +22404,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let holder = self.member_holder(source, declared, name);
 
             return if holder == TYPE_NONE {
-                TYPE_NONE
+                self.shared_methods(source, declared, name, depth)
             } else {
                 self.part_member(source, holder, name, depth)
             };
