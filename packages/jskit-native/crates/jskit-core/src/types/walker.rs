@@ -22245,10 +22245,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             shared.push(self.shared_names(piece, record));
         }
 
-        // Whether the records add up to every member the type has: no
-        // name is written by two of them, and each member says where it
-        // is declared, which is the order the checker lists them in.
+        // Whether the records add up to every member the type has: each
+        // member says where it is declared, which is the order the
+        // checker lists them in, and a name two of them write is a
+        // method `shared_methods()` reads, listed where it is first
+        // written.
         let mut joined = false;
+
+        // Each such method's type, and the first node that writes it.
+        let mut methods: HashMap<Vec<u16>, u32> = HashMap::new();
+        let mut firsts: HashMap<Vec<u16>, u32> = HashMap::new();
 
         if pieces.len() == 1 && self.joins_halves(source, id) {
             for half in self.sources[source].types.halves_of(id) {
@@ -22262,11 +22268,52 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 let first = types.type_field(record, TY_MEMBER_FIRST);
                 let count = types.type_field(record, TY_MEMBER_COUNT);
 
-                joined &= shared[p].as_ref().is_none_or(|names| names.is_empty());
-
                 for i in 0..count {
                     joined &= types.member_field(first + i, TM_NODE) != 0;
                 }
+            }
+
+            for p in 0..pieces.len() {
+                let record = pieces[p].1;
+                let first = types.type_field(record, TY_MEMBER_FIRST);
+                let count = types.type_field(record, TY_MEMBER_COUNT);
+
+                for i in 0..count {
+                    if !joined || shared[p].is_none() {
+                        break;
+                    }
+
+                    if (types.member_field(first + i, TM_FLAGS)
+                        & (TMF_INDEX_STRING | TMF_INDEX_NUMBER))
+                        != 0
+                    {
+                        continue;
+                    }
+
+                    let name = types.string(types.member_field(first + i, TM_NAME)).to_vec();
+
+                    if !shared[p].as_ref().is_some_and(|both| both.contains(&name)) {
+                        continue;
+                    }
+
+                    let node = types.member_field(first + i, TM_NODE);
+                    let known = firsts.get(&name).copied();
+
+                    firsts.insert(name.clone(), known.map_or(node, |at| at.min(node)));
+
+                    if known.is_some() {
+                        continue;
+                    }
+
+                    let method = self.shared_methods(source, id, &name, MEMBER_LOOKUP_DEPTH);
+
+                    methods.insert(name, method);
+                    joined = method != TYPE_NONE;
+                }
+            }
+
+            if !joined {
+                methods.clear();
             }
         }
 
@@ -22346,6 +22393,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut members: Vec<(usize, u32)> = Vec::new();
         let mut member_types: Vec<u32> = Vec::new();
 
+        // The node each is listed by, and the shared methods listed.
+        let mut keys: Vec<u32> = Vec::new();
+        let mut written: HashSet<Vec<u16>> = HashSet::new();
+
         // In the order the declarations are in: a class is the first piece
         // as the record the others add to, and its members are listed where
         // it is declared.
@@ -22367,6 +22418,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         == 0
                         && both.contains(part.string(part.member_field(first + i, TM_NAME)))
                     {
+                        let name = part.string(part.member_field(first + i, TM_NAME)).to_vec();
+
+                        // Once, as the method the declarations make together.
+                        if let Some(&method) = methods.get(&name) {
+                            if !written.contains(&name) {
+                                members.push((piece, first + i));
+                                member_types.push(method);
+                                keys.push(firsts[&name]);
+                                written.insert(name);
+                            }
+                        }
+
                         continue;
                     }
                 }
@@ -22375,6 +22438,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     self.import_type(piece, part.member_field(first + i, TM_TYPE), FOREIGN_DEPTH);
 
                 members.push((piece, first + i));
+                keys.push(part.member_field(first + i, TM_NODE));
                 member_types.push(self.instantiate(
                     brought,
                     &swaps[p].0,
@@ -22392,7 +22456,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut listed: Vec<usize> = (0..members.len()).collect();
 
         if joined {
-            listed.sort_by_key(|&i| types.member_field(members[i].1, TM_NODE));
+            listed.sort_by_key(|&i| keys[i]);
         }
 
         for (l, &i) in listed.iter().enumerate() {

@@ -3323,5 +3323,38 @@
   },
   {
     "main.ts": "declare function n(a: string, ...r: [number, ...string[], boolean]): 8;\ndeclare function g(a: string, ...r: [number, number, ...string[], boolean]): 4;\ndeclare function lead(...r: [...string[], boolean]): 3;\ntype Lead = [...string[], number];\ndeclare function v(...rest: Lead): 7;\ndeclare function b(...rest: [number, ...string[], boolean]): 2;\nn.bind(null, \"a\", 1, \"x\", true); g.bind(null, \"a\", 1, 2, \"s\"); lead.bind(null, \"s\"); lead.bind(null, true); v.bind(null, 1); b.bind(null, 1, \"x\");"
+  },
+  {
+    "other.ts": "export class Sh { m(): 1 { return 1; } x = 1 }\nexport interface Sh { m(a: string): 2; y: 2 }",
+    "main.ts": "import { Sh } from './other';\ndeclare const s: Sh;\ns; s.m; s.x; s.y; s.m(); s.m('a');"
+  },
+  {
+    "other.ts": "export interface Sh { y: 2; m(a: string): 2 }\nexport class Sh { x = 1; m(): 1 { return 1; } z = 3 }",
+    "main.ts": "import { Sh } from './other';\ndeclare const s: Sh;\ns; s.m; s.m(); s.m('a');"
+  },
+  {
+    "other.ts": "export interface Sh { m(a: string): 2; y: 2 }\nexport class Sh { m(): 1 { return 1; } x = 1 }\nexport interface Sh { m(a: number): 3; w: 4 }",
+    "main.ts": "import { Sh } from './other';\ndeclare const s: Sh;\ns; s.m;"
+  },
+  {
+    "other.ts": "export class Sh { p = 1; x = 1 }\nexport interface Sh { p: number; y: 2 }",
+    "main.ts": "import { Sh } from './other';\ndeclare const s: Sh;\ns; s.p;"
+  },
+  {
+    "other.ts": "export class Sh { a = 0; m(): 1 { return 1; } n(q: number): 2 { return 2; } x = 1 }\nexport interface Sh { n(): 5; y: 2; m(a: string): 2 }",
+    "main.ts": "import { Sh } from './other';\ndeclare const s: Sh;\ns; s.m; s.n; s.n(); s.n(1);"
+  },
+  {
+    "other.ts": "export class Sh { m(): 1 { return 1; } x = 1 }\nexport interface Sh { m?(a: string): 2; y: 2 }",
+    "main.ts": "import { Sh } from './other';\ndeclare const s: Sh;\ns;"
+  },
+  {
+    "other.ts": "class B { b = 0; m(): 9 { return 9; } }\nexport class Sh extends B { m(): 1 { return 1; } x = 1 }\nexport interface Sh { m(a: string): 2; y: 2 }",
+    "main.ts": "import { Sh } from './other';\ndeclare const s: Sh;\ns; s.m; s.b;"
+  },
+  {
+    "other.ts": "export class Sh { m(): 1 { return 1; } x = 1 }\nexport interface Sh { m(a: string): 2; y: 2 }",
+    "mid.ts": "export { Sh } from './other';",
+    "main.ts": "import { Sh } from './mid';\ndeclare const s: Sh;\ns; s.m;"
   }
 ]

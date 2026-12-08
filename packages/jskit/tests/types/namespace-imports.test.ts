@@ -1031,13 +1031,39 @@ describe("the names of a class another file declares with an interface", () => {
 		).toEqual([["a", "n"]]);
 	});
 
-	it("is null where the class and the interface both write a name", () => {
+	it("lists a method the class and the interface both write where it is first written", () => {
 		expect(
 			names(main, {
 				"./other":
 					"export class Box { m(): 1 { return 1; } x = 1 }\nexport interface Box { m(a: string): 2; y: 2 }",
 			}),
-		).toEqual([null]);
+		).toEqual([["m", "x", "y"]]);
+		expect(
+			names(main, {
+				"./other":
+					"export interface Box { y: 2; m(a: string): 2 }\nexport class Box { x = 1; m(): 1 { return 1; } z = 3 }",
+			}),
+		).toEqual([["y", "m", "x", "z"]]);
+
+		// Two of them, and what a base has after.
+		expect(
+			names(main, {
+				"./other":
+					"class Base { b = 0 }\nexport class Box extends Base { a = 0; m(): 1 { return 1; } n(q: number): 2 { return 2; } x = 1 }\nexport interface Box { n(): 5; y: 2; m(a: string): 2 }",
+			}),
+		).toEqual([["a", "m", "n", "x", "y", "b"]]);
+	});
+
+	it("is null where the class and the interface both write a name that is not read", () => {
+		// A property, an optional method, and an interface on both sides.
+		for (const other of [
+			"export class Box { p = 1; x = 1 }\nexport interface Box { p: number; y: 2 }",
+			"export class Box { m(): 1 { return 1; } x = 1 }\nexport interface Box { m?(a: string): 2; y: 2 }",
+			"export interface Box { m(a: string): 2; y: 2 }\nexport class Box { m(): 1 { return 1; } x = 1 }\nexport interface Box { m(a: number): 3; w: 4 }",
+		]) {
+			expect(names(main, { "./other": other }), other).toEqual([null]);
+		}
+
 		expect(
 			names(main, {
 				"./other":

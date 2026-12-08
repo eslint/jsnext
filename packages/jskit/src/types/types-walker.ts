@@ -25455,11 +25455,17 @@ export class TypesWalker {
 		}
 
 		/*
-		 * Whether the records add up to every member the type has: no
-		 * name is written by two of them, and each member says where it
-		 * is declared, which is the order the checker lists them in.
+		 * Whether the records add up to every member the type has: each
+		 * member says where it is declared, which is the order the
+		 * checker lists them in, and a name two of them write is a
+		 * method `#sharedMethods()` reads, listed where it is first
+		 * written.
 		 */
 		let joined = false;
+
+		// Each such method's type, and the first node that writes it.
+		const methods = new Map<string, number>();
+		const firsts = new Map<string, number>();
 
 		if (pieces.length === 1 && this.#joinsHalves(source, id)) {
 			const halves = source.types.halvesOf(id);
@@ -25475,11 +25481,59 @@ export class TypesWalker {
 				const first = reader.typeField(pieces[p][1], TY_MEMBER_FIRST);
 				const count = reader.typeField(pieces[p][1], TY_MEMBER_COUNT);
 
-				joined &&= shared[p] === null || shared[p]!.size === 0;
-
 				for (let i = 0; i < count; i++) {
 					joined &&= reader.memberField(first + i, TM_NODE) !== 0;
 				}
+			}
+
+			for (let p = 0; joined && p < pieces.length; p++) {
+				const both = shared[p];
+				const first = reader.typeField(pieces[p][1], TY_MEMBER_FIRST);
+				const count = reader.typeField(pieces[p][1], TY_MEMBER_COUNT);
+
+				for (let i = 0; joined && both !== null && i < count; i++) {
+					if (
+						(reader.memberField(first + i, TM_FLAGS) &
+							(TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !==
+						0
+					) {
+						continue;
+					}
+
+					const name = reader.string(
+						reader.memberField(first + i, TM_NAME),
+					);
+
+					if (!both.has(name)) {
+						continue;
+					}
+
+					const node = reader.memberField(first + i, TM_NODE);
+					const known = firsts.get(name);
+
+					firsts.set(
+						name,
+						known === undefined ? node : Math.min(known, node),
+					);
+
+					if (known !== undefined) {
+						continue;
+					}
+
+					const method = this.#sharedMethods(
+						source,
+						id,
+						name,
+						MEMBER_LOOKUP_DEPTH,
+					);
+
+					methods.set(name, method);
+					joined = method !== TYPE_NONE;
+				}
+			}
+
+			if (!joined) {
+				methods.clear();
 			}
 		}
 
@@ -25574,6 +25628,10 @@ export class TypesWalker {
 		const members: number[] = [];
 		const types: number[] = [];
 
+		// The node each is listed by, and the shared methods listed.
+		const keys: number[] = [];
+		const written = new Set<string>();
+
 		/*
 		 * In the order the declarations are in: a class is the first
 		 * piece as the record the others add to, and its members are
@@ -25611,10 +25669,24 @@ export class TypesWalker {
 						0 &&
 					both.has(part.string(part.memberField(first + i, TM_NAME)))
 				) {
+					const name = part.string(
+						part.memberField(first + i, TM_NAME),
+					);
+					const method = methods.get(name);
+
+					// Once, as the method the declarations make together.
+					if (method !== undefined && !written.has(name)) {
+						written.add(name);
+						members.push(p, first + i);
+						types.push(method);
+						keys.push(firsts.get(name)!);
+					}
+
 					continue;
 				}
 
 				members.push(p, first + i);
+				keys.push(part.memberField(first + i, TM_NODE));
 				types.push(
 					this.#instantiate(
 						this.#importType(
@@ -25642,11 +25714,7 @@ export class TypesWalker {
 		}
 
 		if (joined) {
-			listed.sort(
-				(a, b) =>
-					reader.memberField(members[a * 2 + 1], TM_NODE) -
-					reader.memberField(members[b * 2 + 1], TM_NODE),
-			);
+			listed.sort((a, b) => keys[a] - keys[b]);
 		}
 
 		for (let l = 0; l < listed.length; l++) {

@@ -2870,8 +2870,13 @@ type on the same terms and leaves out the names two share. Where
 they share none, the copy lists every member the type has, in the
 order the declarations write them, which each member's own node
 says: `a`, `n`, `p` for a `class Box { a = 1 }` beside an
-`interface Box { n(): 1; p: 1 }`. Where they share one, the copy is
-still marked as not listing every member.
+`interface Box { n(): 1; p: 1 }`. A name two of them write is listed
+too where it is a method `#sharedMethods()` reads, once, where it is
+first written and as the overloads the declarations make together:
+`m`, `x`, `y` for a `class Sh { m(): 1; x = 1 }` beside an
+`interface Sh { m(a: string): 2; y: 2 }`. Where a shared name is not
+read, a property or an optional method, the copy leaves it out and
+is still marked as not listing every member.
 
 Any other member the two sides both have is not read from
 either, here or in the buffers: a name the block writes as a
