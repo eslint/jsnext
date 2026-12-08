@@ -93,7 +93,10 @@ import {
 	N_TSNumberKeyword,
 	N_TSPropertySignature,
 	N_TSStringKeyword,
+	N_TSIndexedAccessType,
 	N_TSTypeLiteral,
+	N_TSTypeOperator,
+	T_keyof,
 	supplySource,
 } from "../parse/index.js";
 import { type NodeRef } from "../scope/index.js";
@@ -12778,7 +12781,7 @@ export class Types<TNode extends number = number> {
 		}
 
 		if ((shape & TYS_DEFERRED) !== 0) {
-			return UNSUBSTITUTED;
+			return this.#reread(type, own, from, to, depth);
 		}
 
 		/**
@@ -13022,6 +13025,229 @@ export class Types<TNode extends number = number> {
 			(shape & TYS_INEXACT) !== 0
 			? UNSUBSTITUTED
 			: buffer.derivedObject(type, members);
+	}
+
+	/**
+	 * A `keyof` type or an indexed access type the walk read past,
+	 * read again with what some type parameters stand for in their
+	 * place: `keyof A` is `"x"` once `A` is `{ x: 1 }`, `A["x"]` is
+	 * `1`, and `A[U]`, for a type parameter `U` that stays one, is
+	 * `{ x: 1 }[U]`. The keys and the member are read only from a type
+	 * literal whose members are all in its record, written in place or
+	 * behind a name with no type arguments, as the walk reads a
+	 * `keyof` it settles itself.
+	 * @param type The ID of the type the walk read past.
+	 * @param own The type parameters that must be replaced.
+	 * @param from The type parameters known.
+	 * @param to What each stands for.
+	 * @param depth How deep to read.
+	 * @returns The type's ID, or `UNSUBSTITUTED` for any other type the
+	 *      walk read past, one whose node is another program's, one
+	 *      that mentions nothing replaced, and one read by more than a
+	 *      key.
+	 */
+	#reread(
+		type: number,
+		own: readonly number[],
+		from: readonly number[],
+		to: readonly number[],
+		depth: number,
+	): number {
+		const buffer = this.#buffer;
+		const reader = this.#reader;
+		const handle = buffer.typeField(type, TY_NODE);
+
+		if (handle === 0 || type >= buffer.typeCount) {
+			return UNSUBSTITUTED;
+		}
+
+		const node = typeNodeAtHandle(reader, handle);
+		const kind = reader.kind(node);
+
+		if (
+			kind !== N_TSIndexedAccessType &&
+			(kind !== N_TSTypeOperator ||
+				reader.field(node, NODE_B) !== T_keyof)
+		) {
+			return UNSUBSTITUTED;
+		}
+
+		const stated = buffer.typeOfNode(
+			typeNodeHandle(reader, reader.field(node, NODE_A)),
+		);
+		const object =
+			stated === TYPE_NONE
+				? UNSUBSTITUTED
+				: this.#substituted(stated, own, from, to, depth - 1);
+
+		if (object === UNSUBSTITUTED) {
+			return UNSUBSTITUTED;
+		}
+
+		if (kind === N_TSTypeOperator) {
+			const keys = object === stated ? null : this.#keysOf(object);
+			const union =
+				keys === null ? TYPE_NONE : this.#unionOf(keys, false);
+
+			return union === TYPE_NONE ? UNSUBSTITUTED : union;
+		}
+
+		const written = buffer.typeOfNode(
+			typeNodeHandle(reader, reader.field(node, NODE_B)),
+		);
+		const index =
+			written === TYPE_NONE
+				? UNSUBSTITUTED
+				: this.#substituted(written, own, from, to, depth - 1);
+		const literal = this.#closedLiteral(object);
+
+		if (
+			index === UNSUBSTITUTED ||
+			literal === TYPE_NONE ||
+			(object === stated && index === written)
+		) {
+			return UNSUBSTITUTED;
+		}
+
+		const flags = buffer.typeField(index, TY_FLAGS);
+
+		// A type parameter that stays one reads whatever it comes to be.
+		if (flags === TYF_TYPE_PARAMETER) {
+			return buffer.indexed(object, index);
+		}
+
+		if (flags !== TYF_STRING_LITERAL) {
+			return UNSUBSTITUTED;
+		}
+
+		const name = buffer.string(buffer.typeField(index, TY_DATA0));
+		const first = buffer.typeField(literal, TY_MEMBER_FIRST);
+		const count = buffer.typeField(literal, TY_MEMBER_COUNT);
+		let found = TYPE_NONE;
+
+		for (let i = 0; i < count; i++) {
+			const marks = buffer.memberField(first + i, TM_FLAGS);
+
+			// An index signature may be what the key reads.
+			if ((marks & ~(TMF_READONLY | TMF_METHOD)) !== 0) {
+				return UNSUBSTITUTED;
+			}
+
+			if (
+				buffer.string(buffer.memberField(first + i, TM_NAME)) === name
+			) {
+				// One name written twice is read by more than this.
+				if (found !== TYPE_NONE) {
+					return UNSUBSTITUTED;
+				}
+
+				found = buffer.memberField(first + i, TM_TYPE);
+
+				if (found === TYPE_NONE) {
+					return UNSUBSTITUTED;
+				}
+			}
+		}
+
+		return found === TYPE_NONE ? UNSUBSTITUTED : found;
+	}
+
+	/**
+	 * A type literal whose members are all in its record, written in
+	 * place or behind a name with no type arguments. An interface is
+	 * none, since another declaration may add to it, nor a class, whose
+	 * private members are no keys.
+	 * @param type The type ID.
+	 * @returns The literal's type ID, or `TYPE_NONE` for any other type.
+	 */
+	#closedLiteral(type: number): number {
+		const buffer = this.#buffer;
+
+		if (
+			type < TYPE_INTRINSIC_COUNT ||
+			buffer.typeField(type, TY_FLAGS) !== TYF_OBJECT
+		) {
+			return TYPE_NONE;
+		}
+
+		let literal = type;
+
+		if (buffer.typeField(type, TY_SHAPE) === TYS_REFERENCE) {
+			if (buffer.listCount(buffer.typeField(type, TY_DATA0)) !== 0) {
+				return TYPE_NONE;
+			}
+
+			literal = this.resolveTypeId(type);
+		}
+
+		return literal >= TYPE_INTRINSIC_COUNT &&
+			buffer.typeField(literal, TY_FLAGS) === TYF_OBJECT &&
+			buffer.typeField(literal, TY_SHAPE) === TYS_ANONYMOUS &&
+			buffer.callSignature(literal) === TYPE_NONE &&
+			buffer.constructSignature(literal) === TYPE_NONE &&
+			buffer.extraMembers(literal) === 0
+			? literal
+			: TYPE_NONE;
+	}
+
+	/**
+	 * The keys of a type literal, as `keyof` lists them: a literal type
+	 * for each name, `string | number` for a string index signature and
+	 * `number` for a number one. Only of one written in place: the
+	 * checker leaves the keys of a name as they are written, `keyof O`.
+	 * @param type The type ID.
+	 * @returns The key types in the order the members are written in,
+	 *      or `null` where the type is no literal `#closedLiteral()`
+	 *      reads, is one behind a name, or a member has no name to make
+	 *      a literal of.
+	 */
+	#keysOf(type: number): number[] | null {
+		const buffer = this.#buffer;
+		const literal = this.#closedLiteral(type);
+
+		if (literal !== type || literal === TYPE_NONE) {
+			return null;
+		}
+
+		const first = buffer.typeField(literal, TY_MEMBER_FIRST);
+		const count = buffer.typeField(literal, TY_MEMBER_COUNT);
+		const keys: number[] = [];
+
+		for (let i = 0; i < count; i++) {
+			const marks = buffer.memberField(first + i, TM_FLAGS);
+
+			if ((marks & TMF_INDEX_STRING) !== 0) {
+				keys.push(TYPE_STRING, TYPE_NUMBER);
+				continue;
+			}
+
+			if ((marks & TMF_INDEX_NUMBER) !== 0) {
+				keys.push(TYPE_NUMBER);
+				continue;
+			}
+
+			const name = buffer.string(buffer.memberField(first + i, TM_NAME));
+
+			// A name under a symbol, or one that spells a number.
+			if (
+				(marks &
+					~(
+						TMF_OPTIONAL |
+						TMF_READONLY |
+						TMF_METHOD |
+						TMF_GETTER |
+						TMF_SETTER
+					)) !==
+					0 ||
+				!/^[A-Za-z_$][\w$]*$/u.test(name)
+			) {
+				return null;
+			}
+
+			keys.push(buffer.stringLiteral(name));
+		}
+
+		return keys;
 	}
 
 	/**
@@ -13469,7 +13695,14 @@ export class Types<TNode extends number = number> {
 		 * was rendered by its name above.
 		 */
 		if ((shape & TYS_DEFERRED) !== 0) {
-			return this.#renderSource(type);
+			// One made here holds the two types an indexed access is of.
+			return buffer.typeField(type, TY_NODE) === 0 &&
+				buffer.typeField(type, TY_DATA0) !== TYPE_NONE
+				? `${this.#render(buffer.typeField(type, TY_DATA0), depth - 1)}[${this.#render(
+						buffer.typeField(type, TY_DATA1),
+						depth - 1,
+					)}]`
+				: this.#renderSource(type);
 		}
 
 		/*

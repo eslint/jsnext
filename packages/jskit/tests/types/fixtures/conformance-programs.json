@@ -3407,5 +3407,14 @@
   },
   {
     "main.ts": "declare const text: string;\nconst a = { [text]: 1, c: (a: string) => 2, e: (...a: number[]) => 3 };\nconst b = { [text]: 1, c: (a: number) => 2, e: (x?: number, ...a: number[]) => 3 };\nconst c = { [text]: 1, e: (...a: number[]) => 3, f: (x: number, ...b: number[]) => 4 };\nconst d = { [text]: 1, c: () => 'x', e: (...a: number[]) => 3 };\na; b; c; d; a[text]; b[text]; c[text]; d[text];"
+  },
+  {
+    "main.ts": "class K<A> { n<U extends keyof A>(k: U): A[U] { return null!; } m(k: keyof A): A[keyof A] { return null!; } p!: keyof A; r!: A[keyof A][]; o!: { v: keyof A }; s!: A[\"x\"] }\ndeclare const k: K<{ x: 1 }>;\nk.n; k.m; k.p; k.r; k.o; k.s; export {};"
+  },
+  {
+    "main.ts": "interface G<A> { p: keyof A; n<U extends keyof A>(k: U): A[U]; f: (k: keyof A) => void }\ndeclare const g: G<{ x: 1; y: \"s\"; m(): void }>;\ndeclare const s: G<{ [key: string]: 1 }>;\ndeclare const n: G<{ [index: number]: 1; a: 2 }>;\ndeclare const e: G<{}>;\ng.p; g.n; g.f; s.p; n.p; e.p; export {};"
+  },
+  {
+    "main.ts": "type O = { a: string };\ninterface I { a: 1 }\nclass K<A> { p!: keyof A; q!: A[keyof A]; n<U extends keyof A>(k: U): A[U] { return null!; }; w!: A extends string ? 1 : 2 }\ndeclare const o: K<O>; declare const i: K<I>; declare const s: K<string>;\ndeclare const d: K<{ 0: 1 }>; declare const h: K<{ \"a-b\": 1 }>;\ndeclare const u: K<{ x?: 1 }>; declare const t: K<{ x: 1; y: 2 }>;\no.p; o.n; i.p; i.q; s.p; d.p; h.p; u.q; t.q; t.w; export {};"
   }
 ]

@@ -43,12 +43,14 @@ import {
 	TYF_TEMPLATE_LITERAL,
 	TYF_TYPE_PARAMETER,
 	TYF_UNION,
+	TYF_UNKNOWN,
 	TYPES_H_STRING_COUNT,
 	TYPE_INTRINSIC_COUNT,
 	TYPE_UNDEFINED,
 	TYPE_SYMBOL_WORDS,
 	TYPE_WORDS,
 	TYO_LIB,
+	TYS_DEFERRED,
 	TYS_FUNCTION,
 	TYS_OVERLOADED,
 	TYS_PREDICATE,
@@ -121,6 +123,9 @@ export class TypesOverlay extends TypesBufferReader {
 
 	/** The made number literal types, by the text of the number. */
 	readonly #numberLiterals = new Map<string, number>();
+
+	/** The made string literal types, by the text of the string. */
+	readonly #stringLiterals = new Map<string, number>();
 
 	/** The mounted buffers, whose strings are read where they are. */
 	readonly #mounted: TypesBufferReader[] = [];
@@ -924,6 +929,66 @@ export class TypesOverlay extends TypesBufferReader {
 		this.#madeStrings.push(text);
 		this.#records.push(TYF_NUMBER_LITERAL, 0, 0, made, 0, 0, 0, 0);
 		this.#numberLiterals.set(text, type);
+
+		return type;
+	}
+
+	/**
+	 * The type of one string, made the first time it is asked for: what
+	 * the walk writes for the literal in a file that writes it, for a
+	 * file that may not.
+	 * @param text The string's value, `x` for `"x"`.
+	 * @returns The literal's type ID, the same for the same text.
+	 */
+	stringLiteral(text: string): number {
+		const known = this.#stringLiterals.get(text);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		const made = MADE_BASE + this.#madeStrings.length;
+		const type = this.typeCount + this.#records.length / TYPE_WORDS;
+
+		// A string with no symbol behind it, numbered as the symbols are.
+		this.#madeSymbols.push(made, 0, 0, 0, 0);
+		this.#madeStrings.push(text);
+		this.#records.push(TYF_STRING_LITERAL, 0, 0, made, 0, 0, 0, 0);
+		this.#stringLiterals.set(text, type);
+
+		return type;
+	}
+
+	/**
+	 * An indexed access type of two types, made the first time it is
+	 * asked for: the `{ x: 1 }[U]` an `A[U]` is once `A` is
+	 * `{ x: 1 }`. It is a type the analysis reads past, as the one the
+	 * program wrote is, with no node: the two types are in its record.
+	 * @param object The ID of the type that is read from.
+	 * @param index The ID of the type it is read by.
+	 * @returns The type's ID, the same for the same two.
+	 */
+	indexed(object: number, index: number): number {
+		const key = `${object}[${index}`;
+		const known = this.#derived.get(key);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		const type = this.typeCount + this.#records.length / TYPE_WORDS;
+
+		this.#records.push(
+			TYF_UNKNOWN,
+			TYS_DEFERRED,
+			0,
+			object,
+			index,
+			0,
+			0,
+			0,
+		);
+		this.#derived.set(key, type);
 
 		return type;
 	}

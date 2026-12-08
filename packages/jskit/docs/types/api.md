@@ -623,8 +623,18 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       has the argument written there too,
       `<U extends string>(u: U, a: string) => U` for the `con` of an
       `S<string>` declared `con<U extends A>(u: U, a: A): U`. A
+      parameter under `keyof` or in an indexed access is replaced
+      where the argument is a type literal written in place:
+      `keyof A` is `"x"` for a `K<{ x: 1 }>`, each key in the order
+      it is written and `string | number` for a string index
+      signature, `A["x"]` and `A[keyof A]` are `1`, and `A[U]`, for
+      a method's own `U extends keyof A`, is `{ x: 1 }[U]` with `U`
+      extending `"x"`. The keys of a name, an interface, or a
+      primitive, a key that is no plain name, and an access by more
+      than one key or of an optional member are left as declared. A
       type the queries do not write out with the argument — such a
-      signature, an intersection — is answered as declared.
+      signature, an intersection, a conditional type — is answered
+      as declared.
       A primitive has the members of the
       interface the standard library boxes it as: `toUpperCase` on a
       `string`, a string literal, or a template literal type answers

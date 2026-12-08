@@ -372,6 +372,93 @@ s.con; s.two; s.keep; s.cb; s.hof; s.ov; k.m; export {};`;
 		]);
 	});
 
+	it("writes the type arguments under keyof and into an indexed access", () => {
+		/**
+		 * What `getPropertyTypeId()` answers for each member read.
+		 * @param code The program.
+		 * @returns Each answer, rendered.
+		 */
+		const named = (code: string): string[] =>
+			typed(code).map(text => text.split(" / ")[1]);
+
+		expect(
+			named(`class K<A> { n<U extends keyof A>(k: U): A[U] { return null!; } m(k: keyof A): A[keyof A] { return null!; } p!: keyof A; r!: A[keyof A][]; o!: { v: keyof A }; s!: A["x"] }
+declare const k: K<{ x: 1 }>;
+k.n; k.m; k.p; k.r; k.o; k.s; export {};`),
+		).toEqual([
+			"(U) => { x: 1 }[U]",
+			'("x") => 1',
+			'"x"',
+			"1[]",
+			'{ v: "x" }',
+			"1",
+		]);
+
+		// Each key in the order it is written, and an index signature's.
+		expect(
+			named(`interface G<A> { p: keyof A; n<U extends keyof A>(k: U): A[U]; f: (k: keyof A) => void }
+declare const g: G<{ x: 1; y: "s"; m(): void }>;
+declare const s: G<{ [key: string]: 1 }>;
+declare const n: G<{ [index: number]: 1; a: 2 }>;
+declare const e: G<{}>;
+g.p; g.n; g.f; s.p; n.p; e.p; export {};`),
+		).toEqual([
+			'"x" | "y" | "m"',
+			'(U) => { x: 1; y: "s"; m: () => void }[U]',
+			'("x" | "y" | "m") => void',
+			"string | number",
+			'number | "a"',
+			"never",
+		]);
+
+		// What the method's own type parameter extends is the keys.
+		const code = `class K<A> { n<U extends keyof A>(k: U): A[U] { return null!; } }
+declare const k: K<{ x: 1; y: 2 }>;
+k.n; export {};`;
+		const parsed = parse(code, { source: true });
+		const queries = new Types(
+			inferTypes(parsed, analyze(parsed, { sourceType: "module" })),
+			parsed,
+		);
+		const read = toAST(parsed).body[2] as unknown as {
+			expression: { object: never };
+		};
+		const [signature] = queries.callSignaturesById(
+			queries.getPropertyTypeId(read.expression.object, "n"),
+		);
+		const [parameter] = queries.parameterTypeIdsById(signature);
+
+		expect(
+			queries.typeToStringById(queries.constrainedTypeIdById(parameter)),
+		).toBe('"x" | "y"');
+	});
+
+	it("leaves keyof as it is written where the keys are not all in a literal", () => {
+		const named = (code: string): string[] =>
+			typed(code).map(text => text.split(" / ")[1]);
+
+		expect(
+			named(`type O = { a: string };
+interface I { a: 1 }
+class K<A> { p!: keyof A; q!: A[keyof A]; n<U extends keyof A>(k: U): A[U] { return null!; }; w!: A extends string ? 1 : 2 }
+declare const o: K<O>; declare const i: K<I>; declare const s: K<string>;
+declare const d: K<{ 0: 1 }>; declare const h: K<{ "a-b": 1 }>;
+declare const u: K<{ x?: 1 }>; declare const t: K<{ x: 1; y: 2 }>;
+o.p; o.n; i.p; i.q; s.p; d.p; h.p; u.q; t.q; t.w; export {};`),
+		).toEqual([
+			"keyof A",
+			"(U) => A[U]",
+			"keyof A",
+			"A[keyof A]",
+			"keyof A",
+			"keyof A",
+			"keyof A",
+			"A[keyof A]",
+			"A[keyof A]",
+			"A extends string ? 1 : 2",
+		]);
+	});
+
 	it("answers a member of a name with type parameters by name", () => {
 		expect(
 			typed(`class X<T, U> { a!: T }
