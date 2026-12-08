@@ -32720,7 +32720,9 @@ export class TypesWalker {
 	 * is the function again. So is a type predicate there, and any
 	 * other use of one produces the plain value, a boolean or nothing:
 	 * the checker infers what the function returns, and what it
-	 * asserts is no part of that.
+	 * asserts is no part of that. With a `this` parameter every use
+	 * is such a one, `bind` of `this` alone too, which drops the
+	 * parameter and so is no longer the function as it was.
 	 *
 	 * It answers for a function whose return type is in hand, and only
 	 * where the three are the library's: not for a function a namespace
@@ -32823,7 +32825,7 @@ export class TypesWalker {
 		if (
 			(skip !== 0 && (fn !== whole || size === 0)) ||
 			(own.length !== 0 && !again) ||
-			(predicate && !again && (skip !== 0 || fn !== whole))
+			(predicate && !again && fn !== whole)
 		) {
 			return TYPE_NONE;
 		}
@@ -32880,12 +32882,37 @@ export class TypesWalker {
 
 		for (let i = skip; i < count; i++) {
 			const marker = this.#parameterMarker(fn, i);
-			const type = builder.poolItem(pool, i);
+			let type = builder.poolItem(pool, i);
 
 			if (marker !== PARAMETER_REST || bound === 0) {
 				types.push(type);
 				marks.push(marker);
 				continue;
+			}
+
+			// An array or a tuple behind a name is written as what it is.
+			for (let hop = 0; hop < INTERSECTION_NAME_DEPTH; hop++) {
+				if (
+					type < TYPE_INTRINSIC_COUNT ||
+					builder.typeField(type, TY_SHAPE) !== TYS_REFERENCE ||
+					builder.typeField(type, TY_DATA0) !== 0
+				) {
+					break;
+				}
+
+				const target = builder.symbolField(
+					builder.typeField(type, TY_SYMBOL) - 1,
+					SY_TARGET,
+				);
+
+				if (
+					target === 0 ||
+					this.#aliasParameters(target - 1).length > 0
+				) {
+					return TYPE_NONE;
+				}
+
+				type = this.#declaredAhead(target - 1);
 			}
 
 			if (

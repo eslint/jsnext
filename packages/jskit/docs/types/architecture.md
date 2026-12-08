@@ -1185,8 +1185,12 @@ x: string)` adds `x` to the class's member run where the constructor
   an argument too many has no type. A read-only array written in
   place is written as one that is not, as the checker writes it. A
   tuple with a rest element has no type, and neither has a read-only
-  tuple, or an array or a tuple behind a name. Nor has a call where an
-  argument is a spread. A `this`
+  tuple. An array or a tuple behind a name, `...rest: Nums` for a
+  `type Nums = number[]`, is read as what the name stands for,
+  through any number of such names, where none takes type arguments
+  and the last is an alias: `z.bind(null, "a")` is a function of
+  `number[]`, as the checker writes it. Nor has a call a type where
+  an argument is a spread. A `this`
   parameter is the first argument's to fill: it is none of the
   parameters `bind` leaves and none `call` passes, whatever the
   argument is. Of an
@@ -1206,9 +1210,12 @@ x: string)` adds `x` to the class's member run where the constructor
   produces the plain value, since the checker infers what the
   function returns and what it asserts is no part of that:
   `pred.call(null, v)` is `boolean`, `pred.bind(null, v)` is
-  `() => boolean`, and one that asserts produces `void`. That is
-  declined where the predicate's function has a `this` parameter or
-  is one signature of several. It answers
+  `() => boolean`, and one that asserts produces `void`. With a
+  `this` parameter every use is such a one, `bind` of the `this`
+  alone too: it drops the parameter, so what comes back is no longer
+  the function as it was, and `pt.bind(null)` is
+  `(x: unknown) => boolean`. It is declined where the predicate is
+  one signature of several. It answers
   for a function whose return type is in hand, under the conditions a
   function's other members are read by, and not where a script or the
   file adds to `CallableFunction`. A function is read

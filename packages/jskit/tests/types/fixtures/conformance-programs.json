@@ -2927,5 +2927,18 @@
   {
     "other.d.ts": "export declare class Box { cm(): 1; }\nexport interface Box { cm(a: string): 2 }\ndeclare global { class G { gm(): 1 } interface G { gm(a: string): 2 } }\n",
     "main.ts": "import { Box } from './other';\ndeclare const b: Box; declare const g: G;\nb.cm; b.cm('x'); g.gm; g.gm('x');\n"
+  },
+  {
+    "main.ts": "type Nums = number[];\ntype Pair = [number, string];\ninterface Arr extends Array<number> {}\ndeclare function z(a: string, ...rest: Nums): 2;\ndeclare function p(a: string, ...rest: Pair): 3;\ndeclare function r(a: string, ...rest: readonly number[]): 4;\ndeclare function ra(a: string, ...rest: ReadonlyArray<number>): 5;\ndeclare function g(a: string, ...rest: Array<number>): 6;\nz.bind(null, 'a'); z.bind(null); z.bind(null, 'a', 1); p.bind(null, 'a'); p.bind(null, 'a', 1); r.bind(null, 'a'); ra.bind(null, 'a'); g.bind(null, 'a'); g.bind(null, 'a', 1);\nz.call(null, 'a', 1); z.apply(null, ['a', 1]);\nexport {};"
+  },
+  {
+    "main.ts": "declare function pt(this: void, x: unknown): x is string;\ndeclare function pn(this: { k: 1 }, x: unknown): x is number;\ndeclare function as(this: void, x: unknown): asserts x is string;\npt.call(null, 1); pt.call(undefined, 1); pt.apply(null, [1]); pt.bind(null); pt.bind(null, 1); pn.call({ k: 1 }, 1); pn.apply({ k: 1 }, [1]); pn.bind({ k: 1 }); pn.bind({ k: 1 }, 2); as.call(undefined, 1); as.bind(undefined);\nexport {};"
+  },
+  {
+    "other.ts": "export type Far = number[];\n",
+    "main.ts": "import { Far } from './other';\ndeclare function a(x: string, ...rest: Chain): 1;\ntype Chain = Mid; type Mid = boolean[];\ntype RO = readonly string[]; type ROT = readonly [number, string]; type Opt = [number, string?]; type Var = [number, ...string[]]; type U = [1] | [2, 3]; type G<T> = T[]; type Named = [first: number, second: string];\ninterface Arr extends Array<number> {}\ndeclare function b(x: string, ...rest: RO): 2;\ndeclare function c(x: string, ...rest: ROT): 3;\ndeclare function d(x: string, ...rest: Opt): 4;\ndeclare function e(x: string, ...rest: Var): 5;\ndeclare function f(x: string, ...rest: U): 6;\ndeclare function g(x: string, ...rest: G<number>): 7;\ndeclare function h(x: string, ...rest: Far): 8;\ndeclare function i(x: string, ...rest: Arr): 9;\ndeclare function j(x: string, ...rest: Named): 10;\ndeclare function k(...rest: Named): 11;\na.bind(null, 'a'); b.bind(null, 'a'); c.bind(null, 'a'); d.bind(null, 'a'); d.bind(null, 'a', 1); e.bind(null, 'a'); f.bind(null, 'a'); g.bind(null, 'a'); h.bind(null, 'a'); i.bind(null, 'a'); j.bind(null, 'a'); j.bind(null, 'a', 1); k.bind(null, 1); k.bind(null, 1, 'x', 2);\n"
+  },
+  {
+    "main.ts": "class K { is(this: K, x: unknown): x is string { return true; } me(): this is K { return true; } }\ndeclare const k: K;\nk.is.call(k, 1); k.is.bind(k); k.me.call(k); k.me.bind(k);\ndeclare function ov(this: void, x: unknown): x is string;\ndeclare function ov(this: void, x: unknown, y: number): x is number;\nov.call(undefined, 1); ov.bind(undefined);\ndeclare function gp<T>(this: void, x: T): x is T & string;\ngp.call(undefined, 1); gp.bind(undefined);\nconst arrow = (x: unknown): x is string => true;\narrow.call(null, 1); arrow.bind(null, 1);\nfunction pt(this: void, x: unknown): x is string { return true; }\npt.bind(null).call(null, 1); pt.call(); pt.bind();\nexport {};"
   }
 ]

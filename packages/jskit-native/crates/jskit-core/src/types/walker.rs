@@ -20231,7 +20231,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         if (skip != 0 && (function != whole || size == 0))
             || (!own.is_empty() && !again)
-            || (predicate && !again && (skip != 0 || function != whole))
+            || (predicate && !again && function != whole)
         {
             return TYPE_NONE;
         }
@@ -20288,12 +20288,31 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         for i in skip..count {
             let marker = self.parameter_marker(function, i);
-            let type_id = self.builder.pool_item(pool, i);
+            let mut type_id = self.builder.pool_item(pool, i);
 
             if marker != PARAMETER_REST || bound == 0 {
                 types.push(type_id);
                 marks.push(marker);
                 continue;
+            }
+
+            // An array or a tuple behind a name is written as what it is.
+            for _ in 0..INTERSECTION_NAME_DEPTH {
+                if type_id < TYPE_INTRINSIC_COUNT
+                    || self.builder.type_field(type_id, TY_SHAPE) != TYS_REFERENCE
+                    || self.builder.type_field(type_id, TY_DATA0) != 0
+                {
+                    break;
+                }
+
+                let symbol = self.builder.type_field(type_id, TY_SYMBOL);
+                let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
+
+                if target == 0 || !self.alias_parameters(target - 1).is_empty() {
+                    return TYPE_NONE;
+                }
+
+                type_id = self.declared_ahead(target - 1);
             }
 
             if type_id < TYPE_INTRINSIC_COUNT
