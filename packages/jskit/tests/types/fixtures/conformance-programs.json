@@ -2483,5 +2483,44 @@
   },
   {
     "main.ts": "export {};\nclass D<T, U = boolean> { m(a: T): 1 { return 1; } }\ninterface D<U, T = bigint> { m(a: U, b: T): 2; d: T; e: U }\ndeclare const d: D<string>;\nd; d.m; d.d; d.e;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare function f(a: 'a'): 1;\ndeclare function f(a: string): 2;\ndeclare const s: string; declare const l: 'a'; declare const u: 'a' | 'b';\nf('a'); f('b'); f(s); f(l); f(u); f;\ndeclare function g(a: 1, b: string): 1;\ndeclare function g(a: number, b: 'x'): 2;\ndeclare function g(a: number, b: string): 3;\ng(1, 'y'); g(2, 'x'); g(2, 'y'); g(1, 'x');\n"
+  },
+  {
+    "a.ts": "function f(a: 'a'): 1;\nfunction f(a: any): any { return 1; }\n",
+    "b.ts": "declare function f(a: string): 2;\n",
+    "main.ts": "declare const s: string;\nf('a'); f('b'); f(s); f;\n"
+  },
+  {
+    "a.d.ts": "declare function f(a: 'a'): 1;\n",
+    "b.d.ts": "declare function f(a: string): 2;\n",
+    "main.ts": "export {};\ndeclare const s: string; declare const l: 'a';\nf('a'); f('b'); f(s); f(l); f;\n"
+  },
+  {
+    "a.d.ts": "declare function f(a: string): 2;\n",
+    "b.d.ts": "declare function f(a: 'a'): 1;\n",
+    "main.ts": "export {};\ndeclare const s: string;\nf('a'); f('b'); f(s); f;\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare function n(a: 1): 'one';\ndeclare function n(a: 2): 'two';\ndeclare function n(a: number): 'num';\nn(1); n(2); n(3); n(1.0); n(0x1); n(1e0); n(-1); n(+1); n(01 as any); n(1_0); n(10);\ndeclare function m(a: -1): 'neg';\ndeclare function m(a: 0x10): 'hex';\ndeclare function m(a: number): 'num';\nm(-1); m(16); m(0x10); m(1); m(- 1);\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare function b(a: true): 't';\ndeclare function b(a: false): 'f';\ndeclare function b(a: boolean): 'b';\ndeclare const bb: boolean;\nb(true); b(false); b(bb); b(!bb); b(!0);\ndeclare function g(a: 1n): 'one';\ndeclare function g(a: bigint): 'big';\ng(1n); g(2n); g(0x1n); g(-1n);\ndeclare function z(a: null): 'null';\ndeclare function z(a: undefined): 'undef';\ndeclare function z(a: string): 'str';\nz(null); z(undefined); z('a'); z(void 0);\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare function f(a: 'a'): 1;\ndeclare function f(a: string): 2;\nconst c = 'a'; let v = 'a'; const d = 'b'; let w: 'a' = 'a'; let x: 'a' | 'b' = 'a'; const o = { p: 'a' }; const oc = { p: 'a' } as const; declare let s: string;\nf(c); f(v); f(d); f(w); f(x); f(o.p); f(oc.p); f(`a`); f(`b`); f(('a')); f('a' as const); f('a' as string); f('a'!); f('a' satisfies string); f(<'a'>'a');\nif (s === 'a') { f(s); }\nif (v === 'a') { f(v); }\nfunction h(p: 'a', q = 'a', r: 'a' | undefined) { f(p); f(q); f(r!); }\nenum E { A = 'a' } f(E.A);\nf('a', 1 as any); f();\nf(...['a']);\nf('a' + ''); f(c + ''); f(true ? 'a' : 'b'); f(c || 'b');\n"
+  },
+  {
+    "main.ts": "export {};\ninterface I { m(a: 'x'): 1; m(a: string): 2; (a: 'x'): 3; (a: string): 4; new (a: 'x'): Date; new (a: string): RegExp }\ndeclare const i: I;\ni.m('x'); i.m('y'); i('x'); i('y'); new i('x'); new i('y');\nclass K { m(a: 'x'): 1; m(a: string): 2; m(a: any): any { return a; } static s(a: 1): 'a'; static s(a: number): 'b'; static s(a: any): any {} constructor(a: 'x'); constructor(a: number); constructor(a: any) {} }\nnew K('x').m('x'); new K(1).m('z'); K.s(1); K.s(2);\ndeclare function t<T>(a: 'a', b: T): T;\ndeclare function t<T>(a: string, b: T): T[];\nt('a', 1); t('b', 1);\ndeclare function opt(a?: 'a'): 1;\ndeclare function opt(a: string, b?: 1): 2;\nopt(); opt('a'); opt('b'); opt('a', 1); opt('b', 2 as any);\ndeclare function un(a: 'a' | 'b'): 1;\ndeclare function un(a: string): 2;\nun('a'); un('c');\ntype A = 'a';\ndeclare function al(a: A): 1;\ndeclare function al(a: string): 2;\nal('a'); al('b');\ndocument.createElement('div'); document.createElement('zz'); addEventListener('click', e => e);\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare function f(a: 'a'): 1;\ndeclare function f(a: string): 2;\ndeclare function n(a: 1): 'one';\ndeclare function n(a: number): 'num';\ndeclare let s: string; declare let k: number; declare const o: { p: string; q: number }; declare const arr: string[];\ns === 'a' && f(s);\ns === 'a' ? f(s) : f(s);\ns !== 'a' || f(s);\nfunction g1() { if (s !== 'a') return; f(s); }\nswitch (s) { case 'a': f(s); break; default: f(s); }\nif (o.p === 'a') { f(o.p); }\nif (k === 1) { n(k); }\nk === 1 && n(k);\nswitch (k) { case 1: n(k); }\nif ('a' === s) { f(s); }\nif (s == 'a') { f(s); }\nfunction g2(p: string) { if (p === 'a') { f(p); (() => f(p))(); } }\nfunction g3(p: string) { p = 'a'; f(p); }\nlet t = 'x'; t = 'a'; f(t);\nlet m: string; m = 'a'; f(m);\nfor (const e of arr) { if (e === 'a') f(e); }\nif (arr[0] === 'a') f(arr[0]);\nconst c: string = 'a'; f(c);\nif (s === 'a' || s === 'b') { f(s); }\nif (typeof s === 'string') f(s);\nwhile (s === 'a') { f(s); }\ndo { f(s); } while (s !== 'a');\nf(s = 'a'); f(k > 1 ? 'a' : s);\nn(k = 1); n(k++); n(+k); n(k | 0); n(-k);\nfunction g4(this: { p: string }) { if (this.p === 'a') f(this.p); }\nif (s.length === 1) { n(s.length); }\nconst { p } = o; if (p === 'a') f(p);\nf(s as 'a'); f(s!); f((s)); f(s satisfies string);\ntry { if (s !== 'a') throw 0; f(s); } catch {}\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare function f(a: 'a'): 1;\ndeclare function f(a: string): 2;\ndeclare function one(): 1;\ndeclare function ov(a: number): 1;\ndeclare function ov(a: string): 2;\n(() => f('a'))(); (() => one())(); (() => ov(1))(); (() => ov('s'))();\nconst r = () => f('a'); r; r();\nfunction q() { return f('b'); } q; q();\nconst o = { m() { return f('a'); }, p: f('a') }; o.m(); o.p; o;\nlet v = f('a'); v; const w = f('a'); w; const arr = [f('a'), f('b')]; arr;\nfunction g(p: string) { if (p === 'a') { return () => f(p); } return null; } g;\nasync function h() { return f('a'); } h;\nfunction* gen() { yield f('a'); } gen;\nclass C { x = f('a'); m() { return f('b'); } } new C().x; new C().m();\n"
+  },
+  {
+    "main.ts": "export {};\ndeclare function f(a: 'a'): 1;\ndeclare function f(a: string): 2;\ndeclare function n(a: 1): 'one';\ndeclare function n(a: 2): 'two';\ndeclare function n(a: number): 'num';\ndeclare function b(a: true): 't';\ndeclare function b(a: false): 'f';\ndeclare function g(a: 1n): 'one';\ndeclare function g(a: bigint): 'big';\ndeclare function u(a: 'a' | 'b' | undefined): 1;\ndeclare function u(a: string): 2;\ntype A = 'a';\ndeclare function al(a: A): 1;\ndeclare function al(a: string): 2;\ndeclare function opt(a?: 'a'): 1;\ndeclare function opt(a: string): 2;\nconst c = 'a';\nf('a'); f('b'); f(c); n(1); n(2); n(3); n(-1); b(true); b(false); g(1n); g(2n); u('b'); u('c'); al('a'); al('b'); opt('a'); opt('b');\nenum E { A = 1, B = 'x' }\ndeclare function en(a: 1 | E): 1;\ndeclare function en(a: number): 2;\nen(1); en(2);\ndeclare function en2(a: E.B | 'y'): 1;\ndeclare function en2(a: string): 2;\nen2('x'); en2('y');\ndeclare function tp(a: 'a' | `b${string}`): 1;\ndeclare function tp(a: string): 2;\ntp('bz'); tp('c'); tp('a');\ndeclare function gn<T extends 'a'>(a: T): 1;\ndeclare function gn(a: string): 2;\ngn('a'); gn('b');\ndeclare function ob(a: 'a' | { x: 1 }): 1;\ndeclare function ob(a: string): 2;\nob('b'); ob('a');\ndeclare function nu(a: 1 | null): 1;\ndeclare function nu(a: number): 2;\nnu(2); nu(1);\ndeclare function mix(a: 1 | 'a'): 1;\ndeclare function mix(a: number | string): 2;\nmix('a'); mix(2); mix('b'); mix(1);\n"
   }
 ]

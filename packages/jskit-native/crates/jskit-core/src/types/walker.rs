@@ -224,6 +224,33 @@ const PRIMITIVE_KINDS: [(u32, u32); 4] = [
     (TYF_BOOLEAN_LIKE, TYF_BOOLEAN),
 ];
 
+/// The kinds of literal a parameter may be typed as: the flags of a
+/// literal of the kind, of the kind's keyword, and of every type a value
+/// of the kind may be of.
+const LITERAL_KINDS: [(u32, u32, u32); 4] = [
+    (TYF_STRING_LITERAL, TYF_STRING, TYF_STRING_LIKE),
+    (
+        TYF_NUMBER_LITERAL,
+        TYF_NUMBER,
+        TYF_NUMBER | TYF_NUMBER_LITERAL,
+    ),
+    (TYF_BIGINT_LITERAL, TYF_BIGINT, TYF_BIGINT_LIKE),
+    (TYF_BOOLEAN_LITERAL, TYF_BOOLEAN, TYF_BOOLEAN_LIKE),
+];
+
+/// The flags of the types that are told from a literal by their kind
+/// alone: the literals and keywords, `null`, and `undefined`.
+const LITERAL_OTHERS: u32 = TYF_STRING_LITERAL
+    | TYF_STRING
+    | TYF_NUMBER_LITERAL
+    | TYF_NUMBER
+    | TYF_BIGINT_LITERAL
+    | TYF_BIGINT
+    | TYF_BOOLEAN_LITERAL
+    | TYF_BOOLEAN
+    | TYF_NULL
+    | TYF_UNDEFINED;
+
 /// An enum whose values, some or all, are numbers: see `enum_boxes()`.
 const ENUM_BOX_NUMBER: u32 = 1;
 
@@ -15132,9 +15159,122 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         fit
     }
 
-    /// Whether a parameter takes an argument. Four things are judged, and
-    /// everything else — an object against an object, a literal against a
-    /// literal of its kind — is left to the checker:
+    /// Whether a parameter typed as a literal takes an argument that is a
+    /// literal: the same one does, and no other of its kind. An argument
+    /// typed by a keyword is not judged, since the walk may have
+    /// `string` for what the checker has narrowed to `"a"`. A string is
+    /// told from another by what
+    /// it says, and so is `true` from `false`. A number or a bigint is
+    /// the same where it is written the same, and another where both are
+    /// written in plain digits, which say one value one way.
+    ///
+    /// The parameter may be a union, which takes what any constituent
+    /// takes, or a name for either. `FIT_MAYBE` for an argument of no
+    /// such type, a parameter with anything in it but literals and the
+    /// types no value of the argument's kind is of, or two numbers that
+    /// may be one value written two ways.
+    fn literal_fit(&self, arg: u32, parameter: u32) -> u32 {
+        let flags = self.builder.type_field(arg, TY_FLAGS);
+        let Some(kind) = LITERAL_KINDS
+            .iter()
+            .position(|entry| flags == entry.0)
+        else {
+            return FIT_MAYBE;
+        };
+
+        if self.builder.type_field(arg, TY_SHAPE) != 0
+            || self.builder.type_field(arg, TY_SYMBOL) != 0
+        {
+            return FIT_MAYBE;
+        }
+
+        let named = self.aliased_type(parameter);
+
+        if (self.builder.type_field(named, TY_FLAGS) & TYF_UNION) == 0 {
+            return self.literal_takes(arg, named, kind);
+        }
+
+        let pool = self.builder.type_field(named, TY_DATA0);
+        let mut fit = FIT_NO;
+
+        for i in 0..self.builder.pool_count(pool) {
+            let part = self.builder.pool_item(pool, i);
+            let one = self.literal_takes(arg, part, kind);
+
+            if one == FIT_YES {
+                return FIT_YES;
+            }
+
+            // A type of another kind takes no value of this one.
+            if one == FIT_MAYBE {
+                let other = self.builder.type_field(part, TY_FLAGS);
+
+                if other == 0
+                    || (other & !LITERAL_OTHERS) != 0
+                    || (other & LITERAL_KINDS[kind].2) != 0
+                    || self.builder.type_field(part, TY_SHAPE) != 0
+                    || self.builder.type_field(part, TY_SYMBOL) != 0
+                {
+                    fit = FIT_MAYBE;
+                }
+            }
+        }
+
+        fit
+    }
+
+    /// Whether one literal type takes an argument, as `literal_fit()`
+    /// judges it. `kind` is where in `LITERAL_KINDS` the argument's kind
+    /// is. `FIT_MAYBE` for a parameter that is no literal of that kind.
+    fn literal_takes(&self, arg: u32, parameter: u32, kind: usize) -> u32 {
+        let literal = LITERAL_KINDS[kind].0;
+
+        if self.builder.type_field(parameter, TY_FLAGS) != literal
+            || self.builder.type_field(parameter, TY_SHAPE) != 0
+            || self.builder.type_field(parameter, TY_SYMBOL) != 0
+        {
+            return FIT_MAYBE;
+        }
+
+        if arg == parameter {
+            return FIT_YES;
+        }
+
+        if literal == TYF_STRING_LITERAL || literal == TYF_BOOLEAN_LITERAL {
+            return FIT_NO;
+        }
+
+        if self.is_plain_digits(arg, literal) && self.is_plain_digits(parameter, literal) {
+            FIT_NO
+        } else {
+            FIT_MAYBE
+        }
+    }
+
+    /// Whether a number or a bigint literal type is written in decimal
+    /// digits alone, with no leading zero: `10` and `10n`, and not
+    /// `1e1`, `0xa`, `1_0`, or `10.0`.
+    fn is_plain_digits(&self, type_id: u32, flags: u32) -> bool {
+        let text = self.builder.string_at(self.builder.type_field(type_id, TY_DATA0));
+        let size = if flags == TYF_BIGINT_LITERAL {
+            text.len().saturating_sub(1)
+        } else {
+            text.len()
+        };
+
+        if size < 1 || (size > 1 && text[0] == 48) {
+            return false;
+        }
+
+        text[..size].iter().all(|unit| (48..=57).contains(unit))
+    }
+
+    /// Whether a parameter takes an argument. Five things are judged, and
+    /// everything else — an object against an object — is left to the
+    /// checker:
+    ///
+    /// - a parameter typed as a literal takes the same literal and no
+    ///   other of its kind, as `literal_fit()` tells them;
     ///
     /// - a parameter that is the signature's own type parameter, with no
     ///   constraint, takes anything;
@@ -15160,6 +15300,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         let flags = self.builder.type_field(arg, TY_FLAGS);
+        let literal = if parameter == TYPE_NONE {
+            FIT_MAYBE
+        } else {
+            self.literal_fit(arg, parameter)
+        };
+
+        if literal != FIT_MAYBE {
+            return literal;
+        }
 
         // `null` and `undefined` fit a union that names them.
         if (arg == TYPE_NULL || arg == TYPE_UNDEFINED)

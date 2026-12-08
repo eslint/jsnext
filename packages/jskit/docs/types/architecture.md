@@ -3697,6 +3697,17 @@ working as designed.
    boolean, literal or not: one certainly fits a parameter of its own
    keyword type, `any`, or `unknown`, alone or inside a union, and
    certainly does not fit a parameter made only of other primitives.
+   A literal is weighed against a parameter typed as a literal of its
+   kind, which the checker tries first: the same one certainly fits,
+   and another certainly does not, so `f("b")` passes a
+   `f(a: "a"): 1` for the `f(a: string): 2` after it. A string is
+   told from another by what it says, and a number or a bigint by how
+   it is written, where both are plain digits — `1` may be `1.0` or
+   `0x1`. A union of literals takes what any of them takes, with
+   `null`, `undefined`, and the keywords of other kinds beside them,
+   and so does a name for one. An argument typed by a keyword is not
+   weighed against a literal: the walk may have `string` for what
+   the checker has narrowed to `"a"`.
    Three more things are certain. A parameter that is the signature's own
    type parameter, with no constraint, takes any argument. An object type
    written out member by member fits a parameter that is a string index

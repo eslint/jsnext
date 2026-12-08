@@ -813,6 +813,43 @@ const PRIMITIVE_KINDS = [
 ];
 
 /**
+ * The kinds of literal a parameter may be typed as, three entries each:
+ * the flags of a literal of the kind, of the kind's keyword, and of
+ * every type a value of the kind may be of. The keyword's are there to
+ * keep the entries of a kind together.
+ */
+const LITERAL_KINDS = [
+	TYF_STRING_LITERAL,
+	TYF_STRING,
+	TYF_STRING_LIKE,
+	TYF_NUMBER_LITERAL,
+	TYF_NUMBER,
+	TYF_NUMBER | TYF_NUMBER_LITERAL,
+	TYF_BIGINT_LITERAL,
+	TYF_BIGINT,
+	TYF_BIGINT_LIKE,
+	TYF_BOOLEAN_LITERAL,
+	TYF_BOOLEAN,
+	TYF_BOOLEAN_LIKE,
+];
+
+/**
+ * The flags of the types that are told from a literal by their kind
+ * alone: the literals and keywords, `null`, and `undefined`.
+ */
+const LITERAL_OTHERS =
+	TYF_STRING_LITERAL |
+	TYF_STRING |
+	TYF_NUMBER_LITERAL |
+	TYF_NUMBER |
+	TYF_BIGINT_LITERAL |
+	TYF_BIGINT |
+	TYF_BOOLEAN_LITERAL |
+	TYF_BOOLEAN |
+	TYF_NULL |
+	TYF_UNDEFINED;
+
+/**
  * One block of a namespace that several blocks declare, and what all of
  * them export between them: a name read inside any one of them may be
  * what another exports.
@@ -17916,10 +17953,12 @@ export class TypesWalker {
 	}
 
 	/**
-	 * Whether a parameter takes an argument. Four things are judged, and
-	 * everything else — an object against an object, a literal against a
-	 * literal of its kind — is left to the checker:
+	 * Whether a parameter takes an argument. Five things are judged, and
+	 * everything else — an object against an object — is left to the
+	 * checker:
 	 *
+	 * - a parameter typed as a literal takes the same literal and no
+	 *   other of its kind, as `#literalFit()` tells them;
 	 * - a parameter that is the signature's own type parameter, with no
 	 *   constraint, takes anything;
 	 * - an argument that is a string, number, bigint, or boolean certainly
@@ -17950,6 +17989,14 @@ export class TypesWalker {
 		}
 
 		const flags = builder.typeField(arg, TY_FLAGS);
+		const literal =
+			parameter === TYPE_NONE
+				? FIT_MAYBE
+				: this.#literalFit(arg, parameter);
+
+		if (literal !== FIT_MAYBE) {
+			return literal;
+		}
 
 		// `null` and `undefined` fit a union that names them.
 		if (
@@ -18020,6 +18067,145 @@ export class TypesWalker {
 		return this.#indexedBy(parameter, own) !== -1 && this.#isListed(arg)
 			? FIT_YES
 			: FIT_MAYBE;
+	}
+
+	/**
+	 * Whether a parameter typed as a literal takes an argument that is a
+	 * literal: the same one does, and no other of its kind. An argument
+	 * typed by a keyword is not judged, since the walk may have
+	 * `string` for what the checker has narrowed to `"a"`. A string is
+	 * told from another by what
+	 * it says, and so is `true` from `false`. A number or a bigint is
+	 * the same where it is written the same, and another where both are
+	 * written in plain digits, which say one value one way.
+	 *
+	 * The parameter may be a union, which takes what any constituent
+	 * takes, or a name for either.
+	 * @param arg The argument's type ID.
+	 * @param parameter The parameter's type ID.
+	 * @returns `FIT_YES` or `FIT_NO`, and `FIT_MAYBE` for an argument
+	 *      of no such type, a parameter with anything in it but literals
+	 *      and the types no value of the argument's kind is of, or two
+	 *      numbers that may be one value written two ways.
+	 */
+	#literalFit(arg: number, parameter: number): number {
+		const builder = this.#builder;
+		const flags = builder.typeField(arg, TY_FLAGS);
+		let kind = -1;
+
+		for (let i = 0; i < LITERAL_KINDS.length; i += 3) {
+			if (flags === LITERAL_KINDS[i]) {
+				kind = i;
+			}
+		}
+
+		if (
+			kind === -1 ||
+			builder.typeField(arg, TY_SHAPE) !== 0 ||
+			builder.typeField(arg, TY_SYMBOL) !== 0
+		) {
+			return FIT_MAYBE;
+		}
+
+		const named = this.#aliasedType(parameter);
+
+		if ((builder.typeField(named, TY_FLAGS) & TYF_UNION) === 0) {
+			return this.#literalTakes(arg, named, kind);
+		}
+
+		const pool = builder.typeField(named, TY_DATA0);
+		const count = builder.poolCount(pool);
+		let fit = FIT_NO;
+
+		for (let i = 0; i < count; i++) {
+			const part = builder.poolItem(pool, i);
+			const one = this.#literalTakes(arg, part, kind);
+
+			if (one === FIT_YES) {
+				return FIT_YES;
+			}
+
+			// A type of another kind takes no value of this one.
+			if (one === FIT_MAYBE) {
+				const other = builder.typeField(part, TY_FLAGS);
+
+				if (
+					other === 0 ||
+					(other & ~LITERAL_OTHERS) !== 0 ||
+					(other & LITERAL_KINDS[kind + 2]) !== 0 ||
+					builder.typeField(part, TY_SHAPE) !== 0 ||
+					builder.typeField(part, TY_SYMBOL) !== 0
+				) {
+					fit = FIT_MAYBE;
+				}
+			}
+		}
+
+		return fit;
+	}
+
+	/**
+	 * Whether one literal type takes an argument, as `#literalFit()`
+	 * judges it.
+	 * @param arg The argument's type ID, a literal's.
+	 * @param parameter The type ID of the parameter or one constituent.
+	 * @param kind Where in `LITERAL_KINDS` the argument's kind is.
+	 * @returns `FIT_YES`, `FIT_NO`, or `FIT_MAYBE` for a parameter
+	 *      that is no literal of the argument's kind.
+	 */
+	#literalTakes(arg: number, parameter: number, kind: number): number {
+		const builder = this.#builder;
+		const literal = LITERAL_KINDS[kind];
+
+		if (
+			builder.typeField(parameter, TY_FLAGS) !== literal ||
+			builder.typeField(parameter, TY_SHAPE) !== 0 ||
+			builder.typeField(parameter, TY_SYMBOL) !== 0
+		) {
+			return FIT_MAYBE;
+		}
+
+		if (arg === parameter) {
+			return FIT_YES;
+		}
+
+		if (literal === TYF_STRING_LITERAL || literal === TYF_BOOLEAN_LITERAL) {
+			return FIT_NO;
+		}
+
+		return this.#isPlainDigits(arg, literal) &&
+			this.#isPlainDigits(parameter, literal)
+			? FIT_NO
+			: FIT_MAYBE;
+	}
+
+	/**
+	 * Whether a number or a bigint literal type is written in decimal
+	 * digits alone, with no leading zero: `10` and `10n`, and not
+	 * `1e1`, `0xa`, `1_0`, or `10.0`.
+	 * @param type The literal type's ID.
+	 * @param flags Its flags.
+	 * @returns `true` when it is.
+	 */
+	#isPlainDigits(type: number, flags: number): boolean {
+		const builder = this.#builder;
+		const text = builder.stringAt(builder.typeField(type, TY_DATA0));
+		const size =
+			flags === TYF_BIGINT_LITERAL ? text.length - 1 : text.length;
+
+		if (size < 1 || (size > 1 && text.charCodeAt(0) === 48)) {
+			return false;
+		}
+
+		for (let i = 0; i < size; i++) {
+			const unit = text.charCodeAt(i);
+
+			if (unit < 48 || unit > 57) {
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	/**

@@ -1093,10 +1093,70 @@ declare function q(x: E): 1;
 declare function q(x: number): 2;
 declare function r(x: 1): 1;
 declare function r(x: number): 2;
+declare const n: number;
 o(1);
 q(1);
-r(1);`),
-		).toEqual([null, null, null]);
+r(n);
+r(1.0);
+r(0x1);`),
+		).toEqual([null, null, null, null, null]);
+	});
+
+	it("tells a literal argument from a parameter typed as another", () => {
+		expect(
+			callTypes(`declare function f(a: "a"): 1;
+declare function f(a: string): 2;
+declare function n(a: 1): "one";
+declare function n(a: 2): "two";
+declare function n(a: number): "num";
+declare function b(a: true): "t";
+declare function b(a: false): "f";
+declare function g(a: 1n): "one";
+declare function g(a: bigint): "big";
+declare function u(a: "a" | "b" | undefined): 1;
+declare function u(a: string): 2;
+type A = "a";
+declare function al(a: A): 1;
+declare function al(a: string): 2;
+declare function opt(a?: "a"): 1;
+declare function opt(a: string): 2;
+const c = "a";
+f("a");
+f("b");
+f(c);
+n(1);
+n(2);
+n(3);
+n(-1);
+b(true);
+b(false);
+g(1n);
+g(2n);
+u("b");
+u("c");
+al("a");
+al("b");
+opt("a");
+opt("b");`),
+		).toEqual([
+			"1",
+			"2",
+			"1",
+			'"one"',
+			'"two"',
+			'"num"',
+			null,
+			'"t"',
+			'"f"',
+			'"one"',
+			'"big"',
+			"1",
+			"2",
+			"1",
+			"2",
+			"1",
+			"2",
+		]);
 	});
 
 	it("takes a signature whose parameter is its own type parameter", () => {

@@ -266,7 +266,7 @@ describe("a method two declarations write, one with a literal parameter", () => 
 			statements(`declare class L { m(x: number): 1 }
 interface L { m(x: 1): 2 }
 declare const l: L; l.m; l.m(1); export {};`),
-		).toEqual(["{ (number): 1; (1): 2; }", "unknown"]);
+		).toEqual(["{ (number): 1; (1): 2; }", "2"]);
 	});
 
 	it("is one method where a script and the file's block write it", () => {

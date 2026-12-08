@@ -840,7 +840,7 @@ describe("a function several scripts declare", () => {
 			'wide(1) => "second"',
 			'wide("s") => "first"',
 			// One with a literal parameter is tried before any, by its text.
-			'lit("x") => unknown',
+			'lit("x") => 1',
 			'lit => { ("x"): 1; (string): 2; }',
 			// A method two declarations of an interface have is overloaded.
 			"i.m(1) => 2",
@@ -849,7 +849,7 @@ describe("a function several scripts declare", () => {
 			'i.n("s") => "one"',
 			// A property two of them have is not.
 			"i.p => unknown",
-			'i.q("k") => unknown',
+			'i.q("k") => 1',
 			'gg.m("a") => string',
 			'gg.m("a", "b") => string[]',
 			// So is a method a script adds to one the library declares.

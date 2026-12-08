@@ -131,7 +131,7 @@ describe("a function several scripts declare in one module", () => {
 				`declare module "pkg" { function lit(a: 1): 1; }`,
 				`declare module "pkg" { function lit(a: 2): 2; }`,
 			]),
-		).toEqual(["{ (1): 1; (2): 2; }", "unknown"]);
+		).toEqual(["{ (1): 1; (2): 2; }", "1"]);
 	});
 
 	it("is not joined with anything but a function", () => {

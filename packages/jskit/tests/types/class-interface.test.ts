@@ -410,7 +410,7 @@ class D extends A {} declare const d: D; d.m; d.m("s"); export {};`),
 			types(`declare class L { m(x: number): 1 }
 interface L { m(x: 1): 2 }
 declare const l: L; l.m; l.m(1); export {};`),
-		).toEqual(["{ (number): 1; (1): 2; }", "unknown"]);
+		).toEqual(["{ (number): 1; (1): 2; }", "2"]);
 	});
 
 	it("declines a method beside an accessor", () => {
