@@ -499,8 +499,10 @@ The rules are fixed and conservative. The ones worth knowing:
   each: `[0, ...Over]`, for an `interface Over extends G<number> {}`
   over an `interface G<T> extends Array<T> {}`, is
   `[0, ...number[]]`, the elements being what `#instantiate()` makes
-  of them with the arguments in place. The name spread takes no type
-  parameters itself, and none is left to a default.
+  of them with the arguments in place. The name spread may be given
+  the arguments itself: `[0, ...G<number>]` is `[0, ...number[]]`,
+  `#spreadArray()` handing `#arrayBase()` the declaration and what
+  the reference gives it. No type parameter is left to a default.
   A tuple whose rest element spreads a type parameter is laid
   out when the parameter is replaced: `Wrap<[1, 2]>`, for a
   `type Wrap<T extends unknown[]> = [0, ...T]`, is `[0, 1, 2]`, and so
@@ -516,9 +518,12 @@ The rules are fixed and conservative. The ones worth knowing:
   constituent at a time and hands the tuples to `#union()`, and
   `#isTupleUnion()` is what sends a member read to that union. An
   element the argument may leave out stays one that may be left out:
-  `Wrap<[1, 2?]>` is `[0, 1, 2?]`, with a `length` of `2 | 3`. It
+  `Wrap<[1, 2?]>` is `[0, 1, 2?]`, with a `length` of `2 | 3`. An
+  array in the union is spread as it is, beside the tuples:
+  `Wrap<[1] | string[]>` is `[0, 1] | [0, ...string[]]`. It
   is left with the spread in place where a union holds anything but
-  tuples, or where the elements make an order the checker lays out
+  tuples and arrays, a read-only array among them, or where the
+  elements make an order the checker lays out
   again, as an element that has to be there does after one that may
   be left out.
   Fixed elements may follow the rest in each tuple, so

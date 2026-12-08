@@ -8467,7 +8467,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             // A tuple spread into a tuple is its elements, as when written.
             if self.is_written_tuple(type_id) {
-                let flat = self.respread(type_id, &parts);
+                let flat = self.respread(type_id, &parts, false);
 
                 if flat != TYPE_NONE {
                     return flat;
@@ -11313,7 +11313,30 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         // An interface or a class that extends an array spreads as one.
-        let base = self.array_base(named, MEMBER_LOOKUP_DEPTH, None);
+        let mut base = self.array_base(named, MEMBER_LOOKUP_DEPTH, None);
+
+        // One given type arguments, by what they make of what it extends.
+        if base == TYPE_NONE
+            && self.builder.type_field(named, TY_SHAPE) == TYS_REFERENCE
+            && self.builder.type_field(named, TY_DATA0) != 0
+        {
+            let symbol = self.builder.type_field(named, TY_SYMBOL);
+            let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
+            let declared = if target == 0 {
+                TYPE_NONE
+            } else {
+                self.builder.declared_type(target - 1)
+            };
+
+            if declared >= TYPE_INTRINSIC_COUNT {
+                let pool = self.builder.type_field(named, TY_DATA0);
+                let given: Vec<u32> = (0..self.builder.pool_count(pool))
+                    .map(|i| self.builder.pool_item(pool, i))
+                    .collect();
+
+                base = self.array_base(declared, MEMBER_LOOKUP_DEPTH, Some(&given));
+            }
+        }
 
         if base != TYPE_NONE {
             return self.array_type(base, node, false);
@@ -11484,7 +11507,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// optional element — whose lengths the checker lists in an order
     /// of its own — a union holds anything but tuples, or the elements
     /// come in an order the checker lays out again.
-    fn respread(&mut self, type_id: u32, parts: &[u32]) -> u32 {
+    fn respread(&mut self, type_id: u32, parts: &[u32], member: bool) -> u32 {
         let list = self.tuple_list(type_id);
         let mut elements: Vec<u32> = Vec::new();
         let mut markers: Vec<u32> = Vec::new();
@@ -11514,7 +11537,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 one[i] = self.builder.pool_item(members, j);
 
-                let made = self.respread(type_id, &one);
+                let made = self.respread(type_id, &one, true);
 
                 if made == TYPE_NONE {
                     return TYPE_NONE;
@@ -11546,8 +11569,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let spread = self.aliased_type(part);
 
             if !self.is_written_tuple(spread) {
-                elements.push(part);
+                // An array of a union is a tuple of its own, as it is.
+                let whole = member
+                    && spread >= TYPE_INTRINSIC_COUNT
+                    && self.builder.type_field(spread, TY_FLAGS) == TYF_OBJECT
+                    && self.builder.type_field(spread, TY_SHAPE) == (TYS_REFERENCE | TYS_ARRAY);
+
+                elements.push(if whole { spread } else { part });
                 markers.push(TUPLE_ELEMENT_REST);
+                spreads |= whole;
                 continue;
             }
 

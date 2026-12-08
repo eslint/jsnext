@@ -129,7 +129,7 @@ declare const a: Wrap<[1] | [2, 3?]>;
 declare const b: Wrap<[1?]>;
 declare const c: Opt<[1]>;
 declare const d: Twice<[1, ...string[]]>;
-declare const e: Wrap<[1] | string[]>;
+declare const e: Wrap<[1] | readonly string[]>;
 a[1]; a.length; b[1]; b.length; c[1]; c.length; d[1]; d.length; e[1]; e.length; a[0]; c[0];`),
 		).toEqual([
 			"1 | 2",
@@ -202,6 +202,41 @@ b.all; b.all.length; b.all[2]; k.all.length; k.all[1];`),
 			"1 | 2 | 3",
 			"1 | 2 | undefined",
 		]);
+	});
+
+	it("spreads an array of the union beside the tuples", () => {
+		expect(
+			statements(`type Wrap<T extends unknown[]> = [0, ...T];
+type Mid<T extends unknown[]> = [...T, 9];
+type Strs = string[];
+declare const a: Wrap<[1] | string[]>;
+declare const b: Wrap<string[] | number[]>;
+declare const c: Wrap<[1] | Strs>;
+declare const d: Mid<[1] | string[]>;
+declare const e: Wrap<[1] | [2, 3] | boolean[]>;
+declare const f: Wrap<[1?] | string[]>;
+a[1]; a.length; a[0]; b[1]; b.length; c[1]; d[0]; e[1]; e.length; f[1];`),
+		).toEqual([
+			"string | 1",
+			"number",
+			"0",
+			"string | number",
+			"number",
+			"string | 1",
+			"string | 1 | 9",
+			"boolean | 1 | 2",
+			"number",
+			"string | 1 | undefined",
+		]);
+
+		// Not a read-only array, which makes the whole tuple one, and
+		// not an index one of the tuples does not reach.
+		expect(
+			statements(`type Wrap<T extends readonly unknown[]> = [0, ...T];
+declare const a: Wrap<[1] | readonly string[]>;
+declare const b: Wrap<[1] | string[]>;
+a[1]; a.length; b[2];`),
+		).toEqual(["unknown", "unknown", "unknown"]);
 	});
 
 	it("makes a tuple of each where the argument is a union of tuples", () => {
@@ -358,10 +393,64 @@ interface G2N extends G2<number> {}
 declare const a: [0, ...DD];
 declare const b: [0, ...IN];
 declare const c: [0, ...TN];
-declare const d: [0, ...G<number>];
+declare const d: [0, ...Def];
 declare const e: [0, ...G2N];
 a[1]; b[1]; c[1]; d[1]; e[1];`),
 		).toEqual(new Array(5).fill("unknown"));
+	});
+
+	it("reads them through the arguments the name spread is given", () => {
+		expect(
+			statements(`interface G<T> extends Array<T> {}
+interface H<A, B> extends Array<A | B> {}
+interface R<T> extends ReadonlyArray<T> {}
+interface Two<T> extends G<T[]> {}
+class K<T> extends Array<T> {}
+type A<T> = G<T>;
+declare const a: [0, ...G<number>];
+declare const b: [0, ...H<string, boolean>];
+declare const c: [0, ...R<string>];
+declare const d: [...G<number>, 1];
+declare const e: [0, ...G<number>, 1];
+declare const f: [0, ...Two<number>];
+declare const g: [0, ...K<boolean>];
+declare const h: [0, ...A<string>];
+declare const i: [0, ...G<string | number>];
+a; a[1]; a.length; b[1]; c[1]; d[0]; e[1]; f; f[1]; g[1]; h[1]; i[1];`),
+		).toEqual([
+			"[0, ...number[]]",
+			"number",
+			"number",
+			"string | boolean",
+			"string",
+			"number",
+			"number",
+			"[0, ...number[][]]",
+			"number[]",
+			"boolean",
+			"string",
+			"string | number",
+		]);
+
+		// A type parameter in the arguments stays one.
+		expect(
+			statements(`interface G<T> extends Array<T> {}
+type Al<T> = [0, ...G<T>];
+declare const al: Al<string>;
+al[1]; al.length;`),
+		).toEqual(["string", "number"]);
+
+		// Not where the interface has an index signature of its own, a
+		// second base, or is declared after the tuple.
+		expect(
+			statements(`interface I<T> extends Array<T> { [n: number]: T }
+interface W<T> extends Array<T>, Iterable<T> {}
+declare const a: [0, ...I<number>];
+declare const b: [0, ...W<number>];
+declare const c: [0, ...Late<number>];
+interface Late<T> extends Array<T> {}
+a[1]; b[1]; c[1];`),
+		).toEqual(["unknown", "unknown", "unknown"]);
 	});
 
 	it("spreads the array the interface or the class extends", () => {
@@ -426,7 +515,12 @@ a[1]; b[1]; c[1]; d[1]; e[1]; f[1]; g[1]; h[1]; i[1]; j[1]; k[1]; a.length; a;`)
 			"unknown",
 			"unknown",
 			"string",
-			...new Array(9).fill("unknown"),
+			"1",
+			"unknown",
+			"unknown",
+			"1",
+			...new Array(4).fill("unknown"),
+			"unknown",
 			"[0, ...Ix]",
 		]);
 	});

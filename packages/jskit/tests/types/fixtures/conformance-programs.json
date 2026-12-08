@@ -2940,5 +2940,20 @@
   },
   {
     "main.ts": "class K { is(this: K, x: unknown): x is string { return true; } me(): this is K { return true; } }\ndeclare const k: K;\nk.is.call(k, 1); k.is.bind(k); k.me.call(k); k.me.bind(k);\ndeclare function ov(this: void, x: unknown): x is string;\ndeclare function ov(this: void, x: unknown, y: number): x is number;\nov.call(undefined, 1); ov.bind(undefined);\ndeclare function gp<T>(this: void, x: T): x is T & string;\ngp.call(undefined, 1); gp.bind(undefined);\nconst arrow = (x: unknown): x is string => true;\narrow.call(null, 1); arrow.bind(null, 1);\nfunction pt(this: void, x: unknown): x is string { return true; }\npt.bind(null).call(null, 1); pt.call(); pt.bind();\nexport {};"
+  },
+  {
+    "main.ts": "type Wrap<T extends unknown[]> = [0, ...T];\ndeclare const a: Wrap<[1] | string[]>;\ndeclare const b: Wrap<[1] | [2, 3]>;\ndeclare const c: Wrap<[1, 2?] | boolean[]>;\ndeclare const d: Wrap<[1]>;\na; a[0]; a[1]; a.length; b; b[1]; b[2]; b.length; c; c.length; d;\nexport {};"
+  },
+  {
+    "main.ts": "interface G<T> extends Array<T> {}\ninterface H<T, U> extends Array<U> {}\ninterface R<T> extends ReadonlyArray<T> {}\ndeclare const a: [0, ...G<number>];\ndeclare const b: [0, ...H<string, boolean>];\ndeclare const c: [0, ...R<string>];\ndeclare const d: [...G<number>, 1];\na; a[0]; a[1]; a.length; b; b[1]; c; c[1]; d; d[0];\nexport {};"
+  },
+  {
+    "main.ts": "type Wrap<T extends readonly unknown[]> = [0, ...T];\ntype Mid<T extends unknown[]> = [...T, 9];\ntype Strs = string[];\ndeclare const a: Wrap<string[] | number[]>;\ndeclare const b: Wrap<[1] | readonly string[]>;\ndeclare const c: Wrap<[1] | Strs>;\ndeclare const d: Mid<[1] | string[]>;\ndeclare const e: Wrap<[1, 2] | string[] | [boolean]>;\ndeclare const f: Wrap<[1] | Array<number>>;\ndeclare const g: Wrap<[1?] | string[]>;\ndeclare const h: Wrap<[1] | string>;\na; a[1]; a.length; b; b[1]; b.length; c; c[1]; d; d[0]; d[1]; d.length; e; e[1]; e[2]; e.length; f[1]; g[1]; g.length; h;\nconst [x, y] = a; x; y;\nexport {};"
+  },
+  {
+    "main.ts": "interface G<T> extends Array<T> {}\ninterface D<T = string> extends Array<T> {}\ninterface Two<T> extends G<T[]> {}\nclass K<T> extends Array<T> {}\ninterface I<T> extends Array<T> { [n: number]: T }\ninterface W<T> extends Array<T>, Iterable<T> {}\ntype A<T> = G<T>;\ndeclare const a: [0, ...D<number>];\ndeclare const b: [0, ...D];\ndeclare const c: [0, ...Two<number>];\ndeclare const d: [0, ...K<boolean>];\ndeclare const e: [0, ...I<number>];\ndeclare const f: [0, ...W<number>];\ndeclare const g: [0, ...G<number>, 1];\ndeclare const h: [0, ...A<string>];\ndeclare const i: [0, ...G<string | number>];\ndeclare const j: [0, ...Late<number>];\ninterface Late<T> extends Array<T> {}\na; a[1]; b; b[1]; c; c[1]; d; d[1]; e; e[1]; f; f[1]; g; g[1]; g.length; h; h[1]; i; i[1]; j; j[1];\nfunction fn<T>(x: [0, ...G<T>]) { return x[1]; }\nfn;\nexport {};"
+  },
+  {
+    "main.ts": "interface G<T> extends Array<T> {}\nfunction fn<T>(x: [0, ...G<T>]) { x; x[1]; x.length; return x[1]; }\nfn; fn([0, 1]);\ntype Al<T> = [0, ...G<T>];\ndeclare const al: Al<string>; al; al[1];\nexport {};"
   }
 ]
