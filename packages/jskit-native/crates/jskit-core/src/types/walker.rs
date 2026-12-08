@@ -15178,7 +15178,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 Some(list) => list[i as usize],
                 None => self.builder.pool_item(pool, i),
             };
-            let fit = self.signature_fit(signature, args, None, self.written_count(call));
+            let fit = self.signature_fit(signature, args, None, self.written_count(call), call);
 
             if fit == FIT_NO {
                 continue;
@@ -15247,7 +15247,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 None => self.builder.pool_item(pool, i),
             };
 
-            let fit = self.signature_fit(signature, args, None, self.written_count(call));
+            let fit = self.signature_fit(signature, args, None, self.written_count(call), call);
 
             if fit != FIT_NO {
                 standing.push(signature);
@@ -15266,13 +15266,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// and by what each one is: `FIT_NO`, `FIT_MAYBE`, or `FIT_YES`.
     /// `args` is the type ID of each argument, `TYPE_NONE` where unknown.
     /// A signature read from another buffer has no parameter list, and
-    /// says how it takes its arguments in its markers.
+    /// says how it takes its arguments in its markers. `call` is the
+    /// call's node index, for what its arguments are written as, or `0`
+    /// to judge them by their types alone.
     fn signature_fit(
         &self,
         signature: u32,
         args: &[u32],
         waiting: Option<&[bool]>,
         written: u32,
+        call: u32,
     ) -> u32 {
         let count = args.len() as u32;
         let ast = self.ast;
@@ -15384,7 +15387,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 FIT_MAYBE
             };
 
-            if one == FIT_NO {
+            if one == FIT_NO
+                || (one == FIT_MAYBE
+                    && call != 0
+                    && i < plain
+                    && self.is_wide_argument(call, i, args[i as usize])
+                    && self.is_literals_only(self.builder.pool_item(pool, start + i)))
+            {
                 return FIT_NO;
             }
 
@@ -15396,10 +15405,75 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         fit
     }
 
+    /// Whether an argument typed `string`, `number`, or `bigint` is
+    /// written as something the checker cannot have narrowed to a
+    /// literal: an operator's result, `s + "!"` or `i++`, or an
+    /// assertion, `x as string`. A name or a member may be narrowed
+    /// where the walk has the keyword, and what a call returns may be
+    /// inferred from the parameter it is passed to.
+    fn is_wide_argument(&self, call: u32, index: u32, type_id: u32) -> bool {
+        if type_id != TYPE_STRING && type_id != TYPE_NUMBER && type_id != TYPE_BIGINT {
+            return false;
+        }
+
+        let ast = self.ast;
+        let kind = ast.kind(ast.raw_list_item(ast.field(call, NODE_B), index));
+
+        kind == N_BINARY_EXPRESSION || kind == N_UPDATE_EXPRESSION || kind == N_TS_AS_EXPRESSION
+    }
+
+    /// Whether a parameter's type is made of literals alone, with
+    /// `null` and `undefined` beside them or not: `"a"`, or
+    /// `1 | "b" | undefined`. No string, number, or bigint that is not
+    /// known to be one of them is passed for it.
+    fn is_literals_only(&self, parameter: u32) -> bool {
+        if parameter == TYPE_NONE {
+            return false;
+        }
+
+        let named = self.aliased_type(parameter);
+        let mut parts: Vec<u32> = Vec::new();
+
+        if (self.builder.type_field(named, TY_FLAGS) & TYF_UNION) == 0 {
+            parts.push(named);
+        } else {
+            let pool = self.builder.type_field(named, TY_DATA0);
+
+            for i in 0..self.builder.pool_count(pool) {
+                parts.push(self.builder.pool_item(pool, i));
+            }
+        }
+
+        let mut literals = 0;
+
+        for part in parts {
+            if part == TYPE_NULL || part == TYPE_UNDEFINED {
+                continue;
+            }
+
+            let flags = self.builder.type_field(part, TY_FLAGS);
+
+            if (flags != TYF_STRING_LITERAL
+                && flags != TYF_NUMBER_LITERAL
+                && flags != TYF_BIGINT_LITERAL
+                && flags != TYF_BOOLEAN_LITERAL)
+                || self.builder.type_field(part, TY_SHAPE) != 0
+                || self.builder.type_field(part, TY_SYMBOL) != 0
+            {
+                return false;
+            }
+
+            literals += 1;
+        }
+
+        literals != 0
+    }
+
     /// Whether a parameter typed as a literal takes an argument that is a
     /// literal: the same one does, and no other of its kind. An argument
-    /// typed by a keyword is not judged, since the walk may have
-    /// `string` for what the checker has narrowed to `"a"`. A string is
+    /// typed by a keyword is not judged here, since the walk may have
+    /// `string` for what the checker has narrowed to `"a"`:
+    /// `is_wide_argument()` tells the ones that cannot be. A string is
     /// told from another by what
     /// it says, and so is `true` from `false`. A number or a bigint is
     /// the same where it is written the same, and another where both are
@@ -27882,6 +27956,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         &types,
                         Some(waiting),
                         self.written_count(node),
+                        0,
                     ) == FIT_YES
                 {
                     // The checker gives the functions their parameters'

@@ -17949,6 +17949,7 @@ export class TypesWalker {
 				args,
 				null,
 				this.#writtenCount(call),
+				call,
 			);
 
 			if (fit === FIT_NO) {
@@ -18036,6 +18037,7 @@ export class TypesWalker {
 				args,
 				null,
 				this.#writtenCount(call),
+				call,
 			);
 
 			if (fit !== FIT_NO) {
@@ -18062,6 +18064,8 @@ export class TypesWalker {
 	 * @param written How many type arguments the call writes. A signature
 	 *      has to take that many, and its arguments are then not weighed,
 	 *      since its type parameters are no longer its to infer.
+	 * @param call The call's node index, for what its arguments are
+	 *      written as, or `0` to judge them by their types alone.
 	 * @returns `FIT_NO`, `FIT_MAYBE`, or `FIT_YES`.
 	 */
 	#signatureFit(
@@ -18069,6 +18073,7 @@ export class TypesWalker {
 		args: number[],
 		waiting: boolean[] | null = null,
 		written = 0,
+		call = 0,
 	): number {
 		const count = args.length;
 		const reader = this.#reader;
@@ -18182,7 +18187,14 @@ export class TypesWalker {
 						)
 					: FIT_MAYBE;
 
-			if (one === FIT_NO) {
+			if (
+				one === FIT_NO ||
+				(one === FIT_MAYBE &&
+					call !== 0 &&
+					i < plain &&
+					this.#isWideArgument(call, i, args[i]) &&
+					this.#isLiteralsOnly(builder.poolItem(pool, start + i)))
+			) {
 				return FIT_NO;
 			}
 
@@ -18312,10 +18324,97 @@ export class TypesWalker {
 	}
 
 	/**
+	 * Whether an argument typed `string`, `number`, or `bigint` is
+	 * written as something the checker cannot have narrowed to a
+	 * literal: an operator's result, `s + "!"` or `i++`, or an
+	 * assertion, `x as string`. A name or a member may be narrowed
+	 * where the walk has the keyword, and what a call returns may be
+	 * inferred from the parameter it is passed to.
+	 * @param call The call's node index.
+	 * @param index Which argument.
+	 * @param type The argument's type ID.
+	 * @returns `true` when the keyword is all the argument can be.
+	 */
+	#isWideArgument(call: number, index: number, type: number): boolean {
+		if (
+			type !== TYPE_STRING &&
+			type !== TYPE_NUMBER &&
+			type !== TYPE_BIGINT
+		) {
+			return false;
+		}
+
+		const reader = this.#reader;
+		const kind = reader.kind(
+			reader.listItem(reader.field(call, NODE_B), index),
+		);
+
+		return (
+			kind === N_BinaryExpression ||
+			kind === N_UpdateExpression ||
+			kind === N_TSAsExpression
+		);
+	}
+
+	/**
+	 * Whether a parameter's type is made of literals alone, with
+	 * `null` and `undefined` beside them or not: `"a"`, or
+	 * `1 | "b" | undefined`. No string, number, or bigint that is not
+	 * known to be one of them is passed for it.
+	 * @param parameter The parameter's type ID, or `TYPE_NONE`.
+	 * @returns `true` when it is.
+	 */
+	#isLiteralsOnly(parameter: number): boolean {
+		if (parameter === TYPE_NONE) {
+			return false;
+		}
+
+		const builder = this.#builder;
+		const named = this.#aliasedType(parameter);
+		const parts: number[] = [];
+
+		if ((builder.typeField(named, TY_FLAGS) & TYF_UNION) === 0) {
+			parts.push(named);
+		} else {
+			const pool = builder.typeField(named, TY_DATA0);
+
+			for (let i = 0; i < builder.poolCount(pool); i++) {
+				parts.push(builder.poolItem(pool, i));
+			}
+		}
+
+		let literals = 0;
+
+		for (let i = 0; i < parts.length; i++) {
+			if (parts[i] === TYPE_NULL || parts[i] === TYPE_UNDEFINED) {
+				continue;
+			}
+
+			const flags = builder.typeField(parts[i], TY_FLAGS);
+
+			if (
+				(flags !== TYF_STRING_LITERAL &&
+					flags !== TYF_NUMBER_LITERAL &&
+					flags !== TYF_BIGINT_LITERAL &&
+					flags !== TYF_BOOLEAN_LITERAL) ||
+				builder.typeField(parts[i], TY_SHAPE) !== 0 ||
+				builder.typeField(parts[i], TY_SYMBOL) !== 0
+			) {
+				return false;
+			}
+
+			literals++;
+		}
+
+		return literals !== 0;
+	}
+
+	/**
 	 * Whether a parameter typed as a literal takes an argument that is a
 	 * literal: the same one does, and no other of its kind. An argument
-	 * typed by a keyword is not judged, since the walk may have
-	 * `string` for what the checker has narrowed to `"a"`. A string is
+	 * typed by a keyword is not judged here, since the walk may have
+	 * `string` for what the checker has narrowed to `"a"`:
+	 * `#isWideArgument()` tells the ones that cannot be. A string is
 	 * told from another by what
 	 * it says, and so is `true` from `false`. A number or a bigint is
 	 * the same where it is written the same, and another where both are

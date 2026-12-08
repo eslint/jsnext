@@ -1159,6 +1159,72 @@ opt("b");`),
 		]);
 	});
 
+	it("passes a literal parameter for an argument no narrowing reaches", () => {
+		// What an operator makes, and what an assertion says.
+		expect(
+			callTypes(`declare function f(a: "a"): 1;
+declare function f(a: string): 2;
+declare function g(a: 1): 1;
+declare function g(a: number): 2;
+declare function h(a: "a" | 1 | undefined, b: number): 1;
+declare function h(a: string | number, b: number): 2;
+declare function k(a: 1n): 1;
+declare function k(a: bigint): 2;
+type Lit = "x" | "y";
+declare function m(a: Lit): 1;
+declare function m(a: string): 2;
+declare const s: string; declare const n: number; declare const big: bigint;
+declare const x: unknown; declare let i: number;
+f(s + "a");
+f("a" + "b");
+f(s as string);
+f(x as string);
+g(n + 1);
+g(i++);
+g(--i);
+g(n as number);
+h(s + "a", 1);
+h(n + 1, 1);
+k(big + 1n);
+m(s + "x");`),
+		).toEqual(new Array(12).fill("2"));
+
+		/*
+		 * A name, a member, and a template may be narrowed where the
+		 * walk has the keyword, and a call's result may be inferred
+		 * from the parameter. A boolean may be the two literals of a
+		 * union, and a parameter with more than literals in it may
+		 * take the argument.
+		 */
+		expect(
+			callTypes(`declare function f(a: "a"): 1;
+declare function f(a: string): 2;
+declare function t(a: true): 1;
+declare function t(a: boolean): 2;
+declare function e(a: "a" | number): 1;
+declare function e(a: string): 2;
+declare function p<T extends "a">(a: T): 1;
+declare function p(a: string): 2;
+declare const s: string; declare const n: number; declare const o: { p: string };
+f(s);
+f(o.p);
+f(\`\${s}a\`);
+f(s satisfies string);
+t(n > 1);
+e(s + "a");
+p(s + "a");`),
+		).toEqual(new Array(7).fill(null));
+
+		// An assertion to a literal is that literal.
+		expect(
+			callTypes(`declare function f(a: "a"): 1;
+declare function f(a: string): 2;
+declare const s: string;
+f(s as "a");
+f("a" as const);`),
+		).toEqual(["1", "1"]);
+	});
+
 	it("takes a signature whose parameter is its own type parameter", () => {
 		expect(
 			callTypes(`declare function p<T>(x: T): 1;

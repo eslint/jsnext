@@ -3778,8 +3778,16 @@ working as designed.
    `0x1`. A union of literals takes what any of them takes, with
    `null`, `undefined`, and the keywords of other kinds beside them,
    and so does a name for one. An argument typed by a keyword is not
-   weighed against a literal: the walk may have `string` for what
-   the checker has narrowed to `"a"`.
+   weighed against a literal where it is a name or a member: the walk
+   may have `string` for what the checker has narrowed to `"a"`.
+   One written as what no narrowing reaches is: the result of an
+   operator, `s + "!"` or `i++`, and an assertion, `x as string`,
+   are the keyword and nothing less, so a `string`, a `number`, or
+   a `bigint` written that way certainly does not fit a parameter
+   made of literals alone, and `f(s + "!")` passes the
+   `f(a: "a"): 1`. `#isWideArgument()` says which arguments those
+   are. A call is not one of them, since what it returns may be
+   inferred from the parameter it is passed for, nor is a template.
    Three more things are certain. A parameter that is the signature's own
    type parameter, with no constraint, takes any argument. An object type
    written out member by member fits a parameter that is a string index
