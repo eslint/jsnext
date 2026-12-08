@@ -15683,6 +15683,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             // or with one that runs to its end.
             let mut whole: HashMap<u32, u32> = HashMap::new();
 
+            // The comparisons by `!=` or `!==` that are all of an `if`
+            // whose block runs to its end.
+            let mut unequal: HashMap<u32, u32> = HashMap::new();
+
             // Where each node that may leave a block starts, in order.
             let mut leaves: Vec<u32> = Vec::new();
 
@@ -15709,19 +15713,23 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     continue;
                 }
 
-                let alternate = ast.field(node, NODE_C);
-                let mut ends = true;
-
-                if alternate != 0 {
-                    // The first that starts in the `else` or after it.
-                    let from = ast.start(alternate);
+                // Whether a statement runs to its end: nothing in it
+                // may leave it.
+                let runs = |statement: u32| {
+                    // The first that starts in the statement or after it.
+                    let from = ast.start(statement);
                     let low = leaves.partition_point(|&at| at < from);
 
-                    ends = low == leaves.len() || leaves[low] >= ast.end(alternate);
+                    low == leaves.len() || leaves[low] >= ast.end(statement)
+                };
+                let alternate = ast.field(node, NODE_C);
+
+                if alternate == 0 || runs(alternate) {
+                    whole.insert(ast.field(node, NODE_A), node);
                 }
 
-                if ends {
-                    whole.insert(ast.field(node, NODE_A), node);
+                if runs(ast.field(node, NODE_B)) {
+                    unequal.insert(ast.field(node, NODE_A), node);
                 }
             }
 
@@ -15754,11 +15762,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 if kind == N_BINARY_EXPRESSION {
                     let operator = ast.field(node, NODE_C);
 
-                    let held = whole.get(&node).copied();
+                    let held = if operator == T_EQ_EQ || operator == T_EQ_EQ_EQ {
+                        whole.get(&node).copied()
+                    } else if operator == T_NOT_EQ || operator == T_NOT_EQ_EQ {
+                        unequal.get(&node).copied()
+                    } else {
+                        None
+                    };
 
-                    if let (Some(held), true) =
-                        (held, operator == T_EQ_EQ || operator == T_EQ_EQ_EQ)
-                    {
+                    if let Some(held) = held {
                         for field in [NODE_A, NODE_B] {
                             let side = ast.field(node, field);
                             let read = if ast.kind(side) == N_IDENTIFIER {

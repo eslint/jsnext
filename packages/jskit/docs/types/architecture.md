@@ -3897,7 +3897,11 @@ working as designed.
    then reached from both branches: that is said where the `else`
    holds no `return`, `throw`, `break`, or `continue`, no `while`,
    `do`, or `for (;;)` loop, which may not end, and no call, which
-   may return `never`.
+   may return `never`. A test by `!==` or `!=` is the same the
+   other way about: its block is where the name is all it was
+   declared as, so `f(s)` after an `if (s !== "a") {}` passes the
+   literal's signature too where that block runs to its end,
+   whatever an `else` does.
    One written as what no narrowing reaches is weighed too: the result of an
    operator, `s + "!"` or `i++`, and an assertion, `x as string`,
    are the keyword and nothing less, so a `string`, a `number`, or

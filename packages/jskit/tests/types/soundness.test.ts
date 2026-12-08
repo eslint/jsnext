@@ -1258,7 +1258,7 @@ other(c);
 f(c);
 switch (d) { case "a": f(d); }
 f(d);
-const fn = () => { if (e !== "a") {} };
+const fn = () => { if (e !== "a") { return; } };
 f(e);
 if (g! == "a") {}
 f(g);
@@ -1284,8 +1284,8 @@ f(h);`),
 		 * A comparison that is all of an `if` with no `else` narrows
 		 * nothing once the statement has ended, whatever its block
 		 * does, and neither does one with an `else` that runs to its
-		 * end. One that is part of a test or is written with `!==`
-		 * may.
+		 * end, nor one written with `!==` whose block does. One
+		 * that is part of a test may.
 		 */
 		expect(
 			callTypes(`declare function f(a: "a"): 1;
@@ -1313,7 +1313,7 @@ function h(p: string, q: string, r: string) { if (p === q) {} f(p); f(q); while 
 			"1",
 			"2",
 			"2",
-			null,
+			"2",
 			"2",
 			null,
 			"1",
@@ -1323,6 +1323,44 @@ function h(p: string, q: string, r: string) { if (p === q) {} f(p); f(q); while 
 			"2",
 			"2",
 			"2",
+		]);
+
+		/*
+		 * A test by `!==` or `!=` leaves the name as declared where
+		 * its block runs to its end, whatever an `else` does, and one
+		 * whose block may not is left alone.
+		 */
+		expect(
+			callTypes(`declare function f(a: "a"): 1;
+declare function f(a: string): 2;
+declare function fail(): never;
+declare const s: string; declare const t: string; declare const u: string; declare const v: string;
+if (s !== "a") {}
+f(s);
+if (t !== "a") {} else {}
+f(t);
+if (u != "a") { u.length; } else { fail(); }
+f(u);
+if ("a" !== v) { let n = 1; n++; } else if (v === "a") {}
+f(v);
+function h(p: string) { if (p !== "a") {} else { return; } f(p); }
+function i(p: string) { if (p !== "a") { fail(); } f(p); }
+function m(p: string) { if (p !== "a") { f(p); } f(p); }
+function n(p: string, c: boolean) { if (p !== "a") { if (c) { return; } } f(p); }
+function l(p: string) { if (p !== "a") { while (true) {} } f(p); }`),
+		).toEqual([
+			"2",
+			"2",
+			"never",
+			"2",
+			"2",
+			"2",
+			"never",
+			null,
+			null,
+			null,
+			null,
+			null,
 		]);
 
 		/*

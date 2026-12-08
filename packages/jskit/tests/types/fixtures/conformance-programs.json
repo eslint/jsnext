@@ -3416,5 +3416,8 @@
   },
   {
     "main.ts": "type O = { a: string };\ninterface I { a: 1 }\nclass K<A> { p!: keyof A; q!: A[keyof A]; n<U extends keyof A>(k: U): A[U] { return null!; }; w!: A extends string ? 1 : 2 }\ndeclare const o: K<O>; declare const i: K<I>; declare const s: K<string>;\ndeclare const d: K<{ 0: 1 }>; declare const h: K<{ \"a-b\": 1 }>;\ndeclare const u: K<{ x?: 1 }>; declare const t: K<{ x: 1; y: 2 }>;\no.p; o.n; i.p; i.q; s.p; d.p; h.p; u.q; t.q; t.w; export {};"
+  },
+  {
+    "main.ts": "declare function f(a: \"a\"): 1;\ndeclare function f(a: string): 2;\ndeclare function fail(): never;\ndeclare const s: string; declare const t: string; declare const u: string; declare const v: string;\nif (s !== \"a\") {}\nconst a = f(s);\nif (t !== \"a\") {} else {}\nconst b = f(t);\nif (u != \"a\") { u.length; } else { fail(); }\nconst c = f(u);\nif (\"a\" !== v) { let n = 1; n++; } else if (v === \"a\") {}\nconst d = f(v);\nfunction g(p: string) { if (p !== \"a\") { return; } return f(p); }\nfunction h(p: string) { if (p !== \"a\") {} else { return 0; } return f(p); }\nfunction i(p: string) { if (p !== \"a\") { fail(); } return f(p); }\nfunction j(p: string) { for (;;) { if (p !== \"a\") { break; } const r = f(p); r; } }\nfunction k(p: string) { if (p !== \"a\") { throw 1; } const r = f(p); r; }\nfunction l(p: string) { if (p !== \"a\") { while (true) {} } const r = f(p); r; }\nfunction m(p: string) { if (p !== \"a\") { const q = f(p); q; } const r = f(p); r; }\nfunction n(p: string, c: boolean) { if (p !== \"a\") { if (c) { return; } } const r = f(p); r; }\nfunction o(p: string) { if (p !== \"a\") {} else { const q = f(p); q; } const r = f(p); r; }\na; b; c; d;"
   }
 ]

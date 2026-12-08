@@ -18597,6 +18597,11 @@ export class TypesWalker {
 	 * That is said where nothing in the `else` can leave it: no
 	 * `return`, `throw`, `break`, or `continue`, no loop, which may
 	 * not end, and no call, which may return `never`.
+	 *
+	 * A test by `!==` or `!=` is the same the other way about: its
+	 * block is where the name is all it was declared as, so what
+	 * follows the statement is the name as declared where that block
+	 * runs to its end, whatever an `else` does.
 	 * @param arg The argument's node index, an identifier.
 	 * @param call The call's node index.
 	 * @param callee The type ID of the function called, `TYPE_NONE`
@@ -18663,6 +18668,12 @@ export class TypesWalker {
 			 */
 			const whole = new Map<number, number>();
 
+			/*
+			 * The comparisons by `!=` or `!==` that are all of an `if`
+			 * whose block runs to its end.
+			 */
+			const unequal = new Map<number, number>();
+
 			// Where each node that may leave a block starts, in order.
 			const leaves: number[] = [];
 
@@ -18686,37 +18697,46 @@ export class TypesWalker {
 
 			leaves.sort((a, b) => a - b);
 
+			/**
+			 * Whether a statement runs to its end.
+			 * @param statement The statement's node index.
+			 * @returns `true` where nothing in it may leave it.
+			 */
+			const runs = (statement: number): boolean => {
+				const from = reader.start(statement);
+				let low = 0;
+				let high = leaves.length;
+
+				// The first that starts in the statement or after it.
+				while (low < high) {
+					const middle = (low + high) >> 1;
+
+					if (leaves[middle] < from) {
+						low = middle + 1;
+					} else {
+						high = middle;
+					}
+				}
+
+				return (
+					low === leaves.length ||
+					leaves[low] >= reader.end(statement)
+				);
+			};
+
 			for (let node = 1; node < reader.nodeCount; node++) {
 				if (reader.kind(node) !== N_IfStatement) {
 					continue;
 				}
 
 				const alternate = reader.field(node, NODE_C);
-				let ends = true;
 
-				if (alternate !== 0) {
-					const from = reader.start(alternate);
-					let low = 0;
-					let high = leaves.length;
-
-					// The first that starts in the `else` or after it.
-					while (low < high) {
-						const middle = (low + high) >> 1;
-
-						if (leaves[middle] < from) {
-							low = middle + 1;
-						} else {
-							high = middle;
-						}
-					}
-
-					ends =
-						low === leaves.length ||
-						leaves[low] >= reader.end(alternate);
+				if (alternate === 0 || runs(alternate)) {
+					whole.set(reader.field(node, NODE_A), node);
 				}
 
-				if (ends) {
-					whole.set(reader.field(node, NODE_A), node);
+				if (runs(reader.field(node, NODE_B))) {
+					unequal.set(reader.field(node, NODE_A), node);
 				}
 			}
 
@@ -18756,12 +18776,14 @@ export class TypesWalker {
 				if (kind === N_BinaryExpression) {
 					const operator = reader.field(node, NODE_C);
 
-					const held = whole.get(node);
+					const held =
+						operator === T_EQ_EQ || operator === T_EQ_EQ_EQ
+							? whole.get(node)
+							: operator === T_NOT_EQ || operator === T_NOT_EQ_EQ
+								? unequal.get(node)
+								: undefined;
 
-					if (
-						held !== undefined &&
-						(operator === T_EQ_EQ || operator === T_EQ_EQ_EQ)
-					) {
+					if (held !== undefined) {
 						for (const field of [NODE_A, NODE_B]) {
 							const side = reader.field(node, field);
 							const read =
