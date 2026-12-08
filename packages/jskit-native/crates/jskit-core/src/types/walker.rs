@@ -9180,6 +9180,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 if self.is_written_tuple(whole) {
                     return self.named_member(whole, name, depth - 1);
                 }
+
+                // Or of the tuples they make, where a union is spread.
+                if self.is_tuple_union(whole) {
+                    return self.member_type(whole, name, depth - 1);
+                }
             }
 
             let declared = self.builder.declared_type(target - 1);
@@ -11251,7 +11256,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         // An interface or a class that extends an array spreads as one.
-        let base = self.array_base(named);
+        let base = self.array_base(named, MEMBER_LOOKUP_DEPTH);
 
         if base != TYPE_NONE {
             return self.array_type(base, node, false);
@@ -11281,8 +11286,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// read-only array's is the same. Only where the one declaration of
     /// the name extends the array and nothing else, takes no type
     /// parameters, and writes no index signature of its own, which is what
-    /// the checker would read the elements from instead.
-    fn array_base(&self, type_id: u32) -> u32 {
+    /// the checker would read the elements from instead. The array may be
+    /// the base of its base, `interface Sub extends Strs {}`, where each
+    /// on the way is such a declaration.
+    fn array_base(&self, type_id: u32, depth: u32) -> u32 {
         let ast = self.ast;
         let shape = self.builder.type_field(type_id, TY_SHAPE);
         let symbol = self.builder.type_field(type_id, TY_SYMBOL);
@@ -11342,11 +11349,27 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let base = self.builder.pool_item(bases, 0);
 
         // The base is named, `Array<string>`, and is the library's.
-        if base < TYPE_INTRINSIC_COUNT || !self.is_lib_type(base, &["Array", "ReadonlyArray"]) {
+        if base < TYPE_INTRINSIC_COUNT {
             return TYPE_NONE;
         }
 
         let pool = self.builder.type_field(base, TY_DATA0);
+
+        if !self.is_lib_type(base, &["Array", "ReadonlyArray"]) {
+            // An interface or a class of this file's that extends one.
+            let above = if (self.builder.type_field(base, TY_SHAPE) & TYS_REFERENCE) == 0 {
+                0
+            } else {
+                self.builder
+                    .symbol_field(self.builder.type_field(base, TY_SYMBOL) - 1, SY_TARGET)
+            };
+
+            if depth == 0 || above == 0 || (pool != 0 && self.builder.pool_count(pool) != 0) {
+                return TYPE_NONE;
+            }
+
+            return self.array_base(self.builder.declared_type(above - 1), depth - 1);
+        }
 
         if pool != 0 && self.builder.pool_count(pool) == 1 {
             self.builder.pool_item(pool, 0)
@@ -11358,15 +11381,58 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// A tuple whose rest element has come to spread a tuple, laid out as
     /// the checker lays it out: `[0, ...T]`, once `T` is `[1, 2]`, is
     /// `[0, 1, 2]`. That is what the arguments of a generic alias make
-    /// of the tuple it names, `Wrap<[1, 2]>`. `TYPE_NONE` where no
-    /// element spreads a tuple, one spread has an optional element —
-    /// whose lengths the checker lists in an order of its own — or the
-    /// elements come in an order the checker lays out again.
+    /// of the tuple it names, `Wrap<[1, 2]>`. A spread that has come
+    /// to a union of tuples makes a tuple of each, so
+    /// `Wrap<[1] | [2, 3]>` is the union `[0, 1] | [0, 2, 3]`.
+    /// `TYPE_NONE` where no element spreads a tuple, one spread has an
+    /// optional element — whose lengths the checker lists in an order
+    /// of its own — a union holds anything but tuples, or the elements
+    /// come in an order the checker lays out again.
     fn respread(&mut self, type_id: u32, parts: &[u32]) -> u32 {
         let list = self.tuple_list(type_id);
         let mut elements: Vec<u32> = Vec::new();
         let mut markers: Vec<u32> = Vec::new();
         let mut spreads = false;
+
+        // A spread of a union of tuples is a tuple for each of them, as
+        // the checker spreads a union: `[0, ...T]`, once `T` is
+        // `[1] | [2, 3]`, is `[0, 1] | [0, 2, 3]`.
+        for (i, &part) in parts.iter().enumerate() {
+            if !self.tuple_rest(type_id, list, i as u32) {
+                continue;
+            }
+
+            let spread = self.aliased_type(part);
+
+            if spread < TYPE_INTRINSIC_COUNT
+                || (self.builder.type_field(spread, TY_FLAGS) & TYF_UNION) == 0
+            {
+                continue;
+            }
+
+            let members = self.builder.type_field(spread, TY_DATA0);
+            let mut each: Vec<u32> = Vec::new();
+
+            for j in 0..self.builder.pool_count(members) {
+                let mut one = parts.to_vec();
+
+                one[i] = self.builder.pool_item(members, j);
+
+                let made = self.respread(type_id, &one);
+
+                if made == TYPE_NONE {
+                    return TYPE_NONE;
+                }
+
+                each.push(made);
+            }
+
+            return if each.is_empty() {
+                TYPE_NONE
+            } else {
+                self.union(&each, 0)
+            };
+        }
 
         for (i, &part) in parts.iter().enumerate() {
             let at = i as u32;
@@ -11656,6 +11722,21 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             && (self.builder.type_field(type_id, TY_SHAPE)
                 & (TYS_TUPLE | TYS_REFERENCE | TYS_DEFERRED))
                 == TYS_TUPLE
+    }
+
+    /// Whether a type is a union of tuples' own records and nothing else:
+    /// what a tuple that spreads a union of tuples is laid out as.
+    fn is_tuple_union(&self, type_id: u32) -> bool {
+        if type_id < TYPE_INTRINSIC_COUNT
+            || (self.builder.type_field(type_id, TY_FLAGS) & TYF_UNION) == 0
+        {
+            return false;
+        }
+
+        let members = self.builder.type_field(type_id, TY_DATA0);
+
+        (0..self.builder.pool_count(members))
+            .all(|i| self.is_written_tuple(self.builder.pool_item(members, i)))
     }
 
     fn tuple_type(&mut self, node: u32, readonly: bool) -> u32 {

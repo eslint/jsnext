@@ -10735,6 +10735,11 @@ export class TypesWalker {
 				if (this.#isWrittenTuple(whole)) {
 					return this.#namedMember(whole, name, depth - 1);
 				}
+
+				// Or of the tuples they make, where a union is spread.
+				if (this.#isTupleUnion(whole)) {
+					return this.#memberType(whole, name, depth - 1);
+				}
 			}
 
 			return this.#applied(
@@ -13915,11 +13920,14 @@ export class TypesWalker {
 	 * read-only array's is the same. Only where the one declaration of
 	 * the name extends the array and nothing else, takes no type
 	 * parameters, and writes no index signature of its own, which is what
-	 * the checker would read the elements from instead.
+	 * the checker would read the elements from instead. The array may be
+	 * the base of its base, `interface Sub extends Strs {}`, where each
+	 * on the way is such a declaration.
 	 * @param type The declared type's ID.
+	 * @param depth How many bases remain to follow.
 	 * @returns The element type ID, or `TYPE_NONE` for any other type.
 	 */
-	#arrayBase(type: number): number {
+	#arrayBase(type: number, depth = MEMBER_LOOKUP_DEPTH): number {
 		const builder = this.#builder;
 		const reader = this.#reader;
 		const scope = this.#scope;
@@ -13992,12 +14000,24 @@ export class TypesWalker {
 		}
 
 		const named = this.#libTypeName(base);
+		const pool = builder.typeField(base, TY_DATA0);
 
 		if (named !== "Array" && named !== "ReadonlyArray") {
-			return TYPE_NONE;
-		}
+			// An interface or a class of this file's that extends one.
+			const above =
+				(builder.typeField(base, TY_SHAPE) & TYS_REFERENCE) === 0
+					? 0
+					: builder.symbolField(
+							builder.typeField(base, TY_SYMBOL) - 1,
+							SY_TARGET,
+						);
 
-		const pool = builder.typeField(base, TY_DATA0);
+			return depth === 0 ||
+				above === 0 ||
+				(pool !== 0 && builder.poolCount(pool) !== 0)
+				? TYPE_NONE
+				: this.#arrayBase(builder.declaredType(above - 1), depth - 1);
+		}
 
 		return pool !== 0 && builder.poolCount(pool) === 1
 			? builder.poolItem(pool, 0)
@@ -14008,13 +14028,17 @@ export class TypesWalker {
 	 * A tuple whose rest element has come to spread a tuple, laid out as
 	 * the checker lays it out: `[0, ...T]`, once `T` is `[1, 2]`, is
 	 * `[0, 1, 2]`. That is what the arguments of a generic alias make
-	 * of the tuple it names, `Wrap<[1, 2]>`.
+	 * of the tuple it names, `Wrap<[1, 2]>`. A spread that has come
+	 * to a union of tuples makes a tuple of each, so
+	 * `Wrap<[1] | [2, 3]>` is the union `[0, 1] | [0, 2, 3]`.
 	 * @param type The tuple as it was written.
 	 * @param parts What each of its elements has become.
-	 * @returns The tuple's type ID, or `TYPE_NONE` where no element
-	 *      spreads a tuple, one spread has an optional element — whose
-	 *      lengths the checker lists in an order of its own — or the
-	 *      elements come in an order the checker lays out again.
+	 * @returns The type ID of the tuple, or of the union of them, or
+	 *      `TYPE_NONE` where no element spreads a tuple, one spread
+	 *      has an optional element — whose lengths the checker lists
+	 *      in an order of its own — a union holds anything but
+	 *      tuples, or the elements come in an order the checker lays
+	 *      out again.
 	 */
 	#respread(type: number, parts: number[]): number {
 		const builder = this.#builder;
@@ -14022,6 +14046,43 @@ export class TypesWalker {
 		const elements: number[] = [];
 		const markers: number[] = [];
 		let spreads = false;
+
+		/*
+		 * A spread of a union of tuples is a tuple for each of them, as
+		 * the checker spreads a union: `[0, ...T]`, once `T` is
+		 * `[1] | [2, 3]`, is `[0, 1] | [0, 2, 3]`.
+		 */
+		for (let i = 0; i < parts.length; i++) {
+			const spread = this.#tupleRest(type, list, i)
+				? this.#aliasedType(parts[i])
+				: TYPE_NONE;
+
+			if (
+				spread < TYPE_INTRINSIC_COUNT ||
+				(builder.typeField(spread, TY_FLAGS) & TYF_UNION) === 0
+			) {
+				continue;
+			}
+
+			const members = builder.typeField(spread, TY_DATA0);
+			const each: number[] = [];
+
+			for (let j = 0; j < builder.poolCount(members); j++) {
+				const one = parts.slice();
+
+				one[i] = builder.poolItem(members, j);
+
+				const made = this.#respread(type, one);
+
+				if (made === TYPE_NONE) {
+					return TYPE_NONE;
+				}
+
+				each.push(made);
+			}
+
+			return each.length === 0 ? TYPE_NONE : this.#union(each, 0);
+		}
 
 		for (let i = 0; i < parts.length; i++) {
 			if (!this.#tupleRest(type, list, i)) {
@@ -14336,6 +14397,33 @@ export class TypesWalker {
 				(TYS_TUPLE | TYS_REFERENCE | TYS_DEFERRED)) ===
 				TYS_TUPLE
 		);
+	}
+
+	/**
+	 * Whether a type is a union of tuples' own records and nothing else:
+	 * what a tuple that spreads a union of tuples is laid out as.
+	 * @param type The type ID.
+	 * @returns `true` for such a union.
+	 */
+	#isTupleUnion(type: number): boolean {
+		const builder = this.#builder;
+
+		if (
+			type < TYPE_INTRINSIC_COUNT ||
+			(builder.typeField(type, TY_FLAGS) & TYF_UNION) === 0
+		) {
+			return false;
+		}
+
+		const members = builder.typeField(type, TY_DATA0);
+
+		for (let i = 0; i < builder.poolCount(members); i++) {
+			if (!this.#isWrittenTuple(builder.poolItem(members, i))) {
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	/**

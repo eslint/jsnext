@@ -125,12 +125,15 @@ s.m; s.m[1]; s.m.length;`),
 			statements(`type Wrap<T extends unknown[]> = [0, ...T];
 type Opt<T extends unknown[]> = [0?, ...T];
 type Twice<T extends unknown[]> = [...T, ...T];
-declare const a: Wrap<[1] | [2, 3]>;
+declare const a: Wrap<[1] | [2, 3?]>;
 declare const b: Wrap<[1?]>;
 declare const c: Opt<[1]>;
 declare const d: Twice<[1, ...string[]]>;
-a[1]; a.length; b[1]; b.length; c[1]; c.length; d[1]; d.length; a[0]; c[0];`),
+declare const e: Wrap<[1] | string[]>;
+a[1]; a.length; b[1]; b.length; c[1]; c.length; d[1]; d.length; e[1]; e.length; a[0]; c[0];`),
 		).toEqual([
+			"unknown",
+			"unknown",
 			"unknown",
 			"unknown",
 			"unknown",
@@ -143,9 +146,111 @@ a[1]; a.length; b[1]; b.length; c[1]; c.length; d[1]; d.length; a[0]; c[0];`),
 			"0 | undefined",
 		]);
 	});
+
+	it("makes a tuple of each where the argument is a union of tuples", () => {
+		expect(
+			statements(`type Wrap<T extends unknown[]> = [0, ...T];
+declare const a: Wrap<[1] | [2, 3]>;
+declare const b: Wrap<[1] | [2] | [3, 4]>;
+declare const c: Wrap<[1] | [1]>;
+declare const d: Wrap<[] | [1]>;
+declare const e: Wrap<readonly [1] | [2, 3]>;
+declare const f: Wrap<[1, ...string[]] | [2]>;
+a[0]; a[1]; a.length; b[1]; b.length; c[1]; c.length; d.length; e[1]; e.length; f[1]; f.length;
+const [x, y] = b; x; y;`),
+		).toEqual([
+			"0",
+			"1 | 2",
+			"2 | 3",
+			"1 | 2 | 3",
+			"2 | 3",
+			"1",
+			"2",
+			"1 | 2",
+			"1 | 2",
+			"2 | 3",
+			"1 | 2",
+			"number",
+			"0",
+			"1 | 2 | 3",
+		]);
+
+		// Behind a name, through another alias, and spread twice.
+		expect(
+			statements(`type Wrap<T extends unknown[]> = [0, ...T];
+type Twice<T extends unknown[]> = [...T, ...T];
+type Join<T extends unknown[], U extends unknown[]> = [...T, ...U];
+type P = [1] | [2, 3];
+declare const a: Wrap<P>;
+declare const b: Wrap<Wrap<[1] | [2, 3]>>;
+declare const c: Twice<[1] | [2, 3]>;
+declare const d: Join<[1] | [2], [3] | [4, 5]>;
+a[1]; a.length; b[1]; b[2]; b.length; c.length; c[0]; d[0]; d.length;`),
+		).toEqual([
+			"1 | 2",
+			"2 | 3",
+			"0",
+			"1 | 2",
+			"3 | 4",
+			"2 | 3 | 4",
+			"1 | 2",
+			"1 | 2",
+			"2 | 3",
+		]);
+
+		// A member read through the arguments of its class or interface.
+		expect(
+			statements(`class Box<T extends unknown[]> { v!: [0, ...T]; m(): [...T, 9] { return null!; } }
+interface Pair<T extends unknown[]> { p: readonly [...T, ...T] }
+declare const b: Box<[1] | [2, 3]>;
+declare const i: Pair<[1] | [2, 3]>;
+b.v[1]; b.v.length; b.m()[0]; b.m().length; i.p.length; i.p[0];`),
+		).toEqual(["1 | 2", "2 | 3", "1 | 2", "2 | 3", "2 | 3 | 4", "1 | 2"]);
+	});
 });
 
 describe("a tuple that spreads an interface that extends an array", () => {
+	it("follows the array through the interfaces between", () => {
+		expect(
+			statements(`interface Strs extends Array<string> {}
+interface Sub extends Strs {}
+interface Deep extends Sub { extra: 1 }
+interface Ro extends ReadonlyArray<number> {}
+interface RoSub extends Ro {}
+declare const a: [0, ...Sub];
+declare const b: [0, ...Deep];
+declare const c: [0, ...RoSub];
+a; a[1]; a.length; b; b[1]; c; c[1];`),
+		).toEqual([
+			"[0, ...string[]]",
+			"string",
+			"number",
+			"[0, ...string[]]",
+			"string",
+			"[0, ...number[]]",
+			"number",
+		]);
+
+		// Not through one with an index signature, a second base, or
+		// type arguments, or one declared after the tuple.
+		expect(
+			statements(`interface Strs extends Array<string> {}
+interface Ix extends Strs { [n: number]: string }
+interface Other { o: 1 }
+interface Two extends Strs, Other {}
+interface OverIx extends Ix {}
+interface OverTwo extends Two {}
+interface G<T> extends Array<T> {}
+interface OverG extends G<number> {}
+declare const a: [0, ...OverIx];
+declare const b: [0, ...OverTwo];
+declare const c: [0, ...OverG];
+declare const d: [0, ...Late];
+interface Late extends Strs {}
+a[1]; b[1]; c[1]; d[1];`),
+		).toEqual(["unknown", "unknown", "unknown", "unknown"]);
+	});
+
 	it("spreads the array the interface or the class extends", () => {
 		expect(
 			statements(`interface Strs extends Array<string> {}
@@ -182,8 +287,8 @@ a; a[1]; a.length; b; b[1]; c; c[1]; d; d[0]; e; e[1]; f; f[1];`),
 interface M extends Array<string> {}
 interface M { extra: 1 }
 interface Strs extends Array<string> {}
-interface Sub extends Strs {}
 interface G<T> extends Array<T> {}
+interface Sub extends G<string> {}
 interface Both extends Array<string>, Strs {}
 class KI extends Array<boolean> { [n: number]: true }
 class KG<T> extends Array<T> {}

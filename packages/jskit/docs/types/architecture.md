@@ -493,7 +493,10 @@ The rules are fixed and conservative. The ones worth knowing:
   before the tuple, extends the library's array and nothing else,
   takes no type parameters, and writes no index signature of its own
   — the checker reads the elements from that signature where there is
-  one. A tuple whose rest element spreads a type parameter is laid
+  one. The array may be the base of its base,
+  `interface Sub extends Strs {}`, where each interface on the way
+  is such a declaration and names the next with no type arguments.
+  A tuple whose rest element spreads a type parameter is laid
   out when the parameter is replaced: `Wrap<[1, 2]>`, for a
   `type Wrap<T extends unknown[]> = [0, ...T]`, is `[0, 1, 2]`, and so
   is the member of a class or an interface read through its
@@ -501,10 +504,17 @@ The rules are fixed and conservative. The ones worth knowing:
   which writes the argument's elements in the rest's place with
   markers of their own, and a member of the alias — its `length`, a
   position — is read on the tuple its arguments make rather than on
-  the one it declares. It is left with the spread in place where the
-  argument is a union of tuples, has an optional element, whose
-  lengths the checker lists in an order of its own, or makes an
-  order the checker lays out again.
+  the one it declares. An argument that is a union of tuples makes
+  a tuple of each, as a union written into the spread does:
+  `Wrap<[1] | [2, 3]>` is `[0, 1] | [0, 2, 3]`, and two such
+  spreads make a tuple for each pair. `#respread()` lays out one
+  constituent at a time and hands the tuples to `#union()`, and
+  `#isTupleUnion()` is what sends a member read to that union. It
+  is left with the spread in place where the argument, or any tuple
+  of a union, has an optional element, whose lengths the checker
+  lists in an order of its own, where a union holds anything but
+  tuples, or where the elements make an order the checker lays out
+  again.
   Fixed elements may follow the rest in each tuple, so
   `[...([2] | string[]), 1]` is `[2, 1] | [...string[], 1]`.
   `#spreadTuples()` reads the union's constituents as `#union()`

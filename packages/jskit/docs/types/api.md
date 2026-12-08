@@ -670,11 +670,13 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       a generic alias is laid out with its arguments:
       `Wrap<[1, 2]>`, for a
       `type Wrap<T extends unknown[]> = [0, ...T]`, has a `length`
-      of `3`.
+      of `3`, and `Wrap<[1] | [2, 3]>` one of `2 | 3`. The array
+      may be extended through other interfaces,
+      `interface Sub extends Strs {}`.
       Nothing is answered for a tuple whose rest element spreads
       anything else but an array — a union that holds anything but
       tuples and arrays, an interface that extends an array through
-      another interface, with type parameters, or beside an index
+      a class or a generic interface, with type parameters, or beside an index
       signature or a second declaration, an alias that spreads
       itself, or `[...T, 1]` inside the function `T` belongs to,
       which is whatever `T` stands for — nor for one

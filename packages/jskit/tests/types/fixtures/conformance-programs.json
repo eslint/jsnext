@@ -2237,5 +2237,44 @@
   },
   {
     "main.ts": "declare function selfish(a: string): 1;\ndeclare function selfish(this: { x: 1 }, a: number): 2;\ndeclare function first(this: { x: 1 }, a: number): 2;\ndeclare function first(a: string): 1;\nclass K { v = 1; m(this: K, a: number): string { return \"\"; } n(a: number): number { return a; } static s(this: typeof K, a: 1): 2 { return 2; } }\ndeclare const k: K;\nconst o = { f(this: { y: 2 }, a: string): 3 { return 3; } };\nconst arrow = (a: number): 4 => 4;\nconst fe = function (this: Date, a: number): 5 { return 5; };\nselfish.call({ x: 1 }, 1); selfish.bind({ x: 1 }); first.call({ x: 1 }, 1); first.bind({ x: 1 }); k.m.bind(k); k.m.call(k, 1); k.n.bind(k); K.s.bind(K); K.s.call(K, 1); o.f.bind({ y: 2 }); o.f.call({ y: 2 }, \"a\"); o.f.bind({ y: 2 }, \"a\"); arrow.bind(null); fe.bind(new Date()); fe.call(new Date(), 1); fe.apply(new Date(), [1]); fe.bind(new Date(), 1);\n"
+  },
+  {
+    "main.ts": "type Wrap<T extends unknown[]> = [0, ...T];\ndeclare const w: Wrap<[1] | [2, 3]>;\nw; w[0]; w[1]; w.length;\ndeclare const o: Wrap<[1, 2?]>;\no; o[1]; o[2]; o.length;\ntype Ns = number[];\ndeclare const n: Wrap<Ns>;\nn; n[0]; n[1]; n.length;\ndeclare const e: Wrap<[] | [1]>;\ne; e.length;\ntype Two<T extends unknown[], U extends unknown[]> = [...T, ...U];\ndeclare const t: Two<[1] | [2], [3] | [4, 5]>;\nt; t[0]; t.length;\n"
+  },
+  {
+    "main.ts": "interface Strs extends Array<string> {}\ninterface Sub extends Strs {}\ndeclare const s: [0, ...Sub];\ns; s[0]; s[1]; s.length;\ndeclare const strs: Strs;\nstrs[0]; strs.length;\ninterface G<T> extends Array<T> {}\ndeclare const g: [0, ...G<number>];\ng; g[1];\nclass Cl extends Array<boolean> {}\nclass Cl2 extends Cl {}\ndeclare const c: [0, ...Cl2];\nc; c[1];\n"
+  },
+  {
+    "main.ts": "declare const u: [0, 1] | [0, 2, 3];\nu; u[0]; u[1]; u.length; u[2];\ntype A = [0, 1] | [0, 2, 3];\ndeclare const a: A;\na[1]; a.length;\ntype W<T> = T;\ndeclare const g: W<[0, 1] | [0, 2, 3]>;\ng[1]; g.length;\n"
+  },
+  {
+    "main.ts": "type Wrap<T extends unknown[]> = [0, ...T];\ndeclare const a: Wrap<[1] | string[]>; a[1]; a.length; a[0];\ndeclare const b: Wrap<[1] | [2, 3?]>; b[1]; b.length;\ndeclare const c: Wrap<[1] | [1]>; c[1]; c.length;\ndeclare const d: Wrap<[1] | [2] | [3, 4]>; d[1]; d.length; d[2];\ndeclare const e: Wrap<never>; e.length;\ndeclare const f: Wrap<readonly [1] | [2, 3]>; f[1]; f.length;\ndeclare const g: Wrap<[1, ...string[]] | [2]>; g[1]; g.length; g[2];\ntype P = [1] | [2, 3];\ndeclare const h: Wrap<P>; h[1]; h.length;\ndeclare const i: Wrap<Wrap<[1] | [2, 3]>>; i[1]; i[2]; i.length;\nconst [x, y] = d; x; y;\nd.map; d.indexOf(0);\n"
+  },
+  {
+    "main.ts": "class Box<T extends unknown[]> { v!: [0, ...T]; m(): [...T, 9] { return null!; } }\ndeclare const b: Box<[1] | [2, 3]>;\nb.v; b.v[1]; b.v.length; b.m(); b.m()[0]; b.m().length;\ninterface I<T extends unknown[]> { p: readonly [...T, ...T]; }\ndeclare const i: I<[1] | [2, 3]>;\ni.p.length; i.p[0];\ntype Tail<T extends unknown[]> = { t: [0, ...T] };\ndeclare const t: Tail<[1] | [2, 3]>;\nt.t[1]; t.t.length;\nfunction f<T extends unknown[]>(a: [0, ...T]): [0, ...T] { return a; }\n"
+  },
+  {
+    "main.ts": "interface Strs extends Array<string> {}\ninterface Sub extends Strs {}\ninterface Deep extends Sub {}\ninterface WithIndex extends Strs { [k: number]: string }\ninterface Two extends Strs, Other {}\ninterface Other { o: 1 }\ninterface Ro extends ReadonlyArray<number> {}\ninterface RoSub extends Ro {}\ninterface Gen<T> extends Array<T> {}\ninterface GenSub extends Gen<number> {}\ninterface Mem extends Strs { extra: 1 }\ndeclare const a: [0, ...Deep]; a[1]; a.length;\ndeclare const b: [0, ...WithIndex]; b[1];\ndeclare const c: [0, ...Two]; c[1];\ndeclare const d: [0, ...RoSub]; d[1]; d;\ndeclare const e: [0, ...GenSub]; e[1];\ndeclare const f: [0, ...Mem]; f[1]; f;\ndeclare const g: [0, ...Late]; g[1];\ninterface Late extends Strs {}\nclass Cl extends Array<boolean> {}\nclass Cl2 extends Cl {}\ndeclare const h: [0, ...Cl2]; h[1];\n"
+  },
+  {
+    "main.ts": "declare const d: [0, 1] | [0, 2] | [0, 3, 4];\nd.map; d.push; d.slice(0);\n"
+  },
+  {
+    "main.ts": "type Wrap<T extends unknown[]> = [0, ...T];\ndeclare const a: Wrap<[1] | [2, 3]>;\ndeclare const b: Wrap<[1] | [2] | [3, 4]>;\ndeclare const c: Wrap<[1] | [1]>;\ndeclare const d: Wrap<[] | [1]>;\ndeclare const e: Wrap<readonly [1] | [2, 3]>;\ndeclare const f: Wrap<[1, ...string[]] | [2]>;\na[0]; a[1]; a.length; b[1]; b.length; c[1]; c.length; d.length; e[1]; e.length; f[1]; f.length;\nconst [x, y] = b; x; y;\n"
+  },
+  {
+    "main.ts": "type Wrap<T extends unknown[]> = [0, ...T];\ntype Twice<T extends unknown[]> = [...T, ...T];\ntype Join<T extends unknown[], U extends unknown[]> = [...T, ...U];\ntype P = [1] | [2, 3];\ndeclare const a: Wrap<P>;\ndeclare const b: Wrap<Wrap<[1] | [2, 3]>>;\ndeclare const c: Twice<[1] | [2, 3]>;\ndeclare const d: Join<[1] | [2], [3] | [4, 5]>;\na[1]; a.length; b[1]; b[2]; b.length; c.length; c[0]; d[0]; d.length;\n"
+  },
+  {
+    "main.ts": "class Box<T extends unknown[]> { v!: [0, ...T]; m(): [...T, 9] { return null!; } }\ninterface Pair<T extends unknown[]> { p: readonly [...T, ...T] }\ndeclare const b: Box<[1] | [2, 3]>;\ndeclare const i: Pair<[1] | [2, 3]>;\nb.v[1]; b.v.length; b.m()[0]; b.m().length; i.p.length; i.p[0];\n"
+  },
+  {
+    "main.ts": "interface Strs extends Array<string> {}\ninterface Sub extends Strs {}\ninterface Deep extends Sub { extra: 1 }\ninterface Ro extends ReadonlyArray<number> {}\ninterface RoSub extends Ro {}\ndeclare const a: [0, ...Sub];\ndeclare const b: [0, ...Deep];\ndeclare const c: [0, ...RoSub];\na; a[1]; a.length; b; b[1]; c; c[1];\n"
+  },
+  {
+    "main.ts": "interface Strs extends Array<string> {}\ninterface Ix extends Strs { [n: number]: string }\ninterface Other { o: 1 }\ninterface Two extends Strs, Other {}\ninterface OverIx extends Ix {}\ninterface OverTwo extends Two {}\ninterface G<T> extends Array<T> {}\ninterface OverG extends G<number> {}\ndeclare const a: [0, ...OverIx];\ndeclare const b: [0, ...OverTwo];\ndeclare const c: [0, ...OverG];\ndeclare const d: [0, ...Late];\ninterface Late extends Strs {}\na[1]; b[1]; c[1]; d[1];\n"
+  },
+  {
+    "main.ts": "type Wrap<T extends unknown[]> = [0, ...T];\ndeclare const a: Wrap<[1] | [2, 3?]>;\ndeclare const e: Wrap<[1] | string[]>;\na[1]; a.length; e[1]; e.length; a[0];\n"
   }
 ]
