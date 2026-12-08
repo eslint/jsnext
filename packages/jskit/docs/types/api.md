@@ -1146,11 +1146,14 @@ TNext>` for a `Generator<number>`. A base that is an array is
           where neither can be a subtype of the other,
           `number[] | C` for `{ [text]: [1], a: new C() }`: it
           extends nothing, declares no `length`, and declares a
-          member an array lacks. A function with no parameter that
-          returns a built-in type is listed beside the primitives
-          and such an array, `number | (() => number)` for
-          `{ [text]: 1, a: () => 1 }`, and two that return the same
-          are listed once. A property
+          member an array lacks. A function that returns a built-in
+          type is listed beside the primitives and such an array,
+          `number | (() => number)` for `{ [text]: 1, a: () => 1 }`,
+          with parameters or without, and two with the same
+          parameters that return the same are listed once. It is
+          listed beside a class or an interface as well,
+          `number | C | (() => number)`, where that declares a
+          member a function lacks. A property
           that is the empty object literal needs no comparing: every
           type but `null` and `undefined` is a subtype of `{}`, so
           `{ [count]: 1, 5: {} }` answers `{}`, beside functions and

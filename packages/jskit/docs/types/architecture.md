@@ -3256,12 +3256,18 @@ difference from the syntax tree and the library's buffer, and answer
       `{}`. Another object literal beside it does not: the checker
       reads fresh object literals together, each given the other's
       members as optional. Two more comparisons are settled without
-      reading structures. A function with no parameter and no type
-      parameter that returns a built-in type, `() => number`, is a
-      subtype of no primitive and no array, so it is listed beside
-      them, `number | (() => number)`: two that return the same are
-      one type, and two that do not are left to the checker, as is
-      one with a parameter, which the queries print unlike it. And a
+      reading structures. A function with no type parameter that
+      returns a built-in type, `() => number` or
+      `(a: string) => string`, is a subtype of no primitive and no
+      array, so it is listed beside them, `number | (() => number)`:
+      two with the same parameters that return the same are one type,
+      and two that differ are left to the checker, since one with
+      fewer parameters is a subtype of one with more. A function
+      stands beside a class or an interface too,
+      `C | (() => number)`, where that has one declaration, extends
+      nothing, has no signature to be called by, and declares a
+      member that is not optional and that neither `Function` nor
+      `Object` has: a function is then no subtype of it. And a
       class or an interface is listed beside an array of one
       primitive, `number[] | C`, where it has one declaration,
       extends nothing, declares no `length`, and declares a member

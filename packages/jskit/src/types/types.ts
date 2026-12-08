@@ -8614,9 +8614,9 @@ export class Types<TNode extends number = number> {
 	/**
 	 * The type of a property of an object literal that is a function
 	 * the checker and the record are known to write alike: one with no
-	 * parameter and no type parameter that returns a built-in type,
-	 * `() => number`. Such a function is a subtype of no primitive and
-	 * of no array, and none is one of it.
+	 * type parameter that returns a built-in type, `() => number`,
+	 * each parameter of a type the record holds. Such a function is a
+	 * subtype of no primitive and of no array, and none is one of it.
 	 * @param value The node index of the property's value.
 	 * @returns The function's type ID, or `VALUE_FUNCTION` for any
 	 *      other function.
@@ -8640,10 +8640,17 @@ export class Types<TNode extends number = number> {
 			type < TYPE_INTRINSIC_COUNT ||
 			buffer.typeField(type, TY_FLAGS) !== TYF_OBJECT ||
 			buffer.typeField(type, TY_SHAPE) !== TYS_FUNCTION ||
-			buffer.listCount(buffer.typeField(type, TY_DATA0)) !== 0 ||
 			buffer.typeParameters(type) !== 0
 		) {
 			return false;
+		}
+
+		const parameters = buffer.typeField(type, TY_DATA0);
+
+		for (let i = 0; i < buffer.listCount(parameters); i++) {
+			if (buffer.listItem(parameters, i) === TYPE_NONE) {
+				return false;
+			}
 		}
 
 		const returned = buffer.typeField(type, TY_DATA1);
@@ -8652,15 +8659,57 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
+	 * Whether two functions `#functionValue()` answers with are one
+	 * type: the same parameters, each required, optional, or a rest as
+	 * the other's is, and the same type returned. Two that differ may
+	 * be a subtype one of the other, as one with fewer parameters is.
+	 * @param first The type ID of one.
+	 * @param second The type ID of the other.
+	 * @returns `true` when they are.
+	 */
+	#isSameFunction(first: number, second: number): boolean {
+		const buffer = this.#buffer;
+		const ours = buffer.typeField(first, TY_DATA0);
+		const theirs = buffer.typeField(second, TY_DATA0);
+		const count = buffer.listCount(ours);
+
+		if (
+			count !== buffer.listCount(theirs) ||
+			buffer.typeField(first, TY_DATA1) !==
+				buffer.typeField(second, TY_DATA1)
+		) {
+			return false;
+		}
+
+		for (let i = 0; i < count; i++) {
+			if (
+				buffer.listItem(ours, i) !== buffer.listItem(theirs, i) ||
+				this.#parameterMarker(first, i) !==
+					this.#parameterMarker(second, i)
+			) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
 	 * Whether a class or an interface and an array are subtypes neither
 	 * of the other, so that a union keeps both: `number[] | C`. An
 	 * array is no subtype of one that declares a member an array lacks
 	 * and has to have, and one that extends nothing and declares no
 	 * `length` is no subtype of an array.
+	 *
+	 * The same is asked of a function: `C | (() => number)`. A function
+	 * is no subtype of one that declares a member a function lacks and
+	 * has to have, and one whose record is whole has no signature to
+	 * be called by, so it is no subtype of a function.
 	 * @param type The type ID, of the declaration or a reference to it.
+	 * @param callable Whether it is a function it stands beside.
 	 * @returns `true` when neither is; `false` where that is not known.
 	 */
-	#isApartFromArrays(type: number): boolean {
+	#isApartFromArrays(type: number, callable = false): boolean {
 		const buffer = this.#buffer;
 		const record = this.#resolved(type);
 
@@ -8669,6 +8718,8 @@ export class Types<TNode extends number = number> {
 			(buffer.typeField(record, TY_SHAPE) &
 				(TYS_CLASS | TYS_INTERFACE)) ===
 				0 ||
+			(callable &&
+				(buffer.typeField(record, TY_SHAPE) & TYS_INEXACT) !== 0) ||
 			this.#isDeclaredApart(record)
 		) {
 			return false;
@@ -8676,14 +8727,16 @@ export class Types<TNode extends number = number> {
 
 		const records = this.#declarationsOf(record);
 		const bases = this.#basesOf(record);
-		const array = this.#libArrayMembers("Array");
+		const array = this.#libArrayMembers(callable ? "Function" : "Array");
+		const every = callable ? this.#libArrayMembers("Object") : array;
 
 		if (
 			records === null ||
 			records.length !== 1 ||
 			bases === null ||
 			bases.length !== 0 ||
-			array === null
+			array === null ||
+			every === null
 		) {
 			return false;
 		}
@@ -8701,13 +8754,14 @@ export class Types<TNode extends number = number> {
 
 			const name = buffer.string(buffer.memberField(member, TM_NAME));
 
-			if (name === "length") {
+			if (name === "length" && !callable) {
 				return false;
 			}
 
 			own ||=
 				(flags & TMF_OPTIONAL) === 0 &&
-				array.names.indexOf(name) === -1;
+				array.names.indexOf(name) === -1 &&
+				every.names.indexOf(name) === -1;
 		}
 
 		return own;
@@ -9065,16 +9119,16 @@ export class Types<TNode extends number = number> {
 			}
 
 			/*
-			 * A function with no parameter stands beside the primitives
-			 * and an array. Two that return the same are one type, and
-			 * two that do not may be a subtype one of the other, as any
-			 * is of one that returns nothing.
+			 * A function stands beside the primitives and an array.
+			 * Two written alike are one type, and two that are not may
+			 * be a subtype one of the other, as any is of one that
+			 * returns nothing, and one with no parameter is of one
+			 * with any.
 			 */
 			if (this.#isBareFunction(types[i])) {
 				reduced &&=
 					callable === TYPE_NONE ||
-					this.#buffer.typeField(callable, TY_DATA1) ===
-						this.#buffer.typeField(types[i], TY_DATA1);
+					this.#isSameFunction(callable, types[i]);
 
 				if (callable === TYPE_NONE) {
 					callable = types[i];
@@ -9140,8 +9194,12 @@ export class Types<TNode extends number = number> {
 			object = record;
 		}
 
-		// A function is a subtype of an object type with no member.
-		reduced &&= callable === TYPE_NONE || object === TYPE_NONE;
+		// A function is a subtype of an object type with no member of
+		// its own that a function lacks.
+		reduced &&=
+			callable === TYPE_NONE ||
+			object === TYPE_NONE ||
+			(!plain && this.#isApartFromArrays(object, true));
 
 		// Object literals written unlike are read together.
 		const widened =
@@ -9182,16 +9240,16 @@ export class Types<TNode extends number = number> {
 				ordered.push(array);
 			}
 
-			if (callable !== TYPE_NONE) {
-				ordered.push(callable);
-			}
-
 			if (widened !== null) {
 				for (let i = 0; i < widened.length; i++) {
 					ordered.push(widened[i]);
 				}
 			} else if (object !== TYPE_NONE) {
 				ordered.push(object);
+			}
+
+			if (callable !== TYPE_NONE) {
+				ordered.push(callable);
 			}
 		}
 

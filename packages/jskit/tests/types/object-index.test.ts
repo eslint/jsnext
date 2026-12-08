@@ -15,6 +15,8 @@ declare const x: A; declare const y: A; declare const e: E; declare const p: C;
 declare const b1: Box<string>; declare const b2: Box<string>; declare const b3: Box<number>;
 declare const lit: 1;
 interface Len { length: number; l: 1 } interface Opt { o?: 1 } interface Pusher { push(): void }
+interface Named { name: string; apply: 1 } interface Called { (): number; z: 1 }
+declare const named: Named; declare const called: Called;
 declare const len: Len; declare const opt: Opt; declare const pusher: Pusher;
 `;
 
@@ -80,7 +82,7 @@ describe("an object literal's index signature", () => {
 		]);
 
 		// A value under a symbol that is not known leaves the string's typed.
-		expect(indexesOf(`{ [k]: 1, [s]: (a: string) => 1 }`)).toEqual([
+		expect(indexesOf(`{ [k]: 1, [s]: <T,>(a: T) => 1 }`)).toEqual([
 			"[string]: number",
 			"[symbol]: ?",
 		]);
@@ -661,10 +663,15 @@ describe("an object literal's index signature", () => {
 		// An array of one primitive is a subtype of `{}` like any other.
 		expect(indexesOf(`{ [k]: {}, z: [1] }`)).toEqual(["[string]: {}"]);
 
-		// A function with a parameter is written as the checker writes
-		// it nowhere here, and two may be a subtype one of the other.
+		// Two functions may be a subtype one of the other.
 		for (const literal of [
-			`{ [k]: 1, y: (a: string) => a }`,
+			`{ [k]: 1, y: (a: string) => a, z: () => "s" }`,
+			`{ [k]: 1, y: (a: string) => 1, z: (a?: string) => 1 }`,
+			`{ [k]: 1, y: (a: string) => 1, z: (a: string, b?: number) => 1 }`,
+			`{ [k]: 1, y: (a: string) => 1, z: (a: number) => 1 }`,
+			`{ [k]: 1, y: (a) => 1 }`,
+			`{ [k]: 1, y: (a = 1) => a }`,
+			`{ [k]: 1, y: function* (a: string) { yield 1; } }`,
 			`{ [k]: 1, y: () => 1, z: () => "s" }`,
 			`{ [k]: 1, y: () => 1, z: () => {} }`,
 			`{ [k]: 1, y: async () => 1 }`,
@@ -674,13 +681,74 @@ describe("an object literal's index signature", () => {
 			expect(indexesOf(literal)).toEqual(["[string]: ?"]);
 		}
 
-		// A function is a subtype of an object type with no member.
-		expect(indexesOf(`{ [k]: 1, y: () => 1, z: p }`)).toEqual([
-			"[string]: ?",
+		// A function is a subtype of an object type with no member a
+		// function lacks, and is read together with an object literal.
+		for (const literal of [
+			`{ [k]: () => 1, z: new None() }`,
+			`{ [k]: () => 1, z: new Stat() }`,
+			`{ [k]: () => 1, z: new Sub() }`,
+			`{ [k]: () => 1, z: opt }`,
+			`{ [k]: () => 1, z: named }`,
+			`{ [k]: () => 1, z: called }`,
+			`{ [k]: () => 1, z: { b: 1 } }`,
+		]) {
+			expect(indexesOf(literal)).toEqual(["[string]: ?"]);
+		}
+	});
+
+	it("lists a function with parameters beside the primitives", () => {
+		expect(indexesOf(`{ [k]: 1, c: (a: string) => a }`)).toEqual([
+			"[string]: number | ((string) => string)",
 		]);
-		expect(indexesOf(`{ [k]: () => 1, z: new None() }`)).toEqual([
-			"[string]: ?",
+		expect(indexesOf(`{ [k]: (x: number, y: string) => true }`)).toEqual([
+			"[string]: (number, string) => boolean",
 		]);
+		expect(
+			indexesOf(`{ [k]: 1, c: function (a: string) { return 1; } }`),
+		).toEqual(["[string]: number | ((string) => number)"]);
+		expect(indexesOf(`{ [k]: 1, c(a: string) { return a; } }`)).toEqual([
+			"[string]: number | ((string) => string)",
+		]);
+		expect(indexesOf(`{ [k]: 1, c: (...a: string[]) => 1 }`)).toEqual([
+			"[string]: number | ((string[]) => number)",
+		]);
+		expect(indexesOf(`{ [k]: 1, c: (a: C) => 1 }`)).toEqual([
+			"[string]: number | ((C) => number)",
+		]);
+
+		// Two written alike are one type, whatever each parameter is named.
+		expect(
+			indexesOf(`{ [k]: 1, c: (a: string) => a, d: (b: string) => b }`),
+		).toEqual(["[string]: number | ((string) => string)"]);
+
+		// After an array, and before `null` and `undefined`.
+		expect(indexesOf(`{ [k]: [1], c: (a: number) => a }`)).toEqual([
+			"[string]: number[] | ((number) => number)",
+		]);
+		expect(
+			indexesOf(`{ [k]: null, c: (a: string) => a, d: undefined }`),
+		).toEqual(["[string]: ((string) => string) | null | undefined"]);
+	});
+
+	it("lists a function beside a class or an interface it lacks a member of", () => {
+		expect(indexesOf(`{ [k]: 1, c: () => 1, d: p }`)).toEqual([
+			"[string]: number | C | (() => number)",
+		]);
+		expect(indexesOf(`{ [k]: 1, d: new C(), c: () => 1 }`)).toEqual([
+			"[string]: number | C | (() => number)",
+		]);
+		expect(indexesOf(`{ [k]: x, c: (a: string) => 1 }`)).toEqual([
+			"[string]: A | ((string) => number)",
+		]);
+
+		expect(indexesOf(`{ [k]: () => 1, z: len }`)).toEqual([
+			"[string]: Len | (() => number)",
+		]);
+
+		// Beside an array too, where the class is apart from that.
+		expect(
+			indexesOf(`{ [k]: p, c: (a: string) => 1, d: [1], e: "s" }`),
+		).toEqual(["[string]: string | number[] | C | ((string) => number)"]);
 	});
 
 	it("lists a function with no parameter beside the primitives", () => {
