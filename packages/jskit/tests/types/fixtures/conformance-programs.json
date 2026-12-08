@@ -3395,5 +3395,11 @@
     "base.ts": "namespace N { export const v = 1 }\nimport type r = N;\nimport two = r;\nexport { two };\nexport const own = 1;",
     "other.ts": "export * from './base';\nexport const mine = 3;",
     "main.ts": "import * as ns from './other';\nns;"
+  },
+  {
+    "main.ts": "type W<X extends unknown[]> = [0, ...X];\ninterface Named { name: string; length: string }\ninterface Ixd { [n: number]: number }\ninterface Two extends Array<string>, Iterable<string> {}\ninterface Three extends ReadonlyArray<boolean>, Named, Ixd, Array<number> {}\ninterface Sub extends Two, Named {}\ninterface G<T> extends Array<T>, PromiseLike<T> {}\ndeclare const a: W<Two>;\ndeclare const b: [0, ...Two];\ndeclare const c: [0, ...Three];\ndeclare const d: [0, ...Sub];\ndeclare const e: W<G<bigint>>;\nconst a1 = a[1]; const al = a.length; const b1 = b[1]; const c1 = c[1]; const d1 = d[1]; const e1 = e[1];\na1; al; b; b1; c1; d1; e1;"
+  },
+  {
+    "main.ts": "interface Named { name: string }\ninterface First extends Iterable<string>, Array<string> {}\ninterface Local extends Named, Array<string> {}\ninterface Like extends ArrayLike<string | number>, Array<string> {}\ninterface Sub extends Named, First {}\ndeclare const a: [0, ...First];\ndeclare const b: [0, ...Local];\ndeclare const c: [0, ...Like];\ndeclare const d: [0, ...Sub];\nconst a1 = a[1]; const b1 = b[1]; const c1 = c[1]; const d1 = d[1];\na1; b1; c1; d1;"
   }
 ]

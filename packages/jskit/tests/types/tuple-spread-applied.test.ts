@@ -323,8 +323,8 @@ a; a[1]; a.length; b; b[1]; c; c[1];`),
 			"number",
 		]);
 
-		// Not through one with an index signature or a second base, or
-		// one declared after the tuple.
+		// Not through one with an index signature, or one declared
+		// after the tuple. A base after the first changes nothing.
 		expect(
 			statements(`interface Strs extends Array<string> {}
 interface Ix extends Strs { [n: number]: string }
@@ -340,7 +340,7 @@ declare const c: [0, ...OverG];
 declare const d: [0, ...Late];
 interface Late extends Strs {}
 a[1]; b[1]; c[1]; d[1];`),
-		).toEqual(["unknown", "unknown", "number", "unknown"]);
+		).toEqual(["unknown", "string", "number", "unknown"]);
 	});
 
 	it("reads the elements through the type arguments on the way", () => {
@@ -413,8 +413,8 @@ a; a[1]; a.length; b; c; c[1]; d; e[1]; f; g[1]; h[1]; i; j;`),
 		]);
 
 		// Not where a type parameter has neither an argument nor a
-		// default, or the one with them has an index signature, a second
-		// base, or a second declaration.
+		// default, or the one with them has an index signature or a
+		// second declaration. A base after the first changes nothing.
 		expect(
 			statements(`interface G<T> extends Array<T> {}
 interface Def<T, U = string> extends Array<T | U> {}
@@ -432,7 +432,7 @@ declare const c: [0, ...TN];
 declare const d: [0, ...Def];
 declare const e: [0, ...G2N];
 a[1]; b[1]; c[1]; d[1]; e[1];`),
-		).toEqual(new Array(5).fill("unknown"));
+		).toEqual(["unknown", "unknown", "number", "unknown", "unknown"]);
 	});
 
 	it("reads them through the arguments the name spread is given", () => {
@@ -476,8 +476,8 @@ declare const al: Al<string>;
 al[1]; al.length;`),
 		).toEqual(["string", "number"]);
 
-		// Not where the interface has an index signature of its own, a
-		// second base, or is declared after the tuple.
+		// Not where the interface has an index signature of its own or
+		// is declared after the tuple. A second base changes nothing.
 		expect(
 			statements(`interface I<T> extends Array<T> { [n: number]: T }
 interface W<T> extends Array<T>, Iterable<T> {}
@@ -486,7 +486,48 @@ declare const b: [0, ...W<number>];
 declare const c: [0, ...Late<number>];
 interface Late<T> extends Array<T> {}
 a[1]; b[1]; c[1];`),
-		).toEqual(["unknown", "unknown", "unknown"]);
+		).toEqual(["unknown", "number", "unknown"]);
+	});
+
+	it("reads the elements from the first base of several", () => {
+		expect(
+			statements(`type W<X extends unknown[]> = [0, ...X];
+interface Named { name: string; length: string }
+interface Ixd { [n: number]: number }
+interface Two extends Array<string>, Iterable<string> {}
+interface Three extends ReadonlyArray<boolean>, Named, Ixd, Array<number> {}
+interface Sub extends Two, Named {}
+interface G<T> extends Array<T>, PromiseLike<T> {}
+declare const a: W<Two>;
+declare const b: [0, ...Two];
+declare const c: [0, ...Three];
+declare const d: [0, ...Sub];
+declare const e: W<G<bigint>>;
+a[1]; a.length; b; b[1]; c[1]; d[1]; e[1];`),
+		).toEqual([
+			"string",
+			"number",
+			"[0, ...string[]]",
+			"string",
+			"boolean",
+			"string",
+			"bigint",
+		]);
+
+		// Not where the array comes after another base, which may have
+		// the index, or a member the array has, first.
+		expect(
+			statements(`interface Named { name: string }
+interface First extends Iterable<string>, Array<string> {}
+interface Local extends Named, Array<string> {}
+interface Like extends ArrayLike<string | number>, Array<string> {}
+interface Sub extends Named, First {}
+declare const a: [0, ...First];
+declare const b: [0, ...Local];
+declare const c: [0, ...Like];
+declare const d: [0, ...Sub];
+a[1]; a.length; b[1]; c[1]; d[1];`),
+		).toEqual(new Array(5).fill("unknown"));
 	});
 
 	it("spreads the array the interface or the class extends", () => {
@@ -564,7 +605,7 @@ interface Ix extends Array<string> { [n: number]: "a" }
 interface M extends Array<string> {}
 interface M { extra: 1 }
 interface E { e: 1 }
-interface Both extends Array<string>, E {}
+interface Both extends E, Array<string> {}
 declare const a: W<Ix>;
 declare const b: W<M>;
 declare const c: W<Both>;
@@ -606,7 +647,7 @@ a[1]; b[1]; c[1]; d[1]; e[1]; f[1]; g[1]; h[1]; i[1]; j[1]; k[1]; a.length; a;`)
 			"unknown",
 			"string",
 			"1",
-			"unknown",
+			"string",
 			"unknown",
 			"1",
 			...new Array(4).fill("unknown"),

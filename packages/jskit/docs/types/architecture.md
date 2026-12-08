@@ -490,9 +490,14 @@ The rules are fixed and conservative. The ones worth knowing:
   `interface Strs extends Array<string> {}`, is `[0, ...string[]]`,
   and one that extends `ReadonlyArray` spreads the same. `#arrayBase()`
   answers only where the name has one declaration, which is declared
-  before the tuple, extends the library's array and nothing else,
-  and writes no index signature of its own — the checker reads the
-  elements from that signature where there is one. The array may be
+  before the tuple, extends the library's array first, and writes
+  no index signature of its own — the checker reads the elements
+  from that signature where there is one. An interface may name more
+  bases after the array, `extends Array<string>, Iterable<string>`:
+  the checker takes the index, and every member the array has, from
+  the first base that has it, so what follows the array changes
+  nothing, where an array that follows another base has no answer.
+  The array may be
   the base of its base, `interface Sub extends Strs {}`, where each
   interface on the way is such a declaration. One on the way may
   take type parameters where the one below it gives an argument for

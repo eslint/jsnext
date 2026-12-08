@@ -11428,9 +11428,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// a rest element that spreads one: `...Strs`, for an
     /// `interface Strs extends Array<string> {}`, is `...string[]`, and a
     /// read-only array's is the same. Only where the one declaration of
-    /// the name extends the array and nothing else, and writes no index
-    /// signature of its own, which is what the checker would read the
-    /// elements from instead. The array may be the base of its base,
+    /// the name extends the array first, and writes no index signature
+    /// of its own, which is what the checker would read the elements
+    /// from instead. An interface may name more after it, `extends
+    /// Array<string>, Iterable<string>`: the checker takes the first
+    /// base that has an index and every member the array has from the
+    /// array. The array may be the base of its base,
     /// `interface Sub extends Strs {}`, where each on the way is such a
     /// declaration. One on the way may take type parameters where the
     /// one below gives an argument for each: the elements are what the
@@ -11511,9 +11514,30 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         let bases = self.builder.type_field(type_id, TY_DATA0);
+        let written = if bases == 0 {
+            0
+        } else {
+            self.builder.pool_count(bases)
+        };
 
-        if bases == 0 || self.builder.pool_count(bases) != 1 {
+        if written == 0 {
             return TYPE_NONE;
+        }
+
+        // Among several, the first written is the first on the record.
+        if written != 1 {
+            let first = if kind == N_TS_INTERFACE_DECLARATION {
+                ast.raw_list_item(ast.field(node, NODE_D), 0)
+            } else {
+                0
+            };
+
+            if first == 0
+                || ast.kind(first) != N_TS_INTERFACE_HERITAGE
+                || ast.kind(ast.field(first, NODE_A)) != N_IDENTIFIER
+            {
+                return TYPE_NONE;
+            }
         }
 
         let base = self.builder.pool_item(bases, 0);
