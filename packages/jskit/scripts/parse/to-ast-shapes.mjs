@@ -525,7 +525,11 @@ export const SHAPES = {
 
 	YieldExpression: [flag("delegate", "NF_DELEGATE"), child("argument", "A")],
 
-	ImportExpression: [child("source", "A"), child("options", "B")],
+	ImportExpression: [
+		child("source", "A"),
+		child("options", "B"),
+		importPhase("phase"),
+	],
 
 	MetaProperty: [child("meta", "A"), child("property", "B")],
 

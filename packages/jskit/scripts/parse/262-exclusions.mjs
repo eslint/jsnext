@@ -25,8 +25,9 @@
  * would take. Nothing else belongs here — a feature that *parses* and merely
  * misses an early error is a gap, not an exclusion, and stays in the count.
  *
- * `explicit-resource-management` is deliberately absent: `using` and `await
- * using` are implemented.
+ * `explicit-resource-management` and `import-defer` are deliberately absent:
+ * `using`, `await using`, `import defer * as ns`, and `import.defer()` are
+ * implemented.
  */
 export const UNSUPPORTED_FEATURES = new Set([
 	/*
@@ -35,13 +36,6 @@ export const UNSUPPORTED_FEATURES = new Set([
 	 */
 	"source-phase-imports",
 	"source-phase-imports-module-source",
-
-	/*
-	 * `import.defer(...)`. The declaration form, `import defer * as ns from
-	 * "m"`, is implemented; the dynamic one is not, and test262 tags both
-	 * with the one feature.
-	 */
-	"import-defer",
 ]);
 
 /**

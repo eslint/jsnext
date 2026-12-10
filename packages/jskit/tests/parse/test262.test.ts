@@ -619,6 +619,12 @@ const valid: [string, "script" | "module"][] = [
 	['import defer, * as ns from "m";', "module"],
 	['import { defer } from "m";', "module"],
 	["var defer = 1; defer * 2;", "script"],
+
+	// `import.defer()`, a call in scripts and modules alike.
+	['import.defer("m");', "script"],
+	['import.defer("m", { with: { type: "json" } });', "module"],
+	['new (import.defer("m"));', "script"],
+	["import.meta.defer;", "module"],
 ];
 
 describe("test262 positive tests", () => {

@@ -639,5 +639,13 @@
 	{ "code": "export defer * as ns from \"m\";", "sourceType": "module" },
 	{ "code": "import a * as ns from \"m\";", "sourceType": "module" },
 	{ "code": "import a { b } from \"m\";", "sourceType": "module" },
-	{ "code": "import a, from \"m\";", "sourceType": "module" }
+	{ "code": "import a, from \"m\";", "sourceType": "module" },
+
+	{ "code": "import.defer();", "sourceType": "module" },
+	{ "code": "typeof import.defer;", "sourceType": "module" },
+	{ "code": "new import.defer(\"m\");", "sourceType": "script" },
+	{ "code": "new import.defer(\"m\").prop;", "sourceType": "script" },
+	{ "code": "import.defer(...[\"m\"]);", "sourceType": "script" },
+	{ "code": "import.defer(\"m\") = 1;", "sourceType": "script" },
+	{ "code": "(import.defer(\"m\")) = 1;", "sourceType": "script" }
 ]

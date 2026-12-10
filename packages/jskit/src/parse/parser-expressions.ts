@@ -13,6 +13,9 @@ import {
 	ACCESS_PUBLIC,
 	ACCESS_SHIFT,
 	LIT_STRING,
+	IMPORT_PHASE_DEFER,
+	IMPORT_PHASE_NONE,
+	IMPORT_PHASE_SHIFT,
 	MKIND_CONSTRUCTOR,
 	MKIND_GET,
 	MKIND_INIT,
@@ -149,6 +152,7 @@ import {
 	T_class,
 	T_const,
 	T_declare,
+	T_defer,
 	T_delete,
 	T_extends,
 	T_function,
@@ -1521,7 +1525,8 @@ export abstract class ExpressionParser extends TypeParser {
 		 * no tree to build for the pair. Parentheses give the call back its
 		 * own expression, so `new (import(""))` is a different reading and a
 		 * legal one; `import.meta.Foo` is a member access and legal too,
-		 * which is why this looks past the word for the `(`.
+		 * which is why this looks past the word for the `(`. A phase import
+		 * such as `import.defer("")` is the same call with a word between.
 		 */
 		if (this.at(T_import)) {
 			const importStart = this.start;
@@ -1529,7 +1534,10 @@ export abstract class ExpressionParser extends TypeParser {
 
 			this.next();
 
-			const isCall = this.at(T_PAREN_OPEN);
+			const isCall =
+				this.at(T_PAREN_OPEN) ||
+				(this.at(T_DOT) &&
+					this.importCallPhase() !== IMPORT_PHASE_NONE);
 
 			this.tokenizer.restore(state);
 
@@ -1584,14 +1592,52 @@ export abstract class ExpressionParser extends TypeParser {
 	}
 
 	/**
-	 * Parses `import(...)` and `import.meta`.
+	 * Decides whether the `.` after `import` begins a phase import call, as
+	 * in `import.defer("m")`, and which phase it names.
+	 *
+	 * The phase and the `(` together are the call. Without the parentheses
+	 * `import.defer` is a meta-property, and one `import` does not have,
+	 * which is `validate()`'s to report; an escaped word names no phase.
+	 * @returns The phase, or `IMPORT_PHASE_NONE` when the `.` begins a
+	 *      meta-property instead.
+	 */
+	private importCallPhase(): number {
+		const state = this.tokenizer.save();
+
+		this.next();
+
+		let phase = IMPORT_PHASE_NONE;
+
+		if (this.at(T_defer)) {
+			phase = IMPORT_PHASE_DEFER;
+		}
+
+		if (phase !== IMPORT_PHASE_NONE) {
+			this.next();
+
+			if (!this.at(T_PAREN_OPEN)) {
+				phase = IMPORT_PHASE_NONE;
+			}
+		}
+
+		this.tokenizer.restore(state);
+
+		return phase;
+	}
+
+	/**
+	 * Parses `import(...)`, a phase import such as `import.defer(...)`, and
+	 * `import.meta`.
 	 * @returns The index of the expression node.
 	 */
 	private parseImportExpression(): number {
 		const start = this.start;
 		const meta = this.parseWordAsIdentifier();
+		const phase = this.at(T_DOT)
+			? this.importCallPhase()
+			: IMPORT_PHASE_NONE;
 
-		if (this.at(T_DOT)) {
+		if (this.at(T_DOT) && phase === IMPORT_PHASE_NONE) {
 			const node = this.writer.alloc(N_MetaProperty, start);
 
 			this.next();
@@ -1602,6 +1648,14 @@ export abstract class ExpressionParser extends TypeParser {
 		}
 
 		const node = this.writer.alloc(N_ImportExpression, start);
+
+		if (phase !== IMPORT_PHASE_NONE) {
+			// The `.` and the phase word; the `(` is next.
+			this.next();
+			this.next();
+			this.writer.addFlags(node, phase << IMPORT_PHASE_SHIFT);
+		}
+
 		const previousAllowIn = this.allowIn;
 
 		this.allowIn = true;

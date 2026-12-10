@@ -1245,7 +1245,9 @@ impl<'a> Parser<'a> {
 
             self.next()?;
 
-            let is_call = self.at(T_PAREN_OPEN);
+            // A phase import such as `import.defer("")` is the same call.
+            let is_call = self.at(T_PAREN_OPEN)
+                || (self.at(T_DOT) && self.import_call_phase()? != IMPORT_PHASE_NONE);
 
             self.tokenizer.restore(&state);
 
@@ -1296,12 +1298,45 @@ impl<'a> Parser<'a> {
         Ok(self.writer.finish(node, self.last_end()))
     }
 
-    /// Parses `import(...)` and `import.meta`.
+    /// Whether the `.` after `import` begins a phase import call, as in
+    /// `import.defer("m")`, and which phase it names; `IMPORT_PHASE_NONE`
+    /// when it begins a meta-property instead.
+    fn import_call_phase(&mut self) -> PRes<u32> {
+        let state = self.tokenizer.save();
+
+        self.next()?;
+
+        let mut phase = IMPORT_PHASE_NONE;
+
+        if self.at(T_DEFER) {
+            phase = IMPORT_PHASE_DEFER;
+        }
+
+        if phase != IMPORT_PHASE_NONE {
+            self.next()?;
+
+            if !self.at(T_PAREN_OPEN) {
+                phase = IMPORT_PHASE_NONE;
+            }
+        }
+
+        self.tokenizer.restore(&state);
+
+        Ok(phase)
+    }
+
+    /// Parses `import(...)`, a phase import such as `import.defer(...)`, and
+    /// `import.meta`.
     fn parse_import_expression(&mut self) -> PRes {
         let start = self.start();
         let meta = self.parse_word_as_identifier()?;
+        let phase = if self.at(T_DOT) {
+            self.import_call_phase()?
+        } else {
+            IMPORT_PHASE_NONE
+        };
 
-        if self.at(T_DOT) {
+        if self.at(T_DOT) && phase == IMPORT_PHASE_NONE {
             let node = self.writer.alloc(N_META_PROPERTY, start);
 
             self.next()?;
@@ -1315,6 +1350,14 @@ impl<'a> Parser<'a> {
         }
 
         let node = self.writer.alloc(N_IMPORT_EXPRESSION, start);
+
+        if phase != IMPORT_PHASE_NONE {
+            // The `.` and the phase word; the `(` is next.
+            self.next()?;
+            self.next()?;
+            self.writer.add_flags(node, phase << IMPORT_PHASE_SHIFT);
+        }
+
         let previous_allow_in = self.allow_in;
 
         self.allow_in = true;

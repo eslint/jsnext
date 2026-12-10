@@ -3006,6 +3006,30 @@ function ImportExpression_js(pos: number): EsNode {
 	const w = words;
 	const start = w[pos + NODE_START];
 	const end = w[pos + NODE_END];
+	const flags = w[pos + NODE_FLAGS];
+	const a = w[pos + NODE_A];
+	const b = w[pos + NODE_B];
+	const n: EsNode = {
+		type: "ImportExpression",
+		start,
+		end,
+		source: node(a),
+		options: node(b),
+	};
+	if ((flags & IMPORT_PHASE_MASK) !== 0) {
+		n.phase =
+			IMPORT_PHASE_NAMES[
+				(flags & IMPORT_PHASE_MASK) >>> IMPORT_PHASE_SHIFT
+			];
+	}
+	return n;
+}
+
+function ImportExpression_ts(pos: number): EsNode {
+	const w = words;
+	const start = w[pos + NODE_START];
+	const end = w[pos + NODE_END];
+	const flags = w[pos + NODE_FLAGS];
 	const a = w[pos + NODE_A];
 	const b = w[pos + NODE_B];
 	return {
@@ -3014,6 +3038,9 @@ function ImportExpression_js(pos: number): EsNode {
 		end,
 		source: node(a),
 		options: node(b),
+		phase: IMPORT_PHASE_NAMES[
+			(flags & IMPORT_PHASE_MASK) >>> IMPORT_PHASE_SHIFT
+		],
 	};
 }
 
@@ -3021,6 +3048,32 @@ function ImportExpression_jsL(pos: number): EsNode {
 	const w = words;
 	const start = w[pos + NODE_START];
 	const end = w[pos + NODE_END];
+	const flags = w[pos + NODE_FLAGS];
+	const a = w[pos + NODE_A];
+	const b = w[pos + NODE_B];
+	const n: EsNode = {
+		type: "ImportExpression",
+		start,
+		end,
+		range: [start, end],
+		loc: locOf(start, end),
+		source: node(a),
+		options: node(b),
+	};
+	if ((flags & IMPORT_PHASE_MASK) !== 0) {
+		n.phase =
+			IMPORT_PHASE_NAMES[
+				(flags & IMPORT_PHASE_MASK) >>> IMPORT_PHASE_SHIFT
+			];
+	}
+	return n;
+}
+
+function ImportExpression_tsL(pos: number): EsNode {
+	const w = words;
+	const start = w[pos + NODE_START];
+	const end = w[pos + NODE_END];
+	const flags = w[pos + NODE_FLAGS];
 	const a = w[pos + NODE_A];
 	const b = w[pos + NODE_B];
 	return {
@@ -3031,6 +3084,9 @@ function ImportExpression_jsL(pos: number): EsNode {
 		loc: locOf(start, end),
 		source: node(a),
 		options: node(b),
+		phase: IMPORT_PHASE_NAMES[
+			(flags & IMPORT_PHASE_MASK) >>> IMPORT_PHASE_SHIFT
+		],
 	};
 }
 
@@ -7613,7 +7669,7 @@ export const DECODE_TS: readonly Decoder[] = [
 	MemberExpression_js,
 	YieldExpression_js,
 	AwaitExpression_js,
-	ImportExpression_js,
+	ImportExpression_ts,
 	ChainExpression_js,
 	MetaProperty_js,
 	bare,
@@ -7967,7 +8023,7 @@ export const DECODE_TS_LOC: readonly Decoder[] = [
 	MemberExpression_jsL,
 	YieldExpression_jsL,
 	AwaitExpression_jsL,
-	ImportExpression_jsL,
+	ImportExpression_tsL,
 	ChainExpression_jsL,
 	MetaProperty_jsL,
 	bareL,

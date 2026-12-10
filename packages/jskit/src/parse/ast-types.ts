@@ -75,7 +75,7 @@ export type MethodKind = "constructor" | "get" | "init" | "method" | "set";
 /** Whether an import or export moves a type or a value. */
 export type ImportExportKind = "type" | "value";
 
-/** The phase an import names, as in `import defer * as ns from "m"`. */
+/** The phase an import names, as in `import defer * as ns from "m"` and `import.defer("m")`. */
 export type ImportPhase = "defer";
 
 /** The operators a `UnaryExpression` can hold. */
@@ -1060,6 +1060,13 @@ export interface ImportExpression extends NodeBase {
 
 	/** The options argument, or `null` when there is none. */
 	options: Expression | null;
+
+	/**
+	 * The phase the call names, as in `import.defer("m")`, or `null` for
+	 * `import()`. Always present in `ts` mode; `js` mode carries it only when
+	 * it is not `null`, as on `ImportDeclaration`.
+	 */
+	phase?: ImportPhase | null;
 }
 
 /** A `new.target` or `import.meta`. */

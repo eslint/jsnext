@@ -89,6 +89,58 @@ describe("import defer", () => {
 	});
 });
 
+describe("import.defer()", () => {
+	/**
+	 * Parses a script holding one expression statement and decodes the
+	 * expression.
+	 * @param code The expression statement's source text.
+	 * @param dialect The dialect to parse and decode it in.
+	 * @returns The decoded expression.
+	 */
+	function expression(code: string, dialect: "js" | "ts" = "js") {
+		return first(code, dialect).expression as Record<string, unknown>;
+	}
+
+	it("records the phase on the ImportExpression in both dialects", () => {
+		const code = 'import.defer("m", { with: {} });';
+
+		expect(expression(code)).toMatchObject({
+			type: "ImportExpression",
+			phase: "defer",
+			source: { value: "m" },
+			options: { type: "ObjectExpression" },
+		});
+		expect(expression(code, "ts").phase).toBe("defer");
+	});
+
+	it("leaves an ordinary import() without one", () => {
+		expect(expression('import("m");')).not.toHaveProperty("phase");
+		expect(expression('import("m");', "ts").phase).toBeNull();
+	});
+
+	/*
+	 * The phase and the parentheses together are the call. Without them the
+	 * word is a meta-property, one `import` does not have, and
+	 * `validate()` is the one to say so.
+	 */
+	it("reads import.defer without a call as a meta-property", () => {
+		expect(expression("import.defer;")).toMatchObject({
+			type: "MetaProperty",
+			property: { name: "defer" },
+		});
+	});
+
+	it("refuses new on it, as on import()", () => {
+		expect(() => parse('new import.defer("m");')).toThrow(
+			"'new' cannot be applied to a dynamic import.",
+		);
+		expect(expression('new (import.defer("m"));')).toMatchObject({
+			type: "NewExpression",
+			callee: { type: "ImportExpression", phase: "defer" },
+		});
+	});
+});
+
 describe("a default binding without a comma", () => {
 	it("is a syntax error, whatever follows it", () => {
 		for (const code of [

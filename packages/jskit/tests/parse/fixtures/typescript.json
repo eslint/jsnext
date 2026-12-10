@@ -464,5 +464,6 @@
  "namespace Bar { \"use strict\"; let x = 1; }",
  "import defer * as ns from \"./m.js\";\nexport const v = ns.value;",
  "import defer * as ns from \"./m.json\" with { type: \"json\" };",
- "import defer from \"./m.js\";\nimport defer2, * as all from \"./n.js\";"
+ "import defer from \"./m.js\";\nimport defer2, * as all from \"./n.js\";",
+ "const lazy = import.defer(\"./m.js\");\nconst withOptions = import.defer(\"./m.json\", { with: { type: \"json\" } });"
 ]
