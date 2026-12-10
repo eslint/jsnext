@@ -607,6 +607,18 @@ const valid: [string, "script" | "module"][] = [
 	["class C extends Mix(A, B) {}", "script"],
 	["switch (q) { case 1: ; default: ; case 2: ; }", "script"],
 	["var that = 1, t = 2;", "script"],
+
+	/*
+	 * `import defer`, which `espree` cannot read, and `defer` as the
+	 * ordinary name it still is everywhere an import clause does not follow.
+	 */
+	['import defer * as ns from "m";', "module"],
+	['import defer * as ns from "m" with { type: "json" };', "module"],
+	['import defer\n* as ns from "m";', "module"],
+	['import defer from "m";', "module"],
+	['import defer, * as ns from "m";', "module"],
+	['import { defer } from "m";', "module"],
+	["var defer = 1; defer * 2;", "script"],
 ];
 
 describe("test262 positive tests", () => {

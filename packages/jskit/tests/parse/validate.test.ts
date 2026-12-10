@@ -1089,6 +1089,40 @@ describe("module item placement", () => {
 	});
 });
 
+describe("import phases", () => {
+	/*
+	 * A deferred module has not run, and only a namespace can stand for one
+	 * that has not: a default or a named binding would have to read an
+	 * export, which is evaluating it. Each wrong binding still shapes a tree,
+	 * which is why this is not the parser's to refuse.
+	 */
+	const deferred =
+		"A deferred import may only bind a namespace, as in 'import defer * as ns'.";
+
+	it("allows a deferred namespace import", () => {
+		expect(messages("import defer * as ns from 'm';")).toEqual([]);
+		expect(
+			messages("import defer * as ns from 'm' with { type: 'json' };"),
+		).toEqual([]);
+	});
+
+	it("reports a deferred import of anything but a namespace", () => {
+		for (const code of [
+			"import defer x from 'm';",
+			"import defer { a } from 'm';",
+			"import defer x, * as ns from 'm';",
+			"import defer from from 'm';",
+		]) {
+			expect(messages(code)).toEqual([deferred]);
+		}
+	});
+
+	it("leaves a default binding named defer alone", () => {
+		expect(messages("import defer from 'm';")).toEqual([]);
+		expect(messages("import defer, * as ns from 'm';")).toEqual([]);
+	});
+});
+
 describe("rest elements", () => {
 	/*
 	 * A rest element collects everything that is left, so nothing can follow

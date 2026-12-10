@@ -609,3 +609,25 @@ export const MODULE_KIND_NAMES: readonly string[] = [
 	"module",
 	"namespace",
 ];
+
+//-----------------------------------------------------------------------------
+// Import Phases
+//-----------------------------------------------------------------------------
+
+/*
+ * `ImportDeclaration` carries no method kind either, so it reuses the same
+ * bit field for the phase the import names: `import defer * as ns` asks for
+ * a module that is loaded but not evaluated until first use. An ordinary
+ * import names no phase and leaves the field `0`.
+ */
+export const IMPORT_PHASE_SHIFT = MKIND_SHIFT;
+export const IMPORT_PHASE_MASK = MKIND_MASK;
+
+export const IMPORT_PHASE_NONE = 0;
+export const IMPORT_PHASE_DEFER = 1;
+
+/**
+ * The ESTree `phase` of each packed value, indexed by it: `null` for an
+ * ordinary import.
+ */
+export const IMPORT_PHASE_NAMES: readonly (string | null)[] = [null, "defer"];

@@ -461,5 +461,8 @@
  "class C { #m(): void; #m(a: number): void {} }",
  "declare class D { #m(a: number): void; #m(a: number, b?: string): void; }",
  "module Foo { \"use strict\"; }",
- "namespace Bar { \"use strict\"; let x = 1; }"
+ "namespace Bar { \"use strict\"; let x = 1; }",
+ "import defer * as ns from \"./m.js\";\nexport const v = ns.value;",
+ "import defer * as ns from \"./m.json\" with { type: \"json\" };",
+ "import defer from \"./m.js\";\nimport defer2, * as all from \"./n.js\";"
 ]

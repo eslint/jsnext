@@ -19,6 +19,9 @@ import {
 	DECL_KIND_NAMES,
 	DECL_MASK,
 	DECL_SHIFT,
+	IMPORT_PHASE_MASK,
+	IMPORT_PHASE_NAMES,
+	IMPORT_PHASE_SHIFT,
 	LIT_BIGINT,
 	LIT_BOOLEAN,
 	LIT_JSX_STRING,
@@ -3433,10 +3436,11 @@ function ImportDeclaration_js(pos: number): EsNode {
 	const w = words;
 	const start = w[pos + NODE_START];
 	const end = w[pos + NODE_END];
+	const flags = w[pos + NODE_FLAGS];
 	const a = w[pos + NODE_A];
 	const b = w[pos + NODE_B];
 	const c = w[pos + NODE_C];
-	return {
+	const n: EsNode = {
 		type: "ImportDeclaration",
 		start,
 		end,
@@ -3444,6 +3448,13 @@ function ImportDeclaration_js(pos: number): EsNode {
 		source: node(b),
 		attributes: list(c),
 	};
+	if ((flags & IMPORT_PHASE_MASK) !== 0) {
+		n.phase =
+			IMPORT_PHASE_NAMES[
+				(flags & IMPORT_PHASE_MASK) >>> IMPORT_PHASE_SHIFT
+			];
+	}
+	return n;
 }
 
 function ImportDeclaration_ts(pos: number): EsNode {
@@ -3462,7 +3473,9 @@ function ImportDeclaration_ts(pos: number): EsNode {
 		source: node(b),
 		attributes: list(c),
 		importKind: (flags & NF_TYPE_ONLY) !== 0 ? "type" : "value",
-		phase: null,
+		phase: IMPORT_PHASE_NAMES[
+			(flags & IMPORT_PHASE_MASK) >>> IMPORT_PHASE_SHIFT
+		],
 	};
 }
 
@@ -3470,10 +3483,11 @@ function ImportDeclaration_jsL(pos: number): EsNode {
 	const w = words;
 	const start = w[pos + NODE_START];
 	const end = w[pos + NODE_END];
+	const flags = w[pos + NODE_FLAGS];
 	const a = w[pos + NODE_A];
 	const b = w[pos + NODE_B];
 	const c = w[pos + NODE_C];
-	return {
+	const n: EsNode = {
 		type: "ImportDeclaration",
 		start,
 		end,
@@ -3483,6 +3497,13 @@ function ImportDeclaration_jsL(pos: number): EsNode {
 		source: node(b),
 		attributes: list(c),
 	};
+	if ((flags & IMPORT_PHASE_MASK) !== 0) {
+		n.phase =
+			IMPORT_PHASE_NAMES[
+				(flags & IMPORT_PHASE_MASK) >>> IMPORT_PHASE_SHIFT
+			];
+	}
+	return n;
 }
 
 function ImportDeclaration_tsL(pos: number): EsNode {
@@ -3503,7 +3524,9 @@ function ImportDeclaration_tsL(pos: number): EsNode {
 		source: node(b),
 		attributes: list(c),
 		importKind: (flags & NF_TYPE_ONLY) !== 0 ? "type" : "value",
-		phase: null,
+		phase: IMPORT_PHASE_NAMES[
+			(flags & IMPORT_PHASE_MASK) >>> IMPORT_PHASE_SHIFT
+		],
 	};
 }
 

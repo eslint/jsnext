@@ -10,6 +10,9 @@ import {
 	DECL_SHIFT,
 	DECL_USING,
 	DECL_VAR,
+	IMPORT_PHASE_DEFER,
+	IMPORT_PHASE_NONE,
+	IMPORT_PHASE_SHIFT,
 	MODULE_KIND_SHIFT,
 	MODULE_GLOBAL,
 	MODULE_MODULE,
@@ -118,6 +121,7 @@ import {
 	T_debugger,
 	T_declare,
 	T_default,
+	T_defer,
 	T_do,
 	T_else,
 	T_enum,
@@ -1139,6 +1143,13 @@ export class Parser extends JsxParser {
 			}
 		}
 
+		let phase = IMPORT_PHASE_NONE;
+
+		if (!typeOnly && this.at(T_defer) && this.importPhaseFollows()) {
+			this.next();
+			phase = IMPORT_PHASE_DEFER;
+		}
+
 		if (this.at(T_STRING)) {
 			// A bare `import "mod"` has no specifiers.
 			this.writer.set(node, NODE_B, this.parseLiteral());
@@ -1149,6 +1160,14 @@ export class Parser extends JsxParser {
 			return this.writer.finish(node, this.lastEnd);
 		}
 
+		/*
+		 * A default binding ends the clause unless a comma joins a namespace
+		 * or a named list to it. Without one, `import a * as ns` would read
+		 * as though the comma were there — and so would `import defer
+		 * * as ns`, whose escaped word is a binding rather than a phase.
+		 */
+		let more = true;
+
 		if (this.atBindingName()) {
 			const specifier = this.writer.alloc(
 				N_ImportDefaultSpecifier,
@@ -1157,10 +1176,14 @@ export class Parser extends JsxParser {
 
 			this.writer.set(specifier, NODE_A, this.parseIdentifier());
 			this.writer.pushList(this.writer.finish(specifier, this.lastEnd));
-			this.eat(T_COMMA);
+			more = this.eat(T_COMMA);
+
+			if (more && !this.at(T_STAR) && !this.at(T_BRACE_OPEN)) {
+				throw this.unexpected();
+			}
 		}
 
-		if (this.at(T_STAR)) {
+		if (more && this.at(T_STAR)) {
 			const specifier = this.writer.alloc(
 				N_ImportNamespaceSpecifier,
 				this.start,
@@ -1170,7 +1193,7 @@ export class Parser extends JsxParser {
 			this.expect(T_as);
 			this.writer.set(specifier, NODE_A, this.parseIdentifier());
 			this.writer.pushList(this.writer.finish(specifier, this.lastEnd));
-		} else if (this.at(T_BRACE_OPEN)) {
+		} else if (more && this.at(T_BRACE_OPEN)) {
 			this.enterBrace(false);
 
 			while (!this.at(T_BRACE_CLOSE) && !this.at(T_EOF)) {
@@ -1193,9 +1216,47 @@ export class Parser extends JsxParser {
 			this.writer.addFlags(node, NF_TYPE_ONLY);
 		}
 
+		if (phase !== IMPORT_PHASE_NONE) {
+			this.writer.addFlags(node, phase << IMPORT_PHASE_SHIFT);
+		}
+
 		this.semicolon();
 
 		return this.writer.finish(node, this.lastEnd);
+	}
+
+	/**
+	 * Decides whether the word after `import` names a phase rather than a
+	 * default binding.
+	 *
+	 * `import defer from "m"` binds a name, and so does `import defer, * as
+	 * ns from "m"`; the word is a phase only when an import clause follows
+	 * it. That clause may itself begin with `from`, as a binding — `import
+	 * defer from from "m"` — so a `from` counts as the clause only when no
+	 * module specifier comes straight after it. Which bindings a phase
+	 * permits is `validate()`'s question: each wrong one still shapes a
+	 * tree.
+	 * @returns `true` when the current word is an import phase.
+	 */
+	private importPhaseFollows(): boolean {
+		const state = this.tokenizer.save();
+
+		this.next();
+
+		let result = this.at(T_STAR) || this.at(T_BRACE_OPEN);
+
+		if (!result && this.atBindingName()) {
+			if (this.at(T_from)) {
+				this.next();
+				result = !this.at(T_STRING);
+			} else {
+				result = true;
+			}
+		}
+
+		this.tokenizer.restore(state);
+
+		return result;
 	}
 
 	/**

@@ -27,6 +27,9 @@ import {
 	NODE_D,
 	NODE_E,
 	NODE_F,
+	IMPORT_PHASE_DEFER,
+	IMPORT_PHASE_MASK,
+	IMPORT_PHASE_SHIFT,
 	MKIND_CONSTRUCTOR,
 	MKIND_GET,
 	MKIND_MASK,
@@ -88,6 +91,7 @@ import {
 	N_IfStatement,
 	N_ImportDeclaration,
 	N_ImportDefaultSpecifier,
+	N_ImportNamespaceSpecifier,
 	N_ImportSpecifier,
 	N_JSXElement,
 	N_JSXFragment,
@@ -2619,6 +2623,39 @@ class Validator {
 		if (sawDefault && sawOther) {
 			this.report(
 				"A type-only import may have a default import or named bindings, but not both.",
+				reader.start(node),
+			);
+		}
+	}
+
+	/**
+	 * Reports a phase import that binds something its phase cannot supply.
+	 *
+	 * `import defer` hands back a namespace whose module evaluates on first
+	 * use, and only a namespace can stand for a module that has not run yet:
+	 * a default or a named binding would have to read an export, which means
+	 * evaluating it. So the one binding it takes is `* as ns`.
+	 * @param node The import declaration node index.
+	 * @returns Nothing.
+	 */
+	private checkImportPhase(node: number): void {
+		const reader = this.reader;
+		const phase =
+			(reader.flags(node) & IMPORT_PHASE_MASK) >>> IMPORT_PHASE_SHIFT;
+
+		if (phase !== IMPORT_PHASE_DEFER) {
+			return;
+		}
+
+		const specifiers = reader.field(node, NODE_A);
+
+		if (
+			reader.listSize(specifiers) !== 1 ||
+			reader.kind(reader.listItem(specifiers, 0)) !==
+				N_ImportNamespaceSpecifier
+		) {
+			this.report(
+				"A deferred import may only bind a namespace, as in 'import defer * as ns'.",
 				reader.start(node),
 			);
 		}
@@ -5355,6 +5392,7 @@ class Validator {
 			case N_ExportAllDeclaration:
 				if (kind === N_ImportDeclaration) {
 					this.checkTypeOnlyImport(node);
+					this.checkImportPhase(node);
 				} else if (kind === N_ExportNamedDeclaration) {
 					this.checkExportedUsing(node);
 				}

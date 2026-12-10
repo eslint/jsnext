@@ -629,5 +629,15 @@
 	{ "code": "var this = 1;", "sourceType": "script" },
 	{ "code": "try {} catch (this) {}", "sourceType": "script" },
 	{ "code": "class C extends async () => {} {}", "sourceType": "script" },
-	{ "code": "switch (q) { default: ; default: ; }", "sourceType": "script" }
+	{ "code": "switch (q) { default: ; default: ; }", "sourceType": "script" },
+
+	{ "code": "import defer x from \"m\";", "sourceType": "module" },
+	{ "code": "import defer { default as x } from \"m\";", "sourceType": "module" },
+	{ "code": "import defer x, * as ns from \"m\";", "sourceType": "module" },
+	{ "code": "import x, defer * as ns from \"m\";", "sourceType": "module" },
+	{ "code": "import defer as ns from \"m\";", "sourceType": "module" },
+	{ "code": "export defer * as ns from \"m\";", "sourceType": "module" },
+	{ "code": "import a * as ns from \"m\";", "sourceType": "module" },
+	{ "code": "import a { b } from \"m\";", "sourceType": "module" },
+	{ "code": "import a, from \"m\";", "sourceType": "module" }
 ]

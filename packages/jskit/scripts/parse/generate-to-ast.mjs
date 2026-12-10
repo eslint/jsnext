@@ -152,6 +152,15 @@ function valueOf(spec, typescript, use) {
 			use.add("flags");
 			return "ACCESSIBILITY_NAMES[(flags & ACCESS_MASK) >>> ACCESS_SHIFT]";
 
+		case "importPhase":
+			use.add("flags");
+
+			if (!typescript) {
+				return null;
+			}
+
+			return "IMPORT_PHASE_NAMES[(flags & IMPORT_PHASE_MASK) >>> IMPORT_PHASE_SHIFT]";
+
 		case "typeOnly":
 			use.add("flags");
 			return '(flags & NF_TYPE_ONLY) !== 0 ? "type" : "value"';
@@ -181,6 +190,14 @@ function valueOf(spec, typescript, use) {
  * @returns The statement's lines.
  */
 function postAddOf(spec) {
+	if (spec.op === "importPhase") {
+		return [
+			"\tif ((flags & IMPORT_PHASE_MASK) !== 0) {",
+			`\t\tn.${spec.p} = IMPORT_PHASE_NAMES[(flags & IMPORT_PHASE_MASK) >>> IMPORT_PHASE_SHIFT];`,
+			"\t}",
+		];
+	}
+
 	const slot = spec.slot.toLowerCase();
 	const make = spec.op === "optChild" ? "node" : "list";
 
@@ -239,7 +256,10 @@ function bodyOf(name, specs, typescript, loc) {
 		const value = valueOf(spec, typescript, use);
 
 		if (value === null) {
-			use.add(spec.slot);
+			if (spec.slot) {
+				use.add(spec.slot);
+			}
+
 			posts.push(...postAddOf(spec));
 		} else {
 			props.push(`\t\t${spec.p}: ${value},`);
@@ -563,6 +583,9 @@ const kindImports = used([
 	"DECL_KIND_NAMES",
 	"DECL_MASK",
 	"DECL_SHIFT",
+	"IMPORT_PHASE_MASK",
+	"IMPORT_PHASE_NAMES",
+	"IMPORT_PHASE_SHIFT",
 	"LIT_BIGINT",
 	"LIT_BOOLEAN",
 	"LIT_JSX_STRING",

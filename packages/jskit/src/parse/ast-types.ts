@@ -75,6 +75,9 @@ export type MethodKind = "constructor" | "get" | "init" | "method" | "set";
 /** Whether an import or export moves a type or a value. */
 export type ImportExportKind = "type" | "value";
 
+/** The phase an import names, as in `import defer * as ns from "m"`. */
+export type ImportPhase = "defer";
+
 /** The operators a `UnaryExpression` can hold. */
 export type UnaryOperator =
 	"!" | "+" | "-" | "delete" | "typeof" | "void" | "~";
@@ -1432,8 +1435,12 @@ export interface ImportDeclaration extends NodeBase {
 	/** TypeScript only. Whether the import moves a type or a value. */
 	importKind?: ImportExportKind;
 
-	/** TypeScript only. Always `null`; import phases are not parsed yet. */
-	phase?: null;
+	/**
+	 * The phase the import names, or `null` for an ordinary import. Always
+	 * present in `ts` mode; `js` mode carries it only when it is not `null`,
+	 * since `espree` puts it on no import at all.
+	 */
+	phase?: ImportPhase | null;
 }
 
 /** A named import. */

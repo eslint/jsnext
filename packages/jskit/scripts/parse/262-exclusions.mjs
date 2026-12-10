@@ -37,9 +37,9 @@ export const UNSUPPORTED_FEATURES = new Set([
 	"source-phase-imports-module-source",
 
 	/*
-	 * `import defer * as ns from "m"`. The `defer` is read as an ordinary
-	 * specifier, so the declaration parses into the wrong tree rather than
-	 * failing outright, which is worse than not parsing.
+	 * `import.defer(...)`. The declaration form, `import defer * as ns from
+	 * "m"`, is implemented; the dynamic one is not, and test262 tags both
+	 * with the one feature.
 	 */
 	"import-defer",
 ]);

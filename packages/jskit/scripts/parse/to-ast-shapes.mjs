@@ -36,6 +36,9 @@
  *   what `TSMethodSignature` wants.
  * - `moduleGlobal(p)` — whether the packed module kind is `global`.
  * - `accessibility(p)` — the accessibility modifier name, or `null`.
+ * - `importPhase(p)` — the import phase name, or `null` for an ordinary
+ *   import. `js` mode leaves it off when it is `null`, the way `espree`
+ *   leaves it off every import, and `ts` mode spells it.
  * - `typeOnly(p)` — `"type"` or `"value"` from `NF_TYPE_ONLY`; TS-only.
  * - `eq1(p, slot)` — whether the slot holds exactly 1.
  * - `identifierName(p)` / `privateName(p)` / `rawText(p)` — the identifier
@@ -158,6 +161,13 @@ const moduleGlobal = p => ({ p, op: "moduleGlobal" });
  * @returns The spec.
  */
 const accessibility = p => ({ p, op: "accessibility" });
+
+/**
+ * Builds the import-phase property, which `js` mode leaves off when absent.
+ * @param p The property name.
+ * @returns The spec.
+ */
+const importPhase = p => ({ p, op: "importPhase" });
 
 /**
  * Builds an `importKind`/`exportKind` property, which is TS-only.
@@ -540,7 +550,7 @@ export const SHAPES = {
 		child("source", "B"),
 		children("attributes", "C"),
 		typeOnly("importKind"),
-		ts(constant("phase", "null")),
+		importPhase("phase"),
 	],
 
 	ImportSpecifier: [

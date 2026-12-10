@@ -272,3 +272,9 @@ pub const MODULE_KIND_SHIFT: u32 = MKIND_SHIFT;
 pub const MODULE_GLOBAL: u32 = 0;
 pub const MODULE_MODULE: u32 = 1;
 pub const MODULE_NAMESPACE: u32 = 2;
+
+/// `ImportDeclaration` carries no method kind either, so the same field holds
+/// the phase the import names; an ordinary import leaves it `0`.
+pub const IMPORT_PHASE_SHIFT: u32 = MKIND_SHIFT;
+pub const IMPORT_PHASE_NONE: u32 = 0;
+pub const IMPORT_PHASE_DEFER: u32 = 1;

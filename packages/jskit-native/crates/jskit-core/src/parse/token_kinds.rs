@@ -174,15 +174,16 @@ pub const T_UNKNOWN: u32 = 179;
 pub const T_USING: u32 = 180;
 pub const T_ABSTRACT: u32 = 181;
 pub const T_INTRINSIC: u32 = 182;
+pub const T_DEFER: u32 = 183;
 
 pub const KEYWORD_FIRST: u32 = T_AWAIT;
-pub const KEYWORD_LAST: u32 = T_INTRINSIC;
+pub const KEYWORD_LAST: u32 = T_DEFER;
 
 /// Total number of kinds currently defined; used to size lookup tables.
 pub const KIND_COUNT: usize = KEYWORD_LAST as usize + 1;
 
 /// The spelling of every keyword, indexed by `kind - KEYWORD_FIRST`.
-pub const KEYWORD_NAMES: [&str; 83] = [
+pub const KEYWORD_NAMES: [&str; 84] = [
     "await",
     "break",
     "case",
@@ -266,6 +267,7 @@ pub const KEYWORD_NAMES: [&str; 83] = [
     "using",
     "abstract",
     "intrinsic",
+    "defer",
 ];
 
 /// The spelling of every punctuator, indexed by `kind - PUNCT_FIRST`.

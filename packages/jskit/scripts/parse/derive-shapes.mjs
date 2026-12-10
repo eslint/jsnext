@@ -43,6 +43,7 @@ const OP_KINDS = {
 	moduleKind: "string union",
 	typeOnly: "string union",
 	accessibility: "Accessibility",
+	importPhase: "string union",
 	identifierName: "string",
 	privateName: "string",
 	rawText: "string",
@@ -129,7 +130,8 @@ function deriveShapes() {
 					optional:
 						Boolean(spec.ts || spec.js) ||
 						spec.op === "optChild" ||
-						spec.op === "optChildren",
+						spec.op === "optChildren" ||
+						spec.op === "importPhase",
 					kind:
 						spec.op === "constant"
 							? `= ${spec.value}`

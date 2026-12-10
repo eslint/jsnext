@@ -19,6 +19,7 @@ use super::chars::{
 };
 use super::node_kinds::{
     ACCESS_MASK, DECL_AWAIT_USING, DECL_CONST, DECL_SHIFT, DECL_USING, DECL_VAR, IDWORD_SHIFT,
+    IMPORT_PHASE_DEFER, IMPORT_PHASE_SHIFT,
     LIT_BIGINT, LIT_NUMBER, LIT_REGEXP, LIT_STRING, MKIND_CONSTRUCTOR, MKIND_GET, MKIND_SET,
     MKIND_SHIFT, MODULE_MODULE, NF_ASYNC, NF_COMMA_AFTER_REST, NF_COMPUTED, NF_DECLARE,
     NF_DEFINITE, NF_GENERATOR, NF_IDENTIFIER_ESCAPED, NF_IDENTIFIER_NAME, NF_IN,
@@ -32,7 +33,7 @@ use super::node_kinds::{
     N_EXPORT_DEFAULT_DECLARATION, N_EXPORT_NAMED_DECLARATION, N_EXPORT_SPECIFIER,
     N_EXPRESSION_STATEMENT, N_FOR_IN_STATEMENT, N_FOR_OF_STATEMENT, N_FOR_STATEMENT,
     N_FUNCTION_DECLARATION, N_FUNCTION_EXPRESSION, N_IDENTIFIER, N_IF_STATEMENT,
-    N_IMPORT_DECLARATION, N_IMPORT_DEFAULT_SPECIFIER, N_IMPORT_SPECIFIER, N_JSX_ELEMENT,
+    N_IMPORT_DECLARATION, N_IMPORT_DEFAULT_SPECIFIER, N_IMPORT_NAMESPACE_SPECIFIER, N_IMPORT_SPECIFIER, N_JSX_ELEMENT,
     N_JSX_FRAGMENT, N_LABELED_STATEMENT, N_LITERAL, N_MEMBER_EXPRESSION, N_META_PROPERTY,
     N_METHOD_DEFINITION, N_OBJECT_EXPRESSION, N_OBJECT_PATTERN, N_PRIVATE_IDENTIFIER, N_PROPERTY,
     N_PROPERTY_DEFINITION, N_REST_ELEMENT, N_RETURN_STATEMENT, N_STATIC_BLOCK, N_SUPER,
@@ -88,6 +89,7 @@ const IDWORD_MASK: u32 = 15 << IDWORD_SHIFT;
 const DECL_MASK: u32 = 7 << DECL_SHIFT;
 const MKIND_MASK: u32 = 7 << MKIND_SHIFT;
 const MODULE_KIND_MASK: u32 = 7 << MKIND_SHIFT;
+const IMPORT_PHASE_MASK: u32 = 7 << IMPORT_PHASE_SHIFT;
 
 /// The declaration keyword spellings, indexed by the packed value.
 const DECL_KIND_NAMES: [&str; 5] = ["var", "let", "const", "using", "await using"];
@@ -1765,6 +1767,29 @@ impl<'a> Validator<'a> {
         if saw_default && saw_other {
             self.report_str(
                 "A type-only import may have a default import or named bindings, but not both.",
+                ast.start(node),
+            );
+        }
+    }
+
+    /// Reports a phase import that binds something its phase cannot supply:
+    /// `import defer` takes only a namespace, the one binding that can stand
+    /// for a module that has not been evaluated yet.
+    fn check_import_phase(&mut self, node: u32) {
+        let ast = self.ast;
+        let phase = (ast.flags(node) & IMPORT_PHASE_MASK) >> IMPORT_PHASE_SHIFT;
+
+        if phase != IMPORT_PHASE_DEFER {
+            return;
+        }
+
+        let specifiers = ast.field(node, NODE_A);
+
+        if ast.list_size(specifiers) != 1
+            || ast.kind(ast.list_item(specifiers, 0)) != N_IMPORT_NAMESPACE_SPECIFIER
+        {
+            self.report_str(
+                "A deferred import may only bind a namespace, as in 'import defer * as ns'.",
                 ast.start(node),
             );
         }
@@ -3690,6 +3715,7 @@ impl<'a> Validator<'a> {
             {
                 if kind == N_IMPORT_DECLARATION {
                     self.check_type_only_import(node);
+                    self.check_import_phase(node);
                 } else if kind == N_EXPORT_NAMED_DECLARATION {
                     self.check_exported_using(node);
                 }

@@ -888,6 +888,13 @@ impl<'a> Parser<'a> {
             }
         }
 
+        let mut phase = IMPORT_PHASE_NONE;
+
+        if !type_only && self.at(T_DEFER) && self.import_phase_follows()? {
+            self.next()?;
+            phase = IMPORT_PHASE_DEFER;
+        }
+
         if self.at(T_STRING) {
             // A bare `import "mod"` has no specifiers.
             let source = self.parse_literal()?;
@@ -906,6 +913,10 @@ impl<'a> Parser<'a> {
             return Ok(self.writer.finish(node, self.last_end()));
         }
 
+        // A default binding ends the clause unless a comma joins a namespace
+        // or a named list to it.
+        let mut more = true;
+
         if self.at_binding_name() {
             let specifier = self.writer.alloc(N_IMPORT_DEFAULT_SPECIFIER, self.start());
             let local = self.parse_identifier()?;
@@ -915,10 +926,14 @@ impl<'a> Parser<'a> {
             let finished = self.writer.finish(specifier, self.last_end());
 
             self.writer.push_list(finished);
-            self.eat(T_COMMA)?;
+            more = self.eat(T_COMMA)?;
+
+            if more && !self.at(T_STAR) && !self.at(T_BRACE_OPEN) {
+                return Err(self.unexpected());
+            }
         }
 
-        if self.at(T_STAR) {
+        if more && self.at(T_STAR) {
             let specifier = self
                 .writer
                 .alloc(N_IMPORT_NAMESPACE_SPECIFIER, self.start());
@@ -933,7 +948,7 @@ impl<'a> Parser<'a> {
             let finished = self.writer.finish(specifier, self.last_end());
 
             self.writer.push_list(finished);
-        } else if self.at(T_BRACE_OPEN) {
+        } else if more && self.at(T_BRACE_OPEN) {
             self.enter_brace(false)?;
 
             while !self.at(T_BRACE_CLOSE) && !self.at(T_EOF) {
@@ -966,9 +981,37 @@ impl<'a> Parser<'a> {
             self.writer.add_flags(node, NF_TYPE_ONLY);
         }
 
+        if phase != IMPORT_PHASE_NONE {
+            self.writer.add_flags(node, phase << IMPORT_PHASE_SHIFT);
+        }
+
         self.semicolon()?;
 
         Ok(self.writer.finish(node, self.last_end()))
+    }
+
+    /// Whether the word after `import` names a phase rather than a default
+    /// binding: it does only when an import clause follows it, and a `from`
+    /// begins that clause only when no module specifier comes straight after.
+    fn import_phase_follows(&mut self) -> PRes<bool> {
+        let state = self.tokenizer.save();
+
+        self.next()?;
+
+        let mut result = self.at(T_STAR) || self.at(T_BRACE_OPEN);
+
+        if !result && self.at_binding_name() {
+            if self.at(T_FROM) {
+                self.next()?;
+                result = !self.at(T_STRING);
+            } else {
+                result = true;
+            }
+        }
+
+        self.tokenizer.restore(&state);
+
+        Ok(result)
     }
 
     /// Parses one `{ a as b }` import specifier.

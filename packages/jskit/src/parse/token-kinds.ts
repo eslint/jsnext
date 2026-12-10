@@ -218,9 +218,10 @@ export const T_unknown = 179;
 export const T_using = 180;
 export const T_abstract = 181;
 export const T_intrinsic = 182;
+export const T_defer = 183;
 
 export const KEYWORD_FIRST = T_await;
-export const KEYWORD_LAST = T_intrinsic;
+export const KEYWORD_LAST = T_defer;
 
 /** Total number of kinds currently defined; used to size lookup tables. */
 export const KIND_COUNT = KEYWORD_LAST + 1;
@@ -313,6 +314,7 @@ export const KEYWORD_NAMES: readonly string[] = [
 	"using",
 	"abstract",
 	"intrinsic",
+	"defer",
 ];
 
 /** The spelling of every punctuator, indexed by `kind - PUNCT_FIRST`. */
