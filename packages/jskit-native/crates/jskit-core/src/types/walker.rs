@@ -112,6 +112,7 @@ fn index_of_name(name: &[u16]) -> i64 {
 }
 
 const MKIND_MASK: u32 = 7 << MKIND_SHIFT;
+const IMPORT_PHASE_MASK: u32 = 7 << IMPORT_PHASE_SHIFT;
 
 /// How many words `late_calls` holds for each call.
 const LATE_CALL_WORDS: usize = 4;
@@ -2031,7 +2032,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             decl = scope_definition_field(self.scope_words, def, D_NAME);
 
-            if scope_definition_field(self.scope_words, def, D_TYPE) == DEF_CODE_IMPORT {
+            if scope_definition_field(self.scope_words, def, D_TYPE) == DEF_CODE_IMPORT
+                && !self.is_source_phase(scope_definition_field(self.scope_words, def, D_PARENT))
+            {
                 if let Some(from) =
                     self.import_source(scope_definition_field(self.scope_words, def, D_PARENT))
                 {
@@ -2058,6 +2061,20 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.type_symbol_of[symbol as usize] = i64::from(id);
 
         id
+    }
+
+    /// Whether an import declaration is a source phase import, whose binding
+    /// is the module's source object rather than any export, and so a local
+    /// the analysis knows nothing about.
+    fn is_source_phase(&self, handle: u32) -> bool {
+        if handle == 0 {
+            return false;
+        }
+
+        let node = self.node_at(handle);
+
+        self.ast.kind(node) == N_IMPORT_DECLARATION
+            && (self.ast.flags(node) & IMPORT_PHASE_MASK) >> IMPORT_PHASE_SHIFT == IMPORT_PHASE_SOURCE
     }
 
     /// The module specifier of an import declaration.
@@ -10297,6 +10314,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// Declares every binding of an import declaration as a foreign type.
     fn declare_imports(&mut self, node: u32) {
         let ast = self.ast;
+
+        // A source phase binding is not an export; see `is_source_phase()`.
+        if (ast.flags(node) & IMPORT_PHASE_MASK) >> IMPORT_PHASE_SHIFT == IMPORT_PHASE_SOURCE {
+            return;
+        }
+
         let specifiers = ast.field(node, NODE_A);
         let size = ast.raw_list_size(specifiers);
 

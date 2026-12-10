@@ -256,6 +256,9 @@ Every symbol records where its name came from, the split
   `/`. The symbol's name is the name the binding was _exported_ under —
   `import { SafePromise as SP }` records `SafePromise`; a default import
   records `default` — because that is the name an allowlist names.
+  `import source x` is the exception: its binding is the module's source
+  object, not anything the module exports, so it is `local` and has no
+  recorded type.
 - **`lib`** — a reference that resolved to nothing in the program but whose
   name the TypeScript standard library is known to declare: one of the
   names `well-known.ts` lists, mirrored in Rust, or any type

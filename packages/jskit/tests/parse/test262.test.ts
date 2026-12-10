@@ -625,6 +625,17 @@ const valid: [string, "script" | "module"][] = [
 	['import.defer("m", { with: { type: "json" } });', "module"],
 	['new (import.defer("m"));', "script"],
 	["import.meta.defer;", "module"],
+
+	// `import source`, and `source` as a name where no clause follows it.
+	['import source x from "m";', "module"],
+	['import source x from "m" with { type: "wasm" };', "module"],
+	['import\n\nsource\n\ny from "m";', "module"],
+	['import source source from "m";', "module"],
+	['import source from from "m";', "module"],
+	['import source from "m";', "module"],
+	['import from from "m";', "module"],
+	['import source, * as ns from "m";', "module"],
+	["var source = 1; source.x;", "script"],
 ];
 
 describe("test262 positive tests", () => {

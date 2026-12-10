@@ -89,6 +89,71 @@ describe("import defer", () => {
 	});
 });
 
+/*
+ * `@typescript-eslint/parser` does not read `import source` yet, so neither
+ * dialect has a reference tree; the shape is ESTree's, from
+ * stage3/source-phase-imports.md.
+ */
+describe("import source", () => {
+	it("records the phase in both dialects", () => {
+		const code = 'import source wasm from "./m.wasm";';
+		const shape = {
+			type: "ImportDeclaration",
+			phase: "source",
+			specifiers: [
+				{
+					type: "ImportDefaultSpecifier",
+					local: { name: "wasm" },
+				},
+			],
+		};
+
+		expect(first(code)).toMatchObject(shape);
+		expect(first(code, "ts")).toMatchObject(shape);
+	});
+
+	it("reads `source` as a binding where no clause follows it", () => {
+		for (const code of [
+			'import source from "m";',
+			'import source, * as ns from "m";',
+			'import source, { a } from "m";',
+		]) {
+			const node = first(code);
+
+			expect(node).not.toHaveProperty("phase");
+			expect((node.specifiers as unknown[])[0]).toMatchObject({
+				type: "ImportDefaultSpecifier",
+				local: { name: "source" },
+			});
+		}
+	});
+
+	it("reads `source from from` as a phase with a binding named `from`", () => {
+		expect(first('import source from from "m";')).toMatchObject({
+			phase: "source",
+			specifiers: [{ local: { name: "from" } }],
+		});
+		expect(first('import source source from "m";')).toMatchObject({
+			phase: "source",
+			specifiers: [{ local: { name: "source" } }],
+		});
+	});
+
+	it("takes a TypeScript binding named `type` after the phase", () => {
+		expect(first('import source type from "m";', "ts")).toMatchObject({
+			phase: "source",
+			importKind: "value",
+			specifiers: [{ local: { name: "type" } }],
+		});
+	});
+
+	it("refuses an escaped `source`, which spells a binding", () => {
+		expect(() => parse('import \\u0073ource x from "m";')).toThrow(
+			/Expected 'from'/u,
+		);
+	});
+});
+
 describe("import.defer()", () => {
 	/**
 	 * Parses a script holding one expression statement and decodes the

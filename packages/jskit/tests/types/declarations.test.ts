@@ -197,6 +197,21 @@ describe("imports", () => {
 		expect(fixture.queries.isTypeOf(use, "object")).toBe(false);
 	});
 
+	/*
+	 * `import source` binds the module's source object, not its default
+	 * export or any other, so naming it `default` from `node:fs` would be a
+	 * claim about the wrong value. The binding stays untyped.
+	 */
+	it("claims nothing about a source phase import", () => {
+		const code = `import source wasm from "./m.wasm"; wasm;`;
+		const fixture = typesOf(code);
+		const use = { type: "Identifier", start: code.indexOf("wasm;") };
+
+		expect(fixture.queries.getTypeId(use)).toBe(TYPE_NONE);
+		expect(fixture.queries.getTypeOrigin(use)).toBeNull();
+		expect(fixture.queries.isTypeOf(use, "object")).toBe(false);
+	});
+
 	it("types an annotation naming an imported type by its origin", () => {
 		const code = `import { Task } from "./task.js"; let t: Task; t;`;
 		const fixture = typesOf(code);

@@ -890,9 +890,13 @@ impl<'a> Parser<'a> {
 
         let mut phase = IMPORT_PHASE_NONE;
 
-        if !type_only && self.at(T_DEFER) && self.import_phase_follows()? {
+        if !type_only && (self.at(T_DEFER) || self.at(T_SOURCE)) && self.import_phase_follows()? {
+            phase = if self.at(T_DEFER) {
+                IMPORT_PHASE_DEFER
+            } else {
+                IMPORT_PHASE_SOURCE
+            };
             self.next()?;
-            phase = IMPORT_PHASE_DEFER;
         }
 
         if self.at(T_STRING) {

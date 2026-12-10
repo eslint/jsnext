@@ -76,7 +76,7 @@ export type MethodKind = "constructor" | "get" | "init" | "method" | "set";
 export type ImportExportKind = "type" | "value";
 
 /** The phase an import names, as in `import defer * as ns from "m"` and `import.defer("m")`. */
-export type ImportPhase = "defer";
+export type ImportPhase = "defer" | "source";
 
 /** The operators a `UnaryExpression` can hold. */
 export type UnaryOperator =

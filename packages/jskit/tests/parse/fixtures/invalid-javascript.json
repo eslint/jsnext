@@ -647,5 +647,13 @@
 	{ "code": "new import.defer(\"m\").prop;", "sourceType": "script" },
 	{ "code": "import.defer(...[\"m\"]);", "sourceType": "script" },
 	{ "code": "import.defer(\"m\") = 1;", "sourceType": "script" },
-	{ "code": "(import.defer(\"m\")) = 1;", "sourceType": "script" }
+	{ "code": "(import.defer(\"m\")) = 1;", "sourceType": "script" },
+
+	{ "code": "import source { a } from \"m\";", "sourceType": "module" },
+	{ "code": "import source * as ns from \"m\";", "sourceType": "module" },
+	{ "code": "import source x, { a } from \"m\";", "sourceType": "module" },
+	{ "code": "import x, source y from \"m\";", "sourceType": "module" },
+	{ "code": "import source \"m\";", "sourceType": "module" },
+	{ "code": "export source x from \"m\";", "sourceType": "module" },
+	{ "code": "import defer source from \"m\";", "sourceType": "module" }
 ]

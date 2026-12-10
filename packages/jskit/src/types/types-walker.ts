@@ -42,6 +42,9 @@ import {
 	DECL_MASK,
 	DECL_SHIFT,
 	DECL_USING,
+	IMPORT_PHASE_MASK,
+	IMPORT_PHASE_SHIFT,
+	IMPORT_PHASE_SOURCE,
 	LIT_BIGINT,
 	LIT_BOOLEAN,
 	LIT_NULL,
@@ -2731,7 +2734,10 @@ export class TypesWalker {
 
 			decl = scope.definitionField(def, D_NAME);
 
-			if (scope.definitionField(def, D_TYPE) === this.#importCode) {
+			if (
+				scope.definitionField(def, D_TYPE) === this.#importCode &&
+				!this.#isSourcePhase(scope.definitionField(def, D_PARENT))
+			) {
 				const from = this.#importSource(
 					scope.definitionField(def, D_PARENT),
 				);
@@ -2756,6 +2762,31 @@ export class TypesWalker {
 		this.#typeSymbolOf[symbol] = id;
 
 		return id;
+	}
+
+	/**
+	 * Whether an import declaration is a source phase import.
+	 *
+	 * `import source x from "m"` binds the module's source object, not any
+	 * of its exports, so its binding is neither the module's `default` nor
+	 * anything else the module states a type for. The analysis knows nothing
+	 * about it and treats it as the local it is.
+	 * @param handle The handle of the `ImportDeclaration` node.
+	 * @returns `true` when the handle names a source phase import.
+	 */
+	#isSourcePhase(handle: number): boolean {
+		if (handle === 0) {
+			return false;
+		}
+
+		const node = this.#nodeAt(handle);
+
+		return (
+			this.#reader.kind(node) === N_ImportDeclaration &&
+			(this.#reader.flags(node) & IMPORT_PHASE_MASK) >>>
+				IMPORT_PHASE_SHIFT ===
+				IMPORT_PHASE_SOURCE
+		);
 	}
 
 	/**
@@ -12315,6 +12346,15 @@ export class TypesWalker {
 	#declareImports(node: number): void {
 		const reader = this.#reader;
 		const builder = this.#builder;
+
+		// A source phase binding is not an export; see `#isSourcePhase()`.
+		if (
+			(reader.flags(node) & IMPORT_PHASE_MASK) >>> IMPORT_PHASE_SHIFT ===
+			IMPORT_PHASE_SOURCE
+		) {
+			return;
+		}
+
 		const specifiers = reader.field(node, NODE_A);
 		const size = reader.listSize(specifiers);
 

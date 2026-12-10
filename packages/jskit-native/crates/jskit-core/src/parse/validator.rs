@@ -19,7 +19,7 @@ use super::chars::{
 };
 use super::node_kinds::{
     ACCESS_MASK, DECL_AWAIT_USING, DECL_CONST, DECL_SHIFT, DECL_USING, DECL_VAR, IDWORD_SHIFT,
-    IMPORT_PHASE_DEFER, IMPORT_PHASE_SHIFT,
+    IMPORT_PHASE_DEFER, IMPORT_PHASE_NONE, IMPORT_PHASE_SHIFT,
     LIT_BIGINT, LIT_NUMBER, LIT_REGEXP, LIT_STRING, MKIND_CONSTRUCTOR, MKIND_GET, MKIND_SET,
     MKIND_SHIFT, MODULE_MODULE, NF_ASYNC, NF_COMMA_AFTER_REST, NF_COMPUTED, NF_DECLARE,
     NF_DEFINITE, NF_GENERATOR, NF_IDENTIFIER_ESCAPED, NF_IDENTIFIER_NAME, NF_IN,
@@ -1774,22 +1774,33 @@ impl<'a> Validator<'a> {
 
     /// Reports a phase import that binds something its phase cannot supply:
     /// `import defer` takes only a namespace, the one binding that can stand
-    /// for a module that has not been evaluated yet.
+    /// for a module that has not been evaluated yet, and `import source`
+    /// only a default, to hold the one source object it hands back.
     fn check_import_phase(&mut self, node: u32) {
         let ast = self.ast;
         let phase = (ast.flags(node) & IMPORT_PHASE_MASK) >> IMPORT_PHASE_SHIFT;
 
-        if phase != IMPORT_PHASE_DEFER {
+        if phase == IMPORT_PHASE_NONE {
             return;
         }
 
         let specifiers = ast.field(node, NODE_A);
+        let only = if ast.list_size(specifiers) == 1 {
+            Some(ast.kind(ast.list_item(specifiers, 0)))
+        } else {
+            None
+        };
 
-        if ast.list_size(specifiers) != 1
-            || ast.kind(ast.list_item(specifiers, 0)) != N_IMPORT_NAMESPACE_SPECIFIER
-        {
+        if phase == IMPORT_PHASE_DEFER {
+            if only != Some(N_IMPORT_NAMESPACE_SPECIFIER) {
+                self.report_str(
+                    "A deferred import may only bind a namespace, as in 'import defer * as ns'.",
+                    ast.start(node),
+                );
+            }
+        } else if only != Some(N_IMPORT_DEFAULT_SPECIFIER) {
             self.report_str(
-                "A deferred import may only bind a namespace, as in 'import defer * as ns'.",
+                "A source phase import may only bind a default, as in 'import source x'.",
                 ast.start(node),
             );
         }

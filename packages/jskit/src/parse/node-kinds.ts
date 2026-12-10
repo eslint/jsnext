@@ -626,9 +626,14 @@ export const IMPORT_PHASE_MASK = MKIND_MASK;
 
 export const IMPORT_PHASE_NONE = 0;
 export const IMPORT_PHASE_DEFER = 1;
+export const IMPORT_PHASE_SOURCE = 2;
 
 /**
  * The ESTree `phase` of each packed value, indexed by it: `null` for an
  * ordinary import.
  */
-export const IMPORT_PHASE_NAMES: readonly (string | null)[] = [null, "defer"];
+export const IMPORT_PHASE_NAMES: readonly (string | null)[] = [
+	null,
+	"defer",
+	"source",
+];

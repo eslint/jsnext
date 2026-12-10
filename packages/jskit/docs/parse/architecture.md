@@ -687,7 +687,8 @@ The literal subtypes carried in the third field are `LIT_STRING`, `LIT_NUMBER`,
 `LIT_BOOLEAN`, `LIT_NULL`, `LIT_REGEXP`, `LIT_BIGINT`, and `LIT_JSX_STRING`.
 An `ImportDeclaration` or `ImportExpression` keeps the phase it names there
 too, as an `IMPORT_PHASE_*` value: `0` for an ordinary import, and
-`IMPORT_PHASE_DEFER` for `import defer * as ns` and `import.defer("m")`.
+`IMPORT_PHASE_DEFER` for `import defer * as ns` and `import.defer("m")`, and
+`IMPORT_PHASE_SOURCE` for `import source x`.
 
 An `Identifier` carries none of those enumerations, so on that one kind the
 same bits hold two things the parser knows and `validate()` would otherwise

@@ -279,3 +279,4 @@ pub const MODULE_NAMESPACE: u32 = 2;
 pub const IMPORT_PHASE_SHIFT: u32 = MKIND_SHIFT;
 pub const IMPORT_PHASE_NONE: u32 = 0;
 pub const IMPORT_PHASE_DEFER: u32 = 1;
+pub const IMPORT_PHASE_SOURCE: u32 = 2;

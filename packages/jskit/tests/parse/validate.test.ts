@@ -1121,6 +1121,35 @@ describe("import phases", () => {
 		expect(messages("import defer from 'm';")).toEqual([]);
 		expect(messages("import defer, * as ns from 'm';")).toEqual([]);
 	});
+
+	/*
+	 * A source phase import hands back one object, the module's source,
+	 * rather than a set of exports, so it has one binding to put it in.
+	 */
+	const source =
+		"A source phase import may only bind a default, as in 'import source x'.";
+
+	it("allows a source phase import of a default", () => {
+		expect(messages("import source x from 'm';")).toEqual([]);
+		expect(messages("import source from from 'm';")).toEqual([]);
+	});
+
+	it("reports a source phase import of anything but a default", () => {
+		for (const code of [
+			"import source { a } from 'm';",
+			"import source * as ns from 'm';",
+			"import source x, { a } from 'm';",
+			"import source x, * as ns from 'm';",
+		]) {
+			expect(messages(code)).toEqual([source]);
+		}
+	});
+
+	it("binds the name like any other import", () => {
+		expect(messages("import source x from 'm'; var x;")).toEqual([
+			expect.stringMatching(/already been declared/u),
+		]);
+	});
 });
 
 describe("rest elements", () => {

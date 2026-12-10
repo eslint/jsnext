@@ -29,6 +29,7 @@ import {
 	NODE_F,
 	IMPORT_PHASE_DEFER,
 	IMPORT_PHASE_MASK,
+	IMPORT_PHASE_NONE,
 	IMPORT_PHASE_SHIFT,
 	MKIND_CONSTRUCTOR,
 	MKIND_GET,
@@ -2631,10 +2632,13 @@ class Validator {
 	/**
 	 * Reports a phase import that binds something its phase cannot supply.
 	 *
+	 * Each phase hands back one thing, so each takes one binding to hold it.
 	 * `import defer` hands back a namespace whose module evaluates on first
 	 * use, and only a namespace can stand for a module that has not run yet:
 	 * a default or a named binding would have to read an export, which means
-	 * evaluating it. So the one binding it takes is `* as ns`.
+	 * evaluating it. `import source` hands back the module's source, one
+	 * object rather than a set of exports, so it takes a default binding and
+	 * nothing else.
 	 * @param node The import declaration node index.
 	 * @returns Nothing.
 	 */
@@ -2643,19 +2647,26 @@ class Validator {
 		const phase =
 			(reader.flags(node) & IMPORT_PHASE_MASK) >>> IMPORT_PHASE_SHIFT;
 
-		if (phase !== IMPORT_PHASE_DEFER) {
+		if (phase === IMPORT_PHASE_NONE) {
 			return;
 		}
 
 		const specifiers = reader.field(node, NODE_A);
+		const only =
+			reader.listSize(specifiers) === 1
+				? reader.kind(reader.listItem(specifiers, 0))
+				: -1;
 
-		if (
-			reader.listSize(specifiers) !== 1 ||
-			reader.kind(reader.listItem(specifiers, 0)) !==
-				N_ImportNamespaceSpecifier
-		) {
+		if (phase === IMPORT_PHASE_DEFER) {
+			if (only !== N_ImportNamespaceSpecifier) {
+				this.report(
+					"A deferred import may only bind a namespace, as in 'import defer * as ns'.",
+					reader.start(node),
+				);
+			}
+		} else if (only !== N_ImportDefaultSpecifier) {
 			this.report(
-				"A deferred import may only bind a namespace, as in 'import defer * as ns'.",
+				"A source phase import may only bind a default, as in 'import source x'.",
 				reader.start(node),
 			);
 		}

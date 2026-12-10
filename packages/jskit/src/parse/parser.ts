@@ -13,6 +13,7 @@ import {
 	IMPORT_PHASE_DEFER,
 	IMPORT_PHASE_NONE,
 	IMPORT_PHASE_SHIFT,
+	IMPORT_PHASE_SOURCE,
 	MODULE_KIND_SHIFT,
 	MODULE_GLOBAL,
 	MODULE_MODULE,
@@ -123,6 +124,7 @@ import {
 	T_default,
 	T_defer,
 	T_do,
+	T_source,
 	T_else,
 	T_enum,
 	T_export,
@@ -1145,9 +1147,13 @@ export class Parser extends JsxParser {
 
 		let phase = IMPORT_PHASE_NONE;
 
-		if (!typeOnly && this.at(T_defer) && this.importPhaseFollows()) {
+		if (
+			!typeOnly &&
+			(this.at(T_defer) || this.at(T_source)) &&
+			this.importPhaseFollows()
+		) {
+			phase = this.at(T_defer) ? IMPORT_PHASE_DEFER : IMPORT_PHASE_SOURCE;
 			this.next();
-			phase = IMPORT_PHASE_DEFER;
 		}
 
 		if (this.at(T_STRING)) {
@@ -1229,10 +1235,10 @@ export class Parser extends JsxParser {
 	 * Decides whether the word after `import` names a phase rather than a
 	 * default binding.
 	 *
-	 * `import defer from "m"` binds a name, and so does `import defer, * as
+	 * `import source from "m"` binds a name, and so does `import defer, * as
 	 * ns from "m"`; the word is a phase only when an import clause follows
 	 * it. That clause may itself begin with `from`, as a binding — `import
-	 * defer from from "m"` — so a `from` counts as the clause only when no
+	 * source from from "m"` — so a `from` counts as the clause only when no
 	 * module specifier comes straight after it. Which bindings a phase
 	 * permits is `validate()`'s question: each wrong one still shapes a
 	 * tree.
