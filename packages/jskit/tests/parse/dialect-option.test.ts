@@ -154,3 +154,70 @@ describe("the dialect option", () => {
 		).toEqual([]);
 	});
 });
+
+describe("decorators", () => {
+	const NOT_ALLOWED = 'Decorators are not allowed when the dialect is "js".';
+
+	/**
+	 * Validates a program parsed and validated in one dialect.
+	 * @param code The source text.
+	 * @param dialect The dialect for both phases.
+	 * @returns Each problem's message and column.
+	 */
+	function problems(code: string, dialect: "js" | "ts") {
+		return validate(parse(code, { dialect }), { dialect }).map(problem => [
+			problem.message,
+			problem.column,
+		]);
+	}
+
+	/*
+	 * A decorator parses under either dialect, since the text reads only
+	 * one way, but `"js"` refuses it the way it refuses TypeScript syntax:
+	 * no engine runs decorators yet, and `espree` does not parse them.
+	 */
+	it.each([
+		["@dec class C {}", [1]],
+		["export @dec class C {}", [8]],
+		["@a @b.c @(d()) class C {}", [1, 4, 9]],
+		["const C = @dec class {};", [11]],
+		["class C { @dec m() {} }", [11]],
+		["class C { @dec accessor x = 1; }", [11]],
+		["class C { @dec static y; }", [11]],
+	])("reports each one in %j under js", (code, columns) => {
+		expect(problems(code, "js")).toEqual(
+			columns.map(column => [NOT_ALLOWED, column]),
+		);
+		expect(problems(code, "ts")).toEqual([]);
+	});
+
+	/*
+	 * A parameter decorator is TypeScript's alone, and the `"js"` tree has
+	 * no place to put it, so without this report it would vanish silently.
+	 */
+	it("reports a parameter decorator under js", () => {
+		const code = "class C { m(@p x) {} }";
+
+		expect(problems(code, "js")).toEqual([[NOT_ALLOWED, 13]]);
+		expect(problems(code, "ts")).toEqual([]);
+	});
+
+	/*
+	 * Only a `"js"` script has sloppy code at all — `"ts"` reads `yield` as
+	 * reserved everywhere — so these set the decorator report itself aside.
+	 */
+	it("reads a class's decorators in the strictness around the class", () => {
+		const others = (code: string) =>
+			validate(parse(code, { dialect: "js", sourceType: "script" }), {
+				dialect: "js",
+				sourceType: "script",
+			})
+				.map(problem => problem.message)
+				.filter(message => message !== NOT_ALLOWED);
+
+		expect(others("var yield; @yield() class C {}")).toEqual([]);
+		expect(others('"use strict"; @(yield) class C {}')).toEqual([
+			"Unexpected reserved word 'yield' in strict mode.",
+		]);
+	});
+});

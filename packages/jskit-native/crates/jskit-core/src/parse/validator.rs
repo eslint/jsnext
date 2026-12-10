@@ -25,11 +25,11 @@ use super::node_kinds::{
     NF_DEFINITE, NF_GENERATOR, NF_IDENTIFIER_ESCAPED, NF_IDENTIFIER_NAME, NF_IN,
     NF_INVALID_ESCAPE, NF_LEGACY_OCTAL, NF_METHOD, NF_OPTIONAL, NF_PARENTHESIZED, NF_READONLY,
     NF_SHORTHAND, NF_STATIC, NF_TYPE_ONLY, NF_USE_STRICT, NODE_A, NODE_B, NODE_C, NODE_D, NODE_E,
-    NODE_END, NODE_F, NODE_FLAGS, NODE_KIND, NODE_KIND_COUNT, NODE_START, N_ACCESSOR_PROPERTY,
+    NODE_END, NODE_F, NODE_FLAGS, NODE_G, NODE_KIND, NODE_KIND_COUNT, NODE_START, N_ACCESSOR_PROPERTY,
     N_ARRAY_PATTERN, N_ARROW_FUNCTION_EXPRESSION, N_ASSIGNMENT_EXPRESSION, N_ASSIGNMENT_PATTERN,
     N_AWAIT_EXPRESSION, N_BINARY_EXPRESSION, N_BLOCK_STATEMENT, N_BREAK_STATEMENT,
     N_CALL_EXPRESSION, N_CATCH_CLAUSE, N_CHAIN_EXPRESSION, N_CLASS_DECLARATION,
-    N_CLASS_EXPRESSION, N_CONTINUE_STATEMENT, N_DO_WHILE_STATEMENT, N_EXPORT_ALL_DECLARATION,
+    N_CLASS_EXPRESSION, N_CONTINUE_STATEMENT, N_DECORATOR, N_DO_WHILE_STATEMENT, N_EXPORT_ALL_DECLARATION,
     N_EXPORT_DEFAULT_DECLARATION, N_EXPORT_NAMED_DECLARATION, N_EXPORT_SPECIFIER,
     N_EXPRESSION_STATEMENT, N_FOR_IN_STATEMENT, N_FOR_OF_STATEMENT, N_FOR_STATEMENT,
     N_FUNCTION_DECLARATION, N_FUNCTION_EXPRESSION, N_IDENTIFIER, N_IF_STATEMENT,
@@ -242,6 +242,7 @@ const fn build_checked_kinds() -> [u8; NODE_KIND_COUNT] {
         N_JSX_ELEMENT,
         N_JSX_FRAGMENT,
         N_RETURN_STATEMENT,
+        N_DECORATOR,
     ];
     let mut i = 0;
 
@@ -1138,6 +1139,10 @@ impl<'a> Validator<'a> {
                 let body = ast.field(node, NODE_C);
                 let was_strict = self.strict;
 
+                // The decorators come first, and are read in the strictness
+                // around the class rather than the class's own: test262 holds
+                // `var yield; @yield() class {}` valid in sloppy code.
+                self.visit_list(ast.field(node, NODE_G));
                 self.strict = true;
                 self.check_restricted_name(ast.field(node, NODE_A), "bound");
                 self.visit(ast.field(node, NODE_A));
@@ -4092,6 +4097,18 @@ impl<'a> Validator<'a> {
             k if k == N_RETURN_STATEMENT => {
                 if self.function_depth == 0 {
                     self.report_str("'return' outside of function.", ast.start(node));
+                }
+            }
+            // Decorators are a JavaScript proposal, but no JavaScript engine
+            // runs them yet and `espree` does not parse them, so the "js"
+            // dialect treats them the way it treats TypeScript syntax. That
+            // covers a parameter decorator too, which only TypeScript has.
+            k if k == N_DECORATOR => {
+                if self.dialect_js {
+                    self.report_str(
+                        "Decorators are not allowed when the dialect is \"js\".",
+                        ast.start(node),
+                    );
                 }
             }
 

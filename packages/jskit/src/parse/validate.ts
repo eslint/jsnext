@@ -27,6 +27,7 @@ import {
 	NODE_D,
 	NODE_E,
 	NODE_F,
+	NODE_G,
 	IMPORT_PHASE_DEFER,
 	IMPORT_PHASE_MASK,
 	IMPORT_PHASE_NONE,
@@ -76,6 +77,7 @@ import {
 	N_ClassDeclaration,
 	N_ClassExpression,
 	N_ContinueStatement,
+	N_Decorator,
 	N_DoWhileStatement,
 	N_ExportAllDeclaration,
 	N_ExportDefaultDeclaration,
@@ -365,6 +367,7 @@ function buildCheckedKinds(): Uint8Array {
 		N_JSXElement,
 		N_JSXFragment,
 		N_ReturnStatement,
+		N_Decorator,
 	]) {
 		table[kind] = 1;
 	}
@@ -1741,8 +1744,15 @@ class Validator {
 				const wasStrict = this.strict;
 
 				/*
-				 * Every part of a class is strict mode code, its name and its
-				 * heritage clause included, whatever surrounds it. So
+				 * The decorators come first, and are read in the strictness
+				 * around the class rather than the class's own: test262 holds
+				 * `var yield; @yield() class {}` valid in sloppy code.
+				 */
+				this.visitList(reader.field(node, NODE_G));
+
+				/*
+				 * Every other part of a class is strict mode code, its name
+				 * and its heritage clause included, whatever surrounds it. So
 				 * `class C { m() { var yield; } }` is an error in a sloppy
 				 * script, where the same method written outside a class is
 				 * not.
@@ -5950,6 +5960,23 @@ class Validator {
 				if (this.functionDepth === 0) {
 					this.report(
 						"'return' outside of function.",
+						this.reader.start(node),
+					);
+				}
+
+				return;
+
+			/*
+			 * Decorators are a JavaScript proposal, but no JavaScript
+			 * engine runs them yet and `espree` does not parse them, so
+			 * the `"js"` dialect treats them the way it treats TypeScript
+			 * syntax. That covers a parameter decorator too, which only
+			 * TypeScript has, and which the `"js"` tree has no place for.
+			 */
+			case N_Decorator:
+				if (this.dialect === "js") {
+					this.report(
+						`Decorators are not allowed when the dialect is "js".`,
 						this.reader.start(node),
 					);
 				}

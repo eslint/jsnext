@@ -154,6 +154,10 @@ validate(result, { dialect: "js" });
 // => 'TypeScript syntax is not allowed when the dialect is "js".'
 ```
 
+Decorators go the same way, with a report of their own — `'Decorators are not
+allowed when the dialect is "js".'` — once per decorator, a parameter's
+included.
+
 Like `jsx`, the choice is not recorded in the buffer: type arguments either
 are in the tree or are not. And like `jsx`, `parse()`'s option and
 `validate()`'s option of the same name are independent — `parse()`'s says how
@@ -435,9 +439,13 @@ have.
   requires them.
 
 The `dialect` option decides which of the two shapes you get. In `"js"` mode the
-TypeScript-only properties (`importKind`, `typeAnnotation`, `decorators`, and
-friends) are left off entirely, so the output is structurally identical to
-`espree`'s.
+TypeScript-only properties (`importKind`, `typeAnnotation`, and friends) are
+left off entirely, so the output is structurally identical to `espree`'s.
+Decorators are the one exception: they are a JavaScript proposal, so a class
+or a class member keeps its `decorators` in `"js"` mode, while a parameter —
+where only TypeScript allows one — has none. `validate()` reports every
+decorator under `dialect: "js"` all the same, because no engine runs them yet
+and `espree` does not parse them.
 
 ## JSX
 

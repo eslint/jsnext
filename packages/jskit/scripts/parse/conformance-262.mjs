@@ -48,6 +48,10 @@ const BASELINE_DEPTH = 4;
 /** The `"use strict"` prologue test262 prepends for the strict run. */
 const STRICT_PROLOGUE = '"use strict";\n';
 
+/** What `validate()` reports for a decorator under `dialect: "js"`. */
+const DECORATORS_NOT_ALLOWED =
+	'Decorators are not allowed when the dialect is "js".';
+
 /**
  * Collects every test file under a directory.
  *
@@ -167,9 +171,11 @@ function runsFor(flags) {
  * Runs one file through both phases and reports whether it was rejected.
  * @param code The source text, prologue included.
  * @param sourceType How the program should be interpreted.
+ * @param decorators Whether the file tests decorators, whose one report under
+ *     `dialect: "js"` is then not counted.
  * @returns Why it was rejected, or `null` when it was accepted.
  */
-function rejection(code, sourceType) {
+function rejection(code, sourceType, decorators) {
 	let result;
 
 	try {
@@ -178,7 +184,15 @@ function rejection(code, sourceType) {
 		return `parse: ${error.message}`;
 	}
 
-	const problems = validate(result, { sourceType, dialect: "js" });
+	/*
+	 * `validate()` reports every decorator under `dialect: "js"`, by design:
+	 * no engine runs them and `espree` does not parse them. test262 tests them
+	 * as JavaScript all the same, so that one report is set aside for a file
+	 * that says it tests them, and every other early error in it still counts.
+	 */
+	const problems = validate(result, { sourceType, dialect: "js" }).filter(
+		problem => !decorators || problem.message !== DECORATORS_NOT_ALLOWED,
+	);
 
 	return problems.length === 0 ? null : `validate: ${problems[0].message}`;
 }
@@ -253,7 +267,11 @@ for (const file of files) {
 	let caughtBy = null;
 
 	for (const run of runsFor(meta.flags)) {
-		const why = rejection(run.prologue + code, run.sourceType);
+		const why = rejection(
+			run.prologue + code,
+			run.sourceType,
+			meta.features.includes("decorators"),
+		);
 
 		if (mustReject ? why === null : why !== null) {
 			failure = [run.label, why];
