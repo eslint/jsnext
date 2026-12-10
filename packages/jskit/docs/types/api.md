@@ -602,6 +602,17 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       the constituent that pins the runtime value — a primitive first
       (`string & Brand` is a string), then a callable one, then a plain
       object, and nothing at all when a constituent commits to nothing.
+      An array or a tuple is an `"object"`, and so is a class or an
+      interface of the standard library with nothing to call in it or in
+      what it extends — `Map`, `Date`, `Int32Array`, `Promise` — while
+      one with a call or a construct signature, `DateConstructor`, is a
+      `"function"`. An interface that extends one answers as it does.
+      Nine names commit to neither: `Function`, `CallableFunction`, and
+      `NewableFunction`, which are called with no signature written, and
+      `Object`, `String`, `Number`, `Boolean`, `Symbol`, and `BigInt`,
+      which a primitive is a value of. A name of the library's that the
+      file or a file of `globals` declares more of commits to neither as
+      well, and so does an alias of the library's, `Record` or `Partial`.
     - `isAwaitable(node)` — a `Promise` or `PromiseLike` from the standard
       library, or a type carrying a `then` member.
     - `isArray(node)`, `isTuple(node)`, `isEnumLike(node)`

@@ -636,6 +636,24 @@ interface Spread {
 /** Type parameter counts of the standard library's generic types. */
 const LIB_TYPE_PARAMETERS = /* @__PURE__ */ buildLibTypeParameters();
 
+/**
+ * The interfaces of the standard library whose name says nothing of what
+ * `typeof` a value answers: `Function` and its kin, which a value is
+ * called through with no signature written, and the ones a primitive is
+ * given as, `Object` among them, since a string is an `Object`.
+ */
+const UNCOMMITTED_LIB_NAMES: ReadonlySet<string> = /* @__PURE__ */ new Set([
+	"Function",
+	"CallableFunction",
+	"NewableFunction",
+	"Object",
+	"String",
+	"Number",
+	"Boolean",
+	"Symbol",
+	"BigInt",
+]);
+
 /** The answers `typeof` can produce, as `isTypeOf()` accepts them. */
 export type TypeOfName =
 	| "string"
@@ -2501,10 +2519,21 @@ export class Types<TNode extends number = number> {
 					shape === 0 ||
 					(shape &
 						(TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_CALLABLE)) !==
-						0 ||
-					(shape & TYS_REFERENCE) !== 0
+						0
 				) {
 					return false;
+				}
+
+				/*
+				 * A name the walk left as a name is an object where it is
+				 * an array, and where it is a class or an interface of the
+				 * standard library's that nothing can call.
+				 */
+				if ((shape & TYS_REFERENCE) !== 0) {
+					return (
+						(shape & (TYS_ARRAY | TYS_TUPLE)) !== 0 ||
+						this.#libCallability(type, LOOKUP_DEPTH) === "plain"
+					);
 				}
 
 				return (
@@ -2521,6 +2550,13 @@ export class Types<TNode extends number = number> {
 					0
 				) {
 					return true;
+				}
+
+				if ((shape & TYS_REFERENCE) !== 0) {
+					return (
+						(shape & (TYS_ARRAY | TYS_TUPLE)) === 0 &&
+						this.#libCallability(type, LOOKUP_DEPTH) === "callable"
+					);
 				}
 
 				return (
@@ -2569,15 +2605,22 @@ export class Types<TNode extends number = number> {
 				return "callable";
 			}
 
-			if (
-				(shape &
-					(TYS_REFERENCE |
-						TYS_DEFERRED |
-						TYS_UNRESOLVED |
-						TYS_FOREIGN)) !==
-				0
-			) {
+			if ((shape & (TYS_DEFERRED | TYS_UNRESOLVED | TYS_FOREIGN)) !== 0) {
 				return "unknown";
+			}
+
+			// A base left as a name: an array, or one the library declares.
+			if ((shape & TYS_REFERENCE) !== 0) {
+				const inherited =
+					(shape & (TYS_ARRAY | TYS_TUPLE)) !== 0
+						? "plain"
+						: this.#libCallability(base, depth - 1);
+
+				if (inherited !== "plain") {
+					return inherited;
+				}
+
+				continue;
 			}
 
 			if ((shape & (TYS_INTERFACE | TYS_CLASS)) !== 0) {
@@ -2586,6 +2629,72 @@ export class Types<TNode extends number = number> {
 				if (inherited !== "plain") {
 					return inherited;
 				}
+			}
+		}
+
+		return "plain";
+	}
+
+	/**
+	 * Whether a class or an interface of the standard library describes
+	 * callable values: one with a call or a construct signature of its
+	 * own, or that extends one that has. The library's record is the
+	 * whole type only where no file adds to it, so a name this file or a
+	 * file of globals declares more of earns no claim, and neither does a
+	 * name of `UNCOMMITTED_LIB_NAMES`.
+	 * @param type The ID of a reference to the class or interface.
+	 * @param depth How many bases remain to follow.
+	 * @returns `"callable"`, `"plain"`, or `"unknown"`.
+	 */
+	#libCallability(
+		type: number,
+		depth: number,
+	): "callable" | "plain" | "unknown" {
+		const record = this.#libRecord(type);
+
+		if (record === TYPE_NONE || depth === 0) {
+			return "unknown";
+		}
+
+		const buffer = this.#buffer;
+		const name = buffer.string(
+			buffer.symbolField(buffer.typeField(type, TY_SYMBOL) - 1, SY_NAME),
+		);
+
+		if (
+			UNCOMMITTED_LIB_NAMES.has(name) ||
+			this.#addedTo(name).length !== 0
+		) {
+			return "unknown";
+		}
+
+		const mounted = this.#libMounted(record);
+
+		if (
+			(buffer.typeField(mounted, TY_SHAPE) &
+				(TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_CALLABLE)) !==
+				0 ||
+			buffer.callSignature(mounted) !== TYPE_NONE ||
+			buffer.constructSignature(mounted) !== TYPE_NONE
+		) {
+			return "callable";
+		}
+
+		const bases = this.#libBases(type);
+
+		if (bases === null) {
+			return "unknown";
+		}
+
+		for (let i = 0; i < bases.length; i++) {
+			if ((buffer.typeField(bases[i], TY_SHAPE) & TYS_ARRAY) !== 0) {
+				continue;
+			}
+
+			const inherited = this.#libCallability(bases[i], depth - 1);
+
+			if (inherited !== "plain") {
+				return inherited;
 			}
 		}
 

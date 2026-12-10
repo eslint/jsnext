@@ -55,6 +55,28 @@ new Mine().z; new Mine().x; new Late().late; new Late().y; deep.deep; deep.extra
 declare const outer: Outer; outer.o; outer.v;
 nothing; nothing.x; old;`;
 
+describe("an interface of the library's a script adds to", () => {
+	it("is not known to be an object", () => {
+		const code = `declare const d: Date; declare const r: RegExp; d; r;`;
+		const parsed = parse(code, { source: true });
+		const globals = [typesOf(`interface Date { (): void }`)];
+		const types = inferTypes(
+			parsed,
+			analyze(parsed, { sourceType: "module" }),
+			{ globals },
+		);
+		const queries = new Types(types, parsed, { globals });
+		const [d, r] = toAST(parsed)
+			.body.filter(statement => statement.type === "ExpressionStatement")
+			.map(statement => statement.expression as never);
+
+		// The library's record is not the whole of `Date` here.
+		expect(queries.isTypeOf(d, "object")).toBe(false);
+		expect(queries.isTypeOf(d, "function")).toBe(false);
+		expect(queries.isTypeOf(r, "object")).toBe(true);
+	});
+});
+
 /**
  * Infers the types of one program.
  * @param code The source text.

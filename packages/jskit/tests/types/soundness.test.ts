@@ -125,6 +125,113 @@ let t: Top; t;`;
 	});
 });
 
+describe("names of the standard library", () => {
+	/**
+	 * What `typeof` answers for a binding of each type, by `isTypeOf()`.
+	 * @param types The types, as written.
+	 * @param more Declarations to go before the bindings.
+	 * @returns `"object"`, `"function"`, or `"-"` for neither, for each.
+	 */
+	function answers(types: string[], more = ""): string[] {
+		const code = `${more}\n${types
+			.map((type, i) => `declare let v${i}: ${type};`)
+			.join("\n")}\n${types.map((_, i) => `v${i};`).join(" ")}`;
+		const fixture = typesOf(code);
+
+		return types.map((_, i): string => {
+			const use = identAt(code, `v${i};`);
+
+			if (fixture.queries.isTypeOf(use, "object")) {
+				return "object";
+			}
+
+			return fixture.queries.isTypeOf(use, "function") ? "function" : "-";
+		});
+	}
+
+	it("are objects where the library declares nothing to call", () => {
+		expect(
+			answers([
+				"Map<string, number>",
+				"Set<number>",
+				"Date",
+				"RegExp",
+				"Int32Array",
+				"Promise<number>",
+				"TypeError",
+				"Generator<number>",
+				"Date | null",
+				"Map<string, number> | Set<number>",
+				"Date & { x: 1 }",
+			]),
+		).toEqual(new Array(11).fill("object"));
+	});
+
+	it("are objects where they are arrays and tuples", () => {
+		expect(
+			answers([
+				"string[]",
+				"readonly string[]",
+				"Array<number>",
+				"ReadonlyArray<number>",
+				"[number, string]",
+			]),
+		).toEqual(new Array(5).fill("object"));
+	});
+
+	it("are functions where the library declares a signature", () => {
+		expect(
+			answers([
+				"ObjectConstructor",
+				"DateConstructor",
+				"PromiseConstructor",
+				"Date | DateConstructor",
+			]),
+		).toEqual(["function", "function", "function", "-"]);
+	});
+
+	it("claim nothing where the name does not say", () => {
+		// A function has no signature written, and a string is an `Object`.
+		expect(
+			answers([
+				"Function",
+				"CallableFunction",
+				"NewableFunction",
+				"Object",
+				"String",
+				"Number",
+				"Boolean",
+				"Symbol",
+				"BigInt",
+			]),
+		).toEqual(new Array(9).fill("-"));
+
+		// An alias of the library's is no class or interface.
+		expect(
+			answers(["Record<string, number>", "Partial<Date>", "Elsewhere"]),
+		).toEqual(["-", "-", "-"]);
+	});
+
+	it("are the file's own where a module declares the name", () => {
+		expect(
+			answers(["Date", "RegExp"], `interface Date { (): void }`),
+		).toEqual(["function", "object"]);
+	});
+
+	it("are what an interface that extends them is", () => {
+		expect(
+			answers(
+				["A", "B", "C", "D", "E"],
+				`interface A extends Date { extra: 1 }
+interface B extends Array<number> { extra: 1 }
+interface C extends DateConstructor { extra: 1 }
+interface D extends Function { extra: 1 }
+interface E extends A { more: 1 }`,
+			),
+		).toEqual(["object", "object", "function", "-", "object"]);
+	});
+});
+
 describe("intersections", () => {
 	it("lets a primitive constituent pin typeof", () => {
 		const code = `let b: string & {}; b;`;
