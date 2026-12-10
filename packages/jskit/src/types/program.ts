@@ -577,6 +577,44 @@ interface Frame<Id> {
 
 	/** The file each was resolved to, by specifier. */
 	resolved: Map<string, Id>;
+
+	/** Its place among the files begun, counted from the first. */
+	index: number;
+
+	/**
+	 * The lowest place it leads back to: its own, unless it or a file it
+	 * imports reaches a file begun before it and not yet settled.
+	 */
+	low: number;
+
+	/** How many files were waiting on a ring when it was begun. */
+	mark: number;
+
+	/** Whether it was inferred without the buffer of a file it imports. */
+	short: boolean;
+}
+
+/**
+ * Whether two buffers hold the same bytes.
+ * @param a One buffer.
+ * @param b The other.
+ * @returns `true` when they do.
+ */
+function sameBytes(a: ArrayBufferLike, b: ArrayBufferLike): boolean {
+	if (a.byteLength !== b.byteLength) {
+		return false;
+	}
+
+	const left = new Uint8Array(a);
+	const right = new Uint8Array(b);
+
+	for (let i = 0; i < left.length; i++) {
+		if (left[i] !== right[i]) {
+			return false;
+		}
+	}
+
+	return true;
 }
 
 /** The specifiers each type buffer exports a name again from. */
@@ -700,6 +738,14 @@ function sameFiles<Id>(
  * Infers a file and, first, every file it imports. The files are
  * followed with a list in place of the call stack, which a long chain of
  * imports would otherwise exhaust.
+ *
+ * Files that import each other in a ring cannot each go after the rest,
+ * so the one reached first is inferred without the buffer of a file
+ * still being followed. Once the last of the ring is inferred, each one
+ * made short of a buffer is inferred again with what the first pass made
+ * of the others, and so is each one after a file whose buffer that
+ * changed, in the order the first pass made them. That is one more
+ * pass and no more: a name that needs a third to settle stays a name.
  * @param root The file.
  * @param host The caller's answers.
  * @param files The files inferred so far, which this adds to.
@@ -737,8 +783,13 @@ export function inferFile<Id>(
 	) => readonly ArrayBufferLike[] | undefined,
 ): void {
 	const stack: Frame<Id>[] = [];
-	const open = new Set<Id>();
+	const open = new Map<Id, number>();
+
+	// The files inferred whose ring is not closed yet, and the place of each.
+	const waiting: Frame<Id>[] = [];
+	const places = new Map<Id, number>();
 	let given = globals;
+	let begun = 0;
 
 	/**
 	 * Starts on a file, unless it is done or cannot be read.
@@ -758,7 +809,7 @@ export function inferFile<Id>(
 			return false;
 		}
 
-		open.add(id);
+		open.set(id, begun);
 		stack.push({
 			id,
 			source,
@@ -772,7 +823,49 @@ export function inferFile<Id>(
 			target: null,
 			buffers: {},
 			resolved: new Map(),
+			index: begun,
+			low: begun,
+			mark: waiting.length,
+			short: false,
 		});
+		begun++;
+
+		return true;
+	}
+
+	/**
+	 * Infers a file with the buffers in its frame and records it.
+	 * @param frame The file, every specifier of it followed.
+	 * @returns `true` when the buffer is not the one recorded before.
+	 */
+	function make(frame: Frame<Id>): boolean {
+		// Before the buffers are handed over: it adds the files reached.
+		const same = sameFiles(frame, files);
+
+		const types = infer(frame.source.parsed, frame.source.scope, {
+			text: frame.source.text,
+			lib: host.lib,
+			declaration: frame.source.declaration,
+			imports: frame.buffers,
+			globals: given,
+			sameFiles: same,
+		});
+		const before = files.get(frame.id);
+
+		if (before !== undefined && sameBytes(before.types, types)) {
+			return false;
+		}
+
+		files.set(frame.id, {
+			parsed: frame.source.parsed,
+			scope: frame.source.scope,
+			types,
+			imports: frame.resolved,
+		});
+
+		if (made !== undefined) {
+			given = made(frame.id, types) ?? given;
+		}
 
 		return true;
 	}
@@ -810,9 +903,18 @@ export function inferFile<Id>(
 
 			if (done !== undefined) {
 				frame.buffers[specifier] = done.types;
+
+				// One of a ring still open, so this file is of that ring.
+				const place = places.get(target!);
+
+				if (place !== undefined && place < frame.low) {
+					frame.low = place;
+				}
 			} else if (target !== null && open.has(target)) {
 				// A file all the same, which no pattern stands in for.
 				frame.buffers[specifier] = null;
+				frame.short = true;
+				frame.low = Math.min(frame.low, open.get(target)!);
 			}
 
 			if (target !== null && !missing.has(target)) {
@@ -826,28 +928,58 @@ export function inferFile<Id>(
 
 		stack.pop();
 		open.delete(frame.id);
+		make(frame);
 
-		// Before the buffers are handed over: it adds the files reached.
-		const same = sameFiles(frame, files);
+		// What this file leads back to, the file that imports it does too.
+		if (stack.length !== 0 && frame.low < stack[stack.length - 1].low) {
+			stack[stack.length - 1].low = frame.low;
+		}
 
-		const types = infer(frame.source.parsed, frame.source.scope, {
-			text: frame.source.text,
-			lib: host.lib,
-			declaration: frame.source.declaration,
-			imports: frame.buffers,
-			globals: given,
-			sameFiles: same,
-		});
+		// A file begun before this one, and still open, closes the ring.
+		if (frame.low < frame.index) {
+			waiting.push(frame);
+			places.set(frame.id, frame.index);
+			continue;
+		}
 
-		files.set(frame.id, {
-			parsed: frame.source.parsed,
-			scope: frame.source.scope,
-			types,
-			imports: frame.resolved,
-		});
+		// Alone, and short of no buffer but its own where it names itself.
+		if (waiting.length === frame.mark && !frame.short) {
+			continue;
+		}
 
-		if (made !== undefined) {
-			given = made(frame.id, types) ?? given;
+		/*
+		 * The ring is whole: every file waiting since this one was begun,
+		 * and this one. Each was made after those before it here, so one
+		 * that had every buffer reads another only where an earlier
+		 * file's has changed.
+		 */
+		const ring = waiting.splice(frame.mark);
+		let changed = false;
+
+		ring.push(frame);
+
+		for (let i = 0; i < ring.length; i++) {
+			const member = ring[i];
+
+			places.delete(member.id);
+
+			if (!member.short && !changed) {
+				continue;
+			}
+
+			const buffers: Record<string, ArrayBufferLike | null> = {};
+
+			for (const [specifier, id] of member.resolved) {
+				const file = files.get(id);
+
+				buffers[specifier] = file === undefined ? null : file.types;
+			}
+
+			member.buffers = buffers;
+
+			if (make(member)) {
+				changed = true;
+			}
 		}
 	}
 }

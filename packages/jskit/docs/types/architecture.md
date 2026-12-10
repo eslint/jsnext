@@ -2429,8 +2429,8 @@ What is not read: the parameters of a class's own constructor, which no
 buffer holds, so `new Box(1)` of an imported generic class infers no type
 argument; and a default export of an expression the file's walk could not
 type. Two files
-that import each other cannot both have the other's buffer first, and the
-one inferred first sees names.
+that import each other cannot both have the other's buffer first, so
+`inferProgramTypes()` infers the one that went without a second time.
 
 ### A program's files in order
 
@@ -2438,8 +2438,9 @@ one inferred first sees names.
 write around `imports`: a depth-first walk of the import graph, post-order,
 so that a file is inferred after everything it imports. It is not a second
 analysis and adds nothing to the format — `inferTypes()` is called once
-per file with the buffers already made, and writes what it would have
-written given those buffers by hand, which a test holds it to.
+per file with the buffers already made, twice for a file of an import
+ring, and writes what it would have written given those buffers by hand,
+which a test holds it to.
 
 Three decisions keep it that small:
 
@@ -2459,11 +2460,25 @@ Three decisions keep it that small:
   the unused binding itself, which is now not known. Laziness stops at
   the file: one that is needed is read whole. `resolve()` answering
   `null` is the bound on that, and a `cache` map is the memo.
-- **A cycle is broken where it is found.** A file still open when it is
-  imported again is skipped, and the importing file is inferred without
-  that buffer, exactly as a host with no buffer for it would have it. The
-  graph is walked with an explicit stack, so a chain of imports thousands
-  of files long does not exhaust the call stack.
+- **A cycle is broken where it is found, and mended once it is whole.**
+  A file still open when it is imported again is skipped, and the
+  importing file is inferred without that buffer, exactly as a host with
+  no buffer for it would have it. That file is _short_. The walk keeps,
+  for each file, the earliest still-open file it or anything it imports
+  leads back to — Tarjan's low link, where a file already made but
+  waiting on a ring counts as leading back too — so when a file closes
+  that leads back no further than itself, every file made since it was
+  begun and still waiting is its ring. Those are gone over once more in
+  the order they were made: a short file is inferred again with the
+  buffers the first pass made, and a file that had every buffer is
+  inferred again only after an earlier one's bytes changed, since it
+  read nothing made after it. A buffer that comes out the same bytes is
+  not replaced, so a ring nothing reads across costs one inference more
+  per short file and changes nothing. There is no third pass: what a
+  file copies in from a first-pass buffer that was itself short stays
+  as that buffer had it. The graph is walked with an explicit stack, so
+  a chain of imports thousands of files long does not exhaust the call
+  stack.
 
 Several `globals` files are inferred in two rounds, since each is given
 the globals of every other, one listed after it too. The first round

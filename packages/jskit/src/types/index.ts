@@ -369,8 +369,9 @@ export function inferTypes(
  * how it pays for a file once.
  *
  * Two files that import each other cannot both go second. The one
- * reached first is inferred without the other's buffer, so which names it
- * leaves as names turns on the order of the entries.
+ * reached first is inferred without the other's buffer, and then again
+ * once the other is made, so each reads the other's types whichever is
+ * the entry. A ring of files gets that one more pass and no more.
  * @param entries The files to infer.
  * @param host Which file a specifier means, and what a file's buffers
  *      are.

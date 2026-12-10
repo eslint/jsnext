@@ -461,9 +461,17 @@ What to know before reaching for it:
   declaration file still reads that file and everything it needs in
   turn. Start with relative imports only, and add packages where a rule
   needs them.
-- **Two files that import each other cannot both go second.** The one
-  reached first is inferred without the other's buffer; which that is
-  turns on the order of the entries.
+- **Two files that import each other are each inferred with the
+  other's buffer.** One has to go first, without it, so once the last
+  file of a ring is made, each one that went short is inferred again
+  with what the first pass made of the rest, and so is each file of the
+  ring after one whose buffer that changed. Which file is the entry no
+  longer decides which names stay names, and a `cache` holds the same
+  buffers whatever was asked for first. A file of a ring may be inferred
+  twice; a file outside one is inferred once. The second pass is the
+  last: a name that reaches its type only through a third file of the
+  ring, itself short in the first pass, can stay a name. A file that
+  imports itself is a ring of one.
 - **A function several scripts declare in one module**, each in a
   `declare module "name"` of its own, is read through an import as
   one function with the signatures of each, in the scripts' order. So

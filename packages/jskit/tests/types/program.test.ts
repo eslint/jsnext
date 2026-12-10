@@ -236,7 +236,7 @@ declare module "*.css" { const classes: "css"; export default classes; }`,
 		const files = inferProgramTypes(["/a.ts"], host);
 
 		// `./a` is a file still being inferred, and no pattern's.
-		expect(statements(files.get("/b.ts")!)).toEqual(["a"]);
+		expect(statements(files.get("/b.ts")!)).toEqual(["1"]);
 		expect(statements(files.get("/a.ts")!)).toEqual(["2", '"css"']);
 	});
 
@@ -431,21 +431,97 @@ describe("files that import each other", () => {
 		"/self.ts": `import * as me from "./self"; export const one = 1; me.one;`,
 	};
 
-	it("are inferred once each, the first without the other", () => {
+	it("are read once each, and each reads the other's types", () => {
 		const { host, read } = hostOf(sources);
 		const files = inferProgramTypes(["/a.ts", "/self.ts"], host);
 
 		expect([...files.keys()]).toEqual(["/b.ts", "/a.ts", "/self.ts"]);
 		expect(read).toEqual(["/a.ts", "/b.ts", "/self.ts"]);
 
-		// The one inferred first reads a name; the other reads a type.
-		expect(statements(files.get("/b.ts")!)).toEqual(["a"]);
+		// The one inferred first is inferred again once the other is made.
+		expect(statements(files.get("/b.ts")!)).toEqual(["1"]);
 		expect(statements(files.get("/a.ts")!)).toEqual(['"b"']);
-		expect(statements(files.get("/self.ts")!)).toEqual(["unknown"]);
+		expect(statements(files.get("/self.ts")!)).toEqual(["1"]);
 
 		// Both are still told which file the specifier means.
 		expect(files.get("/b.ts")!.imports.get("./a")).toBe("/a.ts");
 		expect(files.get("/self.ts")!.imports.get("./self")).toBe("/self.ts");
+	});
+
+	it("read the same types whichever is the entry", () => {
+		for (const entries of [["/a.ts"], ["/b.ts"], ["/b.ts", "/a.ts"]]) {
+			const files = inferProgramTypes(entries, hostOf(sources).host);
+
+			expect(statements(files.get("/b.ts")!)).toEqual(["1"]);
+			expect(statements(files.get("/a.ts")!)).toEqual(['"b"']);
+		}
+
+		// One a cache holds from another entry's turn is the one kept.
+		const cache = new Map<string, ProgramFile<string>>();
+		const { host } = hostOf(sources, { cache });
+
+		inferProgramTypes(["/b.ts"], host);
+
+		const kept = cache.get("/a.ts");
+
+		inferProgramTypes(["/a.ts"], host);
+		expect(cache.get("/a.ts")).toBe(kept);
+		expect(statements(cache.get("/a.ts")!)).toEqual(['"b"']);
+	});
+
+	it("are each inferred again in a ring of three", () => {
+		const ring = {
+			"/a.ts": `import { c } from "./c"; export const a = 1; c;`,
+			"/b.ts": `import { a } from "./a"; export const b = "b"; a;`,
+			"/c.ts": `import { b } from "./b"; export const c = true; b;`,
+		};
+
+		for (const entry of ["/a.ts", "/b.ts", "/c.ts"]) {
+			const { host, read } = hostOf(ring);
+			const files = inferProgramTypes([entry], host);
+
+			expect(read).toHaveLength(3);
+			expect(statements(files.get("/a.ts")!)).toEqual(["true"]);
+			expect(statements(files.get("/b.ts")!)).toEqual(["1"]);
+			expect(statements(files.get("/c.ts")!)).toEqual(['"b"']);
+		}
+	});
+
+	it("infer again a file that had every buffer, after one that changed", () => {
+		// `/side` is made after `/b`, whose first buffer has no type for `a`.
+		const files = inferProgramTypes(
+			["/a.ts"],
+			hostOf({
+				"/a.ts": `import { b } from "./b"; import { s } from "./side"; export const a = 1; b; s;`,
+				"/b.ts": `import { a } from "./a"; export const b = a; b;`,
+				"/side.ts": `import { b } from "./b"; export const s = b; s;`,
+			}).host,
+		);
+
+		expect(statements(files.get("/b.ts")!)).toEqual(["1"]);
+		expect(statements(files.get("/side.ts")!)).toEqual(["1"]);
+		expect(statements(files.get("/a.ts")!)).toEqual(["1", "1"]);
+	});
+
+	it("leave a file outside the ring inferred once", () => {
+		const sources = {
+			"/a.ts": `import { b } from "./b"; import { leaf } from "./leaf"; export const a = leaf; b;`,
+			"/b.ts": `import { a } from "./a"; export const b = "b"; a;`,
+			"/leaf.ts": `export const leaf = 7;`,
+			"/top.ts": `import { a } from "./a"; a;`,
+		};
+		const { host, read } = hostOf(sources);
+		const files = inferProgramTypes(["/top.ts"], host);
+		const kept = [...files.values()];
+
+		expect(read).toHaveLength(4);
+		expect(statements(files.get("/b.ts")!)).toEqual(["7"]);
+		expect(statements(files.get("/top.ts")!)).toEqual(["7"]);
+
+		// Asked again, nothing is read or made again.
+		inferProgramTypes(["/top.ts", "/b.ts"], { ...host, cache: files });
+		expect(read).toHaveLength(4);
+		expect([...files.values()]).toEqual(kept);
 	});
 
 	it("are followed however long the chain", () => {
