@@ -2904,6 +2904,15 @@ impl<'a> Validator<'a> {
                 return 0;
             }
 
+            // A label is not a reference; only the body is searched.
+            k if k == N_LABELED_STATEMENT => {
+                return self.find_arguments(ast.field(node, NODE_B));
+            }
+
+            k if k == N_BREAK_STATEMENT || k == N_CONTINUE_STATEMENT => {
+                return 0;
+            }
+
             _ => {}
         }
 

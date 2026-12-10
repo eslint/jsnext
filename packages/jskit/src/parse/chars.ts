@@ -4,9 +4,11 @@
  * Character classification is the hottest code path in any tokenizer, so all
  * decisions for the ASCII range are answered by a single lookup into a
  * `Uint8Array` whose entries are bit masks. Non-ASCII characters fall back to
- * Unicode property regular expressions, which are only consulted for the rare
- * source file that actually contains them.
+ * the generated `ID_Start` and `ID_Continue` tables, which are only consulted
+ * for the rare source file that actually contains them.
  */
+
+import { hasIdContinue, hasIdStart } from "./unicode-identifiers.js";
 
 //-----------------------------------------------------------------------------
 // Character Codes
@@ -152,11 +154,10 @@ export const CHAR_FLAGS = new Uint8Array(ASCII_LIMIT);
 
 /*
  * These are only reached for code points outside of ASCII, which is the
- * uncommon case. Using the engine's own Unicode property data keeps the tables
- * correct without shipping megabytes of range data.
+ * uncommon case. `ID_Start` and `ID_Continue` come from a table generated
+ * from test262 rather than from the engine's `\p{…}`, whose answer is the
+ * Unicode version the engine ships rather than the one the language does.
  */
-const UNICODE_ID_START = /\p{ID_Start}/u;
-const UNICODE_ID_PART = /\p{ID_Continue}/u;
 
 /**
  * Determines whether a non-ASCII code point may start an identifier.
@@ -168,7 +169,7 @@ export function isNonAsciiIdStart(code: number): boolean {
 		return false;
 	}
 
-	return UNICODE_ID_START.test(String.fromCodePoint(code));
+	return hasIdStart(code);
 }
 
 /**
@@ -185,7 +186,7 @@ export function isNonAsciiIdPart(code: number): boolean {
 		return false;
 	}
 
-	return UNICODE_ID_PART.test(String.fromCodePoint(code));
+	return hasIdContinue(code);
 }
 
 /**

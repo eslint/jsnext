@@ -138,6 +138,20 @@ const valid: [string, "script" | "module"][] = [
 	["class C { #\u{1d453}; }", "script"],
 
 	/*
+	 * Unicode 17's new identifier characters, whatever Unicode version the
+	 * engine running the parser ships: U+088F starts one, U+1ACF and U+1E6F5
+	 * continue one, written plainly and as escapes.
+	 */
+	["var ࢏ = 1;", "script"],
+	["var \\u088F = 1;", "script"],
+	["var a᫏ = 1;", "script"],
+	["var a\\u1ACF = 1;", "script"],
+	["var a\u{1E6F5} = 1;", "script"],
+	["var a\\u{1E6F5} = 1;", "script"],
+	["class C { #࢏; #a᫏; }", "script"],
+	["class C { #\\u088F; #a\\u1ACF; }", "script"],
+
+	/*
 	 * Sloppy code lets a plain function repeat a *simple* parameter, and a
 	 * generator or an async function is still a plain function for this. Only
 	 * a method, an arrow, strict code, or a non-simple list bans it — so these
@@ -367,6 +381,18 @@ const valid: [string, "script" | "module"][] = [
 	["class C { x = o.arguments; }", "script"],
 	["class C { x = () => { function g() { return arguments; } }; }", "script"],
 	["class C { static { function f() { return arguments; } } }", "script"],
+
+	// A label is not a reference, so a label named `arguments` is legal there.
+	[
+		"class C { x = () => { arguments: for (;;) break arguments; }; }",
+		"script",
+	],
+	[
+		"class C { x = () => { arguments: for (;;) continue arguments; }; }",
+		"script",
+	],
+	["class C { static { arguments: for (;;) break arguments; } }", "script"],
+	["class C { static { arguments: x = 1; } }", "script"],
 
 	/*
 	 * A rest element must be last, and the shapes one character away from

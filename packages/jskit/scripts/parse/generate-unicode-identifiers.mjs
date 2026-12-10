@@ -1,0 +1,315 @@
+/**
+ * @fileoverview Regenerates the non-ASCII `ID_Start` and `ID_Continue` tables
+ * from test262, for both implementations.
+ *
+ * Which code points may appear in an identifier is a fact about the Unicode
+ * Character Database, and one that moves: every Unicode release adds letters.
+ * Asking the host's own `\p{ID_Start}` ties the answer to whatever Unicode
+ * version the JavaScript engine happens to ship — Node.js 24 ships 16.0 — and
+ * the Rust side to whatever its crate does, so the two implementations can
+ * disagree, and both can reject a program test262 says is valid.
+ *
+ * So the sets are derived, the way `generate-unicode-properties.mjs` derives
+ * the property names, from test262's
+ * `built-ins/RegExp/property-escapes/generated/ID_Start.js` and
+ * `ID_Continue.js`. Each holds the full set as `loneCodePoints` and `ranges`,
+ * machine-generated from the UCD, and the parser is graded against that very
+ * corpus.
+ *
+ *     node scripts/parse/generate-unicode-identifiers.mjs ../../test262
+ *
+ * Both written files are committed. Rerun this when test262 moves to a new
+ * Unicode version, along with `generate-unicode-properties.mjs`.
+ */
+
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+/** Where the TypeScript table is written. */
+const TS_OUTPUT = new URL(
+	"../../src/parse/unicode-identifiers.ts",
+	import.meta.url,
+);
+
+/** Where the Rust table is written. */
+const RS_OUTPUT = new URL(
+	"../../../jskit-native/crates/jskit-core/src/parse/unicode_identifiers.rs",
+	import.meta.url,
+);
+
+/** The first code point the tables cover; ASCII is the `CHAR_FLAGS` table's. */
+const FIRST_NON_ASCII = 0x80;
+
+/**
+ * Reads the set a generated property-escape test matches.
+ * @param file The test file.
+ * @returns The Unicode version, and the set as sorted, merged, inclusive
+ *     `[start, end]` ranges of non-ASCII code points.
+ */
+function readSet(file) {
+	const text = readFileSync(file, "utf8");
+	const version = /Unicode v(\d+\.\d+\.\d+)/u.exec(text)[1];
+	const start = text.indexOf("const matchSymbols = buildString({");
+	const end = text.indexOf("});", start);
+	const body = text.slice(start, end);
+	const rangesAt = body.indexOf("ranges:");
+	const ranges = [];
+
+	for (const [, hex] of body
+		.slice(0, rangesAt)
+		.matchAll(/(0x[0-9A-Fa-f]+)/gu)) {
+		const code = Number(hex);
+
+		ranges.push([code, code]);
+	}
+
+	for (const [, from, to] of body
+		.slice(rangesAt)
+		.matchAll(/\[(0x[0-9A-Fa-f]+), (0x[0-9A-Fa-f]+)\]/gu)) {
+		ranges.push([Number(from), Number(to)]);
+	}
+
+	ranges.sort((a, b) => a[0] - b[0]);
+
+	const merged = [];
+
+	for (const [from, to] of ranges) {
+		if (to < FIRST_NON_ASCII) {
+			continue;
+		}
+
+		const low = Math.max(from, FIRST_NON_ASCII);
+		const last = merged.at(-1);
+
+		if (last && low <= last[1] + 1) {
+			last[1] = Math.max(last[1], to);
+		} else {
+			merged.push([low, to]);
+		}
+	}
+
+	return { version, ranges: merged };
+}
+
+/**
+ * Encodes a set of ranges compactly for the TypeScript bundle.
+ *
+ * The ranges flatten into an ascending list of boundaries — each start, then
+ * one past each end — and each boundary is stored as its distance from the
+ * one before, in base 36. That is about a third the size of a hex array
+ * literal.
+ * @param ranges The ranges to encode.
+ * @returns The encoded string.
+ */
+function encode(ranges) {
+	const deltas = [];
+	let previous = 0;
+
+	for (const [from, to] of ranges) {
+		deltas.push((from - previous).toString(36));
+		deltas.push((to + 1 - from).toString(36));
+		previous = to + 1;
+	}
+
+	return deltas.join(",");
+}
+
+/**
+ * Splits a long string into source lines of string literals.
+ * @param text The string.
+ * @returns The literals, joined with `+`, indented one level.
+ */
+function wrap(text) {
+	const lines = [];
+
+	for (let index = 0; index < text.length; index += 72) {
+		lines.push(`\t"${text.slice(index, index + 72)}"`);
+	}
+
+	return lines.join(" +\n");
+}
+
+/**
+ * Renders a set of ranges as a Rust slice of pairs.
+ * @param ranges The ranges.
+ * @returns The slice's elements, several to a line.
+ */
+function rustPairs(ranges) {
+	const items = ranges.map(
+		([from, to]) =>
+			`(0x${from.toString(16).toUpperCase()}, 0x${to.toString(16).toUpperCase()})`,
+	);
+	const lines = [];
+
+	for (let index = 0; index < items.length; index += 4) {
+		lines.push(`    ${items.slice(index, index + 4).join(", ")},`);
+	}
+
+	return lines.join("\n");
+}
+
+const root = process.argv[2] ?? "./test262";
+const generated = join(
+	root,
+	"test/built-ins/RegExp/property-escapes/generated",
+);
+const start = readSet(join(generated, "ID_Start.js"));
+const part = readSet(join(generated, "ID_Continue.js"));
+
+if (start.version !== part.version) {
+	throw new Error(
+		`ID_Start is Unicode ${start.version} but ID_Continue is ${part.version}`,
+	);
+}
+
+const { version } = start;
+
+const ts = `/**
+ * @fileoverview The non-ASCII code points that may start or continue an
+ * identifier: Unicode ${version}'s \`ID_Start\` and \`ID_Continue\`.
+ *
+ * **Generated by \`scripts/parse/generate-unicode-identifiers.mjs\`. Do not
+ * edit.** Derived from test262's \`ID_Start.js\` and \`ID_Continue.js\` under
+ * \`built-ins/RegExp/property-escapes/generated/\`; the Rust side's
+ * \`unicode_identifiers.rs\` is written from the same data by the same run.
+ *
+ * The engine's own \`\\p{ID_Start}\` is not used, because its answer is
+ * whatever Unicode version the engine ships, and a program written in a
+ * newer one would be rejected.
+ *
+ * Each table is a list of boundaries — a range's start, then one past its
+ * end — stored as base-36 distances from the boundary before. It is decoded
+ * on first use.
+ */
+
+/**
+ * \`ID_Start\`, from U+0080 on.
+ */
+const ID_START =
+${wrap(encode(start.ranges))};
+
+/**
+ * \`ID_Continue\`, from U+0080 on.
+ */
+const ID_CONTINUE =
+${wrap(encode(part.ranges))};
+
+/**
+ * Decodes a table into its boundaries.
+ * @param encoded The table, as \`generate-unicode-identifiers.mjs\` writes it.
+ * @returns The ascending boundaries; a code point is in the set when an odd
+ *     number of them are at or below it.
+ */
+function decode(encoded: string): Uint32Array {
+	const deltas = encoded.split(",");
+	const boundaries = new Uint32Array(deltas.length);
+	let previous = 0;
+
+	for (let index = 0; index < deltas.length; index++) {
+		previous += parseInt(deltas[index], 36);
+		boundaries[index] = previous;
+	}
+
+	return boundaries;
+}
+
+/**
+ * Determines whether a code point falls in a decoded table.
+ * @param boundaries The table's boundaries.
+ * @param code The code point.
+ * @returns \`true\` when the code point is in one of the table's ranges.
+ */
+function contains(boundaries: Uint32Array, code: number): boolean {
+	let low = 0;
+	let high = boundaries.length;
+
+	// Find how many boundaries are at or below the code point.
+	while (low < high) {
+		const middle = (low + high) >>> 1;
+
+		if (boundaries[middle] <= code) {
+			low = middle + 1;
+		} else {
+			high = middle;
+		}
+	}
+
+	return (low & 1) === 1;
+}
+
+let idStart: Uint32Array | null = null;
+let idContinue: Uint32Array | null = null;
+
+/**
+ * Determines whether a non-ASCII code point has the \`ID_Start\` property.
+ * @param code The code point.
+ * @returns \`true\` when it does.
+ */
+export function hasIdStart(code: number): boolean {
+	idStart ??= decode(ID_START);
+
+	return contains(idStart, code);
+}
+
+/**
+ * Determines whether a non-ASCII code point has the \`ID_Continue\` property.
+ * @param code The code point.
+ * @returns \`true\` when it does.
+ */
+export function hasIdContinue(code: number): boolean {
+	idContinue ??= decode(ID_CONTINUE);
+
+	return contains(idContinue, code);
+}
+`;
+
+const rs = `//! The non-ASCII code points that may start or continue an identifier:
+//! Unicode ${version}'s \`ID_Start\` and \`ID_Continue\`.
+//!
+//! **Generated by \`packages/jskit/scripts/parse/generate-unicode-identifiers.mjs\`.
+//! Do not edit.** Mirrors \`packages/jskit/src/parse/unicode-identifiers.ts\`,
+//! which the same run writes from the same test262 data, so the two
+//! implementations agree on every code point whatever Unicode version the
+//! host ships.
+
+/// \`ID_Start\`, from U+0080 on, as sorted inclusive ranges.
+static ID_START: &[(u32, u32)] = &[
+${rustPairs(start.ranges)}
+];
+
+/// \`ID_Continue\`, from U+0080 on, as sorted inclusive ranges.
+static ID_CONTINUE: &[(u32, u32)] = &[
+${rustPairs(part.ranges)}
+];
+
+fn contains(table: &[(u32, u32)], code: u32) -> bool {
+    table
+        .binary_search_by(|&(from, to)| {
+            if to < code {
+                std::cmp::Ordering::Less
+            } else if from > code {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
+}
+
+/// Whether a non-ASCII code point has the \`ID_Start\` property.
+pub fn has_id_start(code: u32) -> bool {
+    contains(ID_START, code)
+}
+
+/// Whether a non-ASCII code point has the \`ID_Continue\` property.
+pub fn has_id_continue(code: u32) -> bool {
+    contains(ID_CONTINUE, code)
+}
+`;
+
+writeFileSync(TS_OUTPUT, ts);
+writeFileSync(RS_OUTPUT, rs);
+
+console.log(
+	`unicode=${version} id-start=${start.ranges.length} id-continue=${part.ranges.length}`,
+);

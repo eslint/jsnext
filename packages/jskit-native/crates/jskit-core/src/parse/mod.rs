@@ -15,6 +15,7 @@ pub mod regexp;
 pub mod slots;
 pub mod token_kinds;
 pub mod tokenizer;
+pub mod unicode_identifiers;
 pub mod unicode_properties;
 pub mod validator;
 pub mod values;
