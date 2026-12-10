@@ -206,6 +206,44 @@ describe("import.defer()", () => {
 	});
 });
 
+describe("import.source()", () => {
+	/**
+	 * Parses one expression statement and decodes the expression.
+	 * @param code The expression statement's source text.
+	 * @param dialect The dialect to parse and decode it in.
+	 * @returns The decoded expression.
+	 */
+	function expression(code: string, dialect: "js" | "ts" = "js") {
+		return first(code, dialect).expression as Record<string, unknown>;
+	}
+
+	// No reference reads it yet; the shape is ESTree's.
+	it("records the phase on the ImportExpression in both dialects", () => {
+		const code = 'import.source("./m.wasm");';
+		const shape = {
+			type: "ImportExpression",
+			phase: "source",
+			source: { value: "./m.wasm" },
+		};
+
+		expect(expression(code)).toMatchObject(shape);
+		expect(expression(code, "ts")).toMatchObject(shape);
+	});
+
+	it("reads import.source without a call as a meta-property", () => {
+		expect(expression("import.source;")).toMatchObject({
+			type: "MetaProperty",
+			property: { name: "source" },
+		});
+	});
+
+	it("refuses new on it, as on import()", () => {
+		expect(() => parse('new import.source("m");')).toThrow(
+			"'new' cannot be applied to a dynamic import.",
+		);
+	});
+});
+
 describe("a default binding without a comma", () => {
 	it("is a syntax error, whatever follows it", () => {
 		for (const code of [

@@ -655,5 +655,14 @@
 	{ "code": "import x, source y from \"m\";", "sourceType": "module" },
 	{ "code": "import source \"m\";", "sourceType": "module" },
 	{ "code": "export source x from \"m\";", "sourceType": "module" },
-	{ "code": "import defer source from \"m\";", "sourceType": "module" }
+	{ "code": "import defer source from \"m\";", "sourceType": "module" },
+
+	{ "code": "import.source();", "sourceType": "module" },
+	{ "code": "typeof import.source;", "sourceType": "module" },
+	{ "code": "typeof import.source.UNKNOWN;", "sourceType": "module" },
+	{ "code": "new import.source(\"m\");", "sourceType": "script" },
+	{ "code": "new import.source(\"m\").prop;", "sourceType": "script" },
+	{ "code": "import.source(...[\"m\"]);", "sourceType": "script" },
+	{ "code": "import.source(\"m\") = 1;", "sourceType": "script" },
+	{ "code": "(import.source(\"m\")) = 1;", "sourceType": "script" }
 ]

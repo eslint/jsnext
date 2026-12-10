@@ -16,6 +16,7 @@ import {
 	IMPORT_PHASE_DEFER,
 	IMPORT_PHASE_NONE,
 	IMPORT_PHASE_SHIFT,
+	IMPORT_PHASE_SOURCE,
 	MKIND_CONSTRUCTOR,
 	MKIND_GET,
 	MKIND_INIT,
@@ -154,6 +155,7 @@ import {
 	T_declare,
 	T_defer,
 	T_delete,
+	T_source,
 	T_extends,
 	T_function,
 	T_get,
@@ -1593,7 +1595,8 @@ export abstract class ExpressionParser extends TypeParser {
 
 	/**
 	 * Decides whether the `.` after `import` begins a phase import call, as
-	 * in `import.defer("m")`, and which phase it names.
+	 * in `import.defer("m")` or `import.source("m")`, and which phase it
+	 * names.
 	 *
 	 * The phase and the `(` together are the call. Without the parentheses
 	 * `import.defer` is a meta-property, and one `import` does not have,
@@ -1610,6 +1613,8 @@ export abstract class ExpressionParser extends TypeParser {
 
 		if (this.at(T_defer)) {
 			phase = IMPORT_PHASE_DEFER;
+		} else if (this.at(T_source)) {
+			phase = IMPORT_PHASE_SOURCE;
 		}
 
 		if (phase !== IMPORT_PHASE_NONE) {
@@ -1626,8 +1631,8 @@ export abstract class ExpressionParser extends TypeParser {
 	}
 
 	/**
-	 * Parses `import(...)`, a phase import such as `import.defer(...)`, and
-	 * `import.meta`.
+	 * Parses `import(...)`, a phase import — `import.defer(...)` or
+	 * `import.source(...)` — and `import.meta`.
 	 * @returns The index of the expression node.
 	 */
 	private parseImportExpression(): number {

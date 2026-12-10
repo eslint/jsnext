@@ -651,8 +651,8 @@ failure count per directory. It is now an empty object, so any directory that
 starts failing is one that was passing. Re-run with `--update` when a change
 moves a count, and commit the baseline with it.
 [`scripts/parse/262-exclusions.mjs`](./packages/jskit/scripts/parse/262-exclusions.mjs)
-holds what is left out of the run entirely: two proposals whose syntax is not
-implemented at all.
+holds what is left out of the run entirely: proposals whose syntax is not
+implemented at all. It is empty, since every proposal test262 tests parses.
 
 `tests/parse/test262.test.ts` is the part that runs without a checkout: a
 hundred-odd negative tests reduced to a line each, plus the valid programs that

@@ -1062,7 +1062,8 @@ export interface ImportExpression extends NodeBase {
 	options: Expression | null;
 
 	/**
-	 * The phase the call names, as in `import.defer("m")`, or `null` for
+	 * The phase the call names, as in `import.defer("m")` and
+	 * `import.source("m")`, or `null` for
 	 * `import()`. Always present in `ts` mode; `js` mode carries it only when
 	 * it is not `null`, as on `ImportDeclaration`.
 	 */

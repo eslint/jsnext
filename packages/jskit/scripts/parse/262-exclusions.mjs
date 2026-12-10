@@ -25,18 +25,11 @@
  * would take. Nothing else belongs here — a feature that *parses* and merely
  * misses an early error is a gap, not an exclusion, and stays in the count.
  *
- * `explicit-resource-management` and `import-defer` are deliberately absent:
- * `using`, `await using`, `import defer * as ns`, and `import.defer()` are
- * implemented.
+ * `explicit-resource-management`, `import-defer`, and `source-phase-imports`
+ * are deliberately absent: `using`, `await using`, both forms of
+ * `import defer`, and both forms of `import source` are implemented.
  */
-export const UNSUPPORTED_FEATURES = new Set([
-	/*
-	 * `import source x from "m"` and `import.source(...)`. The declaration
-	 * form is not recognized at all.
-	 */
-	"source-phase-imports",
-	"source-phase-imports-module-source",
-]);
+export const UNSUPPORTED_FEATURES = new Set([]);
 
 /**
  * How many valid programs are still rejected. The run fails if it climbs.

@@ -618,8 +618,9 @@ export const MODULE_KIND_NAMES: readonly string[] = [
  * `ImportDeclaration` and `ImportExpression` carry no method kind either, so
  * they reuse the same bit field for the phase the import names: `import
  * defer * as ns` and `import.defer("m")` ask for a module that is loaded but
- * not evaluated until first use. An ordinary import names no phase and
- * leaves the field `0`.
+ * not evaluated until first use, and `import source x` and
+ * `import.source("m")` for its source, not loaded as a module at all. An
+ * ordinary import names no phase and leaves the field `0`.
  */
 export const IMPORT_PHASE_SHIFT = MKIND_SHIFT;
 export const IMPORT_PHASE_MASK = MKIND_MASK;

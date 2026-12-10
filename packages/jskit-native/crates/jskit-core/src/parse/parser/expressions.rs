@@ -1310,6 +1310,8 @@ impl<'a> Parser<'a> {
 
         if self.at(T_DEFER) {
             phase = IMPORT_PHASE_DEFER;
+        } else if self.at(T_SOURCE) {
+            phase = IMPORT_PHASE_SOURCE;
         }
 
         if phase != IMPORT_PHASE_NONE {
@@ -1325,8 +1327,8 @@ impl<'a> Parser<'a> {
         Ok(phase)
     }
 
-    /// Parses `import(...)`, a phase import such as `import.defer(...)`, and
-    /// `import.meta`.
+    /// Parses `import(...)`, a phase import — `import.defer(...)` or
+    /// `import.source(...)` — and `import.meta`.
     fn parse_import_expression(&mut self) -> PRes {
         let start = self.start();
         let meta = self.parse_word_as_identifier()?;

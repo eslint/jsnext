@@ -636,6 +636,12 @@ const valid: [string, "script" | "module"][] = [
 	['import from from "m";', "module"],
 	['import source, * as ns from "m";', "module"],
 	["var source = 1; source.x;", "script"],
+
+	// `import.source()`, a call in scripts and modules alike.
+	['import.source("m");', "script"],
+	['import.source("m", { with: { type: "wasm" } });', "module"],
+	['new (import.source("m"));', "script"],
+	["import.meta.source;", "module"],
 ];
 
 describe("test262 positive tests", () => {
