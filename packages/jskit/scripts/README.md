@@ -137,6 +137,20 @@ Unicode version.
 node scripts/parse/generate-unicode-properties.mjs ../../test262
 ```
 
+`parse/generate-unicode-identifiers.mjs` is its sibling, for the code points
+an identifier may start or continue with. It reads the `ID_Start` and
+`ID_Continue` sets from the same test262 directory and writes them, in both
+implementations at once, to `src/parse/unicode-identifiers.ts` and
+`jskit-native`'s `crates/jskit-core/src/parse/unicode_identifiers.rs`. Neither
+side asks its host instead, because the host's answer is the Unicode version
+the JavaScript engine or the Rust crate happens to ship, and a program using a
+newer letter would be rejected by one implementation or both. Rerun it with
+`generate-unicode-properties.mjs`.
+
+```bash
+node scripts/parse/generate-unicode-identifiers.mjs ../../test262
+```
+
 `scope/generate-lib.mjs` writes the tables the scope analyzer's `lib` option
 reads, in both implementations at once: `src/scope/lib-tables.ts` and
 `jskit-native`'s `crates/jskit-core/src/scope/lib_tables.rs`. It parses every

@@ -2,8 +2,9 @@
 //!
 //! Port of `packages/jskit/src/parse/chars.ts`. Character classification for
 //! the ASCII range is a single table lookup; non-ASCII code points fall back
-//! to Unicode property checks, which `unicode-id-start` answers with the same
-//! ID_Start / ID_Continue sets ECMAScript specifies.
+//! to the ID_Start / ID_Continue tables generated into `unicode_identifiers.rs`.
+
+use super::unicode_identifiers::{has_id_continue, has_id_start};
 
 pub const CH_TAB: i32 = 0x09;
 pub const CH_LF: i32 = 0x0a;
@@ -148,10 +149,7 @@ pub fn is_non_ascii_id_start(code: u32) -> bool {
         return false;
     }
 
-    match char::from_u32(code) {
-        Some(c) => unicode_id_start::is_id_start_unicode(c),
-        None => false,
-    }
+    has_id_start(code)
 }
 
 /// Whether a non-ASCII code point may continue an identifier.
@@ -164,10 +162,7 @@ pub fn is_non_ascii_id_part(code: u32) -> bool {
         return false;
     }
 
-    match char::from_u32(code) {
-        Some(c) => unicode_id_start::is_id_continue_unicode(c),
-        None => false,
-    }
+    has_id_continue(code)
 }
 
 /// Whether a non-ASCII code point is whitespace.
