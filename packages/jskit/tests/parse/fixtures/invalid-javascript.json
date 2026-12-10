@@ -308,6 +308,8 @@
 	{ "code": "class C { 'x' = () => arguments; }", "sourceType": "script" },
 	{ "code": "class C { accessor x = arguments; }", "sourceType": "script" },
 	{ "code": "class C { static { arguments; } }", "sourceType": "script" },
+	{ "code": "class C { static { arguments: arguments; } }", "sourceType": "script" },
+	{ "code": "class C { x = () => { l: f(arguments); }; }", "sourceType": "script" },
 	{ "code": "class C { x = class { [arguments]() {} }; }", "sourceType": "script" },
 	{ "code": "class C { x = argument\\u0073; }", "sourceType": "script" },
 	{ "code": "class C { static { (class { [argument\\u0073]() {} }); } }", "sourceType": "script" },

@@ -4180,13 +4180,18 @@ class Validator {
 	 * evaluated outside the body it belongs to.
 	 *
 	 * What it looks for is the word rather than a reference to it, so a
-	 * `var arguments` or a statement labelled `arguments` counts as well.
-	 * The specification counts an `IdentifierReference` alone, but both
-	 * `espree` and V8 read it this way, and telling the two apart would mean
-	 * naming every position that binds a name in either language for the sake
-	 * of programs no engine accepts. A binding is reported twice for it —
-	 * once here and once by the strict mode rule that a class body always
-	 * turns on — which is the whole of the difference in practice.
+	 * `var arguments` counts as well. The specification counts an
+	 * `IdentifierReference` alone, but both `espree` and V8 read it this way,
+	 * and telling the two apart would mean naming every position that binds a
+	 * name in either language for the sake of programs no engine accepts. A
+	 * binding is reported twice for it — once here and once by the strict
+	 * mode rule that a class body always turns on — which is the whole of the
+	 * difference in practice.
+	 *
+	 * A label is the exception, because a label named `arguments` is legal
+	 * there and test262 says so: `arguments: for (;;) break arguments;`
+	 * binds no name and reads no value, so the label of a labelled statement,
+	 * a `break`, and a `continue` are never searched.
 	 * @param node The node to search, or `0`.
 	 * @returns The offending `Identifier`, or `0` if there is none.
 	 */
@@ -4245,6 +4250,14 @@ class Validator {
 				);
 
 			case N_StaticBlock:
+				return 0;
+
+			// A label is not a reference; only the body is searched.
+			case N_LabeledStatement:
+				return this.findArguments(reader.field(node, NODE_B));
+
+			case N_BreakStatement:
+			case N_ContinueStatement:
 				return 0;
 
 			default:

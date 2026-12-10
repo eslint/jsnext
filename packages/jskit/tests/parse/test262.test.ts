@@ -382,6 +382,18 @@ const valid: [string, "script" | "module"][] = [
 	["class C { x = () => { function g() { return arguments; } }; }", "script"],
 	["class C { static { function f() { return arguments; } } }", "script"],
 
+	// A label is not a reference, so a label named `arguments` is legal there.
+	[
+		"class C { x = () => { arguments: for (;;) break arguments; }; }",
+		"script",
+	],
+	[
+		"class C { x = () => { arguments: for (;;) continue arguments; }; }",
+		"script",
+	],
+	["class C { static { arguments: for (;;) break arguments; } }", "script"],
+	["class C { static { arguments: x = 1; } }", "script"],
+
 	/*
 	 * A rest element must be last, and the shapes one character away from
 	 * that are all ordinary. A trailing comma is fine after anything else,
