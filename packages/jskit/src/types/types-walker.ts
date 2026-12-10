@@ -10850,12 +10850,17 @@ export class TypesWalker {
 					return added;
 				}
 
-				return this.#foreignReferenceMember(
+				const member = this.#foreignReferenceMember(
 					type,
 					symbol - 1,
 					name,
 					depth,
 				);
+
+				// A position no member is declared at is read by a signature.
+				return member === TYPE_NONE && indexOfName(name) !== -1
+					? this.#foreignReferenceIndex(type, symbol - 1, true, depth)
+					: member;
 			}
 
 			/*
@@ -11736,17 +11741,34 @@ export class TypesWalker {
 				SY_TARGET,
 			);
 
-			return target === 0
-				? TYPE_NONE
-				: this.#applied(
-						type,
-						target - 1,
-						this.#indexType(
-							builder.declaredType(target - 1),
+			// A name this file does not declare is read where it is declared.
+			if (
+				target === 0 ||
+				(builder.symbolField(
+					builder.typeField(type, TY_SYMBOL) - 1,
+					SY_ORIGIN,
+				) !== TYO_LOCAL &&
+					!this.#importedAliases.has(target - 1))
+			) {
+				return (shape & TYS_FOREIGN) !== 0
+					? TYPE_NONE
+					: this.#foreignReferenceIndex(
+							type,
+							builder.typeField(type, TY_SYMBOL) - 1,
 							numeric,
-							depth - 1,
-						),
-					);
+							depth,
+						);
+			}
+
+			return this.#applied(
+				type,
+				target - 1,
+				this.#indexType(
+					builder.declaredType(target - 1),
+					numeric,
+					depth - 1,
+				),
+			);
 		}
 
 		const first = builder.typeField(type, TY_MEMBER_FIRST);
@@ -26860,6 +26882,166 @@ export class TypesWalker {
 			}
 
 			const found = this.#foreignMember(source, base, name, depth - 1);
+
+			if (found === TYPE_NONE) {
+				continue;
+			}
+
+			if (found < TYPE_INTRINSIC_COUNT) {
+				return found;
+			}
+
+			const written = reader.listItems(args);
+			const local: number[] = [];
+
+			for (let j = 0; j < written.length; j++) {
+				local.push(this.#importType(source, written[j], FOREIGN_DEPTH));
+			}
+
+			return this.#applyForeign(
+				source,
+				base,
+				local.length === 0 ? 0 : this.#builder.poolList(local),
+				found,
+			);
+		}
+
+		return TYPE_NONE;
+	}
+
+	/**
+	 * What an index signature says a key holds, read through a reference
+	 * to a type another buffer declares: `words[i]` for an `Int32Array`,
+	 * `found[0]` for a `RegExpMatchArray`. The signature is found in that
+	 * buffer, in the type's own record or a base's, brought into this
+	 * one, and rewritten for the reference's type arguments.
+	 * @param reference The reference's type ID.
+	 * @param symbol Our symbol ID for the name it references.
+	 * @param numeric Whether the key is a number.
+	 * @param depth How many bases remain to follow.
+	 * @returns The type ID, `TYPE_NONE` when the buffer is out of reach,
+	 *      the type is declared in parts, or no signature covers the key.
+	 */
+	#foreignReferenceIndex(
+		reference: number,
+		symbol: number,
+		numeric: boolean,
+		depth: number,
+	): number {
+		const source = this.#sourceOf(symbol);
+		const builder = this.#builder;
+
+		if (source === null) {
+			return TYPE_NONE;
+		}
+
+		const declared =
+			this.#hiddenDeclared.get(symbol) ??
+			this.#foreignDeclared(
+				source,
+				builder.stringAt(builder.symbolField(symbol, SY_NAME)),
+			);
+
+		if (declared === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		const found = this.#foreignIndex(source, declared, numeric, depth);
+
+		return found < TYPE_INTRINSIC_COUNT
+			? found
+			: this.#applyForeign(
+					source,
+					declared,
+					builder.typeField(reference, TY_DATA0),
+					found,
+				);
+	}
+
+	/**
+	 * What an index signature of a class or interface another buffer
+	 * holds says a key holds, brought into this one: `#indexType()`, for
+	 * a record of that buffer. It still mentions the declaration's own
+	 * type parameters; one found in a base has had the base's replaced by
+	 * the arguments the declaration extends it with.
+	 * @param source The buffer.
+	 * @param declared The class's or interface's type ID in that buffer.
+	 * @param numeric Whether the key is a number.
+	 * @param depth How many bases remain to follow.
+	 * @returns The type ID in this buffer, `TYPE_NONE` when no signature
+	 *      covers the key, and for a type with more than one record.
+	 */
+	#foreignIndex(
+		source: ForeignSource,
+		declared: number,
+		numeric: boolean,
+		depth: number,
+	): number {
+		if (
+			depth === 0 ||
+			source.types.isSplit(declared) ||
+			this.#mergedParts(source, declared).length !== 0
+		) {
+			return TYPE_NONE;
+		}
+
+		const reader = source.types.reader;
+		const first = reader.typeField(declared, TY_MEMBER_FIRST);
+		const count = reader.typeField(declared, TY_MEMBER_COUNT);
+		let string = TYPE_NONE;
+
+		for (let i = 0; i < count; i++) {
+			const memberFlags = reader.memberField(first + i, TM_FLAGS);
+
+			if (numeric && (memberFlags & TMF_INDEX_NUMBER) !== 0) {
+				return this.#importType(
+					source,
+					reader.memberField(first + i, TM_TYPE),
+					FOREIGN_DEPTH,
+				);
+			}
+
+			if (
+				string === TYPE_NONE &&
+				(memberFlags & TMF_INDEX_STRING) !== 0
+			) {
+				string = reader.memberField(first + i, TM_TYPE);
+			}
+		}
+
+		if (string !== TYPE_NONE) {
+			return this.#importType(source, string, FOREIGN_DEPTH);
+		}
+
+		const bases = reader.listItems(reader.typeField(declared, TY_DATA0));
+
+		for (let i = 0; i < bases.length; i++) {
+			let base = bases[i];
+			let args = 0;
+
+			// A base named with type arguments is a reference to follow.
+			if ((reader.typeField(base, TY_SHAPE) & TYS_REFERENCE) !== 0) {
+				const symbol = reader.typeField(base, TY_SYMBOL) - 1;
+				const target = reader.symbolField(symbol, SY_TARGET);
+
+				args = reader.typeField(base, TY_DATA0);
+				base =
+					target === 0
+						? Math.max(source.types.recordOf(symbol), TYPE_NONE)
+						: reader.declaredType(target - 1);
+			}
+
+			if (
+				base === TYPE_NONE ||
+				(reader.typeField(base, TY_SHAPE) &
+					(TYS_CLASS | TYS_INTERFACE)) ===
+					0 ||
+				(reader.typeField(base, TY_SHAPE) & TYS_REFERENCE) !== 0
+			) {
+				continue;
+			}
+
+			const found = this.#foreignIndex(source, base, numeric, depth - 1);
 
 			if (found === TYPE_NONE) {
 				continue;

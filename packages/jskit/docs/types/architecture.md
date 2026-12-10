@@ -694,7 +694,15 @@ The rules are fixed and conservative. The ones worth knowing:
   a `static` one answers for a name read off the class itself — any name
   but the handful a function has of its own, `name` and `prototype`
   among them. A signature written `readonly` carries `TMF_READONLY`
-  beside its key's flag, as a named member does.
+  beside its key's flag, as a named member does. A signature of a type
+  another buffer declares is read where it is declared, in the type's
+  own record or a base's, and rewritten for the reference's type
+  arguments as a member is: `words[i]` on an `Int32Array` is `number`,
+  `found[0]` on a `RegExpMatchArray` is `string` through the `Array` it
+  extends, and `list[i]` on an `ArrayLike<Date>` is `Date`. A type
+  declared in parts — a class beside an interface, a global of two
+  scripts — is not read this way, and neither is a key no signature
+  covers: `words[s]` for a `string`, `words[-1]`.
 - **A computed read** is typed from its key. A key of one string or number
   literal type names a member, so `o["a"]` is `o.a` and `tuple["0"]` is
   its first element; a key of type `string` or `number` is read through

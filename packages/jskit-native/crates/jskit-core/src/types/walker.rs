@@ -7868,11 +7868,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// iterator object; a pair of the two type arguments of a `Map`; and a
     /// number or a bigint for a typed array. `TYPE_NONE` for anything else.
     fn lib_element_type(&mut self, type_id: u32) -> u32 {
+        // Only a reference to one of these holds a list of type arguments.
         let pool = self.builder.type_field(type_id, TY_DATA0);
-        let count = self.builder.pool_count(pool);
 
         if self.is_lib_type(type_id, &LIB_ITERABLES) {
-            return if count > 0 {
+            return if self.builder.pool_count(pool) > 0 {
                 self.builder.pool_item(pool, 0)
             } else {
                 TYPE_NONE
@@ -7882,7 +7882,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         if self.is_lib_type(type_id, &LIB_PAIR_ITERABLES) {
             let node = self.builder.type_field(type_id, TY_NODE);
 
-            if count < 2 || node == 0 {
+            if self.builder.pool_count(pool) < 2 || node == 0 {
                 return TYPE_NONE;
             }
 
@@ -9280,7 +9280,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     return added;
                 }
 
-                return self.foreign_reference_member(type_id, symbol - 1, name, depth);
+                let member = self.foreign_reference_member(type_id, symbol - 1, name, depth);
+
+                // A position no member is declared at is read by a signature.
+                return if member == TYPE_NONE && index_of_name(name) != -1 {
+                    self.foreign_reference_index(type_id, symbol - 1, true, depth)
+                } else {
+                    member
+                };
             }
 
             // A generic alias for a tuple is read as the tuple its arguments
@@ -9605,8 +9612,16 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let symbol = self.builder.type_field(type_id, TY_SYMBOL);
             let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
 
-            if target == 0 {
-                return TYPE_NONE;
+            // A name this file does not declare is read where it is declared.
+            if target == 0
+                || (self.builder.symbol_field(symbol - 1, SY_ORIGIN) != TYO_LOCAL
+                    && !self.imported_aliases.contains_key(&(target - 1)))
+            {
+                return if (shape & TYS_FOREIGN) != 0 {
+                    TYPE_NONE
+                } else {
+                    self.foreign_reference_index(type_id, symbol - 1, numeric, depth)
+                };
             }
 
             let declared = self.builder.declared_type(target - 1);
@@ -23322,6 +23337,143 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
 
             let found = self.foreign_member(source, base, name, depth - 1);
+
+            if found == TYPE_NONE {
+                continue;
+            }
+
+            if found < TYPE_INTRINSIC_COUNT {
+                return found;
+            }
+
+            let written = types.list_items(args);
+            let mut local: Vec<u32> = Vec::with_capacity(written.len());
+
+            for &argument in &written {
+                local.push(self.import_type(source, argument, FOREIGN_DEPTH));
+            }
+
+            let pool = if local.is_empty() {
+                0
+            } else {
+                self.builder.pool_list(&local)
+            };
+
+            return self.apply_foreign(source, base, pool, found);
+        }
+
+        TYPE_NONE
+    }
+
+    /// What an index signature says a key holds, read through a reference
+    /// to a type another buffer declares: `words[i]` for an `Int32Array`,
+    /// `found[0]` for a `RegExpMatchArray`. The signature is found in that
+    /// buffer, in the type's own record or a base's, brought into this
+    /// one, and rewritten for the reference's type arguments. `TYPE_NONE`
+    /// when the buffer is out of reach, the type is declared in parts, or
+    /// no signature covers the key.
+    fn foreign_reference_index(
+        &mut self,
+        reference: u32,
+        symbol: u32,
+        numeric: bool,
+        depth: u32,
+    ) -> u32 {
+        let Some(source) = self.source_of(symbol) else {
+            return TYPE_NONE;
+        };
+        let declared = match self.hidden_declared.get(&symbol) {
+            Some(&hidden) => hidden,
+            None => {
+                let declared_name = self
+                    .builder
+                    .string_at(self.builder.symbol_field(symbol, SY_NAME))
+                    .to_vec();
+
+                self.foreign_declared(source, &declared_name)
+            }
+        };
+
+        if declared == TYPE_NONE {
+            return TYPE_NONE;
+        }
+
+        let found = self.foreign_index(source, declared, numeric, depth);
+
+        if found < TYPE_INTRINSIC_COUNT {
+            return found;
+        }
+
+        let args = self.builder.type_field(reference, TY_DATA0);
+
+        self.apply_foreign(source, declared, args, found)
+    }
+
+    /// What an index signature of a class or interface another buffer
+    /// holds says a key holds, brought into this one: `index_type()`, for
+    /// a record of that buffer. It still mentions the declaration's own
+    /// type parameters; one found in a base has had the base's replaced by
+    /// the arguments the declaration extends it with. `TYPE_NONE` when no
+    /// signature covers the key, and for a type with more than one record.
+    fn foreign_index(&mut self, source: usize, declared: u32, numeric: bool, depth: u32) -> u32 {
+        let types = self.sources[source].types;
+
+        if depth == 0 || types.is_split(declared) || !self.merged_parts(source, declared).is_empty()
+        {
+            return TYPE_NONE;
+        }
+
+        let first = types.type_field(declared, TY_MEMBER_FIRST);
+        let count = types.type_field(declared, TY_MEMBER_COUNT);
+        let mut string = TYPE_NONE;
+
+        for i in 0..count {
+            let member_flags = types.member_field(first + i, TM_FLAGS);
+
+            if numeric && (member_flags & TMF_INDEX_NUMBER) != 0 {
+                return self.import_type(
+                    source,
+                    types.member_field(first + i, TM_TYPE),
+                    FOREIGN_DEPTH,
+                );
+            }
+
+            if string == TYPE_NONE && (member_flags & TMF_INDEX_STRING) != 0 {
+                string = types.member_field(first + i, TM_TYPE);
+            }
+        }
+
+        if string != TYPE_NONE {
+            return self.import_type(source, string, FOREIGN_DEPTH);
+        }
+
+        let bases = types.list_items(types.type_field(declared, TY_DATA0));
+
+        for &written_base in &bases {
+            let mut base = written_base;
+            let mut args = 0;
+
+            // A base named with type arguments is a reference to follow.
+            if (types.type_field(base, TY_SHAPE) & TYS_REFERENCE) != 0 {
+                let symbol = types.type_field(base, TY_SYMBOL) - 1;
+                let target = types.symbol_field(symbol, SY_TARGET);
+
+                args = types.type_field(base, TY_DATA0);
+                base = if target == 0 {
+                    types.record_of(symbol).unwrap_or(TYPE_NONE)
+                } else {
+                    types.declared_type(target - 1)
+                };
+            }
+
+            if base == TYPE_NONE
+                || (types.type_field(base, TY_SHAPE) & (TYS_CLASS | TYS_INTERFACE)) == 0
+                || (types.type_field(base, TY_SHAPE) & TYS_REFERENCE) != 0
+            {
+                continue;
+            }
+
+            let found = self.foreign_index(source, base, numeric, depth - 1);
 
             if found == TYPE_NONE {
                 continue;
