@@ -1021,6 +1021,23 @@ T`, `id<string>("a")` is `string`. A parameter the call writes no
     states no type, or when it is a function expression whose body reads
     a `this` it does not declare.
 
+    A function that must be passed more than the function type passes is
+    typed by none of it, as the checker leaves it: every parameter of
+    `(a, b, c) => {}` is unknown where two are passed, unless the type
+    collects the rest. A parameter that may be left out — one with a
+    `?`, a default, a rest — does not count.
+
+    **A function written where a function type is stated is typed the
+    same way,** with no signature around it and so no type parameters to
+    settle. Four places state one: the annotation of a variable the
+    function is the value of, `const on: Handler = e => {}`; the
+    annotation of a class field; the target of a plain `=`, by what a
+    name or a property is declared to hold, `inst.check = payload => {}`;
+    and the type of an `as` or a `satisfies` the function is the operand
+    of. The stated type has to be one function type in the same sense. A
+    `return`, a default of a parameter, an element of an array literal,
+    and a member of an object literal are not read this way.
+
     Through overloads, the arguments typed first rule signatures out. When
     one is left standing, the call goes through it or is an error, and the
     function is typed from it as from any one signature. When several are

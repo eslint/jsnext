@@ -22430,6 +22430,22 @@ export class TypesWalker {
 					this.#spreadContext(value, target);
 				}
 
+				// A function assigned takes what the target is declared as.
+				if (operator === T_ASSIGN && this.#isWrittenFunction(value)) {
+					let stated = declared;
+
+					if (reader.kind(target) === N_Identifier) {
+						const symbol = this.#resolvedSymbol(target, RF_VALUE);
+
+						stated =
+							symbol === -1
+								? TYPE_NONE
+								: this.#builder.symbolType(symbol);
+					}
+
+					this.#giveStated(value, stated);
+				}
+
 				const right = this.#express(value);
 				let type = right;
 
@@ -22526,6 +22542,18 @@ export class TypesWalker {
 				const isConst =
 					reader.kind(node) === N_TSAsExpression &&
 					this.#isConstAssertion(asserted);
+
+				// A function asserted or checked to be a type is given it.
+				if (
+					!isConst &&
+					this.#isWrittenFunction(reader.field(node, NODE_A))
+				) {
+					this.#giveStated(
+						reader.field(node, NODE_A),
+						this.#convert(asserted),
+					);
+				}
+
 				const inner = isConst
 					? this.#expressConst(reader.field(node, NODE_A))
 					: this.#express(reader.field(node, NODE_A));
@@ -22850,6 +22878,14 @@ export class TypesWalker {
 						this.#thisType = own;
 						this.#freeFunction =
 							reader.field(node, NODE_D) === 0 ? child : 0;
+
+						// A field that states a function type gives it.
+						if (reader.field(node, NODE_D) !== 0) {
+							this.#giveStated(
+								child,
+								this.#annotated(reader.field(node, NODE_D)),
+							);
+						}
 
 						const type = this.#express(child);
 
@@ -34717,149 +34753,270 @@ export class TypesWalker {
 				continue;
 			}
 
-			const types = builder.typeField(expected, TY_DATA0);
-			const size = builder.poolCount(types);
-			const first =
-				this.#parameterMarker(expected, 0) === PARAMETER_THIS ? 1 : 0;
-			const callback = reader.listItem(args, i);
-			const params = reader.field(callback, NODE_B);
-			const written = reader.listSize(params);
-
-			// A `this` the function declares for itself takes no argument.
-			const own =
-				written > 0 && this.#isThisParameter(reader.listItem(params, 0))
-					? 1
-					: 0;
-
-			// What `this` is inside a function the signature says it for.
-			if (
-				first === 1 &&
-				own === 0 &&
-				reader.kind(callback) === N_FunctionExpression
-			) {
-				const type = this.#contextType(
-					builder.poolItem(types, 0),
-					from,
-					to,
-					marks,
-				);
-
-				if (type !== TYPE_NONE) {
-					this.#contextualThis.set(callback, type);
-				}
-			}
-
-			// The array a rest parameter collects, and what each element is.
-			let collected = TYPE_NONE;
-			let element = TYPE_NONE;
-			let collecting = false;
-
-			for (let j = own; j < written; j++) {
-				const parameter = reader.listItem(params, j);
-				const at = first + j - own;
-
-				if (!collecting && at >= size) {
-					break;
-				}
-
-				if (
-					!collecting &&
-					this.#parameterMarker(expected, at) === PARAMETER_REST
-				) {
-					const rest = builder.poolItem(types, at);
-					const array =
-						rest === TYPE_NONE
-							? TYPE_NONE
-							: this.#aliasedType(rest);
-
-					// Only an array says what each argument is.
-					if (
-						array === TYPE_NONE ||
-						(builder.typeField(array, TY_SHAPE) &
-							(TYS_ARRAY | TYS_TUPLE)) !==
-							TYS_ARRAY
-					) {
-						break;
-					}
-
-					collecting = true;
-					collected = rest;
-					element = builder.poolItem(
-						builder.typeField(array, TY_DATA0),
-						0,
-					);
-				}
-
-				// A parameter with a default is the name the default is for.
-				const defaulted =
-					reader.kind(parameter) === N_AssignmentPattern;
-				const binding = defaulted
-					? reader.field(parameter, NODE_A)
-					: parameter;
-				const kind = reader.kind(binding);
-
-				// A rest of its own collects everything from here on.
-				if (kind === N_RestElement) {
-					const argument = reader.field(binding, NODE_A);
-
-					if (
-						reader.field(binding, NODE_B) === 0 &&
-						reader.kind(argument) === N_Identifier
-					) {
-						const spread = this.#contextType(
-							collecting
-								? collected
-								: this.#contextRest(expected, at),
-							from,
-							to,
-							marks,
-						);
-
-						this.#bindContext(argument, spread, spread);
-					}
-
-					break;
-				}
-
-				if (
-					(kind !== N_Identifier &&
-						kind !== N_ObjectPattern &&
-						kind !== N_ArrayPattern) ||
-					reader.field(binding, NODE_B) !== 0
-				) {
-					continue;
-				}
-
-				const passed = this.#contextType(
-					collecting ? element : builder.poolItem(types, at),
-					from,
-					to,
-					marks,
-				);
-
-				/*
-				 * A default stands in for `undefined` wherever the name is
-				 * read; the parameter itself is still what it is passed.
-				 */
-				const type = defaulted
-					? this.#withoutUndefined(passed)
-					: passed;
-
-				if (kind === N_Identifier) {
-					this.#bindContext(binding, type, passed);
-
-					// Typing the default must not read the name as a use.
-					if (passed !== type) {
-						this.#contextualPassed.add(binding);
-					}
-				} else if (type !== TYPE_NONE) {
-					// A pattern binds its names when the function is typed.
-					this.#contextualPatterns.set(binding, type);
-				}
-			}
+			this.#giveFunction(
+				reader.listItem(args, i),
+				expected,
+				from,
+				to,
+				marks,
+			);
 		}
 
 		return marks !== null && marks.includes(true) ? marks : null;
+	}
+
+	/**
+	 * Gives one function its parameters' types from the function type it
+	 * is written where one is expected: the half of `#giveContext()` that
+	 * is about one function, which a function written as the value of a
+	 * name that states a function type goes through too.
+	 * @param callback The function node's index.
+	 * @param expected The function type's ID, one with no type parameters
+	 *      of its own.
+	 * @param from The type parameters of the signature the function is
+	 *      passed to, none where it is passed to none.
+	 * @param to What stands for each, `null` when nothing says.
+	 * @param marks Where to note which of them a parameter is typed by,
+	 *      `null` to note nothing.
+	 * @returns Nothing.
+	 */
+	#giveFunction(
+		callback: number,
+		expected: number,
+		from: number[],
+		to: number[] | null,
+		marks: boolean[] | null,
+	): void {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const types = builder.typeField(expected, TY_DATA0);
+		const size = builder.poolCount(types);
+		const first =
+			this.#parameterMarker(expected, 0) === PARAMETER_THIS ? 1 : 0;
+		const params = reader.field(callback, NODE_B);
+		const written = reader.listSize(params);
+
+		// A `this` the function declares for itself takes no argument.
+		const own =
+			written > 0 && this.#isThisParameter(reader.listItem(params, 0))
+				? 1
+				: 0;
+
+		/*
+		 * A function that must be passed more than the type passes is
+		 * typed by none of it, as the checker leaves it: `(a, b, c) => {}`
+		 * where two are passed.
+		 */
+		let needed = own;
+
+		while (needed < written) {
+			const parameter = reader.listItem(params, needed);
+			const kind = reader.kind(parameter);
+
+			if (
+				kind === N_AssignmentPattern ||
+				kind === N_RestElement ||
+				(reader.flags(parameter) & NF_OPTIONAL) !== 0
+			) {
+				break;
+			}
+
+			needed++;
+		}
+
+		if (needed - own > size - first) {
+			let collects = false;
+
+			for (let i = first; i < size && !collects; i++) {
+				collects =
+					this.#parameterMarker(expected, i) === PARAMETER_REST;
+			}
+
+			if (!collects) {
+				return;
+			}
+		}
+
+		// What `this` is inside a function the signature says it for.
+		if (
+			first === 1 &&
+			own === 0 &&
+			reader.kind(callback) === N_FunctionExpression
+		) {
+			const type = this.#contextType(
+				builder.poolItem(types, 0),
+				from,
+				to,
+				marks,
+			);
+
+			if (type !== TYPE_NONE) {
+				this.#contextualThis.set(callback, type);
+			}
+		}
+
+		// The array a rest parameter collects, and what each element is.
+		let collected = TYPE_NONE;
+		let element = TYPE_NONE;
+		let collecting = false;
+
+		for (let j = own; j < written; j++) {
+			const parameter = reader.listItem(params, j);
+			const at = first + j - own;
+
+			if (!collecting && at >= size) {
+				break;
+			}
+
+			if (
+				!collecting &&
+				this.#parameterMarker(expected, at) === PARAMETER_REST
+			) {
+				const rest = builder.poolItem(types, at);
+				const array =
+					rest === TYPE_NONE ? TYPE_NONE : this.#aliasedType(rest);
+
+				// Only an array says what each argument is.
+				if (
+					array === TYPE_NONE ||
+					(builder.typeField(array, TY_SHAPE) &
+						(TYS_ARRAY | TYS_TUPLE)) !==
+						TYS_ARRAY
+				) {
+					break;
+				}
+
+				collecting = true;
+				collected = rest;
+				element = builder.poolItem(
+					builder.typeField(array, TY_DATA0),
+					0,
+				);
+			}
+
+			// A parameter with a default is the name the default is for.
+			const defaulted = reader.kind(parameter) === N_AssignmentPattern;
+			const binding = defaulted
+				? reader.field(parameter, NODE_A)
+				: parameter;
+			const kind = reader.kind(binding);
+
+			// A rest of its own collects everything from here on.
+			if (kind === N_RestElement) {
+				const argument = reader.field(binding, NODE_A);
+
+				if (
+					reader.field(binding, NODE_B) === 0 &&
+					reader.kind(argument) === N_Identifier
+				) {
+					const spread = this.#contextType(
+						collecting
+							? collected
+							: this.#contextRest(expected, at),
+						from,
+						to,
+						marks,
+					);
+
+					this.#bindContext(argument, spread, spread);
+				}
+
+				break;
+			}
+
+			if (
+				(kind !== N_Identifier &&
+					kind !== N_ObjectPattern &&
+					kind !== N_ArrayPattern) ||
+				reader.field(binding, NODE_B) !== 0
+			) {
+				continue;
+			}
+
+			const passed = this.#contextType(
+				collecting ? element : builder.poolItem(types, at),
+				from,
+				to,
+				marks,
+			);
+
+			/*
+			 * A default stands in for `undefined` wherever the name is
+			 * read; the parameter itself is still what it is passed.
+			 */
+			const type = defaulted ? this.#withoutUndefined(passed) : passed;
+
+			if (kind === N_Identifier) {
+				this.#bindContext(binding, type, passed);
+
+				// Typing the default must not read the name as a use.
+				if (passed !== type) {
+					this.#contextualPassed.add(binding);
+				}
+			} else if (type !== TYPE_NONE) {
+				// A pattern binds its names when the function is typed.
+				this.#contextualPatterns.set(binding, type);
+			}
+		}
+	}
+
+	/**
+	 * Whether a node is a function written as an expression.
+	 * @param node The node's index.
+	 * @returns `true` for a function expression or an arrow function.
+	 */
+	#isWrittenFunction(node: number): boolean {
+		const kind = this.#reader.kind(node);
+
+		return (
+			kind === N_ArrowFunctionExpression || kind === N_FunctionExpression
+		);
+	}
+
+	/**
+	 * Gives a function written as the value of a name its parameters'
+	 * types from the type the name states: `e` in
+	 * `const on: Handler = e => {}` is what a `Handler` is passed.
+	 * @param value The value's node index.
+	 * @param stated The type ID the name states, or `TYPE_NONE`.
+	 * @returns Nothing.
+	 */
+	#giveStated(value: number, stated: number): void {
+		const reader = this.#reader;
+		const kind = reader.kind(value);
+
+		if (
+			stated === TYPE_NONE ||
+			(kind !== N_ArrowFunctionExpression &&
+				kind !== N_FunctionExpression)
+		) {
+			return;
+		}
+
+		const params = reader.field(value, NODE_B);
+		const count = reader.listSize(params);
+		let waits = false;
+
+		for (let i = 0; i < count && !waits; i++) {
+			waits = this.#waitsForType(reader.listItem(params, i));
+		}
+
+		if (!waits) {
+			return;
+		}
+
+		const builder = this.#builder;
+		const expected = this.#givenPart(stated);
+
+		if (
+			expected !== TYPE_NONE &&
+			(builder.typeField(expected, TY_SHAPE) &
+				(TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED)) ===
+				TYS_FUNCTION &&
+			this.#ownParameters(expected).length === 0
+		) {
+			this.#giveFunction(value, expected, [], null, null);
+		}
 	}
 
 	/**
@@ -38247,6 +38404,18 @@ export class TypesWalker {
 					reader.field(id, NODE_B) === 0
 						? init
 						: 0;
+
+				if (
+					!loop &&
+					reader.kind(id) === N_Identifier &&
+					reader.field(id, NODE_B) !== 0
+				) {
+					this.#giveStated(
+						init,
+						this.#annotated(reader.field(id, NODE_B)),
+					);
+				}
+
 				expressed = this.#express(init);
 			}
 
