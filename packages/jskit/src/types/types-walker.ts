@@ -2425,6 +2425,14 @@ export class TypesWalker {
 	#applying = 0;
 
 	/**
+	 * Whether the type being rewritten is one a name stands for, its type
+	 * parameters giving way to the name's arguments and defaults, and
+	 * none of them to a type still to be inferred.
+	 * @type {boolean}
+	 */
+	#named = false;
+
+	/**
 	 * The calls typed before their callee's return type was worked out,
 	 * `LATE_CALL_WORDS` words each: the call's node; the callee's type
 	 * ID, or `TYPE_NONE` when the name called had no type yet; `1` when
@@ -8721,6 +8729,14 @@ export class TypesWalker {
 				continue;
 			}
 
+			// A generic alias named alone: what its defaults make of it.
+			const made = builder.typeField(id, TY_DATA1);
+
+			if (made !== TYPE_NONE) {
+				id = made;
+				continue;
+			}
+
 			// Every reference this walk writes carries a symbol.
 			const target = builder.symbolField(
 				builder.typeField(id, TY_SYMBOL) - 1,
@@ -10159,7 +10175,7 @@ export class TypesWalker {
 		if (from.length === 0) {
 			type = found;
 		} else if (!moved || names.length === given) {
-			type = this.#instantiate(found, from, to, MEMBER_LOOKUP_DEPTH);
+			type = this.#instantiateNamed(found, from, to);
 		}
 
 		if (memo === undefined) {
@@ -10170,6 +10186,27 @@ export class TypesWalker {
 		memo.set(found, type);
 
 		return type;
+	}
+
+	/**
+	 * A type a name stands for, rewritten for the name's type arguments
+	 * and defaults. An object type in it keeps a member that cannot be
+	 * rewritten, as one of no known type.
+	 * @param type The type ID, or `TYPE_NONE`.
+	 * @param from The type parameters' type IDs.
+	 * @param to What stands in each one's place, `TYPE_NONE` when unknown.
+	 * @returns The type ID, `TYPE_NONE` as `#instantiate()` answers it.
+	 */
+	#instantiateNamed(type: number, from: number[], to: number[]): number {
+		const named = this.#named;
+
+		this.#named = true;
+
+		const made = this.#instantiate(type, from, to, MEMBER_LOOKUP_DEPTH);
+
+		this.#named = named;
+
+		return made;
 	}
 
 	/**
@@ -10523,7 +10560,12 @@ export class TypesWalker {
 			const member = builder.memberField(first + i, TM_TYPE);
 			const next = this.#instantiate(member, from, to, depth - 1);
 
-			if (next === TYPE_NONE && member !== TYPE_NONE) {
+			/*
+			 * For a name's own type arguments, a member that cannot be
+			 * rewritten is one of no known type: the object still has
+			 * it, and the rest of what it has.
+			 */
+			if (next === TYPE_NONE && member !== TYPE_NONE && !this.#named) {
 				return TYPE_NONE;
 			}
 
@@ -15427,8 +15469,24 @@ export class TypesWalker {
 			}
 		}
 
+		/*
+		 * A generic alias named with no type arguments is what its
+		 * defaults make of it, kept beside the name as the arguments'
+		 * result is. Only such an alias is asked: applying one declares
+		 * it, and a plain alias is declared in its turn.
+		 */
 		if (args.length === 0) {
-			return builder.internType(TYF_OBJECT, shape, symbol + 1, 0, 0);
+			return builder.internType(
+				TYF_OBJECT,
+				shape,
+				symbol + 1,
+				0,
+				local === -1 ||
+					shape !== TYS_REFERENCE ||
+					this.#aliasParameters(local).length === 0
+					? TYPE_NONE
+					: this.#appliedTarget(local, args),
+			);
 		}
 
 		const applied =
@@ -15508,7 +15566,9 @@ export class TypesWalker {
 				TYS_REFERENCE,
 				named + 1,
 				0,
-				0,
+				this.#aliasParameters(symbol).length === 0
+					? TYPE_NONE
+					: this.#appliedTarget(symbol, args),
 			);
 		}
 
@@ -15737,7 +15797,8 @@ export class TypesWalker {
 	 * or by the parameter's default. `Maybe<string>`, with
 	 * `type Maybe<T> = T | undefined`, is `string | undefined`.
 	 * @param symbol The scope symbol ID the reference names.
-	 * @param args The arguments' type IDs, at least one.
+	 * @param args The arguments' type IDs; none for the alias named
+	 *      alone, which every default then fills.
 	 * @returns The type ID; `TYPE_NONE` when the symbol is no generic
 	 *      alias, the alias is the one being declared, or its target
 	 *      cannot be rewritten.
@@ -15788,7 +15849,7 @@ export class TypesWalker {
 			}
 		}
 
-		const type = this.#instantiate(declared, from, to, MEMBER_LOOKUP_DEPTH);
+		const type = this.#instantiateNamed(declared, from, to);
 
 		this.#applying--;
 		this.#appliedAliases.set(key, type);
@@ -24117,13 +24178,46 @@ export class TypesWalker {
 	/**
 	 * The signature behind a callee: a callee typed by a name for a
 	 * function type — `type Fn = () => string` — is called through the
-	 * type the name stands for.
+	 * type the name stands for. A name written with no type arguments
+	 * for a generic declaration is called as its defaults make it:
+	 * `type Fn<E = object> = () => E`, named `Fn`, returns an `object`.
 	 * @param type The callee's type ID, `TYPE_NONE` when unknown.
-	 * @returns The type ID to call.
+	 * @param hops How many names remain to follow.
+	 * @returns The type ID to call; `TYPE_NONE` when a type parameter the
+	 *      name leaves out has no default.
 	 */
-	#calleeType(type: number): number {
+	#calleeType(type: number, hops = INTERSECTION_NAME_DEPTH): number {
 		if (type === TYPE_NONE) {
 			return TYPE_NONE;
+		}
+
+		const builder = this.#builder;
+
+		if (
+			hops > 0 &&
+			type >= TYPE_INTRINSIC_COUNT &&
+			builder.typeField(type, TY_SHAPE) === TYS_REFERENCE &&
+			builder.typeField(type, TY_DATA0) === 0
+		) {
+			// Every reference this walk writes carries a symbol.
+			const target = builder.symbolField(
+				builder.typeField(type, TY_SYMBOL) - 1,
+				SY_TARGET,
+			);
+			const declared =
+				target === 0 ? TYPE_NONE : builder.declaredType(target - 1);
+
+			if (declared !== TYPE_NONE) {
+				const inner = this.#calleeType(declared, hops - 1);
+				const made = this.#applied(type, target - 1, inner);
+
+				// What the defaults make may be callable where it was not.
+				return made !== TYPE_NONE &&
+					made !== inner &&
+					(builder.typeField(made, TY_SHAPE) & TYS_FUNCTION) === 0
+					? this.#calleeType(made, hops - 1)
+					: made;
+			}
 		}
 
 		const named = this.#aliasedType(type);
@@ -24530,11 +24624,11 @@ export class TypesWalker {
 	}
 
 	/**
-	 * What `new` makes when several signatures may take the arguments and
-	 * every one of them makes the same thing of them: whichever the
-	 * checker picks, that is the answer.
+	 * What `new` makes, or a call returns, when several signatures may
+	 * take the arguments and every one of them makes the same thing of
+	 * them: whichever the checker picks, that is the answer.
 	 * @param callee The overloaded record's type ID.
-	 * @param node The `NewExpression` node's index.
+	 * @param node The `NewExpression` or `CallExpression` node's index.
 	 * @param args The arguments' type IDs, in order.
 	 * @returns The type ID, `TYPE_NONE` when the call writes type
 	 *      arguments, one signature's result is unknown, or two differ.
@@ -27676,7 +27770,7 @@ export class TypesWalker {
 			to.push(value);
 		}
 
-		return this.#instantiate(found, from, to, MEMBER_LOOKUP_DEPTH);
+		return this.#instantiateNamed(found, from, to);
 	}
 
 	/**
@@ -28314,10 +28408,11 @@ export class TypesWalker {
 
 		// An alias: what it names, or what its arguments make of it. An
 		// enum is read the same way, and is what its name names.
+		const made = reader.typeField(id, TY_DATA1);
 		const aliased =
-			reader.typeField(id, TY_DATA0) === 0
+			reader.typeField(id, TY_DATA0) === 0 && made === TYPE_NONE
 				? declared
-				: reader.typeField(id, TY_DATA1);
+				: made;
 
 		// One that is not read through is still the name the buffer exports.
 		return aliased === TYPE_NONE
@@ -33973,6 +34068,20 @@ export class TypesWalker {
 				type = this.#builder.typeField(chosen, TY_DATA1);
 				signature = chosen;
 			}
+		}
+
+		/*
+		 * Several signatures that may take the arguments, each making
+		 * the same thing of them: whichever the checker picks, that is
+		 * what the call returns.
+		 */
+		if (
+			signature === TYPE_NONE &&
+			type === TYPE_NONE &&
+			overloaded &&
+			first === TYPE_NONE
+		) {
+			type = this.#agreed(callee, node, given);
 		}
 
 		if (signature !== TYPE_NONE && type !== TYPE_NONE) {

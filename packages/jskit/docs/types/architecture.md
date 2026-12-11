@@ -936,6 +936,26 @@ C<string>` — and for `new C<string>()`, which is recorded as the
   declaration, and is applied afresh wherever a rewrite gives such a
   reference new arguments. A reference to a class or an interface carries
   nothing there: its members are rewritten as they are read.
+- **A generic alias named alone carries what its defaults make of it.**
+  With `type Fn<E = object> = (name: string) => E`, the reference `Fn`
+  has no arguments in `TY_DATA0` and the alias's target with `E` an
+  `object` in `TY_DATA1`, and is read through as a reference with
+  arguments is — in the walk, by `resolveTypeId()`, and when another
+  file brings the reference in, which is what keeps a type parameter of
+  one file out of the next. An alias with a parameter that has no
+  default carries nothing, and neither does a reference to a class or an
+  interface: a call through `Simple`, for
+  `interface Simple<E = object> { (name: string): Coll<E> }`, has the
+  signature rewritten as it is read, and returns a `Coll<object>`.
+- **A type rewritten for a name's own arguments keeps what it can.**
+  Where the rewrite is for the arguments and defaults of the name the
+  type is read through — a generic alias applied, a member or a
+  signature read through a reference — an object type keeps a member
+  whose type cannot be rewritten, as a member of no known type, where
+  it would otherwise make the whole type unknown: one conditional type
+  among an interface's members does not cost the rest. A rewrite that
+  infers — a call settling its own type parameters — still gives up,
+  since a parameter not yet settled is not a member of no type.
 - **Type arguments written on a call** stand in for the signature's own
   type parameters in what the call returns: with `function id<T>(x: T):
 T`, `id<string>("a")` is `string`. A parameter the call writes no
@@ -2268,7 +2288,10 @@ is `object` or the library's `WeakKey`, which is what `WeakMap` and
 nothing of any type parameter. And when several signatures may still take
 the arguments, `new` is what they make when every one of them makes the
 same thing: `new Map(null)` is a `Map<unknown, unknown>` whichever the
-checker picks.
+checker picks. A call is read the same way when it settles on no one
+signature: `describe("x", () => {})`, through three signatures that
+each return a `SuiteCollector<O>` with `O` its default, is a
+`SuiteCollector<object>`.
 
 The signatures that may take the arguments end at the first one that
 certainly does, since the checker never passes that one over. That is

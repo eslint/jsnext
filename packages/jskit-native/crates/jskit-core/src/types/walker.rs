@@ -1108,6 +1108,11 @@ pub struct TypesWalker<'a, 'b> {
     /// How many generic aliases are being applied, one inside another.
     applying: u32,
 
+    /// Whether the type being rewritten is one a name stands for, its type
+    /// parameters giving way to the name's arguments and defaults, and
+    /// none of them to a type still to be inferred.
+    named: bool,
+
     /// The signature of each class's constructor, keyed by the class's
     /// instance type: `TYPE_NONE` for a class that declares more than one.
     construct_signatures: HashMap<u32, u32>,
@@ -1800,6 +1805,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             applied_aliases: HashMap::new(),
             parameter_free: HashMap::new(),
             applying: 0,
+            named: false,
             construct_signatures: HashMap::new(),
             new_signatures: HashMap::new(),
             late_calls: Vec::new(),
@@ -7044,6 +7050,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 continue;
             }
 
+            // A generic alias named alone: what its defaults make of it.
+            let made = self.builder.type_field(id, TY_DATA1);
+
+            if made != TYPE_NONE {
+                id = made;
+                continue;
+            }
+
             // Every reference this walk writes carries a symbol.
             let symbol = self.builder.type_field(id, TY_SYMBOL);
             let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
@@ -8321,7 +8335,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let type_id = if from.is_empty() {
             found
         } else if !moved || names.len() as u32 == given {
-            self.instantiate(found, &from, &to, MEMBER_LOOKUP_DEPTH)
+            self.instantiate_named(found, &from, &to)
         } else {
             TYPE_NONE
         };
@@ -8329,6 +8343,21 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.applied_memo.insert((reference, found), type_id);
 
         type_id
+    }
+
+    /// A type a name stands for, rewritten for the name's type arguments
+    /// and defaults. An object type in it keeps a member that cannot be
+    /// rewritten, as one of no known type.
+    fn instantiate_named(&mut self, type_id: u32, from: &[u32], to: &[u32]) -> u32 {
+        let named = self.named;
+
+        self.named = true;
+
+        let made = self.instantiate(type_id, from, to, MEMBER_LOOKUP_DEPTH);
+
+        self.named = named;
+
+        made
     }
 
     /// A type with some type parameters replaced, wherever it holds them: in
@@ -8669,7 +8698,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let member = self.builder.member_field(first + i, TM_TYPE);
             let next = self.instantiate(member, from, to, depth - 1);
 
-            if next == TYPE_NONE && member != TYPE_NONE {
+            // For a name's own type arguments, a member that cannot be
+            // rewritten is one of no known type: the object still has
+            // it, and the rest of what it has.
+            if next == TYPE_NONE && member != TYPE_NONE && !self.named {
                 return TYPE_NONE;
             }
 
@@ -12869,10 +12901,23 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
+        // A generic alias named with no type arguments is what its
+        // defaults make of it, kept beside the name as the arguments'
+        // result is. Only such an alias is asked: applying one declares
+        // it, and a plain alias is declared in its turn.
         if args.is_empty() {
+            let made = if local == -1
+                || shape != TYS_REFERENCE
+                || self.alias_parameters(local as u32).is_empty()
+            {
+                TYPE_NONE
+            } else {
+                self.applied_target(local as u32, &args)
+            };
+
             return self
                 .builder
-                .intern_type(TYF_OBJECT, shape, symbol + 1, 0, 0);
+                .intern_type(TYF_OBJECT, shape, symbol + 1, 0, made);
         }
 
         let applied = if local == -1 {
@@ -12933,9 +12978,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let named = self.symbol_for(symbol);
 
         if args.is_empty() {
+            let made = if self.alias_parameters(symbol).is_empty() {
+                TYPE_NONE
+            } else {
+                self.applied_target(symbol, args)
+            };
+
             return self
                 .builder
-                .intern_type(TYF_OBJECT, TYS_REFERENCE, named + 1, 0, 0);
+                .intern_type(TYF_OBJECT, TYS_REFERENCE, named + 1, 0, made);
         }
 
         let pool = self.builder.pool_list(args);
@@ -13230,7 +13281,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             }
         }
 
-        let type_id = self.instantiate(declared, &from, &to, MEMBER_LOOKUP_DEPTH);
+        let type_id = self.instantiate_named(declared, &from, &to);
 
         self.applying -= 1;
         self.applied_aliases.insert(key, type_id);
@@ -20418,10 +20469,49 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// The signature behind a callee: a callee typed by a name for a
     /// function type — `type Fn = () => string` — is called through the
-    /// type the name stands for.
+    /// type the name stands for. A name written with no type arguments
+    /// for a generic declaration is called as its defaults make it:
+    /// `type Fn<E = object> = () => E`, named `Fn`, returns an `object`.
+    /// `TYPE_NONE` when a type parameter the name leaves out has no
+    /// default.
     fn callee_type(&mut self, type_id: u32) -> u32 {
+        self.callee_type_within(type_id, INTERSECTION_NAME_DEPTH)
+    }
+
+    /// `callee_type()`, following `hops` names at most.
+    fn callee_type_within(&mut self, type_id: u32, hops: u32) -> u32 {
         if type_id == TYPE_NONE {
             return TYPE_NONE;
+        }
+
+        if hops > 0
+            && type_id >= TYPE_INTRINSIC_COUNT
+            && self.builder.type_field(type_id, TY_SHAPE) == TYS_REFERENCE
+            && self.builder.type_field(type_id, TY_DATA0) == 0
+        {
+            // Every reference this walk writes carries a symbol.
+            let symbol = self.builder.type_field(type_id, TY_SYMBOL);
+            let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
+            let declared = if target == 0 {
+                TYPE_NONE
+            } else {
+                self.builder.declared_type(target - 1)
+            };
+
+            if declared != TYPE_NONE {
+                let inner = self.callee_type_within(declared, hops - 1);
+                let made = self.applied(type_id, target - 1, inner);
+
+                // What the defaults make may be callable where it was not.
+                return if made != TYPE_NONE
+                    && made != inner
+                    && (self.builder.type_field(made, TY_SHAPE) & TYS_FUNCTION) == 0
+                {
+                    self.callee_type_within(made, hops - 1)
+                } else {
+                    made
+                };
+            }
         }
 
         let named = self.aliased_type(type_id);
@@ -20668,9 +20758,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         type_id
     }
 
-    /// What `new` makes when several signatures may take the arguments and
-    /// every one of them makes the same thing of them: whichever the
-    /// checker picks, that is the answer. `TYPE_NONE` when the call writes
+    /// What `new` makes, or a call returns, when several signatures may
+    /// take the arguments and every one of them makes the same thing of
+    /// them: whichever the checker picks, that is the answer. `TYPE_NONE` when the call writes
     /// type arguments, one signature's result is unknown, or two differ.
     fn agreed(&mut self, callee: u32, node: u32, args: &[u32]) -> u32 {
         if self.written_count(node) != 0 {
@@ -24027,7 +24117,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             to.push(value);
         }
 
-        self.instantiate(found, &from, &to, MEMBER_LOOKUP_DEPTH)
+        self.instantiate_named(found, &from, &to)
     }
 
     /// Brings a type from another buffer into this one. What a record holds
@@ -24557,10 +24647,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         // An alias: what it names, or what its arguments make of it. An
         // enum is read the same way, and is what its name names.
-        let aliased = if types.type_field(id, TY_DATA0) == 0 {
+        let made = types.type_field(id, TY_DATA1);
+        let aliased = if types.type_field(id, TY_DATA0) == 0 && made == TYPE_NONE {
             declared
         } else {
-            types.type_field(id, TY_DATA1)
+            made
         };
 
         // One that is not read through is still the name the buffer exports.
@@ -29382,6 +29473,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 type_id = self.builder.type_field(chosen, TY_DATA1);
                 signature = chosen;
             }
+        }
+
+        // Several signatures that may take the arguments, each making
+        // the same thing of them: whichever the checker picks, that is
+        // what the call returns.
+        if signature == TYPE_NONE && type_id == TYPE_NONE && overloaded && first == TYPE_NONE {
+            type_id = self.agreed(callee, node, &types);
         }
 
         if signature != TYPE_NONE && type_id != TYPE_NONE {

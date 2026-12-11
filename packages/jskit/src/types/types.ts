@@ -1970,8 +1970,14 @@ export class Types<TNode extends number = number> {
 				return type;
 			}
 
-			// What its arguments make of a generic alias.
-			if (this.#buffer.typeField(type, TY_DATA0) !== 0) {
+			/*
+			 * What its arguments make of a generic alias, or its
+			 * defaults where the alias is named alone.
+			 */
+			if (
+				this.#buffer.typeField(type, TY_DATA0) !== 0 ||
+				this.#buffer.typeField(type, TY_SHAPE) === TYS_REFERENCE
+			) {
 				const applied = this.#buffer.typeField(type, TY_DATA1);
 
 				if (applied !== TYPE_NONE) {

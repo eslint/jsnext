@@ -497,6 +497,42 @@ x; b.d; N.v; L.y; L.z;`,
 		assertParity(() => jskit.inferTypes(parsed, scope));
 	});
 
+	test("inferTypes parity: a call through a generic type named alone", () => {
+		const text = [
+			"interface Coll<E = object> { name: string; ctx: E }",
+			"type Factory<E = object> = (test: Coll<E>) => void;",
+			"interface One<E = object> { <O extends E = E>(name: string, fn?: Factory<O>): Coll<O> }",
+			"interface Simple<E = object> { (name: string): Coll<E>; m(): E; p: E }",
+			"type Lit<E = object> = { (name: string): Coll<E>; p: E };",
+			"type Fn<E = object> = (name: string) => E;",
+			"type Bare<E> = (name: string) => E;",
+			"type Opt<T = string> = T | undefined;",
+			"type Cond<T = string> = { a: T; c: T extends string ? 1 : 2 };",
+			"interface Callable<E = object> {",
+			"<O extends E = E>(name: string, fn: Factory<O>, options: number): Coll<O>;",
+			"<O extends E = E>(name: string, fn?: Factory<O>, options?: number): Coll<O>;",
+			"<O extends E = E>(name: string, options: { a: 1 }, fn?: Factory<O>): Coll<O>;",
+			"}",
+			"interface Mixed { (name: string, fn: () => void, options: number): string;",
+			"(name: string, fn?: () => void, options?: number): number }",
+			"type Chain<T> = T & { skip: T; only: T };",
+			"type API<E = object> = Chain<Callable<E>> & { skipIf: (c: any) => Chain<Callable<E>> };",
+			"declare const one: One; declare const simple: Simple; declare const dated: Simple<Date>;",
+			"declare const lit: Lit; declare const fn: Fn; declare const bare: Bare;",
+			"declare const opt: Opt; declare const cond: Cond; declare const condS: Cond<number>;",
+			"declare const call: Callable; declare const mixed: Mixed; declare const api: API;",
+			'one("x"); one("x", () => {}); simple("x"); simple.m(); simple.p; dated("x");',
+			'lit("x"); lit.p; fn("x"); bare("x"); opt; cond.a; cond.c; condS.a;',
+			'call("x"); call("x", () => {}); call("x", () => {}, 1); call("x", { a: 1 }, () => {});',
+			'mixed("x"); mixed("x", () => {}); mixed("x", () => {}, 1);',
+			'api("x"); api("x", () => {}); api.skip("x", () => {}); api.skipIf(true)("x", () => {});',
+		].join("\n");
+		const parsed = jskit.parse(text);
+		const scope = jskit.analyze(parsed);
+
+		assertParity(() => jskit.inferTypes(parsed, scope));
+	});
+
 	test("inferTypes parity: a call through an intersection", () => {
 		const text = [
 			"interface Opts { timeout?: number }",
