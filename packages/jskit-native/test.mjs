@@ -427,6 +427,76 @@ x; b.d; N.v; L.y; L.z;`,
 		assertParity(() => jskit.inferTypes(parsed, scope));
 	});
 
+	test("inferTypes parity: a type parameter an object literal settles", () => {
+		const text = [
+			'type Nodes = { accent: { type: "accent"; label: string; base: number }; op: { type: "op"; limits: boolean } };',
+			"type Kind = keyof Nodes;",
+			"type NodeOf<T extends Kind> = Nodes[T];",
+			"type Build<N extends Kind> = (group: NodeOf<N>, options: number) => string;",
+			'type Handle<N extends Kind> = (context: Date, args: string[]) => NodeOf<"op"> | NodeOf<N>;',
+			"type Spec<N extends Kind> = { type: N; names: string[]; handler?: Handle<N> | null; build?: Build<N> };",
+			"declare function define<N extends Kind>(spec: Spec<N>): void;",
+			"declare function wide<N>(spec: { type: N; cb: (x: N) => void }): void;",
+			"declare function str<N extends string>(spec: { type: N; cb: (x: N[]) => void }): void;",
+			"declare function num<N extends number>(spec: { type: N; cb: (x: N) => void }): void;",
+			"declare function two<N extends string>(spec: { type: N; again: N; cb: (x: N) => void }): void;",
+			"declare function made<N extends string>(spec: { type: N; make: () => N; cb: (x: N) => void }): void;",
+			"declare function named<N extends string>(name: N, spec: { type: N; cb: (x: N) => void }): void;",
+			'declare function held<N extends "a" | "b">(spec: { type: N; cb: (x: N) => void }): void;',
+			"declare function back<N extends string>(spec: { type: N; cb: (x: N) => N }): void;",
+			"declare function pair<N extends string, M>(spec: { type: N; m: M; cb: (x: N, y: M) => void }): void;",
+			'define({ type: "accent", names: [], build(group, options) { group.label; options; return ""; } });',
+			'define({ type: "op", names: [], handler: null, build: group => { group.limits; return ""; } });',
+			'define({ type: "op", names: [], handler(context, args) { context; args; return { type: "op", limits: true }; }, build(group) { group.limits; return ""; } });',
+			'wide({ type: "a", cb(x) { x; } });',
+			"wide({ type: 1, cb: x => { x; } });",
+			'str({ type: "a", cb(x) { x; } });',
+			"num({ type: 3, cb(x) { x; } });",
+			'held({ type: "a", cb(x) { x; } });',
+			'held({ type: "c" as any, cb(x) { x; } });',
+			'two({ type: "a", again: "a", cb(x) { x; } });',
+			'two({ type: "a", again: "b", cb(x) { x; } });',
+			'made({ type: "a", make: () => "b", cb(x) { x; } });',
+			'named("q", { type: "a", cb(x) { x; } });',
+			'back({ type: "a", cb(x) { x; return "b"; } });',
+			'pair({ type: "a", m: 1, cb(x, y) { x; y; } });',
+			'const sp = { type: "b" as const };',
+			'str({ type: "a", ...sp, cb(x) { x; } });',
+			'str({ ["type"]: "a", cb(x) { x; } });',
+		].join("\n");
+		const parsed = jskit.parse(text);
+		const scope = jskit.analyze(parsed);
+
+		assertParity(() => jskit.inferTypes(parsed, scope));
+	});
+
+	test("inferTypes parity: an indexed access type read by a type parameter", () => {
+		const text = [
+			"type Table = { a: number; b: string; d: Date };",
+			"type At<K extends keyof Table> = Table[K];",
+			"type Id<T> = T;",
+			"type Elem<T extends unknown[]> = T[number];",
+			"type Deep<T> = { v: T }['v'];",
+			'declare const at: At<"b">; at.length;',
+			'declare const d: At<"d">; d.getTime();',
+			"declare const e: Elem<Date[]>; e.getTime();",
+			"declare const t: Elem<[string, number]>; t;",
+			"declare const deep: Deep<Date>; deep.getTime();",
+			"declare function prop<K extends keyof Table>(k: K): Table[K];",
+			'prop("a"); prop("d");',
+			"declare function get<T, K extends keyof T>(o: T, k: K): T[K];",
+			'get({ a: 1 }, "a");',
+			"declare const a: Id<{ label: string }>; a.label;",
+			"declare const c: Id<string[]>; c.length;",
+			"function inner<K extends keyof Table>(k: K, v: At<K>, w: Table[K]) { v; w; }",
+			"declare const u8: Uint8Array; u8.buffer; [[1]].flat();",
+		].join("\n");
+		const parsed = jskit.parse(text);
+		const scope = jskit.analyze(parsed);
+
+		assertParity(() => jskit.inferTypes(parsed, scope));
+	});
+
 	test("inferTypes parity: a call through an intersection", () => {
 		const text = [
 			"interface Opts { timeout?: number }",

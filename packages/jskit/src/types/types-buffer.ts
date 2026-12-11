@@ -699,6 +699,15 @@ export const TYS_PREDICATE = 1 << 16;
  */
 export const TYS_MAPPED = 1 << 17;
 
+/**
+ * A deferred record that stands for an indexed access type the walk
+ * could not read, `T[K]`: `TY_DATA0` is the object type's ID and
+ * `TY_DATA1` the key type's. It claims nothing about what the type is;
+ * it is what lets the read be made once a type parameter in either is
+ * replaced.
+ */
+export const TYS_INDEXED = 1 << 18;
+
 //-----------------------------------------------------------------------------
 // Origins
 //-----------------------------------------------------------------------------

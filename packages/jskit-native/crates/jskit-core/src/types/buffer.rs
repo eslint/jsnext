@@ -296,6 +296,13 @@ pub const TYS_PREDICATE: u32 = 1 << 16;
 /// whatever it maps over.
 pub const TYS_MAPPED: u32 = 1 << 17;
 
+/// A deferred record that stands for an indexed access type the walk
+/// could not read, `T[K]`: `TY_DATA0` is the object type's ID and
+/// `TY_DATA1` the key type's. It claims nothing about what the type is;
+/// it is what lets the read be made once a type parameter in either is
+/// replaced.
+pub const TYS_INDEXED: u32 = 1 << 18;
+
 // Origins.
 pub const TYO_LOCAL: u32 = 0;
 pub const TYO_LIB: u32 = 1;

@@ -393,6 +393,7 @@ import {
 	TYS_FUNCTION,
 	TYS_INEXACT,
 	TYS_INTERFACE,
+	TYS_INDEXED,
 	TYS_MAPPED,
 	TYS_NAMESPACE,
 	TYS_OVERLOADED,
@@ -2402,6 +2403,11 @@ export class TypesWalker {
 	 * alias that names itself.
 	 */
 	readonly #appliedAliases = new Map<string, number>();
+
+	/**
+	 * Whether each type asked names no type parameter, by type ID.
+	 */
+	readonly #parameterFree = new Map<number, boolean>();
 
 	/**
 	 * The signature of each class's constructor, keyed by the class's
@@ -10230,6 +10236,58 @@ export class TypesWalker {
 					);
 		}
 
+		// An indexed access is read again, with what it names replaced.
+		if ((shape & (TYS_INDEXED | TYS_REFERENCE)) === TYS_INDEXED) {
+			const index = builder.typeField(type, TY_DATA1);
+			const nextIndex = this.#instantiate(index, from, to, depth - 1);
+
+			if (nextIndex === TYPE_NONE) {
+				return TYPE_NONE;
+			}
+
+			/*
+			 * A key that is now known is read off the object as written,
+			 * and what it reads is rewritten: the same type, without
+			 * rewriting every member the object has.
+			 */
+			if (nextIndex !== index && !this.#isParameterAtTop(pool)) {
+				const early = this.#indexedRead(pool, nextIndex, 0);
+
+				if (early !== TYPE_NONE) {
+					return this.#instantiate(early, from, to, depth - 1);
+				}
+			}
+
+			// An object that names no type parameter is itself, however deep.
+			const nextObject = this.#isParameterFree(pool)
+				? pool
+				: this.#instantiate(pool, from, to, depth - 1);
+
+			if (nextObject === pool && nextIndex === index) {
+				return type;
+			}
+
+			if (nextObject === TYPE_NONE) {
+				return TYPE_NONE;
+			}
+
+			const found = this.#indexedRead(nextObject, nextIndex, 0);
+
+			// No node: the text written there names what was replaced.
+			return found === TYPE_NONE
+				? builder.addType(
+						TYF_UNKNOWN,
+						TYS_DEFERRED | TYS_INDEXED,
+						0,
+						nextObject,
+						nextIndex,
+						0,
+						0,
+						0,
+					)
+				: found;
+		}
+
 		// A function's pool is its parameters, or its signatures.
 		const callable =
 			(shape & (TYS_FUNCTION | TYS_CONSTRUCTOR)) === TYS_FUNCTION;
@@ -10899,7 +10957,7 @@ export class TypesWalker {
 				}
 			}
 
-			return this.#applied(
+			const member = this.#applied(
 				type,
 				target - 1,
 				this.#memberType(
@@ -10908,6 +10966,27 @@ export class TypesWalker {
 					depth - 1,
 				),
 			);
+
+			/*
+			 * An alias that is one of its own parameters, or a read by
+			 * one, declares no member: what its arguments make it does.
+			 */
+			if (
+				member === TYPE_NONE &&
+				shape === TYS_REFERENCE &&
+				builder.typeField(type, TY_DATA0) !== 0 &&
+				this.#isParameterRead(builder.declaredType(target - 1))
+			) {
+				const whole = builder.typeField(type, TY_DATA1);
+
+				return this.#memberType(
+					whole === TYPE_NONE ? this.#madeOf(type) : whole,
+					name,
+					depth - 1,
+				);
+			}
+
+			return member;
 		}
 
 		if ((shape & TYS_TUPLE) !== 0) {
@@ -13135,11 +13214,8 @@ export class TypesWalker {
 				return keys === TYPE_NONE ? this.#deferred(node) : keys;
 			}
 
-			case N_TSIndexedAccessType: {
-				const found = this.#indexedAccessType(node);
-
-				return found === TYPE_NONE ? this.#deferred(node) : found;
-			}
+			case N_TSIndexedAccessType:
+				return this.#indexedAccessType(node);
 
 			// Not modeled, but known for a type nothing calls.
 			case N_TSMappedType:
@@ -13291,13 +13367,198 @@ export class TypesWalker {
 	 * key off the object type gives, for a key that is one literal type, a
 	 * union of them, `string`, or `number`.
 	 * @param node The `TSIndexedAccessType` node's index.
-	 * @returns The type ID, `TYPE_NONE` when the read is not settled here.
+	 * @returns The type ID: a record of the two types when the read is
+	 *      not settled here.
 	 */
 	#indexedAccessType(node: number): number {
 		const reader = this.#reader;
-		const builder = this.#builder;
 		const object = this.#convert(reader.field(node, NODE_A));
 		const index = this.#convert(reader.field(node, NODE_B));
+
+		// A type parameter is not read as its constraint: it will be replaced.
+		const found = this.#isParameterAtTop(object)
+			? TYPE_NONE
+			: this.#indexedRead(object, index, node);
+
+		return found === TYPE_NONE
+			? this.#builder.addType(
+					TYF_UNKNOWN,
+					TYS_DEFERRED | TYS_INDEXED,
+					0,
+					object,
+					index,
+					0,
+					0,
+					this.#handle(node),
+				)
+			: found;
+	}
+
+	/**
+	 * Whether a type is a type parameter, or an indexed access type left
+	 * unread: what an alias declares when its arguments alone say what
+	 * it is.
+	 * @param type The type ID, or `TYPE_NONE`.
+	 * @returns `true` when it is.
+	 */
+	#isParameterRead(type: number): boolean {
+		const builder = this.#builder;
+
+		return (
+			type >= TYPE_INTRINSIC_COUNT &&
+			(builder.typeField(type, TY_FLAGS) === TYF_TYPE_PARAMETER ||
+				(builder.typeField(type, TY_SHAPE) &
+					(TYS_INDEXED | TYS_REFERENCE)) ===
+					TYS_INDEXED)
+		);
+	}
+
+	/**
+	 * Whether replacing type parameters leaves a type as it is, however
+	 * deep it is read: whether it names none in any place
+	 * `#instantiate()` reads into. Every type it is made of is followed,
+	 * each once. A function is not followed, and is taken to name one.
+	 * @param type The type ID.
+	 * @returns `true` only when that is certain.
+	 */
+	#isParameterFree(type: number): boolean {
+		const known = this.#parameterFree.get(type);
+
+		if (known !== undefined) {
+			return known;
+		}
+
+		const builder = this.#builder;
+		const seen = new Set<number>();
+		const pending = [type];
+		let free = true;
+
+		while (free && pending.length > 0) {
+			const at = pending.pop() as number;
+
+			if (at < TYPE_INTRINSIC_COUNT || seen.has(at)) {
+				continue;
+			}
+
+			seen.add(at);
+
+			const flags = builder.typeField(at, TY_FLAGS);
+			const shape = builder.typeField(at, TY_SHAPE);
+			const pool = builder.typeField(at, TY_DATA0);
+
+			if (
+				flags === TYF_TYPE_PARAMETER ||
+				(shape & (TYS_PREDICATE | TYS_FUNCTION | TYS_CONSTRUCTOR)) !== 0
+			) {
+				free = false;
+				continue;
+			}
+
+			if (
+				(flags & (TYF_UNION | TYF_INTERSECTION)) !== 0 ||
+				(shape & (TYS_REFERENCE | TYS_TUPLE)) !== 0
+			) {
+				for (
+					let i = 0;
+					pool !== 0 && i < builder.poolCount(pool);
+					i++
+				) {
+					pending.push(builder.poolItem(pool, i));
+				}
+
+				continue;
+			}
+
+			if ((shape & (TYS_INDEXED | TYS_REFERENCE)) === TYS_INDEXED) {
+				pending.push(pool, builder.typeField(at, TY_DATA1));
+				continue;
+			}
+
+			// Nothing else is read into but an object type's members.
+			if ((shape & TYS_ANONYMOUS) === 0 || (flags & TYF_OBJECT) === 0) {
+				continue;
+			}
+
+			if (
+				builder.callSignature(at) !== 0 ||
+				builder.constructSignature(at) !== 0 ||
+				builder.poolCount(builder.extraMembers(at)) !== 0
+			) {
+				free = false;
+				continue;
+			}
+
+			const first = builder.typeField(at, TY_MEMBER_FIRST);
+			const count = builder.typeField(at, TY_MEMBER_COUNT);
+
+			for (let i = 0; i < count; i++) {
+				pending.push(builder.memberField(first + i, TM_TYPE));
+			}
+		}
+
+		this.#parameterFree.set(type, free);
+
+		return free;
+	}
+
+	/**
+	 * Whether a type is a type parameter, or a union or an intersection
+	 * with one among its constituents: a type whose members are not its
+	 * own until the parameter is replaced.
+	 * @param type The type ID.
+	 * @returns `true` when it is, or holds a union or an intersection
+	 *      inside another.
+	 */
+	#isParameterAtTop(type: number): boolean {
+		const builder = this.#builder;
+		const read = this.#aliasedType(type);
+
+		if (read < TYPE_INTRINSIC_COUNT) {
+			return false;
+		}
+
+		const flags = builder.typeField(read, TY_FLAGS);
+
+		if (flags === TYF_TYPE_PARAMETER) {
+			return true;
+		}
+
+		if ((flags & (TYF_UNION | TYF_INTERSECTION)) === 0) {
+			return false;
+		}
+
+		const pool = builder.typeField(read, TY_DATA0);
+
+		for (let i = 0; i < builder.poolCount(pool); i++) {
+			const part = this.#aliasedType(builder.poolItem(pool, i));
+
+			if (
+				part >= TYPE_INTRINSIC_COUNT &&
+				(builder.typeField(part, TY_FLAGS) &
+					(TYF_TYPE_PARAMETER | TYF_UNION | TYF_INTERSECTION)) !==
+					0
+			) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * What an indexed access type reads, from the two types it names.
+	 * @param object The object type's ID.
+	 * @param index The key type's ID.
+	 * @param node The node index a union made here came from, or 0.
+	 * @returns The type ID, `TYPE_NONE` when the read is not settled.
+	 */
+	#indexedRead(object: number, index: number, node: number): number {
+		const builder = this.#builder;
+
+		if (object === TYPE_NONE || index === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
 		const key = this.#aliasedType(index);
 		const flags = builder.typeField(key, TY_FLAGS);
 
@@ -27521,6 +27782,33 @@ export class TypesWalker {
 				: this.#intersection(parts, 0, false);
 		}
 
+		// An indexed access still names the two types it reads.
+		if ((shape & (TYS_INDEXED | TYS_REFERENCE)) === TYS_INDEXED) {
+			const object = this.#importType(
+				source,
+				reader.typeField(id, TY_DATA0),
+				depth - 1,
+			);
+			const index = this.#importType(
+				source,
+				reader.typeField(id, TY_DATA1),
+				depth - 1,
+			);
+
+			return object === TYPE_NONE || index === TYPE_NONE
+				? this.#opaque()
+				: builder.addType(
+						TYF_UNKNOWN,
+						TYS_DEFERRED | TYS_INDEXED,
+						0,
+						object,
+						index,
+						0,
+						0,
+						0,
+					);
+		}
+
 		// A mapped type is still one here, and still nothing more.
 		if ((shape & (TYS_MAPPED | TYS_REFERENCE)) === TYS_MAPPED) {
 			return builder.internType(
@@ -35326,6 +35614,381 @@ export class TypesWalker {
 	}
 
 	/**
+	 * Whether an argument could say what a type parameter is, were it
+	 * matched against a type: whether the type holds the parameter
+	 * anywhere a value's type is compared with it. An indexed access type
+	 * read by the parameter is no such place, and neither is a class or
+	 * an interface named without arguments. A type the walk does not
+	 * model might be one.
+	 * @param type The type ID, or `TYPE_NONE`.
+	 * @param parameter The type parameter's type ID.
+	 * @param depth How many types inside one another remain to read.
+	 * @returns `false` only when it is certain none could.
+	 */
+	#mayHold(type: number, parameter: number, depth: number): boolean {
+		if (type === parameter) {
+			return true;
+		}
+
+		if (type < TYPE_INTRINSIC_COUNT) {
+			return false;
+		}
+
+		// A type that names no parameter at all holds none, however deep.
+		if (this.#isParameterFree(type)) {
+			return false;
+		}
+
+		if (depth === 0) {
+			return true;
+		}
+
+		const builder = this.#builder;
+		const flags = builder.typeField(type, TY_FLAGS);
+		const shape = builder.typeField(type, TY_SHAPE);
+		const pool = builder.typeField(type, TY_DATA0);
+
+		if (
+			flags === TYF_TYPE_PARAMETER ||
+			(flags &
+				(TYF_STRING_LITERAL |
+					TYF_NUMBER_LITERAL |
+					TYF_BIGINT_LITERAL |
+					TYF_BOOLEAN_LITERAL)) !==
+				0 ||
+			(shape & (TYS_INDEXED | TYS_REFERENCE)) === TYS_INDEXED
+		) {
+			return (flags & (TYF_UNION | TYF_INTERSECTION)) !== 0
+				? this.#anyHolds(pool, 0, parameter, depth - 1)
+				: false;
+		}
+
+		if ((flags & (TYF_UNION | TYF_INTERSECTION)) !== 0) {
+			return this.#anyHolds(pool, 0, parameter, depth - 1);
+		}
+
+		if ((shape & TYS_REFERENCE) !== 0) {
+			if (pool === 0) {
+				return false;
+			}
+
+			// An alias is what its arguments make of it, where known.
+			const whole =
+				(shape & TYS_ARRAY) === 0
+					? builder.typeField(type, TY_DATA1)
+					: TYPE_NONE;
+
+			if (whole !== TYPE_NONE) {
+				return this.#mayHold(whole, parameter, depth - 1);
+			}
+
+			// So is one brought in from another file, made here.
+			const made = this.#madeOf(type);
+
+			return made !== TYPE_NONE
+				? this.#mayHold(made, parameter, depth - 1)
+				: this.#anyHolds(pool, 0, parameter, depth - 1);
+		}
+
+		if ((shape & TYS_TUPLE) !== 0) {
+			return this.#anyHolds(pool, 0, parameter, depth - 1);
+		}
+
+		if (
+			(shape & (TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED)) ===
+			TYS_FUNCTION
+		) {
+			return (
+				this.#anyHolds(pool, 0, parameter, depth - 1) ||
+				this.#mayHold(
+					builder.typeField(type, TY_DATA1),
+					parameter,
+					depth - 1,
+				)
+			);
+		}
+
+		if (
+			flags === TYF_OBJECT &&
+			(shape & ~(TYS_INEXACT | TYS_READONLY)) === TYS_ANONYMOUS &&
+			builder.callSignature(type) === 0 &&
+			builder.constructSignature(type) === 0 &&
+			builder.poolCount(builder.extraMembers(type)) === 0
+		) {
+			const first = builder.typeField(type, TY_MEMBER_FIRST);
+			const count = builder.typeField(type, TY_MEMBER_COUNT);
+
+			for (let i = 0; i < count; i++) {
+				if (
+					this.#mayHold(
+						builder.memberField(first + i, TM_TYPE),
+						parameter,
+						depth - 1,
+					)
+				) {
+					return true;
+				}
+			}
+
+			return false;
+		}
+
+		// A class or an interface itself names no parameter of a call.
+		return !(
+			flags === TYF_OBJECT &&
+			(shape & (TYS_CLASS | TYS_INTERFACE)) !== 0 &&
+			(shape & TYS_DEFERRED) === 0
+		);
+	}
+
+	/**
+	 * What the arguments of a reference make of the generic alias it
+	 * names, for a reference that does not record it: one brought in
+	 * from another buffer.
+	 * @param type The reference's type ID.
+	 * @returns The type ID, `TYPE_NONE` when the name is no generic alias
+	 *      or its target cannot be rewritten.
+	 */
+	#madeOf(type: number): number {
+		const builder = this.#builder;
+		const symbol = builder.typeField(type, TY_SYMBOL);
+		const target =
+			symbol === 0 ? 0 : builder.symbolField(symbol - 1, SY_TARGET);
+
+		if (target === 0) {
+			return TYPE_NONE;
+		}
+
+		const pool = builder.typeField(type, TY_DATA0);
+		const args: number[] = [];
+
+		for (let i = 0; i < builder.poolCount(pool); i++) {
+			args.push(builder.poolItem(pool, i));
+		}
+
+		return this.#appliedTarget(target - 1, args);
+	}
+
+	/**
+	 * Whether any type of a pool may hold a type parameter.
+	 * @param pool The pool's ID, or 0.
+	 * @param start The first item to read.
+	 * @param parameter The type parameter's type ID.
+	 * @param depth How many types inside one another remain to read.
+	 * @returns `true` when one may.
+	 */
+	#anyHolds(
+		pool: number,
+		start: number,
+		parameter: number,
+		depth: number,
+	): boolean {
+		const builder = this.#builder;
+		const count = pool === 0 ? 0 : builder.poolCount(pool);
+
+		for (let i = start; i < count; i++) {
+			if (this.#mayHold(builder.poolItem(pool, i), parameter, depth)) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Whether a function written for a member says nothing of a type
+	 * parameter: its own parameters state no type and no default, so
+	 * they take theirs from the member, and what the member returns does
+	 * not hold the parameter.
+	 * @param value The value's node index.
+	 * @param member The type ID the member is declared as.
+	 * @param parameter The type parameter's type ID.
+	 * @returns `true` only when that is certain.
+	 */
+	#returnsApart(value: number, member: number, parameter: number): boolean {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const kind = reader.kind(value);
+
+		if (
+			kind !== N_ArrowFunctionExpression &&
+			kind !== N_FunctionExpression
+		) {
+			return false;
+		}
+
+		const params = reader.field(value, NODE_B);
+
+		for (let i = 0; i < reader.listSize(params); i++) {
+			const written = reader.listItem(params, i);
+
+			if (
+				reader.kind(written) === N_AssignmentPattern ||
+				!this.#waitsForType(written)
+			) {
+				return false;
+			}
+		}
+
+		const expected = this.#calleeType(this.#givenPart(member));
+
+		return (
+			expected !== TYPE_NONE &&
+			(builder.typeField(expected, TY_SHAPE) &
+				(TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED)) ===
+				TYS_FUNCTION &&
+			this.#ownParameters(expected).length === 0 &&
+			!this.#mayHold(
+				builder.typeField(expected, TY_DATA1),
+				parameter,
+				MEMBER_LOOKUP_DEPTH,
+			)
+		);
+	}
+
+	/**
+	 * What an object literal written as an argument says one of the
+	 * signature's own type parameters is, before the functions in it are
+	 * typed: the string or the number it writes for the member declared
+	 * as the parameter. `define({ type: "a", build(group) {} })`, where
+	 * `define<N extends string>` takes a `{ type: N }`, makes `N` an
+	 * `"a"`.
+	 *
+	 * Nothing is said unless that literal is all that bears on the
+	 * parameter: no other parameter of the signature may hold it, and
+	 * neither may any other member the literal writes. A spread, a
+	 * computed key, and a member the type does not declare leave it
+	 * unsaid, and so does a constraint the literal is not known to meet.
+	 * @param signature The signature the call goes through.
+	 * @param at The parameter's position in it.
+	 * @param literal The `ObjectExpression` node's index.
+	 * @param parameter The type parameter's type ID.
+	 * @returns The type ID, `TYPE_NONE` when nothing is said.
+	 */
+	#writtenValue(
+		signature: number,
+		at: number,
+		literal: number,
+		parameter: number,
+	): number {
+		const reader = this.#reader;
+		const builder = this.#builder;
+
+		if (parameter === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		const pool = builder.typeField(signature, TY_DATA0);
+
+		for (let i = 0; i < builder.poolCount(pool); i++) {
+			if (
+				i !== at &&
+				this.#mayHold(
+					builder.poolItem(pool, i),
+					parameter,
+					MEMBER_LOOKUP_DEPTH,
+				)
+			) {
+				return TYPE_NONE;
+			}
+		}
+
+		const given = this.#givenPart(builder.poolItem(pool, at));
+
+		if (given === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		const list = reader.field(literal, NODE_A);
+		const size = reader.listSize(list);
+		let found = TYPE_NONE;
+
+		for (let i = 0; i < size; i++) {
+			const property = reader.listItem(list, i);
+
+			if (
+				reader.kind(property) !== N_Property ||
+				(reader.flags(property) & NF_COMPUTED) !== 0
+			) {
+				return TYPE_NONE;
+			}
+
+			const key = reader.field(property, NODE_A);
+			const keyKind = reader.kind(key);
+
+			if (keyKind !== N_Identifier && keyKind !== N_Literal) {
+				return TYPE_NONE;
+			}
+
+			const member = this.#memberType(
+				given,
+				this.#keyName(key),
+				MEMBER_LOOKUP_DEPTH,
+			);
+
+			if (member === TYPE_NONE) {
+				return TYPE_NONE;
+			}
+
+			if (!this.#mayHold(member, parameter, MEMBER_LOOKUP_DEPTH)) {
+				continue;
+			}
+
+			const value = reader.field(property, NODE_B);
+
+			// A function says something only through what it returns.
+			if (this.#returnsApart(value, member, parameter)) {
+				continue;
+			}
+
+			const subtype =
+				reader.kind(value) === N_Literal
+					? reader.field(value, NODE_A)
+					: -1;
+
+			// Only the parameter itself, given a string or a number.
+			if (
+				this.#givenPart(member) !== parameter ||
+				(subtype !== LIT_STRING && subtype !== LIT_NUMBER)
+			) {
+				return TYPE_NONE;
+			}
+
+			const written = this.#literalValueType(value);
+
+			if (found !== TYPE_NONE && found !== written) {
+				return TYPE_NONE;
+			}
+
+			found = written;
+		}
+
+		if (found === TYPE_NONE) {
+			return TYPE_NONE;
+		}
+
+		const constraint = builder.typeField(parameter, TY_DATA0);
+
+		// With nothing to hold it to, a literal is the type it widens to.
+		if (constraint === TYPE_NONE) {
+			return this.#widen(found);
+		}
+
+		const base = this.#widen(found);
+		const parts = this.#constituents(this.#aliasedType(constraint));
+
+		for (let i = 0; i < parts.length; i++) {
+			const part = this.#aliasedType(parts[i]);
+
+			if (part === found || part === base) {
+				return found;
+			}
+		}
+
+		return TYPE_NONE;
+	}
+
+	/**
 	 * Gives the functions in an object literal written as an argument
 	 * their parameters' types from the parameter the literal is passed
 	 * to. The signature's own type parameters are what the call writes
@@ -35373,6 +36036,37 @@ export class TypesWalker {
 
 			stated = this.#instantiate(stated, from, to, MEMBER_LOOKUP_DEPTH);
 			from = [];
+		} else if (from.length > 0) {
+			// The ones the literal's own members settle are replaced.
+			const settled: number[] = [];
+			const values: number[] = [];
+			const open: number[] = [];
+
+			for (let i = 0; i < from.length; i++) {
+				const value = this.#writtenValue(
+					signature,
+					at,
+					reader.listItem(args, index),
+					from[i],
+				);
+
+				if (value === TYPE_NONE) {
+					open.push(from[i]);
+				} else {
+					settled.push(from[i]);
+					values.push(value);
+				}
+			}
+
+			if (settled.length > 0) {
+				stated = this.#instantiate(
+					stated,
+					settled,
+					values,
+					MEMBER_LOOKUP_DEPTH,
+				);
+				from = open;
+			}
 		}
 
 		this.#giveLiteral(
@@ -36357,6 +37051,17 @@ export class TypesWalker {
 
 		if ((flags & TYF_TYPE_PARAMETER) !== 0) {
 			return true;
+		}
+
+		// An indexed access holds what either of its two types does.
+		if ((shape & (TYS_INDEXED | TYS_REFERENCE)) === TYS_INDEXED) {
+			return (
+				this.#holdsParameter(pool, depth - 1) ||
+				this.#holdsParameter(
+					builder.typeField(type, TY_DATA1),
+					depth - 1,
+				)
+			);
 		}
 
 		if ((shape & TYS_PREDICATE) !== 0) {

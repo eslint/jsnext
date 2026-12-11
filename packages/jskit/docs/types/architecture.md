@@ -868,7 +868,14 @@ template whose every placeholder is a literal type, `boolean`, or a
   so does `keyof` a class, since no record says which of its members are
   private. `T[K]` reads the key off the object
   type exactly as a computed read does, for a key that is one literal
-  type, a union of them, `string`, or `number`. `unique symbol` is a symbol type
+  type, a union of them, `string`, or `number`. With any other key — a type parameter, above all — or an object type that is itself a type parameter, which is not read as its constraint, it is a `TYS_INDEXED` record of the
+  two types, which claims nothing and is read again whenever a type
+  parameter in either is replaced: `Nodes[N]` is a member of `Nodes`
+  once `N` is a literal. The key is replaced first and read off the
+  object as written, so an object with a thousand members is not
+  rewritten to read one. An alias that is such a read, or is one of
+  its own parameters, declares no member of its own, and a member is
+  read off what its arguments make it. `unique symbol` is a symbol type
   of its declaration's own. So is a `const` initialized with a call of the global
   `Symbol` or `Symbol.for`, as the checker reads one. Either is a plain
   `symbol` wherever else it is kept: in another name, `const` or not,
@@ -962,8 +969,8 @@ T`, `id<string>("a")` is `string`. A parameter the call writes no
     only when the argument _is_ a literal expression, and any other leaves
     the type parameter unknown. Whenever a type parameter the return type
     mentions is left unknown, the call records nothing: it never returns
-    the callee's own type parameter. A return type left unevaluated,
-    `T[K]`, is not read into and is returned as written.
+    the callee's own type parameter. A return type that is an indexed
+    access, `T[K]`, is read once both are known.
 
     A signature read from another buffer has no parameter list to read,
     and is matched by its [parameter markers](#what-the-record-does-not-hold)
@@ -1065,10 +1072,26 @@ T`, `id<string>("a")` is `string`. A parameter the call writes no
     passed to, where the call goes through one signature. That
     signature's own type parameters are what the call writes them as,
     and otherwise are not settled when the literal is read, so a
-    parameter whose type mentions one is given no type:
-    `define({ type: "a", build(group) {} })` leaves `group` unknown
-    where `build` takes a `N[]`. Through overloads, and past a rest
-    parameter, the literal is read as it was before.
+    parameter whose type mentions one is given no type. Through
+    overloads, and past a rest parameter, the literal is read as it was
+    before.
+
+    **The literal's own members settle a type parameter first,** as the
+    checker's do before it types the functions beside them:
+    `define({ type: "a", build(group) {} })`, where
+    `define<N extends string>` takes a `{ type: N }`, makes `N` an
+    `"a"`, and `group` what `build` takes of one. Only a string or a
+    number written for a member declared as the parameter itself says
+    so, and only when nothing else bears on the parameter: no other
+    parameter of the signature may hold it, and neither may any other
+    member the literal writes — but a function whose own parameters
+    state no type and no default says something only through what it
+    returns, and an indexed access type read by the parameter,
+    `Nodes[N]`, is nothing an argument is matched against. A spread, a
+    computed key, and a member the type does not declare leave the
+    parameter unsaid. The literal stays one where the parameter's
+    constraint is its primitive or holds it, is widened where there is
+    no constraint, and says nothing under any other constraint.
 
     A default of a parameter and an element of an array literal are not
     read this way.
@@ -2356,6 +2379,8 @@ stays a name:
   this buffer as they were in that one. One named `this` is the `this` type
   of its class or interface, and is replaced by the type a member was read
   through, as a `this` type the file declares is;
+- an indexed access type left unread becomes one here, of the same two
+  types brought in;
 - anything else — a conditional or a mapped type — becomes a record that
   claims nothing, and a mapped type's stays marked `TYS_MAPPED`.
 
@@ -3840,7 +3865,10 @@ working as designed.
    settle](#expressions): they say where they came from and claim nothing. A mapped type's
    record is marked `TYS_MAPPED` as well, which says one thing about
    what it is not: it has no call and no construct signature, so a call
-   through an intersection can read past it. `typeToString()`
+   through an intersection can read past it. An indexed access type's
+   is marked `TYS_INDEXED` and holds the object type in `TY_DATA0` and
+   the key type in `TY_DATA1`, so the read can be made when a type
+   parameter is replaced. `typeToString()`
    renders one as the text at `TY_NODE`, which is the only thing known
    about it. `readonly` is
    the one type operator that is modeled, because it computes nothing:

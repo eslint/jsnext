@@ -391,3 +391,140 @@ const plain = { on(e) { e; } };`),
 		]);
 	});
 });
+
+describe("a type parameter an object literal's own member settles", () => {
+	const nodes = `type Nodes = { accent: { type: "accent"; label: string; base: number }; op: { type: "op"; lim: boolean } };
+type Kind = keyof Nodes;
+type NodeOf<T extends Kind> = Nodes[T];
+type Build<N extends Kind> = (group: NodeOf<N>, options: number) => string;
+type Handle<N extends Kind> = (context: Date, args: string[]) => NodeOf<"op"> | NodeOf<N>;
+type Spec<N extends Kind> = { type: N; names: string[]; handler?: Handle<N> | null; build?: Build<N> };
+declare function define<N extends Kind>(spec: Spec<N>): void;
+`;
+	const edges = `declare function wide<N>(spec: { type: N; cb: (x: N) => void }): void;
+declare function str<N extends string>(spec: { type: N; cb: (x: N[]) => void }): void;
+declare function num<N extends number>(spec: { type: N; cb: (x: N) => void }): void;
+declare function two<N extends string>(spec: { type: N; again: N; cb: (x: N) => void }): void;
+declare function made<N extends string>(spec: { type: N; make: () => N; cb: (x: N) => void }): void;
+declare function named<N extends string>(name: N, spec: { type: N; cb: (x: N) => void }): void;
+declare function held<N extends "a" | "b">(spec: { type: N; cb: (x: N) => void }): void;
+declare function back<N extends string>(spec: { type: N; cb: (x: N) => N }): void;
+declare function pair<N extends string, M>(spec: { type: N; m: M; cb: (x: N, y: M) => void }): void;
+`;
+
+	it("is what the literal writes for the member declared as it", () => {
+		expect(
+			statements(`${nodes}define({ type: "accent", names: [], build(group, options) { group.label; group.base; options; return ""; } });
+define({ type: "op", names: [], handler: null, build: group => { group.lim; return ""; } });
+define({ type: "op", names: [], handler(context, args) { context; args; return { type: "op", lim: true }; }, build(group) { group.lim; return ""; } });`),
+		).toEqual([
+			"group.label: string",
+			"group.base: number",
+			"options: number",
+			"group.lim: boolean",
+			"context: Date",
+			"args: string[]",
+			"group.lim: boolean",
+		]);
+	});
+
+	it("is a literal where the constraint holds one, and is widened where there is none", () => {
+		expect(
+			statements(`${edges}wide({ type: "a", cb(x) { x; } });
+wide({ type: 1, cb: x => { x; } });
+str({ type: "a", cb(x) { x; } });
+num({ type: 3, cb(x) { x; } });
+held({ type: "a", cb(x) { x; } });
+two({ type: "a", again: "a", cb(x) { x; } });
+pair({ type: "a", m: 1, cb(x, y) { x; y; } });`),
+		).toEqual([
+			"x: string",
+			"x: number",
+			'x: "a"[]',
+			"x: 3",
+			'x: "a"',
+			'x: "a"',
+			'x: "a"',
+			"y: number",
+		]);
+	});
+
+	it("is left unsaid where anything else bears on it", () => {
+		expect(
+			statements(`${edges}two({ type: "a", again: "b", cb(x) { x; } });
+made({ type: "a", make: () => "b", cb(x) { x; } });
+named("q", { type: "a", cb(x) { x; } });
+held({ type: "c" as any, cb(x) { x; } });
+back({ type: "a", cb(x) { x; return "b"; } });
+const k = "a";
+str({ type: k, cb(x) { x; } });
+const sp = { type: "b" as const };
+str({ type: "a", ...sp, cb(x) { x; } });
+str({ ["type"]: "a", cb(x) { x; } });
+str({ type: \`a\`, cb(x) { x; } });`),
+		).toEqual([
+			"x: unknown",
+			"x: unknown",
+			"x: unknown",
+			"x: unknown",
+			"x: unknown",
+			"x: unknown",
+			"x: unknown",
+			"x: unknown",
+			"x: unknown",
+		]);
+	});
+});
+
+describe("an indexed access type read by a type parameter", () => {
+	const table = `type Table = { a: number; b: string; d: Date };
+type At<K extends keyof Table> = Table[K];
+type Id<T> = T;
+type Elem<T extends unknown[]> = T[number];
+`;
+
+	it("is read once the parameter is replaced", () => {
+		expect(
+			statements(`${table}declare const at: At<"b">;
+at.length;
+declare const d: At<"d">;
+d.getTime();
+declare const e: Elem<Date[]>;
+e.getTime();
+declare function prop<K extends keyof Table>(k: K): Table[K];
+prop("a");
+prop("d");
+const on: (v: At<"d">) => void = v => { v.getTime(); };`),
+		).toEqual([
+			"at.length: number",
+			"d.getTime(): number",
+			"e.getTime(): number",
+			'prop("a"): number',
+			'prop("d"): Date',
+			"v.getTime(): number",
+		]);
+	});
+
+	it("reads a member through an alias that is its own parameter", () => {
+		expect(
+			statements(`${table}declare const a: Id<{ label: string }>;
+a.label;
+declare const b: Id<Date>;
+b.getTime();
+declare const c: Id<string[]>;
+c.length;`),
+		).toEqual([
+			"a.label: string",
+			"b.getTime(): number",
+			"c.length: number",
+		]);
+	});
+
+	it("stays unread while the parameter is one", () => {
+		expect(
+			statements(
+				`${table}function inner<K extends keyof Table>(k: K, v: At<K>, w: Table[K]) { v; w; }`,
+			),
+		).toEqual(["v: At<K>", "w: Table[K]"]);
+	});
+});

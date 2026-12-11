@@ -1102,6 +1102,9 @@ pub struct TypesWalker<'a, 'b> {
     /// which is what stops an alias that names itself.
     applied_aliases: HashMap<(u32, Vec<u32>), u32>,
 
+    /// Whether each type asked names no type parameter, by type ID.
+    parameter_free: HashMap<u32, bool>,
+
     /// How many generic aliases are being applied, one inside another.
     applying: u32,
 
@@ -1795,6 +1798,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             templates: HashMap::new(),
             applied_memo: HashMap::new(),
             applied_aliases: HashMap::new(),
+            parameter_free: HashMap::new(),
             applying: 0,
             construct_signatures: HashMap::new(),
             new_signatures: HashMap::new(),
@@ -8373,6 +8377,60 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 .add_type(flags, shape, symbol, pool, next, 0, 0, 0);
         }
 
+        // An indexed access is read again, with what it names replaced.
+        if (shape & (TYS_INDEXED | TYS_REFERENCE)) == TYS_INDEXED {
+            let index = self.builder.type_field(type_id, TY_DATA1);
+            let next_index = self.instantiate(index, from, to, depth - 1);
+
+            if next_index == TYPE_NONE {
+                return TYPE_NONE;
+            }
+
+            // A key that is now known is read off the object as written,
+            // and what it reads is rewritten: the same type, without
+            // rewriting every member the object has.
+            if next_index != index && !self.is_parameter_at_top(pool) {
+                let early = self.indexed_read(pool, next_index, 0);
+
+                if early != TYPE_NONE {
+                    return self.instantiate(early, from, to, depth - 1);
+                }
+            }
+
+            // An object that names no type parameter is itself, however deep.
+            let next_object = if self.is_parameter_free(pool) {
+                pool
+            } else {
+                self.instantiate(pool, from, to, depth - 1)
+            };
+
+            if next_object == pool && next_index == index {
+                return type_id;
+            }
+
+            if next_object == TYPE_NONE {
+                return TYPE_NONE;
+            }
+
+            let found = self.indexed_read(next_object, next_index, 0);
+
+            // No node: the text written there names what was replaced.
+            return if found == TYPE_NONE {
+                self.builder.add_type(
+                    TYF_UNKNOWN,
+                    TYS_DEFERRED | TYS_INDEXED,
+                    0,
+                    next_object,
+                    next_index,
+                    0,
+                    0,
+                    0,
+                )
+            } else {
+                found
+            };
+        }
+
         // A function's pool is its parameters, or its signatures.
         let callable = (shape & (TYS_FUNCTION | TYS_CONSTRUCTOR)) == TYS_FUNCTION;
 
@@ -9319,8 +9377,26 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             let declared = self.builder.declared_type(target - 1);
             let found = self.member_type(declared, name, depth - 1);
+            let member = self.applied(type_id, target - 1, found);
 
-            return self.applied(type_id, target - 1, found);
+            // An alias that is one of its own parameters, or a read by
+            // one, declares no member: what its arguments make it does.
+            if member == TYPE_NONE
+                && shape == TYS_REFERENCE
+                && self.builder.type_field(type_id, TY_DATA0) != 0
+                && self.is_parameter_read(self.builder.declared_type(target - 1))
+            {
+                let recorded = self.builder.type_field(type_id, TY_DATA1);
+                let whole = if recorded == TYPE_NONE {
+                    self.made_of(type_id)
+                } else {
+                    recorded
+                };
+
+                return self.member_type(whole, name, depth - 1);
+            }
+
+            return member;
         }
 
         if (shape & TYS_TUPLE) != 0 {
@@ -10844,15 +10920,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 }
             }
 
-            N_TS_INDEXED_ACCESS_TYPE => {
-                let found = self.indexed_access_type(node);
-
-                if found == TYPE_NONE {
-                    self.deferred(node)
-                } else {
-                    found
-                }
-            }
+            N_TS_INDEXED_ACCESS_TYPE => self.indexed_access_type(node),
 
             // Not modeled, but known for a type nothing calls.
             N_TS_MAPPED_TYPE => {
@@ -10989,12 +11057,170 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
     /// The type an indexed access type denotes, `T[K]`: what reading the
     /// key off the object type gives, for a key that is one literal type, a
-    /// union of them, `string`, or `number`. `TYPE_NONE` when the read is
-    /// not settled here.
+    /// union of them, `string`, or `number`. A record of the two types
+    /// when the read is not settled here.
     fn indexed_access_type(&mut self, node: u32) -> u32 {
         let object = self.convert(self.ast.field(node, NODE_A));
         let index = self.convert(self.ast.field(node, NODE_B));
-        let shape = self.builder.type_field(object, TY_SHAPE);
+
+        // A type parameter is not read as its constraint: it will be replaced.
+        let found = if self.is_parameter_at_top(object) {
+            TYPE_NONE
+        } else {
+            self.indexed_read(object, index, node)
+        };
+
+        if found != TYPE_NONE {
+            return found;
+        }
+
+        let handle = self.handle(node);
+
+        self.builder.add_type(
+            TYF_UNKNOWN,
+            TYS_DEFERRED | TYS_INDEXED,
+            0,
+            object,
+            index,
+            0,
+            0,
+            handle,
+        )
+    }
+
+    /// Whether a type is a type parameter, or an indexed access type left
+    /// unread: what an alias declares when its arguments alone say what
+    /// it is.
+    fn is_parameter_read(&self, type_id: u32) -> bool {
+        type_id >= TYPE_INTRINSIC_COUNT
+            && (self.builder.type_field(type_id, TY_FLAGS) == TYF_TYPE_PARAMETER
+                || (self.builder.type_field(type_id, TY_SHAPE) & (TYS_INDEXED | TYS_REFERENCE))
+                    == TYS_INDEXED)
+    }
+
+    /// Whether replacing type parameters leaves a type as it is, however
+    /// deep it is read: whether it names none in any place
+    /// `instantiate()` reads into. Every type it is made of is followed,
+    /// each once. A function is not followed, and is taken to name one.
+    fn is_parameter_free(&mut self, type_id: u32) -> bool {
+        if let Some(&known) = self.parameter_free.get(&type_id) {
+            return known;
+        }
+
+        let builder = &self.builder;
+        let mut seen: HashSet<u32> = HashSet::new();
+        let mut pending: Vec<u32> = vec![type_id];
+        let mut free = true;
+
+        while free {
+            let Some(at) = pending.pop() else {
+                break;
+            };
+
+            if at < TYPE_INTRINSIC_COUNT || !seen.insert(at) {
+                continue;
+            }
+
+            let flags = builder.type_field(at, TY_FLAGS);
+            let shape = builder.type_field(at, TY_SHAPE);
+            let pool = builder.type_field(at, TY_DATA0);
+
+            if flags == TYF_TYPE_PARAMETER
+                || (shape & (TYS_PREDICATE | TYS_FUNCTION | TYS_CONSTRUCTOR)) != 0
+            {
+                free = false;
+                continue;
+            }
+
+            if (flags & (TYF_UNION | TYF_INTERSECTION)) != 0
+                || (shape & (TYS_REFERENCE | TYS_TUPLE)) != 0
+            {
+                if pool != 0 {
+                    for i in 0..builder.pool_count(pool) {
+                        pending.push(builder.pool_item(pool, i));
+                    }
+                }
+
+                continue;
+            }
+
+            if (shape & (TYS_INDEXED | TYS_REFERENCE)) == TYS_INDEXED {
+                pending.push(pool);
+                pending.push(builder.type_field(at, TY_DATA1));
+                continue;
+            }
+
+            // Nothing else is read into but an object type's members.
+            if (shape & TYS_ANONYMOUS) == 0 || (flags & TYF_OBJECT) == 0 {
+                continue;
+            }
+
+            if builder.call_signature(at) != 0
+                || builder.construct_signature(at) != 0
+                || builder.pool_count(builder.extra_members(at)) != 0
+            {
+                free = false;
+                continue;
+            }
+
+            let first = builder.type_field(at, TY_MEMBER_FIRST);
+            let count = builder.type_field(at, TY_MEMBER_COUNT);
+
+            for i in 0..count {
+                pending.push(builder.member_field(first + i, TM_TYPE));
+            }
+        }
+
+        self.parameter_free.insert(type_id, free);
+
+        free
+    }
+
+    /// Whether a type is a type parameter, or a union or an intersection
+    /// with one among its constituents: a type whose members are not its
+    /// own until the parameter is replaced. `true` too for a union or an
+    /// intersection inside another.
+    fn is_parameter_at_top(&self, type_id: u32) -> bool {
+        let read = self.aliased_type(type_id);
+
+        if read < TYPE_INTRINSIC_COUNT {
+            return false;
+        }
+
+        let flags = self.builder.type_field(read, TY_FLAGS);
+
+        if flags == TYF_TYPE_PARAMETER {
+            return true;
+        }
+
+        if (flags & (TYF_UNION | TYF_INTERSECTION)) == 0 {
+            return false;
+        }
+
+        let pool = self.builder.type_field(read, TY_DATA0);
+
+        for i in 0..self.builder.pool_count(pool) {
+            let part = self.aliased_type(self.builder.pool_item(pool, i));
+
+            if part >= TYPE_INTRINSIC_COUNT
+                && (self.builder.type_field(part, TY_FLAGS)
+                    & (TYF_TYPE_PARAMETER | TYF_UNION | TYF_INTERSECTION))
+                    != 0
+            {
+                return true;
+            }
+        }
+
+        false
+    }
+
+    /// What an indexed access type reads, from the two types it names.
+    /// `node` is where a union made here came from, or 0. `TYPE_NONE`
+    /// when the read is not settled.
+    fn indexed_read(&mut self, object: u32, index: u32, node: u32) -> u32 {
+        if object == TYPE_NONE || index == TYPE_NONE {
+            return TYPE_NONE;
+        }
 
         let key = self.aliased_type(index);
         let flags = self.builder.type_field(key, TY_FLAGS);
@@ -23887,6 +24113,27 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             };
         }
 
+        // An indexed access still names the two types it reads.
+        if (shape & (TYS_INDEXED | TYS_REFERENCE)) == TYS_INDEXED {
+            let object = self.import_type(source, types.type_field(id, TY_DATA0), depth - 1);
+            let index = self.import_type(source, types.type_field(id, TY_DATA1), depth - 1);
+
+            return if object == TYPE_NONE || index == TYPE_NONE {
+                self.opaque()
+            } else {
+                self.builder.add_type(
+                    TYF_UNKNOWN,
+                    TYS_DEFERRED | TYS_INDEXED,
+                    0,
+                    object,
+                    index,
+                    0,
+                    0,
+                    0,
+                )
+            };
+        }
+
         // A mapped type is still one here, and still nothing more.
         if (shape & (TYS_MAPPED | TYS_REFERENCE)) == TYS_MAPPED {
             return self
@@ -30281,6 +30528,319 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
     }
 
+    /// Whether an argument could say what a type parameter is, were it
+    /// matched against a type: whether the type holds the parameter
+    /// anywhere a value's type is compared with it. An indexed access type
+    /// read by the parameter is no such place, and neither is a class or
+    /// an interface named without arguments. A type the walk does not
+    /// model might be one. `false` only when it is certain none could.
+    fn may_hold(&mut self, type_id: u32, parameter: u32, depth: u32) -> bool {
+        if type_id == parameter {
+            return true;
+        }
+
+        if type_id < TYPE_INTRINSIC_COUNT {
+            return false;
+        }
+
+        // A type that names no parameter at all holds none, however deep.
+        if self.is_parameter_free(type_id) {
+            return false;
+        }
+
+        if depth == 0 {
+            return true;
+        }
+
+        let flags = self.builder.type_field(type_id, TY_FLAGS);
+        let shape = self.builder.type_field(type_id, TY_SHAPE);
+        let pool = self.builder.type_field(type_id, TY_DATA0);
+
+        if flags == TYF_TYPE_PARAMETER
+            || (flags
+                & (TYF_STRING_LITERAL
+                    | TYF_NUMBER_LITERAL
+                    | TYF_BIGINT_LITERAL
+                    | TYF_BOOLEAN_LITERAL))
+                != 0
+            || (shape & (TYS_INDEXED | TYS_REFERENCE)) == TYS_INDEXED
+        {
+            return (flags & (TYF_UNION | TYF_INTERSECTION)) != 0
+                && self.any_holds(pool, 0, parameter, depth - 1);
+        }
+
+        if (flags & (TYF_UNION | TYF_INTERSECTION)) != 0 {
+            return self.any_holds(pool, 0, parameter, depth - 1);
+        }
+
+        if (shape & TYS_REFERENCE) != 0 {
+            if pool == 0 {
+                return false;
+            }
+
+            // An alias is what its arguments make of it, where known.
+            let whole = if (shape & TYS_ARRAY) == 0 {
+                self.builder.type_field(type_id, TY_DATA1)
+            } else {
+                TYPE_NONE
+            };
+
+            if whole != TYPE_NONE {
+                return self.may_hold(whole, parameter, depth - 1);
+            }
+
+            // So is one brought in from another file, made here.
+            let made = self.made_of(type_id);
+
+            return if made != TYPE_NONE {
+                self.may_hold(made, parameter, depth - 1)
+            } else {
+                self.any_holds(pool, 0, parameter, depth - 1)
+            };
+        }
+
+        if (shape & TYS_TUPLE) != 0 {
+            return self.any_holds(pool, 0, parameter, depth - 1);
+        }
+
+        if (shape & (TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED)) == TYS_FUNCTION {
+            let returns = self.builder.type_field(type_id, TY_DATA1);
+
+            return self.any_holds(pool, 0, parameter, depth - 1)
+                || self.may_hold(returns, parameter, depth - 1);
+        }
+
+        if flags == TYF_OBJECT
+            && (shape & !(TYS_INEXACT | TYS_READONLY)) == TYS_ANONYMOUS
+            && self.builder.call_signature(type_id) == 0
+            && self.builder.construct_signature(type_id) == 0
+            && self.builder.pool_count(self.builder.extra_members(type_id)) == 0
+        {
+            let first = self.builder.type_field(type_id, TY_MEMBER_FIRST);
+            let count = self.builder.type_field(type_id, TY_MEMBER_COUNT);
+
+            for i in 0..count {
+                let member = self.builder.member_field(first + i, TM_TYPE);
+
+                if self.may_hold(member, parameter, depth - 1) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        // A class or an interface itself names no parameter of a call.
+        !(flags == TYF_OBJECT
+            && (shape & (TYS_CLASS | TYS_INTERFACE)) != 0
+            && (shape & TYS_DEFERRED) == 0)
+    }
+
+    /// What the arguments of a reference make of the generic alias it
+    /// names, for a reference that does not record it: one brought in
+    /// from another buffer. `TYPE_NONE` when the name is no generic alias
+    /// or its target cannot be rewritten.
+    fn made_of(&mut self, type_id: u32) -> u32 {
+        let symbol = self.builder.type_field(type_id, TY_SYMBOL);
+        let target = if symbol == 0 {
+            0
+        } else {
+            self.builder.symbol_field(symbol - 1, SY_TARGET)
+        };
+
+        if target == 0 {
+            return TYPE_NONE;
+        }
+
+        let pool = self.builder.type_field(type_id, TY_DATA0);
+        let args: Vec<u32> = (0..self.builder.pool_count(pool))
+            .map(|i| self.builder.pool_item(pool, i))
+            .collect();
+
+        self.applied_target(target - 1, &args)
+    }
+
+    /// Whether any type of a pool, from `start` on, may hold a type
+    /// parameter.
+    fn any_holds(&mut self, pool: u32, start: u32, parameter: u32, depth: u32) -> bool {
+        let count = if pool == 0 {
+            0
+        } else {
+            self.builder.pool_count(pool)
+        };
+
+        for i in start..count {
+            let item = self.builder.pool_item(pool, i);
+
+            if self.may_hold(item, parameter, depth) {
+                return true;
+            }
+        }
+
+        false
+    }
+
+    /// Whether a function written for a member says nothing of a type
+    /// parameter: its own parameters state no type and no default, so
+    /// they take theirs from the member, and what the member returns does
+    /// not hold the parameter. `true` only when that is certain.
+    fn returns_apart(&mut self, value: u32, member: u32, parameter: u32) -> bool {
+        let ast = self.ast;
+        let kind = ast.kind(value);
+
+        if kind != N_ARROW_FUNCTION_EXPRESSION && kind != N_FUNCTION_EXPRESSION {
+            return false;
+        }
+
+        let params = ast.field(value, NODE_B);
+
+        for i in 0..ast.raw_list_size(params) {
+            let written = ast.raw_list_item(params, i);
+
+            if ast.kind(written) == N_ASSIGNMENT_PATTERN || !self.waits_for_type(written) {
+                return false;
+            }
+        }
+
+        let given = self.given_part(member);
+        let expected = self.callee_type(given);
+
+        if expected == TYPE_NONE
+            || (self.builder.type_field(expected, TY_SHAPE)
+                & (TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED))
+                != TYS_FUNCTION
+            || !self.own_parameters(expected).is_empty()
+        {
+            return false;
+        }
+
+        let returns = self.builder.type_field(expected, TY_DATA1);
+
+        !self.may_hold(returns, parameter, MEMBER_LOOKUP_DEPTH)
+    }
+
+    /// What an object literal written as an argument says one of the
+    /// signature's own type parameters is, before the functions in it are
+    /// typed: the string or the number it writes for the member declared
+    /// as the parameter. `define({ type: "a", build(group) {} })`, where
+    /// `define<N extends string>` takes a `{ type: N }`, makes `N` an
+    /// `"a"`.
+    ///
+    /// Nothing is said unless that literal is all that bears on the
+    /// parameter: no other parameter of the signature may hold it, and
+    /// neither may any other member the literal writes. A spread, a
+    /// computed key, and a member the type does not declare leave it
+    /// unsaid, and so does a constraint the literal is not known to meet.
+    fn written_value(&mut self, signature: u32, at: u32, literal: u32, parameter: u32) -> u32 {
+        let ast = self.ast;
+
+        if parameter == TYPE_NONE {
+            return TYPE_NONE;
+        }
+
+        let pool = self.builder.type_field(signature, TY_DATA0);
+
+        for i in 0..self.builder.pool_count(pool) {
+            if i == at {
+                continue;
+            }
+
+            let other = self.builder.pool_item(pool, i);
+
+            if self.may_hold(other, parameter, MEMBER_LOOKUP_DEPTH) {
+                return TYPE_NONE;
+            }
+        }
+
+        let given = self.given_part(self.builder.pool_item(pool, at));
+
+        if given == TYPE_NONE {
+            return TYPE_NONE;
+        }
+
+        let list = ast.field(literal, NODE_A);
+        let size = ast.raw_list_size(list);
+        let mut found = TYPE_NONE;
+
+        for i in 0..size {
+            let property = ast.raw_list_item(list, i);
+
+            if ast.kind(property) != N_PROPERTY || (ast.flags(property) & NF_COMPUTED) != 0 {
+                return TYPE_NONE;
+            }
+
+            let key = ast.field(property, NODE_A);
+            let key_kind = ast.kind(key);
+
+            if key_kind != N_IDENTIFIER && key_kind != N_LITERAL {
+                return TYPE_NONE;
+            }
+
+            let name = self.key_name(key);
+            let member = self.member_type(given, &name, MEMBER_LOOKUP_DEPTH);
+
+            if member == TYPE_NONE {
+                return TYPE_NONE;
+            }
+
+            if !self.may_hold(member, parameter, MEMBER_LOOKUP_DEPTH) {
+                continue;
+            }
+
+            let value = ast.field(property, NODE_B);
+
+            // A function says something only through what it returns.
+            if self.returns_apart(value, member, parameter) {
+                continue;
+            }
+
+            let subtype = if ast.kind(value) == N_LITERAL {
+                ast.field(value, NODE_A)
+            } else {
+                u32::MAX
+            };
+
+            // Only the parameter itself, given a string or a number.
+            if self.given_part(member) != parameter
+                || (subtype != LIT_STRING && subtype != LIT_NUMBER)
+            {
+                return TYPE_NONE;
+            }
+
+            let written = self.literal_value_type(value);
+
+            if found != TYPE_NONE && found != written {
+                return TYPE_NONE;
+            }
+
+            found = written;
+        }
+
+        if found == TYPE_NONE {
+            return TYPE_NONE;
+        }
+
+        let constraint = self.builder.type_field(parameter, TY_DATA0);
+
+        // With nothing to hold it to, a literal is the type it widens to.
+        if constraint == TYPE_NONE {
+            return self.widen(found);
+        }
+
+        let base = self.widen(found);
+        let parts = self.constituents(self.aliased_type(constraint));
+
+        for part in parts {
+            let part = self.aliased_type(part);
+
+            if part == found || part == base {
+                return found;
+            }
+        }
+
+        TYPE_NONE
+    }
+
     /// Gives the functions in an object literal written as an argument
     /// their parameters' types from the parameter the literal is passed
     /// to. The signature's own type parameters are what the call writes
@@ -30322,6 +30882,28 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             stated = self.instantiate(stated, &from, &to, MEMBER_LOOKUP_DEPTH);
             from = Vec::new();
+        } else if !from.is_empty() {
+            // The ones the literal's own members settle are replaced.
+            let mut settled: Vec<u32> = Vec::new();
+            let mut values: Vec<u32> = Vec::new();
+            let mut open: Vec<u32> = Vec::new();
+
+            for &parameter in &from {
+                let value =
+                    self.written_value(signature, at, ast.raw_list_item(args, index), parameter);
+
+                if value == TYPE_NONE {
+                    open.push(parameter);
+                } else {
+                    settled.push(parameter);
+                    values.push(value);
+                }
+            }
+
+            if !settled.is_empty() {
+                stated = self.instantiate(stated, &settled, &values, MEMBER_LOOKUP_DEPTH);
+                from = open;
+            }
         }
 
         self.give_literal(
@@ -31098,6 +31680,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         if (flags & TYF_TYPE_PARAMETER) != 0 {
             return true;
+        }
+
+        // An indexed access holds what either of its two types does.
+        if (shape & (TYS_INDEXED | TYS_REFERENCE)) == TYS_INDEXED {
+            return self.holds_parameter(pool, depth - 1)
+                || self.holds_parameter(builder.type_field(type_id, TY_DATA1), depth - 1);
         }
 
         if (shape & TYS_PREDICATE) != 0 {
