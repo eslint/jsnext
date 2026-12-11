@@ -18835,7 +18835,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     self.return_false = self.when_false.clone();
                     made
                 } else {
-                    self.give_stated(argument, self.return_context);
+                    self.give_stated(argument, self.return_context, &[]);
                     self.express(argument)
                 };
 
@@ -18984,7 +18984,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 }
 
                 // A function assigned takes what the target is declared as.
-                if operator == T_ASSIGN && self.is_written_function(value) {
+                if operator == T_ASSIGN && self.takes_stated(value) {
                     let mut stated = declared;
 
                     if ast.kind(target) == N_IDENTIFIER {
@@ -18997,7 +18997,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         };
                     }
 
-                    self.give_stated(value, stated);
+                    self.give_stated(value, stated, &[]);
                 }
 
                 let right = self.express(value);
@@ -19090,10 +19090,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     ast.kind(node) == N_TS_AS_EXPRESSION && self.is_const_assertion(asserted);
 
                 // A function asserted or checked to be a type is given it.
-                if !is_const && self.is_written_function(ast.field(node, NODE_A)) {
+                if !is_const && self.takes_stated(ast.field(node, NODE_A)) {
                     let stated = self.convert(asserted);
 
-                    self.give_stated(ast.field(node, NODE_A), stated);
+                    self.give_stated(ast.field(node, NODE_A), stated, &[]);
                 }
 
                 let inner = if is_const {
@@ -19384,7 +19384,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         if ast.field(node, NODE_D) != 0 {
                             let stated = self.annotated(ast.field(node, NODE_D));
 
-                            self.give_stated(value, stated);
+                            self.give_stated(value, stated, &[]);
                         }
 
                         let type_id = self.express(value);
@@ -19690,7 +19690,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         } else {
             // An arrow function's expression body is what it returns.
             if ast.kind(body) != N_BLOCK_STATEMENT {
-                self.give_stated(body, self.return_context);
+                self.give_stated(body, self.return_context, &[]);
             }
 
             self.express(body)
@@ -29038,6 +29038,12 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         for i in 0..size {
             let arg = ast.raw_list_item(args, i);
+
+            // The functions in a literal take what the parameter says.
+            if signature != TYPE_NONE && ast.kind(arg) == N_OBJECT_EXPRESSION {
+                self.give_argument_literal(signature, node, i);
+            }
+
             let one = if waiting.as_ref().is_some_and(|waiting| waiting[i as usize]) {
                 TYPE_NONE
             } else {
@@ -30210,19 +30216,138 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
     }
 
-    /// Whether a node is a function written as an expression.
-    fn is_written_function(&self, node: u32) -> bool {
+    /// Whether a node is one a stated type gives parameter types to: a
+    /// function written as an expression, or an object literal, which may
+    /// hold some.
+    fn takes_stated(&self, node: u32) -> bool {
         let kind = self.ast.kind(node);
 
-        kind == N_ARROW_FUNCTION_EXPRESSION || kind == N_FUNCTION_EXPRESSION
+        kind == N_ARROW_FUNCTION_EXPRESSION
+            || kind == N_FUNCTION_EXPRESSION
+            || kind == N_OBJECT_EXPRESSION
+    }
+
+    /// Gives the functions written in an object literal their parameters'
+    /// types from the type stated for the literal: `e` in
+    /// `const o: Options = { on(e) {} }` is what `Options` says `on` is
+    /// passed. A literal written as a member is read the same way. `from`
+    /// is the type parameters nothing has settled, whose mention leaves a
+    /// parameter with no type.
+    fn give_literal(&mut self, literal: u32, stated: u32, from: &[u32], depth: u32) {
+        let ast = self.ast;
+        let given = self.given_part(stated);
+
+        if given == TYPE_NONE || depth == 0 {
+            return;
+        }
+
+        let list = ast.field(literal, NODE_A);
+        let size = ast.raw_list_size(list);
+
+        for i in 0..size {
+            let property = ast.raw_list_item(list, i);
+
+            if ast.kind(property) != N_PROPERTY {
+                continue;
+            }
+
+            let flags = ast.flags(property);
+            let method_kind = (flags & MKIND_MASK) >> MKIND_SHIFT;
+            let key = ast.field(property, NODE_A);
+            let value = ast.field(property, NODE_B);
+            let key_kind = ast.kind(key);
+
+            if (flags & NF_COMPUTED) != 0
+                || method_kind == MKIND_GET
+                || method_kind == MKIND_SET
+                || (key_kind != N_IDENTIFIER && key_kind != N_LITERAL)
+                || !self.takes_stated(value)
+            {
+                continue;
+            }
+
+            let name = self.key_name(key);
+            let member = self.member_type(given, &name, MEMBER_LOOKUP_DEPTH);
+
+            if member == TYPE_NONE {
+                continue;
+            }
+
+            if ast.kind(value) == N_OBJECT_EXPRESSION {
+                self.give_literal(value, member, from, depth - 1);
+            } else {
+                self.give_stated(value, member, from);
+            }
+        }
+    }
+
+    /// Gives the functions in an object literal written as an argument
+    /// their parameters' types from the parameter the literal is passed
+    /// to. The signature's own type parameters are what the call writes
+    /// them as, and are otherwise not settled yet: a parameter whose type
+    /// mentions one is given no type.
+    fn give_argument_literal(&mut self, signature: u32, call: u32, index: u32) {
+        let ast = self.ast;
+        let args = ast.field(call, NODE_B);
+
+        // A spread before it makes its position uncertain.
+        for i in 0..index {
+            if ast.kind(ast.raw_list_item(args, i)) == N_SPREAD_ELEMENT {
+                return;
+            }
+        }
+
+        let pool = self.builder.type_field(signature, TY_DATA0);
+        let at = index
+            + if self.parameter_marker(signature, 0) == PARAMETER_THIS {
+                1
+            } else {
+                0
+            };
+
+        if at >= self.builder.pool_count(pool)
+            || self.parameter_marker(signature, at) == PARAMETER_REST
+        {
+            return;
+        }
+
+        let mut from = self.own_parameters(signature);
+        let mut stated = self.builder.pool_item(pool, at);
+
+        if !from.is_empty() && ast.field(call, NODE_C) != 0 {
+            let written = self.type_arguments(ast.field(call, NODE_C));
+            let to: Vec<u32> = (0..from.len())
+                .map(|i| written.get(i).copied().unwrap_or(TYPE_NONE))
+                .collect();
+
+            stated = self.instantiate(stated, &from, &to, MEMBER_LOOKUP_DEPTH);
+            from = Vec::new();
+        }
+
+        self.give_literal(
+            ast.raw_list_item(args, index),
+            stated,
+            &from,
+            MEMBER_LOOKUP_DEPTH,
+        );
     }
 
     /// Gives a function written as the value of a name its parameters'
     /// types from the type the name states: `e` in
     /// `const on: Handler = e => {}` is what a `Handler` is passed.
-    fn give_stated(&mut self, value: u32, stated: u32) {
+    ///
+    /// `from` is the type parameters nothing has settled, whose mention
+    /// leaves a parameter with no type.
+    fn give_stated(&mut self, value: u32, stated: u32, from: &[u32]) {
         let ast = self.ast;
         let kind = ast.kind(value);
+
+        // An object literal holds the functions the type is stated for.
+        if stated != TYPE_NONE && kind == N_OBJECT_EXPRESSION {
+            self.give_literal(value, stated, from, MEMBER_LOOKUP_DEPTH);
+
+            return;
+        }
 
         if stated == TYPE_NONE
             || (kind != N_ARROW_FUNCTION_EXPRESSION && kind != N_FUNCTION_EXPRESSION)
@@ -30250,14 +30375,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             && self.own_parameters(expected).is_empty()
         {
             // What it is to return, for a function its body returns.
-            let returned = self.builder.type_field(expected, TY_DATA1);
+            let written = self.builder.type_field(expected, TY_DATA1);
+            let returned = self.context_type(written, from, &None, &mut None);
 
             if returned != TYPE_NONE {
                 self.stated_returns.insert(value, returned);
             }
 
             if waits {
-                self.give_function(value, expected, &[], &None, &mut None);
+                self.give_function(value, expected, from, &None, &mut None);
             }
         }
     }
@@ -32313,7 +32439,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 if !loop_head && ast.kind(id) == N_IDENTIFIER && ast.field(id, NODE_B) != 0 {
                     let stated = self.annotated(ast.field(id, NODE_B));
 
-                    self.give_stated(init, stated);
+                    self.give_stated(init, stated, &[]);
                 }
 
                 self.express(init)

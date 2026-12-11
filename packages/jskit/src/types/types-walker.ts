@@ -22461,7 +22461,7 @@ export class TypesWalker {
 				}
 
 				// A function assigned takes what the target is declared as.
-				if (operator === T_ASSIGN && this.#isWrittenFunction(value)) {
+				if (operator === T_ASSIGN && this.#takesStated(value)) {
 					let stated = declared;
 
 					if (reader.kind(target) === N_Identifier) {
@@ -22574,10 +22574,7 @@ export class TypesWalker {
 					this.#isConstAssertion(asserted);
 
 				// A function asserted or checked to be a type is given it.
-				if (
-					!isConst &&
-					this.#isWrittenFunction(reader.field(node, NODE_A))
-				) {
+				if (!isConst && this.#takesStated(reader.field(node, NODE_A))) {
 					this.#giveStated(
 						reader.field(node, NODE_A),
 						this.#convert(asserted),
@@ -33578,6 +33575,15 @@ export class TypesWalker {
 
 		for (let i = 0; i < size; i++) {
 			const arg = reader.listItem(args, i);
+
+			// The functions in a literal take what the parameter says.
+			if (
+				signature !== TYPE_NONE &&
+				reader.kind(arg) === N_ObjectExpression
+			) {
+				this.#giveArgumentLiteral(signature, node, i);
+			}
+
 			const one =
 				waiting !== null && waiting[i]
 					? TYPE_NONE
@@ -35233,15 +35239,147 @@ export class TypesWalker {
 	}
 
 	/**
-	 * Whether a node is a function written as an expression.
+	 * Whether a node is one a stated type gives parameter types to: a
+	 * function written as an expression, or an object literal, which may
+	 * hold some.
 	 * @param node The node's index.
-	 * @returns `true` for a function expression or an arrow function.
+	 * @returns `true` for a function expression, an arrow function, or
+	 *      an object literal.
 	 */
-	#isWrittenFunction(node: number): boolean {
+	#takesStated(node: number): boolean {
 		const kind = this.#reader.kind(node);
 
 		return (
-			kind === N_ArrowFunctionExpression || kind === N_FunctionExpression
+			kind === N_ArrowFunctionExpression ||
+			kind === N_FunctionExpression ||
+			kind === N_ObjectExpression
+		);
+	}
+
+	/**
+	 * Gives the functions written in an object literal their parameters'
+	 * types from the type stated for the literal: `e` in
+	 * `const o: Options = { on(e) {} }` is what `Options` says `on` is
+	 * passed. A literal written as a member is read the same way.
+	 * @param literal The `ObjectExpression` node's index.
+	 * @param stated The type ID stated for it.
+	 * @param from Type parameters nothing has settled, whose mention
+	 *      leaves a parameter with no type.
+	 * @param depth How many literals inside one another remain to read.
+	 * @returns Nothing.
+	 */
+	#giveLiteral(
+		literal: number,
+		stated: number,
+		from: number[],
+		depth: number,
+	): void {
+		const reader = this.#reader;
+		const given = this.#givenPart(stated);
+
+		if (given === TYPE_NONE || depth === 0) {
+			return;
+		}
+
+		const list = reader.field(literal, NODE_A);
+		const size = reader.listSize(list);
+
+		for (let i = 0; i < size; i++) {
+			const property = reader.listItem(list, i);
+
+			if (reader.kind(property) !== N_Property) {
+				continue;
+			}
+
+			const flags = reader.flags(property);
+			const methodKind = (flags & MKIND_MASK) >>> MKIND_SHIFT;
+			const key = reader.field(property, NODE_A);
+			const value = reader.field(property, NODE_B);
+			const keyKind = reader.kind(key);
+
+			if (
+				(flags & NF_COMPUTED) !== 0 ||
+				methodKind === MKIND_GET ||
+				methodKind === MKIND_SET ||
+				(keyKind !== N_Identifier && keyKind !== N_Literal) ||
+				!this.#takesStated(value)
+			) {
+				continue;
+			}
+
+			const member = this.#memberType(
+				given,
+				this.#keyName(key),
+				MEMBER_LOOKUP_DEPTH,
+			);
+
+			if (member === TYPE_NONE) {
+				continue;
+			}
+
+			if (reader.kind(value) === N_ObjectExpression) {
+				this.#giveLiteral(value, member, from, depth - 1);
+			} else {
+				this.#giveStated(value, member, from);
+			}
+		}
+	}
+
+	/**
+	 * Gives the functions in an object literal written as an argument
+	 * their parameters' types from the parameter the literal is passed
+	 * to. The signature's own type parameters are what the call writes
+	 * them as, and are otherwise not settled yet: a parameter whose type
+	 * mentions one is given no type.
+	 * @param signature The one signature the call goes through.
+	 * @param call The `CallExpression` node's index.
+	 * @param index The argument's position.
+	 * @returns Nothing.
+	 */
+	#giveArgumentLiteral(signature: number, call: number, index: number): void {
+		const reader = this.#reader;
+		const builder = this.#builder;
+		const args = reader.field(call, NODE_B);
+
+		// A spread before it makes its position uncertain.
+		for (let i = 0; i < index; i++) {
+			if (reader.kind(reader.listItem(args, i)) === N_SpreadElement) {
+				return;
+			}
+		}
+
+		const pool = builder.typeField(signature, TY_DATA0);
+		const at =
+			index +
+			(this.#parameterMarker(signature, 0) === PARAMETER_THIS ? 1 : 0);
+
+		if (
+			at >= builder.poolCount(pool) ||
+			this.#parameterMarker(signature, at) === PARAMETER_REST
+		) {
+			return;
+		}
+
+		let from = this.#ownParameters(signature);
+		let stated = builder.poolItem(pool, at);
+
+		if (from.length > 0 && reader.field(call, NODE_C) !== 0) {
+			const written = this.#typeArguments(reader.field(call, NODE_C));
+			const to: number[] = [];
+
+			for (let i = 0; i < from.length; i++) {
+				to.push(i < written.length ? written[i] : TYPE_NONE);
+			}
+
+			stated = this.#instantiate(stated, from, to, MEMBER_LOOKUP_DEPTH);
+			from = [];
+		}
+
+		this.#giveLiteral(
+			reader.listItem(args, index),
+			stated,
+			from,
+			MEMBER_LOOKUP_DEPTH,
 		);
 	}
 
@@ -35251,11 +35389,20 @@ export class TypesWalker {
 	 * `const on: Handler = e => {}` is what a `Handler` is passed.
 	 * @param value The value's node index.
 	 * @param stated The type ID the name states, or `TYPE_NONE`.
+	 * @param from Type parameters nothing has settled, whose mention
+	 *      leaves a parameter with no type.
 	 * @returns Nothing.
 	 */
-	#giveStated(value: number, stated: number): void {
+	#giveStated(value: number, stated: number, from: number[] = []): void {
 		const reader = this.#reader;
 		const kind = reader.kind(value);
+
+		// An object literal holds the functions the type is stated for.
+		if (stated !== TYPE_NONE && kind === N_ObjectExpression) {
+			this.#giveLiteral(value, stated, from, MEMBER_LOOKUP_DEPTH);
+
+			return;
+		}
 
 		if (
 			stated === TYPE_NONE ||
@@ -35294,15 +35441,19 @@ export class TypesWalker {
 			this.#ownParameters(expected).length === 0
 		) {
 			// What it is to return, for a function its body returns.
-			if (builder.typeField(expected, TY_DATA1) !== TYPE_NONE) {
-				this.#statedReturns.set(
-					value,
-					builder.typeField(expected, TY_DATA1),
-				);
+			const returned = this.#contextType(
+				builder.typeField(expected, TY_DATA1),
+				from,
+				null,
+				null,
+			);
+
+			if (returned !== TYPE_NONE) {
+				this.#statedReturns.set(value, returned);
 			}
 
 			if (waits) {
-				this.#giveFunction(value, expected, [], null, null);
+				this.#giveFunction(value, expected, from, null, null);
 			}
 		}
 	}

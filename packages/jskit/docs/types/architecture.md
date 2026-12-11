@@ -1052,8 +1052,26 @@ T`, `id<string>("a")` is `string`. A parameter the call writes no
     `async` function and a generator give nothing: what either returns
     is not what its return type says.
 
-    A default of a parameter, an element of an array literal, and a
-    member of an object literal are not read this way.
+    **A function written in an object literal is typed by the type
+    stated for the literal,** at each of those places: the member the
+    type declares under the property's name says what the function is
+    passed, for a property whose value is a function and for a method
+    alike, and a literal written as a member is read the same way. So
+    `e` in `const o: Options = { on(e) {} }` is what `Options` says
+    `on` is passed. A computed key, a getter, a setter, and a spread
+    are not read.
+
+    A literal written as an argument is read by the parameter it is
+    passed to, where the call goes through one signature. That
+    signature's own type parameters are what the call writes them as,
+    and otherwise are not settled when the literal is read, so a
+    parameter whose type mentions one is given no type:
+    `define({ type: "a", build(group) {} })` leaves `group` unknown
+    where `build` takes a `N[]`. Through overloads, and past a rest
+    parameter, the literal is read as it was before.
+
+    A default of a parameter and an element of an array literal are not
+    read this way.
 
     Through overloads, the arguments typed first rule signatures out. When
     one is left standing, the call goes through it or is an error, and the

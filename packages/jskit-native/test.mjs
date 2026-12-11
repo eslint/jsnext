@@ -396,6 +396,37 @@ x; b.d; N.v; L.y; L.z;`,
 		assertParity(() => jskit.inferTypes(parsed, scope));
 	});
 
+	test("inferTypes parity: a function written in an object literal", () => {
+		const text = [
+			"type Handler = (event: Date, n: number) => void;",
+			"interface Options { on: Handler; off?: Handler; nested: { deep: (s: string) => void }; name: string; each(item: boolean, i: number): void }",
+			"interface Spec<N extends string> { type: N; handler: (context: Date, args: string[]) => N; build?: (group: N[], options: number) => void }",
+			"declare function configure(options: Options): void;",
+			"declare function define<N extends string>(spec: Spec<N>): void;",
+			"declare function second(name: string, options?: Options): void;",
+			"declare function over(options: Options): void;",
+			"declare function over(name: string, options: Options): void;",
+			"declare function rest(...all: Options[]): void;",
+			'const a: Options = { on(e, n) { e; n; }, off: e => { e; }, nested: { deep: s => { s; } }, name: "x", each(item, i) { item; i; } };',
+			'function make(): Options { return { on(e) { e; }, nested: { deep(s) { s; } }, name: "", each: function (item) { item; } }; }',
+			'let b: Options; b = { on: e => { e; }, nested: { deep: s => { s; } }, name: "", each() {} };',
+			'({ on(e) { e; }, nested: { deep: s => { s; } }, name: "", each() {} }) as Options;',
+			'configure({ on: (e, n) => { e; n; }, nested: { deep(s) { s; } }, name: "x", each(item = true) { item; } });',
+			'second("x", { on(e) { e; }, nested: { deep: s => { s; } }, name: "", each() {} });',
+			'define({ type: "a", handler: (context, args) => { context; args; return "a"; }, build(group, options) { group; options; } });',
+			'define<"q">({ type: "q", handler(context) { context; return "q"; }, build: (group, options) => { group; options; } });',
+			'over({ on(e) { e; }, nested: { deep: s => { s; } }, name: "", each() {} });',
+			'rest({ on(e) { e; }, nested: { deep: s => { s; } }, name: "", each() {} });',
+			'const c: Options = { ["on"]: e => { e; }, other: z => { z; }, get name() { return ""; } } as any;',
+			"const u: Options | { on: (x: string) => void } = { on(e) { e; } } as any;",
+			"const plain = { on(e) { e; } };",
+		].join("\n");
+		const parsed = jskit.parse(text);
+		const scope = jskit.analyze(parsed);
+
+		assertParity(() => jskit.inferTypes(parsed, scope));
+	});
+
 	test("inferTypes parity: a call through an intersection", () => {
 		const text = [
 			"interface Opts { timeout?: number }",

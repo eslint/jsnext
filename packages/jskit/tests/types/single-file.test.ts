@@ -1981,12 +1981,13 @@ declare function each(cb: (n?: bigint | number) => void): void;
 each((n = 1) => { n; });
 const typed: World = { nest(b = 2) { b; } };`);
 
+		// A member of an object literal takes what its type passes it.
 		expect(types).toEqual({
-			block: "unknown",
-			flag: "unknown",
+			block: "string | number",
+			flag: "boolean",
 			n: "number | bigint",
 			"each((n = 1) => { n; })": "void",
-			b: "unknown",
+			b: "string | number",
 		});
 	});
 

@@ -308,3 +308,86 @@ const j: Made = first => { first; };`),
 		]);
 	});
 });
+
+describe("a function written in an object literal", () => {
+	const declarations = `interface Options { on: Handler; off?: Handler; nested: { deep: (s: string) => void }; name: string; each(item: boolean, i: number): void }
+interface Spec<N extends string> { type: N; handler: (context: Date, args: string[]) => N; build?: (group: N[], options: number) => void }
+declare function configure(options: Options): void;
+declare function define<N extends string>(spec: Spec<N>): void;
+declare function second(name: string, options?: Options): void;
+declare function over(options: Options): void;
+declare function over(name: string, options: Options): void;
+declare function rest(...all: Options[]): void;
+`;
+
+	it("takes its parameters from the type stated for the literal", () => {
+		expect(
+			statements(`${declarations}const a: Options = { on(e, n) { e; n; }, off: e => { e; }, nested: { deep: s => { s; } }, name: "x", each(item, i) { item; i; } };
+function make(): Options { return { on(e) { e; }, nested: { deep(s) { s; } }, name: "", each: function (item) { item; } }; }
+let b: Options; b = { on: e => { e; }, nested: { deep: s => { s; } }, name: "", each() {} };
+({ on(e) { e; }, nested: { deep: s => { s; } }, name: "", each() {} }) as Options;`),
+		).toEqual([
+			"e: Date",
+			"n: number",
+			"e: Date",
+			"s: string",
+			"item: boolean",
+			"i: number",
+			"e: Date",
+			"s: string",
+			"item: boolean",
+			"e: Date",
+			"s: string",
+			"e: Date",
+			"s: string",
+		]);
+	});
+
+	it("takes them from the parameter the literal is passed to", () => {
+		expect(
+			statements(`${declarations}configure({ on: (e, n) => { e; n; }, nested: { deep(s) { s; } }, name: "x", each(item) { item; } });
+second("x", { on(e) { e; }, nested: { deep: s => { s; } }, name: "", each() {} });`),
+		).toEqual([
+			"e: Date",
+			"n: number",
+			"s: string",
+			"item: boolean",
+			"e: Date",
+			"s: string",
+		]);
+	});
+
+	it("takes nothing that mentions a type parameter the call has yet to settle", () => {
+		expect(
+			statements(`${declarations}define({ type: "a", handler: (context, args) => { context; args; return "a"; }, build(group, options) { group; options; } });
+define<"q">({ type: "q", handler(context) { context; return "q"; }, build: (group, options) => { group; options; } });`),
+		).toEqual([
+			"context: Date",
+			"args: string[]",
+			"group: unknown",
+			"options: number",
+			"context: Date",
+			'group: "q"[]',
+			"options: number",
+		]);
+	});
+
+	it("takes nothing where the type or the member is not certain", () => {
+		expect(
+			statements(`${declarations}over({ on(e) { e; }, nested: { deep: s => { s; } }, name: "", each() {} });
+rest({ on(e) { e; }, nested: { deep: s => { s; } }, name: "", each() {} });
+const c: Options = { ["on"]: e => { e; }, other: z => { z; } } as any;
+const u: Options | { on: (x: string) => void } = { on(e) { e; } } as any;
+const plain = { on(e) { e; } };`),
+		).toEqual([
+			"e: unknown",
+			"s: unknown",
+			"e: unknown",
+			"s: unknown",
+			"e: unknown",
+			"z: unknown",
+			"e: unknown",
+			"e: unknown",
+		]);
+	});
+});
