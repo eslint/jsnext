@@ -10842,6 +10842,22 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 }
             }
 
+            // Not modeled, but known for a type nothing calls.
+            N_TS_MAPPED_TYPE => {
+                let handle = self.handle(node);
+
+                self.builder.add_type(
+                    TYF_UNKNOWN,
+                    TYS_DEFERRED | TYS_MAPPED,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    handle,
+                )
+            }
+
             N_TS_TYPE_PREDICATE => {
                 if ast.field(node, NODE_C) == 1 {
                     TYPE_VOID
@@ -20196,6 +20212,45 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return self.applied(type_id, target - 1, found);
         }
 
+        // An intersection has the signatures of every type in it, so it
+        // is called through the one that has any where every other is
+        // known to have none.
+        if (self.builder.type_field(type_id, TY_FLAGS) & (TYF_UNION | TYF_INTERSECTION))
+            == TYF_INTERSECTION
+        {
+            let pool = self.builder.type_field(type_id, TY_DATA0);
+            let count = self.builder.pool_count(pool);
+            let mut found = TYPE_NONE;
+
+            for i in 0..count {
+                let part = self.aliased_type(self.builder.pool_item(pool, i));
+                let written = self.builder.type_field(part, TY_SHAPE);
+
+                // A function type is its own signature, of the one kind.
+                let one = if (written & (TYS_FUNCTION | TYS_REFERENCE)) == TYS_FUNCTION {
+                    if ((written & TYS_CONSTRUCTOR) != 0) != (field == TP_CONSTRUCT) {
+                        continue;
+                    }
+
+                    part
+                } else {
+                    self.signature_of(part, field, depth - 1)
+                };
+
+                if one == TYPE_NONE {
+                    if !self.has_no_signature(part) {
+                        return TYPE_NONE;
+                    }
+                } else if found != TYPE_NONE {
+                    return TYPE_NONE;
+                } else {
+                    found = one;
+                }
+            }
+
+            return found;
+        }
+
         if (self.builder.type_field(type_id, TY_FLAGS) & TYF_OBJECT) == 0 {
             return TYPE_NONE;
         }
@@ -20228,6 +20283,81 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         TYPE_NONE
+    }
+
+    /// Whether a type is known to have no call and no construct
+    /// signature: a mapped type, an object type written out in full with
+    /// neither, or an interface with neither that extends nothing. The
+    /// type has any alias already read through.
+    fn has_no_signature(&mut self, type_id: u32) -> bool {
+        let shape = self.builder.type_field(type_id, TY_SHAPE);
+
+        if (shape & (TYS_MAPPED | TYS_REFERENCE)) == TYS_MAPPED {
+            return true;
+        }
+
+        if self.builder.type_field(type_id, TY_FLAGS) != TYF_OBJECT {
+            return false;
+        }
+
+        // The object type itself, or the interface a name was read to.
+        if shape != TYS_REFERENCE {
+            let kind = shape & !(TYS_INEXACT | TYS_READONLY);
+
+            return (kind == TYS_ANONYMOUS
+                || (kind == TYS_INTERFACE && self.builder.type_field(type_id, TY_DATA0) == 0))
+                && self.builder.call_signature(type_id) == TYPE_NONE
+                && self.builder.construct_signature(type_id) == TYPE_NONE;
+        }
+
+        let symbol = self.builder.type_field(type_id, TY_SYMBOL);
+
+        if symbol == 0 {
+            return false;
+        }
+
+        let target = self.builder.symbol_field(symbol - 1, SY_TARGET);
+
+        // A name this file does not declare is read where it is.
+        if target == 0
+            || (self.builder.symbol_field(symbol - 1, SY_ORIGIN) != TYO_LOCAL
+                && !self.imported_aliases.contains_key(&(target - 1)))
+        {
+            let name = self
+                .builder
+                .string_at(self.builder.symbol_field(symbol - 1, SY_NAME))
+                .to_vec();
+            let Some(source) = self.source_of(symbol - 1) else {
+                return false;
+            };
+
+            if self.sources[source].part {
+                return false;
+            }
+
+            let types = self.sources[source].types;
+            let declared = match self.hidden_declared.get(&(symbol - 1)) {
+                Some(&hidden) => hidden,
+                None => self.foreign_declared(source, &name),
+            };
+
+            return declared != TYPE_NONE
+                && (types.type_field(declared, TY_SHAPE) & !(TYS_INEXACT | TYS_READONLY))
+                    == TYS_INTERFACE
+                && types.type_field(declared, TY_DATA0) == 0
+                && !types.is_split(declared)
+                && types.call_signature(declared) == TYPE_NONE
+                && types.construct_signature(declared) == TYPE_NONE;
+        }
+
+        let declared = self.builder.declared_type(target - 1);
+
+        declared != TYPE_NONE
+            && (self.builder.type_field(declared, TY_SHAPE) & !(TYS_INEXACT | TYS_READONLY))
+                == TYS_INTERFACE
+            && self.builder.type_field(declared, TY_DATA0) == 0
+            && self.builder.call_signature(declared) == TYPE_NONE
+            && self.builder.construct_signature(declared) == TYPE_NONE
     }
 
     /// What a type another buffer declares is called or constructed
@@ -23717,6 +23847,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             } else {
                 self.intersection(&parts, 0, false)
             };
+        }
+
+        // A mapped type is still one here, and still nothing more.
+        if (shape & (TYS_MAPPED | TYS_REFERENCE)) == TYS_MAPPED {
+            return self
+                .builder
+                .intern_type(TYF_UNKNOWN, TYS_DEFERRED | TYS_MAPPED, 0, 0, 0);
         }
 
         match flags {

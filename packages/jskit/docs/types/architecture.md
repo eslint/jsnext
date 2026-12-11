@@ -2179,6 +2179,16 @@ interface extends. This is what types `String(x)`, `Symbol()`, and
 declares `Map` the value as a `MapConstructor`, and that interface's
 construct signatures say what `new` makes.
 
+An intersection has the signatures of every type in it, so a call
+through one — `test("x")`, where `test` is a
+`Callable & { each: Each } & More` — goes through the one type that
+has a signature, where every other is known to have none: a function
+type of the other kind, a type literal with neither kind, an interface
+with neither that extends nothing, or a mapped type. Two types with
+signatures of the one kind leave the call unknown, since the checker
+resolves it across both lists, and so does a type that only may have
+one: a class, an interface that extends, a conditional type.
+
 `Map`, `Set`, and their like each have a signature that takes an array
 and one that takes an `Iterable`, so an argument has to be seen to fit
 one of them for certain. Two judgements do that. An array fits
@@ -2312,7 +2322,7 @@ stays a name:
   of its class or interface, and is replaced by the type a member was read
   through, as a `this` type the file declares is;
 - anything else — a conditional or a mapped type — becomes a record that
-  claims nothing.
+  claims nothing, and a mapped type's stays marked `TYS_MAPPED`.
 
 A record is brought in once, and nothing brought in has a node: every
 question the walk would put to the syntax tree is answered from the record
@@ -3792,7 +3802,10 @@ working as designed.
    `this` types, and `intrinsic`
    become `TYS_DEFERRED` records with `unknown` flags, and so do the
    `keyof` and indexed-access types [one file does not
-   settle](#expressions): they say where they came from and claim nothing. `typeToString()`
+   settle](#expressions): they say where they came from and claim nothing. A mapped type's
+   record is marked `TYS_MAPPED` as well, which says one thing about
+   what it is not: it has no call and no construct signature, so a call
+   through an intersection can read past it. `typeToString()`
    renders one as the text at `TY_NODE`, which is the only thing known
    about it. `readonly` is
    the one type operator that is modeled, because it computes nothing:

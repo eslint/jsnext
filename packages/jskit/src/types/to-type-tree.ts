@@ -102,6 +102,7 @@ import {
 	TYS_FUNCTION,
 	TYS_INEXACT,
 	TYS_INTERFACE,
+	TYS_MAPPED,
 	TYS_NAMESPACE,
 	TYS_OVERLOADED,
 	TYS_PREDICATE,
@@ -158,6 +159,7 @@ const SHAPE_NAMES: readonly [number, string][] = [
 	[TYS_OVERLOADED, "overloaded"],
 	[TYS_READONLY, "readonly"],
 	[TYS_PREDICATE, "predicate"],
+	[TYS_MAPPED, "mapped"],
 ];
 
 /** The parameter markers' names, by marker. */

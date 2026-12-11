@@ -290,6 +290,12 @@ pub const TYS_OVERLOADED: u32 = 1 << 14;
 pub const TYS_READONLY: u32 = 1 << 15;
 pub const TYS_PREDICATE: u32 = 1 << 16;
 
+/// A deferred record that stands for a mapped type, `{ [K in T]: V }`. It
+/// still claims nothing about what the type is, but one thing about what
+/// it is not: a mapped type has no call and no construct signature,
+/// whatever it maps over.
+pub const TYS_MAPPED: u32 = 1 << 17;
+
 // Origins.
 pub const TYO_LOCAL: u32 = 0;
 pub const TYO_LIB: u32 = 1;

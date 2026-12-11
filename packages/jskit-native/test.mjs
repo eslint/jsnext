@@ -322,6 +322,13 @@ x; b.d; N.v; L.y; L.z;`,
 				"/main.ts":
 					'import { check, call, make } from "./mid";\ndeclare const s: string;\ncheck(s); check(s).own; check(s).size; check(s).toBe("a"); check(s).not.size; call(1).b; make(1).value; make(1).name;',
 			},
+			// A call through an intersection another file declares.
+			{
+				"/api.ts":
+					'interface Run<C> { (name: string, fn?: (context: C) => void): void }\ninterface More { skipIf(condition: boolean): number }\ntype Chain<T extends string, F> = F & { [x in T]: Chain<T, F> } & { fn: () => void };\nexport type API<C = object> = Chain<"only", Run<C>> & More & { each: number };\nexport declare const test: API;',
+				"/main.ts":
+					'import { test } from "./api";\ntest("x"); test("x", () => {}); test.each; test.skipIf(true); test.only("x");',
+			},
 		];
 
 		for (const sources of programs) {
@@ -344,6 +351,37 @@ x; b.d; N.v; L.y; L.z;`,
 				);
 			}
 		}
+	});
+
+	test("inferTypes parity: a call through an intersection", () => {
+		const text = [
+			"interface Opts { timeout?: number }",
+			"interface Callable { (name: string): void; (name: string, options: Opts): number }",
+			"interface Extra { each: number }",
+			"interface Other { (): string }",
+			"interface Based extends Opts { x: number }",
+			"class K { m = 1 }",
+			"type Chain<T extends string, F> = F & { [x in T]: Chain<T, F> } & { fn: () => void };",
+			"type Cond<T> = T extends string ? { a: 1 } : () => number;",
+			"declare const a: Callable & Extra; declare const b: Extra & Callable;",
+			"declare const fn: ((a: number) => string) & { tag: string };",
+			"declare const gen: (<T>(a: T) => T[]) & Extra;",
+			"declare const made: (new () => Date) & { tag: string };",
+			"declare const mixed: ((a: number) => string) & (new () => Date);",
+			'declare const test: Chain<"only" | "skip", Callable> & Extra;',
+			'declare const mapped: Callable & { [K in "a" | "b"]: number };',
+			"declare const two: Callable & Other; declare const cond: Callable & Cond<number>;",
+			"declare const based: Callable & Based; declare const cls: Callable & K;",
+			'a("x"); a("x", {}); b("x"); fn(1); gen("a"); new made(); made(); mixed(1); new mixed();',
+			'test("x"); test("x", {}); test.only("x"); mapped("x"); two("x"); cond("x"); based("x"); cls("x");',
+		].join("\n");
+		const parsed = jskit.parse(text);
+		const scope = jskit.analyze(parsed);
+
+		assertParity(() => jskit.inferTypes(parsed, scope));
+		assertParity(() =>
+			jskit.inferTypes(parsed, scope, { declaration: true }),
+		);
 	});
 
 	test("inferTypes parity: typeof a class, written as a type", () => {

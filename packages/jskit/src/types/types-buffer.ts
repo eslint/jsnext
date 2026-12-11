@@ -691,6 +691,14 @@ export const TYS_READONLY = 1 << 15;
  */
 export const TYS_PREDICATE = 1 << 16;
 
+/**
+ * A deferred record that stands for a mapped type, `{ [K in T]: V }`. It
+ * still claims nothing about what the type is, but one thing about what
+ * it is not: a mapped type has no call and no construct signature,
+ * whatever it maps over.
+ */
+export const TYS_MAPPED = 1 << 17;
+
 //-----------------------------------------------------------------------------
 // Origins
 //-----------------------------------------------------------------------------

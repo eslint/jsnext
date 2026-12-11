@@ -156,6 +156,7 @@ import {
 	N_TSInterfaceHeritage,
 	N_TSIntersectionType,
 	N_TSLiteralType,
+	N_TSMappedType,
 	N_TSMethodSignature,
 	N_TSModuleBlock,
 	N_TSModuleDeclaration,
@@ -392,6 +393,7 @@ import {
 	TYS_FUNCTION,
 	TYS_INEXACT,
 	TYS_INTERFACE,
+	TYS_MAPPED,
 	TYS_NAMESPACE,
 	TYS_OVERLOADED,
 	TYS_PREDICATE,
@@ -13125,6 +13127,19 @@ export class TypesWalker {
 				return found === TYPE_NONE ? this.#deferred(node) : found;
 			}
 
+			// Not modeled, but known for a type nothing calls.
+			case N_TSMappedType:
+				return this.#builder.addType(
+					TYF_UNKNOWN,
+					TYS_DEFERRED | TYS_MAPPED,
+					0,
+					0,
+					0,
+					0,
+					0,
+					this.#handle(node),
+				);
+
 			/*
 			 * A predicate signature returns a boolean — unless it asserts,
 			 * in which case it returns nothing at all.
@@ -23880,6 +23895,56 @@ export class TypesWalker {
 			);
 		}
 
+		/*
+		 * An intersection has the signatures of every type in it, so it
+		 * is called through the one that has any where every other is
+		 * known to have none.
+		 */
+		if (
+			(builder.typeField(type, TY_FLAGS) &
+				(TYF_UNION | TYF_INTERSECTION)) ===
+			TYF_INTERSECTION
+		) {
+			const pool = builder.typeField(type, TY_DATA0);
+			const count = builder.poolCount(pool);
+			let found = TYPE_NONE;
+
+			for (let i = 0; i < count; i++) {
+				const part = this.#aliasedType(builder.poolItem(pool, i));
+				const written = builder.typeField(part, TY_SHAPE);
+				let one: number;
+
+				// A function type is its own signature, of the one kind.
+				if (
+					(written & (TYS_FUNCTION | TYS_REFERENCE)) ===
+					TYS_FUNCTION
+				) {
+					if (
+						((written & TYS_CONSTRUCTOR) !== 0) !==
+						(field === TP_CONSTRUCT)
+					) {
+						continue;
+					}
+
+					one = part;
+				} else {
+					one = this.#signatureOf(part, field, depth - 1);
+				}
+
+				if (one === TYPE_NONE) {
+					if (!this.#hasNoSignature(part)) {
+						return TYPE_NONE;
+					}
+				} else if (found !== TYPE_NONE) {
+					return TYPE_NONE;
+				} else {
+					found = one;
+				}
+			}
+
+			return found;
+		}
+
 		if ((builder.typeField(type, TY_FLAGS) & TYF_OBJECT) === 0) {
 			return TYPE_NONE;
 		}
@@ -23910,6 +23975,91 @@ export class TypesWalker {
 		}
 
 		return TYPE_NONE;
+	}
+
+	/**
+	 * Whether a type is known to have no call and no construct
+	 * signature: a mapped type, an object type written out in full with
+	 * neither, or an interface with neither that extends nothing.
+	 * @param type The type ID, with any alias already read through.
+	 * @returns `false` for a type that has one or may.
+	 */
+	#hasNoSignature(type: number): boolean {
+		const builder = this.#builder;
+		const shape = builder.typeField(type, TY_SHAPE);
+
+		if ((shape & (TYS_MAPPED | TYS_REFERENCE)) === TYS_MAPPED) {
+			return true;
+		}
+
+		if (builder.typeField(type, TY_FLAGS) !== TYF_OBJECT) {
+			return false;
+		}
+
+		// The object type itself, or the interface a name was read to.
+		if (shape !== TYS_REFERENCE) {
+			const kind = shape & ~(TYS_INEXACT | TYS_READONLY);
+
+			return (
+				(kind === TYS_ANONYMOUS ||
+					(kind === TYS_INTERFACE &&
+						builder.typeField(type, TY_DATA0) === 0)) &&
+				builder.callSignature(type) === TYPE_NONE &&
+				builder.constructSignature(type) === TYPE_NONE
+			);
+		}
+
+		const symbol = builder.typeField(type, TY_SYMBOL);
+
+		if (symbol === 0) {
+			return false;
+		}
+
+		const target = builder.symbolField(symbol - 1, SY_TARGET);
+
+		// A name this file does not declare is read where it is.
+		if (
+			target === 0 ||
+			(builder.symbolField(symbol - 1, SY_ORIGIN) !== TYO_LOCAL &&
+				!this.#importedAliases.has(target - 1))
+		) {
+			const source = this.#sourceOf(symbol - 1);
+
+			if (source === null || source.part) {
+				return false;
+			}
+
+			const reader = source.types.reader;
+			const declared =
+				this.#hiddenDeclared.get(symbol - 1) ??
+				this.#foreignDeclared(
+					source,
+					builder.stringAt(builder.symbolField(symbol - 1, SY_NAME)),
+				);
+
+			return (
+				declared !== TYPE_NONE &&
+				(reader.typeField(declared, TY_SHAPE) &
+					~(TYS_INEXACT | TYS_READONLY)) ===
+					TYS_INTERFACE &&
+				reader.typeField(declared, TY_DATA0) === 0 &&
+				!source.types.isSplit(declared) &&
+				reader.callSignature(declared) === TYPE_NONE &&
+				reader.constructSignature(declared) === TYPE_NONE
+			);
+		}
+
+		const declared = builder.declaredType(target - 1);
+
+		return (
+			declared !== TYPE_NONE &&
+			(builder.typeField(declared, TY_SHAPE) &
+				~(TYS_INEXACT | TYS_READONLY)) ===
+				TYS_INTERFACE &&
+			builder.typeField(declared, TY_DATA0) === 0 &&
+			builder.callSignature(declared) === TYPE_NONE &&
+			builder.constructSignature(declared) === TYPE_NONE
+		);
 	}
 
 	/**
@@ -27330,6 +27480,17 @@ export class TypesWalker {
 			return (flags & TYF_UNION) !== 0
 				? this.#union(parts, 0)
 				: this.#intersection(parts, 0, false);
+		}
+
+		// A mapped type is still one here, and still nothing more.
+		if ((shape & (TYS_MAPPED | TYS_REFERENCE)) === TYS_MAPPED) {
+			return builder.internType(
+				TYF_UNKNOWN,
+				TYS_DEFERRED | TYS_MAPPED,
+				0,
+				0,
+				0,
+			);
 		}
 
 		switch (flags) {
