@@ -1034,9 +1034,26 @@ T`, `id<string>("a")` is `string`. A parameter the call writes no
     annotation of a class field; the target of a plain `=`, by what a
     name or a property is declared to hold, `inst.check = payload => {}`;
     and the type of an `as` or a `satisfies` the function is the operand
-    of. The stated type has to be one function type in the same sense. A
-    `return`, a default of a parameter, an element of an array literal,
-    and a member of an object literal are not read this way.
+    of. The stated type has to be one function type in the same sense,
+    or an object type with one call signature, which states the
+    signature: `interface Listener { (event: Event): void }`. A
+    signature that still names a type parameter of the type it was read
+    off — `Listener` written bare for an
+    `interface Listener<T = Event>` — gives nothing.
+
+    **What a function returns is a fifth place.** A function written as
+    the value of a `return`, or as the expression body of an arrow
+    function, is typed by what the function around it is to return: the
+    return type that function states, `function make(): Handler`, or
+    the return type of the function type stated for it, as in
+    `const make: () => Handler = () => e => {}`. Each function given a
+    type this way says what the next one in is to return, so every
+    parameter of `a => b => c => {}` is typed by a curried type. An
+    `async` function and a generator give nothing: what either returns
+    is not what its return type says.
+
+    A default of a parameter, an element of an array literal, and a
+    member of an object literal are not read this way.
 
     Through overloads, the arguments typed first rule signatures out. When
     one is left standing, the call goes through it or is an error, and the

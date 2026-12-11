@@ -2267,6 +2267,20 @@ export class TypesWalker {
 	 */
 	#returns: number[] | null = null;
 
+	/**
+	 * What the function being walked is to return, where something says:
+	 * the return type it states, or the one the function type stated for
+	 * it has. `TYPE_NONE` where nothing says, and in a function that is
+	 * `async` or a generator, whose `return` gives another thing.
+	 */
+	#returnContext = TYPE_NONE;
+
+	/**
+	 * What each function written where a function type is stated is to
+	 * return by that type, by the function's node index.
+	 */
+	readonly #statedReturns = new Map<number, number>();
+
 	/** Whether the function being typed has a `return` with no value. */
 	#returnsBare = false;
 
@@ -22288,6 +22302,7 @@ export class TypesWalker {
 					this.#returnTrue = this.#whenTrue;
 					this.#returnFalse = this.#whenFalse;
 				} else {
+					this.#giveStated(argument, this.#returnContext);
 					type = this.#express(argument);
 				}
 
@@ -23227,6 +23242,26 @@ export class TypesWalker {
 		this.#returnTrue = NO_GUARDS;
 		this.#returnFalse = NO_GUARDS;
 
+		/*
+		 * A function written where the body returns takes its parameters'
+		 * types from what this function is to return.
+		 */
+		const outerContext = this.#returnContext;
+
+		this.#returnContext = TYPE_NONE;
+
+		if (
+			(reader.flags(node) & (NF_ASYNC | NF_GENERATOR)) === 0 &&
+			(this.#builder.typeField(type, TY_SHAPE) &
+				(TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED)) ===
+				TYS_FUNCTION
+		) {
+			this.#returnContext =
+				reader.field(node, NODE_E) !== 0
+					? this.#builder.typeField(type, TY_DATA1)
+					: (this.#statedReturns.get(node) ?? TYPE_NONE);
+		}
+
 		// What follows the body in the node is type syntax, never expressed.
 		let returned = TYPE_NONE;
 
@@ -23235,8 +23270,15 @@ export class TypesWalker {
 			this.#returnTrue = this.#whenTrue;
 			this.#returnFalse = this.#whenFalse;
 		} else if (body !== 0) {
+			// An arrow function's expression body is what it returns.
+			if (reader.kind(body) !== N_BlockStatement) {
+				this.#giveStated(body, this.#returnContext);
+			}
+
 			returned = this.#express(body);
 		}
+
+		this.#returnContext = outerContext;
 
 		if (this.#returns !== null) {
 			const returns = this.#blockReturn(
@@ -35231,22 +35273,114 @@ export class TypesWalker {
 			waits = this.#waitsForType(reader.listItem(params, i));
 		}
 
-		if (!waits) {
-			return;
-		}
-
 		const builder = this.#builder;
-		const expected = this.#givenPart(stated);
+
+		/*
+		 * An object type with a call signature states the signature,
+		 * unless the signature still names a type parameter of the type
+		 * it was read off: `Listener` for an
+		 * `interface Listener<T = Event>`.
+		 */
+		const given = this.#givenPart(stated);
+		const expected = this.#calleeType(given);
 
 		if (
 			expected !== TYPE_NONE &&
+			(expected === given ||
+				!this.#namesParameter(expected, MEMBER_LOOKUP_DEPTH)) &&
 			(builder.typeField(expected, TY_SHAPE) &
 				(TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED)) ===
 				TYS_FUNCTION &&
 			this.#ownParameters(expected).length === 0
 		) {
-			this.#giveFunction(value, expected, [], null, null);
+			// What it is to return, for a function its body returns.
+			if (builder.typeField(expected, TY_DATA1) !== TYPE_NONE) {
+				this.#statedReturns.set(
+					value,
+					builder.typeField(expected, TY_DATA1),
+				);
+			}
+
+			if (waits) {
+				this.#giveFunction(value, expected, [], null, null);
+			}
 		}
+	}
+
+	/**
+	 * Whether a type names a type parameter anywhere a parameter or a
+	 * return type can be read: in a union, an intersection, a name's type
+	 * arguments, a function type, or a member of a type literal.
+	 * @param type The type ID.
+	 * @param depth How many types inside one another remain to look in.
+	 * @returns `true` when it does, or may past that depth.
+	 */
+	#namesParameter(type: number, depth: number): boolean {
+		if (type < TYPE_INTRINSIC_COUNT) {
+			return false;
+		}
+
+		if (depth === 0) {
+			return true;
+		}
+
+		const builder = this.#builder;
+		const flags = builder.typeField(type, TY_FLAGS);
+		const shape = builder.typeField(type, TY_SHAPE);
+
+		if (flags === TYF_TYPE_PARAMETER) {
+			return true;
+		}
+
+		if ((shape & TYS_PREDICATE) !== 0) {
+			return this.#namesParameter(
+				builder.typeField(type, TY_DATA1),
+				depth - 1,
+			);
+		}
+
+		if (
+			(flags & (TYF_UNION | TYF_INTERSECTION)) !== 0 ||
+			((flags & TYF_OBJECT) !== 0 &&
+				(shape & (TYS_REFERENCE | TYS_FUNCTION)) !== 0)
+		) {
+			const pool = builder.typeField(type, TY_DATA0);
+			const count = pool === 0 ? 0 : builder.poolCount(pool);
+
+			for (let i = 0; i < count; i++) {
+				if (
+					this.#namesParameter(builder.poolItem(pool, i), depth - 1)
+				) {
+					return true;
+				}
+			}
+
+			return (
+				(shape & (TYS_REFERENCE | TYS_FUNCTION)) === TYS_FUNCTION &&
+				this.#namesParameter(
+					builder.typeField(type, TY_DATA1),
+					depth - 1,
+				)
+			);
+		}
+
+		if (flags === TYF_OBJECT && (shape & TYS_ANONYMOUS) !== 0) {
+			const first = builder.typeField(type, TY_MEMBER_FIRST);
+			const count = builder.typeField(type, TY_MEMBER_COUNT);
+
+			for (let i = 0; i < count; i++) {
+				if (
+					this.#namesParameter(
+						builder.memberField(first + i, TM_TYPE),
+						depth - 1,
+					)
+				) {
+					return true;
+				}
+			}
+		}
+
+		return false;
 	}
 
 	/**

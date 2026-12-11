@@ -1565,6 +1565,16 @@ pub struct TypesWalker<'a, 'b> {
     /// function whose return type is not being worked out.
     returns: Option<Vec<u32>>,
 
+    /// What the function being walked is to return, where something says:
+    /// the return type it states, or the one the function type stated for
+    /// it has. `TYPE_NONE` where nothing says, and in a function that is
+    /// `async` or a generator, whose `return` gives another thing.
+    return_context: u32,
+
+    /// What each function written where a function type is stated is to
+    /// return by that type, by the function's node index.
+    stated_returns: HashMap<u32, u32>,
+
     /// Whether the function being typed has a `return` with no value.
     returns_bare: bool,
 
@@ -1900,6 +1910,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             exported: HashSet::new(),
             type_only: 0,
             returns: None,
+            return_context: TYPE_NONE,
+            stated_returns: HashMap::new(),
             returns_bare: false,
             return_value: 0,
             predicate_return: 0,
@@ -18823,6 +18835,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     self.return_false = self.when_false.clone();
                     made
                 } else {
+                    self.give_stated(argument, self.return_context);
                     self.express(argument)
                 };
 
@@ -19647,6 +19660,24 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let outer_true = std::mem::take(&mut self.return_true);
         let outer_false = std::mem::take(&mut self.return_false);
 
+        // A function written where the body returns takes its parameters'
+        // types from what this function is to return.
+        let outer_context = self.return_context;
+
+        self.return_context = TYPE_NONE;
+
+        if (ast.flags(node) & (NF_ASYNC | NF_GENERATOR)) == 0
+            && (self.builder.type_field(type_id, TY_SHAPE)
+                & (TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED))
+                == TYS_FUNCTION
+        {
+            self.return_context = if ast.field(node, NODE_E) != 0 {
+                self.builder.type_field(type_id, TY_DATA1)
+            } else {
+                self.stated_returns.get(&node).copied().unwrap_or(TYPE_NONE)
+            };
+        }
+
         // What follows the body in the node is type syntax, never expressed.
         let returned = if body == 0 {
             TYPE_NONE
@@ -19657,8 +19688,15 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             self.return_false = self.when_false.clone();
             made
         } else {
+            // An arrow function's expression body is what it returns.
+            if ast.kind(body) != N_BLOCK_STATEMENT {
+                self.give_stated(body, self.return_context);
+            }
+
             self.express(body)
         };
+
+        self.return_context = outer_context;
 
         if let Some(collected) = self.returns.take() {
             let lone = collected.len() == 1;
@@ -30195,20 +30233,88 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let params = ast.field(value, NODE_B);
         let count = ast.raw_list_size(params);
 
-        if !(0..count).any(|i| self.waits_for_type(ast.raw_list_item(params, i))) {
-            return;
-        }
+        let waits = (0..count).any(|i| self.waits_for_type(ast.raw_list_item(params, i)));
 
-        let expected = self.given_part(stated);
+        // An object type with a call signature states the signature,
+        // unless the signature still names a type parameter of the type
+        // it was read off: `Listener` for an
+        // `interface Listener<T = Event>`.
+        let given = self.given_part(stated);
+        let expected = self.callee_type(given);
 
         if expected != TYPE_NONE
+            && (expected == given || !self.names_parameter(expected, MEMBER_LOOKUP_DEPTH))
             && (self.builder.type_field(expected, TY_SHAPE)
                 & (TYS_FUNCTION | TYS_CONSTRUCTOR | TYS_OVERLOADED))
                 == TYS_FUNCTION
             && self.own_parameters(expected).is_empty()
         {
-            self.give_function(value, expected, &[], &None, &mut None);
+            // What it is to return, for a function its body returns.
+            let returned = self.builder.type_field(expected, TY_DATA1);
+
+            if returned != TYPE_NONE {
+                self.stated_returns.insert(value, returned);
+            }
+
+            if waits {
+                self.give_function(value, expected, &[], &None, &mut None);
+            }
         }
+    }
+
+    /// Whether a type names a type parameter anywhere a parameter or a
+    /// return type can be read: in a union, an intersection, a name's type
+    /// arguments, a function type, or a member of a type literal. `true`
+    /// when it does, or may past the depth given.
+    fn names_parameter(&self, type_id: u32, depth: u32) -> bool {
+        if type_id < TYPE_INTRINSIC_COUNT {
+            return false;
+        }
+
+        if depth == 0 {
+            return true;
+        }
+
+        let builder = &self.builder;
+        let flags = builder.type_field(type_id, TY_FLAGS);
+        let shape = builder.type_field(type_id, TY_SHAPE);
+
+        if flags == TYF_TYPE_PARAMETER {
+            return true;
+        }
+
+        if (shape & TYS_PREDICATE) != 0 {
+            return self.names_parameter(builder.type_field(type_id, TY_DATA1), depth - 1);
+        }
+
+        if (flags & (TYF_UNION | TYF_INTERSECTION)) != 0
+            || ((flags & TYF_OBJECT) != 0 && (shape & (TYS_REFERENCE | TYS_FUNCTION)) != 0)
+        {
+            let pool = builder.type_field(type_id, TY_DATA0);
+            let count = if pool == 0 { 0 } else { builder.pool_count(pool) };
+
+            for i in 0..count {
+                if self.names_parameter(builder.pool_item(pool, i), depth - 1) {
+                    return true;
+                }
+            }
+
+            return (shape & (TYS_REFERENCE | TYS_FUNCTION)) == TYS_FUNCTION
+                && self.names_parameter(builder.type_field(type_id, TY_DATA1), depth - 1);
+        }
+
+        if flags == TYF_OBJECT && (shape & TYS_ANONYMOUS) != 0 {
+            let first = builder.type_field(type_id, TY_MEMBER_FIRST);
+            let count = builder.type_field(type_id, TY_MEMBER_COUNT);
+
+            for i in 0..count {
+                if self.names_parameter(builder.member_field(first + i, TM_TYPE), depth - 1) {
+                    return true;
+                }
+            }
+        }
+
+        false
     }
 
     /// What a function written as an argument is given at one place: the

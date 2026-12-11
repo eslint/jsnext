@@ -353,6 +353,49 @@ x; b.d; N.v; L.y; L.z;`,
 		}
 	});
 
+	test("inferTypes parity: a function a function returns", () => {
+		const text = [
+			"type Handler = (event: Date, n: number) => void;",
+			"type Gen<T> = (value: T, key: string) => T;",
+			"function make(): Handler { return (e, n) => { e; n; }; }",
+			"function pick(flag: boolean): Handler { if (flag) { return e => { e; }; } return function (e, n) { e; n; }; }",
+			"const arrow = (): Gen<string> => (value, key) => { value; key; return value; };",
+			"class C { m(): Handler { return (e, n) => { e; n; }; } get g(): Handler { return e => { e; }; } }",
+			"const o = { m(): Handler { return e => { e; }; } };",
+			"function maybe(): Handler | undefined { return e => { e; }; }",
+			"const stated: () => Handler = () => { return (e, n) => { e; n; }; };",
+			"const curried: (a: string) => (b: number) => (c: boolean) => void = a => b => c => { a; b; c; };",
+			"let late: (a: string) => Handler; late = a => e => { a; e; };",
+			"async function later(): Promise<Handler> { return e => { e; }; }",
+			"function* gen(): Generator<number, Handler> { return e => { e; }; }",
+			"function none() { return e => { e; }; }",
+			"function inner(): Handler { const f = () => { return q => { q; }; }; return e => { e; }; }",
+			"function many(): Handler { return (a, b, c) => { a; b; c; }; }",
+			"function own(): <T>(x: T) => T { return x => { x; return x; }; }",
+			"interface Issue { code: string }",
+			"interface Plain { (issue: Issue): string }",
+			"interface Kid extends Plain { tag?: string }",
+			"interface Defaulted<T extends Issue = Issue> { (issue: T): string }",
+			"interface Two { (a: string): void; (a: number, b: number): void }",
+			"interface Own { <T>(a: T): T }",
+			"interface Made { new (a: string): Date }",
+			'const a: Plain = issue => { issue; return ""; };',
+			'const b: Kid = issue => { issue; return ""; };',
+			'const c: Plain & { tag?: 1 } = issue => { issue; return ""; };',
+			'const d: Defaulted<Issue> = issue => { issue; return ""; };',
+			'const e: () => Plain = () => issue => { issue; return ""; };',
+			'class F { on: Plain | undefined = issue => { issue; return ""; }; }',
+			'const g: Defaulted = issue => { issue; return ""; };',
+			"const h: Two = first => { first; };",
+			"const i: Own = first => { first; return first; };",
+			"const j: Made = first => { first; };",
+		].join("\n");
+		const parsed = jskit.parse(text);
+		const scope = jskit.analyze(parsed);
+
+		assertParity(() => jskit.inferTypes(parsed, scope));
+	});
+
 	test("inferTypes parity: a call through an intersection", () => {
 		const text = [
 			"interface Opts { timeout?: number }",

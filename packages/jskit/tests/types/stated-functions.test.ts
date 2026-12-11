@@ -204,3 +204,107 @@ const typed: Handler = (e: Date, n: string) => { e; n; };`),
 		]);
 	});
 });
+
+describe("a function a function returns", () => {
+	it("takes its parameters from the return type stated", () => {
+		expect(
+			statements(`function make(): Handler { return (e, n) => { e; n; }; }
+function pick(flag: boolean): Handler { if (flag) { return e => { e; }; } return function (e, n) { e; n; }; }
+const arrow = (): Gen<string> => (value, key) => { value; key; return value; };
+class C { m(): Handler { return (e, n) => { e; n; }; } get g(): Rest { return (first, ...more) => { first; more; }; } }
+const o = { m(): Handler { return e => { e; }; } };
+function maybe(): Handler | undefined { return e => { e; }; }`),
+		).toEqual([
+			"e: Date",
+			"n: number",
+			"e: Date",
+			"e: Date",
+			"n: number",
+			"value: string",
+			"key: string",
+			"e: Date",
+			"n: number",
+			"first: string",
+			"more: number[]",
+			"e: Date",
+			"e: Date",
+		]);
+	});
+
+	it("takes them from the function type stated for the one around it", () => {
+		expect(
+			statements(`const stated: () => Handler = () => { return (e, n) => { e; n; }; };
+const short: () => Handler = () => (e, n) => { e; n; };
+const curried: (a: string) => (b: number) => (c: boolean) => void = a => b => c => { a; b; c; };
+let late: (a: string) => Handler; late = a => e => { a; e; };`),
+		).toEqual([
+			"e: Date",
+			"n: number",
+			"e: Date",
+			"n: number",
+			"a: string",
+			"b: number",
+			"c: boolean",
+			"a: string",
+			"e: Date",
+		]);
+	});
+
+	it("takes nothing where the return type is not what is returned", () => {
+		expect(
+			statements(`async function later(): Promise<Handler> { return e => { e; }; }
+function* gen(): Generator<number, Handler> { return e => { e; }; }
+function none() { return e => { e; }; }
+function inner(): Handler { const f = () => { return q => { q; }; }; return e => { e; }; }
+function many(): Handler { return (a, b, c) => { a; b; c; }; }
+function own(): <T>(x: T) => T { return x => { x; return x; }; }`),
+		).toEqual([
+			"e: unknown",
+			"e: unknown",
+			"e: unknown",
+			"q: unknown",
+			"e: Date",
+			"a: unknown",
+			"b: unknown",
+			"c: unknown",
+			"x: unknown",
+		]);
+	});
+});
+
+describe("a function written where an object type with a call signature is stated", () => {
+	it("takes its parameters from the signature", () => {
+		expect(
+			statements(`interface Issue { code: string }
+interface Plain { (issue: Issue): string }
+interface Kid extends Plain { tag?: string }
+interface Defaulted<T extends Issue = Issue> { (issue: T): string }
+interface Two { (a: string): void; (a: number, b: number): void }
+interface Own { <T>(a: T): T }
+interface Made { new (a: string): Date }
+const a: Plain = issue => { issue; return ""; };
+const b: Kid = issue => { issue; return ""; };
+const c: Plain & { tag?: 1 } = issue => { issue; return ""; };
+const d: Defaulted<Issue> = issue => { issue; return ""; };
+const e: () => Plain = () => issue => { issue; return ""; };
+class F { on: Plain | undefined = issue => { issue; return ""; }; }
+const g: Defaulted = issue => { issue; return ""; };
+const h: Two = first => { first; };
+const i: Own = first => { first; return first; };
+const j: Made = first => { first; };`),
+		).toEqual([
+			"issue: Issue",
+			"issue: Issue",
+			"issue: Issue",
+			"issue: Issue",
+			"issue: Issue",
+			"issue: Issue",
+			// A type parameter left at its default is not read.
+			"issue: unknown",
+			// Nor are overloads, a signature's own parameters, or `new`.
+			"first: unknown",
+			"first: unknown",
+			"first: unknown",
+		]);
+	});
+});
