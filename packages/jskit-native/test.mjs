@@ -302,6 +302,50 @@ x; b.d; N.v; L.y; L.z;`,
 		);
 	});
 
+	test("inferTypes parity: the files of a program, each with the others' buffers", () => {
+		const programs = [
+			// A class a file names twice, and exports under no name.
+			{
+				"/a.ts":
+					'import { fns } from "./b";\nexport default class Parser { x = 1; run() { return fns; } }',
+				"/b.ts":
+					'import type Parser from "./a";\nexport type Ctx = { name: string; parser: Parser };\nexport type Spec = { handler?: (context: Ctx) => void };\nexport const fns: Record<string, Spec> = {};',
+				"/main.ts":
+					'import { fns } from "./b";\nconst functions = fns;\nexport default functions; functions.x.handler;',
+			},
+			// A base named with type arguments, kept by the copy.
+			{
+				"/base.ts":
+					"export interface Matchers<R, T> { toBe(expected: T): R; size: number }\nexport interface Negated<T> { not: Assertion<T> }\ntype Both<T> = Negated<T> & ((value: T) => void);\nexport interface Assertion<T> extends Matchers<void, T>, Negated<T> { own: T }\nexport interface Called<T> extends Both<T> { b: T }\nexport class Box<T> { value!: T }\nexport class Named<T> extends Box<T[]> { name = 'n' }",
+				"/mid.ts":
+					'import type { Assertion, Called } from "./base";\nimport { Named } from "./base";\nexport declare function check<T>(value: T): Assertion<T>;\nexport declare function call<T>(value: T): Called<T>;\nexport declare function make<T>(value: T): Named<T>;\nexport type { Assertion, Called };\nexport { Named };',
+				"/main.ts":
+					'import { check, call, make } from "./mid";\ndeclare const s: string;\ncheck(s); check(s).own; check(s).size; check(s).toBe("a"); check(s).not.size; call(1).b; make(1).value; make(1).name;',
+			},
+		];
+
+		for (const sources of programs) {
+			const host = {
+				resolve: specifier => `/${specifier.slice(2)}.ts`,
+				read(id) {
+					const parsed = jskit.parse(sources[id], {
+						sourceType: "module",
+					});
+
+					return { parsed, scope: jskit.analyze(parsed) };
+				},
+			};
+
+			for (const id of Object.keys(sources)) {
+				assertParity(
+					() =>
+						jskit.inferProgramTypes(["/main.ts"], host).get(id)
+							.types,
+				);
+			}
+		}
+	});
+
 	test("inferTypes parity: typeof a class, written as a type", () => {
 		const programs = [
 			"class Plain { a = 1 }\ndeclare const M: typeof Plain; M[Symbol.hasInstance]; Plain[Symbol.hasInstance]; M; new M(); M.prototype; M.name;\nfunction take(c: typeof Plain) { c[Symbol.hasInstance]; }\nconst alias = Plain; alias[Symbol.hasInstance];\nlet held: typeof Plain = Plain; held[Symbol.hasInstance];",

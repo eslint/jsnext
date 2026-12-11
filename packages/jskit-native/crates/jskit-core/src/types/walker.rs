@@ -21922,12 +21922,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     fn foreign_symbol(&mut self, source: usize, declared: u32) -> u32 {
         let types = self.sources[source].types;
         let text = types.string(types.symbol_field(types.type_field(declared, TY_SYMBOL) - 1, SY_NAME));
-        let name = self.builder.intern(text);
 
         if types
             .export_of(text)
             .is_some_and(|entry| types.export_field(entry, EX_TYPE) == declared)
         {
+            let name = self.builder.intern(text);
+
             return self.builder.intern_symbol(
                 name,
                 self.sources[source].origin,
@@ -21941,6 +21942,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return known;
         }
 
+        // The name is interned only where a symbol is made for it.
+        let name = self.builder.intern(text);
         let named = self.builder.add_symbol(
             name,
             self.sources[source].origin,
@@ -22285,14 +22288,52 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         true
     }
 
+    /// The class or interface a base of another buffer's record names
+    /// with type arguments: `Matchers<void, T>` names `Matchers`. The
+    /// record's type ID in that buffer, `TYPE_NONE` for a base that is no
+    /// such name or names no record the buffer holds.
+    fn names_record(&self, source: usize, base: u32) -> u32 {
+        let types = self.sources[source].types;
+        let shape = types.type_field(base, TY_SHAPE);
+        let symbol = types.type_field(base, TY_SYMBOL);
+
+        if (shape & TYS_REFERENCE) == 0
+            || (shape & (TYS_ARRAY | TYS_TUPLE)) != 0
+            || symbol == 0
+            || types.type_field(base, TY_DATA0) == 0
+        {
+            return TYPE_NONE;
+        }
+
+        let target = types.symbol_field(symbol - 1, SY_TARGET);
+        let named = if target == 0 {
+            types.record_of(symbol - 1).unwrap_or(TYPE_NONE)
+        } else {
+            types.declared_type(target - 1)
+        };
+        let named_shape = if named == TYPE_NONE {
+            0
+        } else {
+            types.type_field(named, TY_SHAPE)
+        };
+
+        if (named_shape & (TYS_CLASS | TYS_INTERFACE)) != 0 && (named_shape & TYS_REFERENCE) == 0 {
+            named
+        } else {
+            TYPE_NONE
+        }
+    }
+
     /// What a name declares in another buffer, as this file re-exports it.
     /// A class or an interface is copied: a record of this buffer's own,
-    /// with the members, the type parameters, and the bases it names
-    /// without type arguments. Anything else — the type an alias stands
-    /// for — is brought in as any type is.
+    /// with the members, the type parameters, and its bases: one named
+    /// bare as a copy of the record, and one named with type arguments as
+    /// the name, beside a copy of the record the name is found by.
+    /// Anything else — the type an alias stands for — is brought in as
+    /// any type is.
     ///
-    /// A base named with type arguments is left out, and the copy is
-    /// marked as not listing every member it has.
+    /// A base that names no class and no interface is left out, and the
+    /// copy is marked as not listing every member it has.
     fn copy_declared(&mut self, source: usize, id: u32, depth: u32) -> u32 {
         let types = self.sources[source].types;
         let shape = if id == TYPE_NONE {
@@ -22505,6 +22546,24 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     let named = self.import_type(piece, base, FOREIGN_DEPTH);
 
                     kept.push(self.instantiate(named, &theirs, &ours, MEMBER_LOOKUP_DEPTH));
+                } else if depth > 0 && self.names_record(piece, base) != TYPE_NONE {
+                    // A class or an interface named with type arguments is
+                    // kept as the name, beside a copy of the record it is
+                    // found by.
+                    let record = self.names_record(piece, base);
+
+                    self.copy_declared(piece, record, depth - 1);
+
+                    let imported = self.import_type(piece, base, FOREIGN_DEPTH);
+                    let named = self.instantiate(imported, &theirs, &ours, MEMBER_LOOKUP_DEPTH);
+
+                    if named != TYPE_NONE
+                        && (self.builder.type_field(named, TY_SHAPE) & TYS_REFERENCE) != 0
+                    {
+                        kept.push(named);
+                    } else {
+                        inexact = true;
+                    }
                 } else {
                     inexact = true;
                 }
@@ -24140,7 +24199,6 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             Vec::new()
         };
         let origin = types.symbol_field(symbol, SY_ORIGIN);
-        let name_id = self.builder.intern(name);
         let local;
         let mut shape = TYS_REFERENCE
             | if is_reference {
@@ -24162,6 +24220,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             {
                 let source_origin = self.sources[source].origin;
 
+                let name_id = self.builder.intern(name);
+
                 local = self.builder.intern_symbol(
                     name_id,
                     source_origin,
@@ -24180,6 +24240,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 local = match self.sources[source].hidden.get(&declared) {
                     Some(&known) => known,
                     None => {
+                        let name_id = self.builder.intern(name);
                         let made = self.builder.add_symbol(
                             name_id,
                             self.sources[source].origin,
@@ -24201,10 +24262,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     }
                 };
             } else {
+                let name_id = self.builder.intern(name);
+
                 local = self.builder.intern_symbol(name_id, TYO_GLOBAL, 0, 0, 0);
                 shape |= TYS_UNRESOLVED;
             }
         } else if origin != TYO_FILE && origin != TYO_PACKAGE {
+            let name_id = self.builder.intern(name);
+
             local = self.builder.intern_symbol(name_id, origin, 0, 0, 0);
         } else {
             // A name an imported file read from a third: its specifier was
@@ -24213,6 +24278,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             local = match self.sources[source].others.get(&symbol) {
                 Some(&known) => known,
                 None => {
+                    let name_id = self.builder.intern(name);
                     let made = self.builder.add_symbol(name_id, origin, 0);
 
                     self.sources[source].others.insert(symbol, made);

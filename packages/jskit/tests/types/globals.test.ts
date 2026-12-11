@@ -988,8 +988,8 @@ describe("a generic global several scripts declare", () => {
 			);
 
 		expect(listed).toEqual([
-			// A base written with type arguments is not copied.
-			null,
+			// A base written with type arguments is kept as the name.
+			["value", "own", "extra", "list", "base"],
 			["first", "second", "swap"],
 			["z", "k", "added", "[Symbol.iterator]"],
 			["one", "two", "three"],

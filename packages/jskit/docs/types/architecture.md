@@ -2424,10 +2424,15 @@ A reader of a buffer is given that buffer and no other, so whatever the
 buffer names of another file's classes and interfaces has to be in it.
 When the walk is done, every class and interface of a file whose buffer
 was given, that some type of this file names, is **copied**: a record of
-this buffer's own, with its members, its type parameters, and the bases it
-names without type arguments — and so is every class or interface the copy
-mentions, to any depth a member read can reach. A base named with type
-arguments is left out and the copy marked inexact. A class's constructor
+this buffer's own, with its members, its type parameters, and its bases —
+and so is every class or interface the copy mentions, to any depth a
+member read can reach. A base named bare is the copy of the record it
+names. A base named with type arguments, `Matchers<void, T>`, is kept as
+that name beside a copy of the record, so a member the base declares is
+read through it with the arguments applied. Any other base — an alias of
+an intersection, a name the other file could not follow — is left out
+and the copy marked inexact, and so is a base past the depth copies are
+made to. A class's constructor
 is copied beside it, with the static members it has and inherits, so a
 class of this file that extends the copy still has them for a reader.
 

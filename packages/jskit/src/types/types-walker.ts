@@ -25494,12 +25494,14 @@ export class TypesWalker {
 	/**
 	 * What a name declares in another buffer, as this file re-exports it.
 	 * A class or an interface is copied: a record of this buffer's own,
-	 * with the members, the type parameters, and the bases it names
-	 * without type arguments. Anything else — the type an alias stands
-	 * for — is brought in as any type is.
+	 * with the members, the type parameters, and its bases: one named
+	 * bare as a copy of the record, and one named with type arguments as
+	 * the name, beside a copy of the record the name is found by.
+	 * Anything else — the type an alias stands for — is brought in as
+	 * any type is.
 	 *
-	 * A base named with type arguments is left out, and the copy is marked
-	 * as not listing every member it has.
+	 * A base that names no class and no interface is left out, and the
+	 * copy is marked as not listing every member it has.
 	 * @param source The buffer.
 	 * @param id The type ID in that buffer, or `TYPE_NONE`.
 	 * @param depth How many bases remain to copy.
@@ -25766,6 +25768,37 @@ export class TypesWalker {
 							MEMBER_LOOKUP_DEPTH,
 						),
 					);
+				} else if (
+					depth > 0 &&
+					this.#namesRecord(piece, base) !== TYPE_NONE
+				) {
+					/*
+					 * A class or an interface named with type arguments is
+					 * kept as the name, beside a copy of the record it is
+					 * found by.
+					 */
+					this.#copyDeclared(
+						piece,
+						this.#namesRecord(piece, base),
+						depth - 1,
+					);
+
+					const named = this.#instantiate(
+						this.#importType(piece, base, FOREIGN_DEPTH),
+						theirs,
+						ours,
+						MEMBER_LOOKUP_DEPTH,
+					);
+
+					if (
+						named !== TYPE_NONE &&
+						(builder.typeField(named, TY_SHAPE) & TYS_REFERENCE) !==
+							0
+					) {
+						kept.push(named);
+					} else {
+						inexact = true;
+					}
 				} else {
 					inexact = true;
 				}
@@ -25920,6 +25953,42 @@ export class TypesWalker {
 		}
 
 		return made;
+	}
+
+	/**
+	 * The class or interface a base of another buffer's record names
+	 * with type arguments: `Matchers<void, T>` names `Matchers`.
+	 * @param source The buffer.
+	 * @param base The base's type ID in that buffer.
+	 * @returns The record's type ID in that buffer, `TYPE_NONE` for a
+	 *      base that is no such name or names no record the buffer holds.
+	 */
+	#namesRecord(source: ForeignSource, base: number): number {
+		const reader = source.types.reader;
+		const symbol = reader.typeField(base, TY_SYMBOL);
+
+		if (
+			(reader.typeField(base, TY_SHAPE) & TYS_REFERENCE) === 0 ||
+			(reader.typeField(base, TY_SHAPE) & (TYS_ARRAY | TYS_TUPLE)) !==
+				0 ||
+			symbol === 0 ||
+			reader.typeField(base, TY_DATA0) === 0
+		) {
+			return TYPE_NONE;
+		}
+
+		const target = reader.symbolField(symbol - 1, SY_TARGET);
+		const named =
+			target === 0
+				? Math.max(source.types.recordOf(symbol - 1), TYPE_NONE)
+				: reader.declaredType(target - 1);
+		const shape =
+			named === TYPE_NONE ? 0 : reader.typeField(named, TY_SHAPE);
+
+		return (shape & (TYS_CLASS | TYS_INTERFACE)) !== 0 &&
+			(shape & TYS_REFERENCE) === 0
+			? named
+			: TYPE_NONE;
 	}
 
 	/**

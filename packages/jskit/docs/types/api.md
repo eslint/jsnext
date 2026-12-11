@@ -606,7 +606,11 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       interface of the standard library with nothing to call in it or in
       what it extends — `Map`, `Date`, `Int32Array`, `Promise` — while
       one with a call or a construct signature, `DateConstructor`, is a
-      `"function"`. An interface that extends one answers as it does.
+      `"function"`. An interface that extends one answers as it does,
+      and one that extends anything else — an alias of `Plain & Fn` — as
+      that type does. An interface another file declares, whose copy
+      here left a base out, commits to neither: the base may be what
+      makes it a function.
       Nine names commit to neither: `Function`, `CallableFunction`, and
       `NewableFunction`, which are called with no signature written, and
       `Object`, `String`, `Number`, `Boolean`, `Symbol`, and `BigInt`,

@@ -2587,7 +2587,17 @@ export class Types<TNode extends number = number> {
 			return "callable";
 		}
 
-		if (depth === 0) {
+		/*
+		 * A copy of another file's record leaves out a base named with
+		 * type arguments and is marked inexact for it, so what its bases
+		 * make of it is not known: vitest's `Assertion<T>` extends an
+		 * intersection with a function, which the copy does not list.
+		 */
+		if (
+			depth === 0 ||
+			((this.#buffer.typeField(type, TY_SHAPE) & TYS_INEXACT) !== 0 &&
+				this.#buffer.typeField(type, TY_NODE) === 0)
+		) {
 			return "unknown";
 		}
 
@@ -2629,6 +2639,22 @@ export class Types<TNode extends number = number> {
 				if (inherited !== "plain") {
 					return inherited;
 				}
+
+				continue;
+			}
+
+			/*
+			 * Any other base — an intersection an alias names, an object
+			 * type — is asked as a type of its own: `Plain & Fn` makes
+			 * what extends it a function, and one that answers neither
+			 * way leaves the interface without an answer.
+			 */
+			if (this.#typeOf(base, "function", depth - 1)) {
+				return "callable";
+			}
+
+			if (!this.#typeOf(base, "object", depth - 1)) {
+				return "unknown";
 			}
 		}
 
