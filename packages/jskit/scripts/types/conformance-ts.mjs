@@ -4,7 +4,7 @@
  *
  * The type analysis has no reference implementation to diff buffers against,
  * but its *claims* are checkable: every positive answer `Types` gives —
- * `isTypeOf()`, `isNullish()`, `isArray()`, `isTuple()`, `isAwaitable()`,
+ * `isTypeOf()`, `isNullish()`, `isNonNullish()`, `isArray()`, `isTuple()`, `isAwaitable()`,
  * and each list of what a type holds —
  * is a statement about runtime behavior that TypeScript's own checker can
  * confirm or contradict. This script runs a corpus through `inferTypes()`,
@@ -484,6 +484,29 @@ function gradeNullish(type) {
 		}
 
 		if ((part.flags & nullish) === 0) {
+			return "disagree";
+		}
+	}
+
+	return "agree";
+}
+
+/**
+ * Grades a claim that a value is never nullish: no constituent may be
+ * `null`, `undefined`, or `void`.
+ * @param type The checker's type at the same node.
+ * @returns `"agree"`, `"disagree"`, or `"skip"`.
+ */
+function gradeNonNullish(type) {
+	const nullish =
+		ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void;
+
+	for (const part of partsOf(type)) {
+		if ((part.flags & UNJUDGEABLE) !== 0) {
+			return "skip";
+		}
+
+		if ((part.flags & nullish) !== 0) {
 			return "disagree";
 		}
 	}
@@ -1997,6 +2020,7 @@ for (const file of [...fixtures.keys(), ...files]) {
 			queries.isTypeOfById(typeId, name),
 		);
 		const nullish = queries.isNullishById(typeId);
+		const nonNullish = queries.isNonNullishById(typeId);
 		const array = queries.isArrayById(typeId);
 		const tuple = queries.isTupleById(typeId);
 		const awaitable = queries.isAwaitableById(typeId);
@@ -2011,6 +2035,7 @@ for (const file of [...fixtures.keys(), ...files]) {
 		if (
 			typeofClaims.length === 0 &&
 			!nullish &&
+			!nonNullish &&
 			!array &&
 			!tuple &&
 			!awaitable &&
@@ -2066,6 +2091,10 @@ for (const file of [...fixtures.keys(), ...files]) {
 
 		if (nullish) {
 			record(gradeNullish(tsType), detail("nullish"));
+		}
+
+		if (nonNullish) {
+			record(gradeNonNullish(tsType), detail("non-nullish"));
 		}
 
 		if (array) {

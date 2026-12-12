@@ -584,6 +584,16 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       returns it returns the type of whatever it is called on.
     - `isNullish(node)` / `mayBeNullish(node)` — definitely nullish versus
       cannot-rule-it-out (`any` and `unknown` count as "may").
+    - `isNonNullish(node)` — definitely neither `null` nor `undefined`:
+      every constituent of the type is read to its end and none is
+      nullish. It is not `!mayBeNullish(node)`, which is as true of a
+      type the analysis could not read — `ReturnType<typeof f>`, a name
+      another file declares, a conditional type — as of a `string`; a
+      rule that reports a needless `?.` or `??` asks this one. `any`,
+      `unknown`, `never`, and a type parameter with no constraint claim
+      nothing. What `import * as ns` binds is not nullish, where the
+      file's buffer is among the `imports` `Types` was given and shows
+      a module that does not assign its exports with `export =`.
     - `isDeprecated(node)` — whether an identifier names something every
       declaration of which carries a `@deprecated` JSDoc tag. The node is
       the identifier itself: a reference to a variable, a function, a
@@ -617,6 +627,8 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       which a primitive is a value of. A name of the library's that the
       file or a file of `globals` declares more of commits to neither as
       well, and so does an alias of the library's, `Record` or `Partial`.
+      What `import * as ns` binds is an `"object"`, on the terms
+      `isNonNullish()` reads it by.
     - `isAwaitable(node)` — a `Promise` or `PromiseLike` from the standard
       library, or a type carrying a `then` member.
     - `isArray(node)`, `isTuple(node)`, `isEnumLike(node)`
@@ -1533,7 +1545,7 @@ is what keeps the two producers one format.
 Its _claims_ do have a referee:
 [`scripts/types/conformance-ts.mjs`](../../scripts/types/conformance-ts.mjs)
 runs a corpus through the analysis and holds every positive answer —
-`isTypeOf()`, `isNullish()`, `isArray()`, `isTuple()`, `isAwaitable()`,
+`isTypeOf()`, `isNullish()`, `isNonNullish()`, `isArray()`, `isTuple()`, `isAwaitable()`,
 `isDeprecated()` — up against `ts.TypeChecker` on the same span. Silence is always allowed;
 `disagree=0` is the standard. `npm run test:conformance:types` runs it.
 

@@ -161,6 +161,7 @@ import {
 	TYF_INTERSECTION,
 	TYF_NON_PRIMITIVE,
 	TYF_NULL,
+	TYF_NEVER,
 	TYF_NULLISH,
 	TYF_NUMBER,
 	TYF_NUMBER_LIKE,
@@ -2432,6 +2433,133 @@ export class Types<TNode extends number = number> {
 	}
 
 	/**
+	 * Whether a node's value is definitely neither `null` nor `undefined`.
+	 *
+	 * This is the claim `mayBeNullish()` answering `false` is not: that
+	 * one says only that no nullish constituent was recorded, which is as
+	 * true of a type the analysis could not read — `ReturnType<typeof f>`
+	 * — as of a `string`.
+	 * @param node The node index or reference.
+	 * @returns `true` when every constituent of the type is known and none
+	 *      is nullish. A node with no recorded type answers `false`.
+	 */
+	isNonNullish(node: TNode | NodeRef): boolean {
+		return this.isNonNullishById(this.getTypeId(node));
+	}
+
+	/**
+	 * Whether a type is definitely not nullish.
+	 * @param type The type ID.
+	 * @returns `true` when every constituent is known and none is nullish.
+	 */
+	isNonNullishById(type: number): boolean {
+		return this.#nonNullish(type, TYPE_OF_DEPTH);
+	}
+
+	/**
+	 * The recursive core of `isNonNullishById()`.
+	 *
+	 * A type is not nullish where it is read to its end and holds no
+	 * `null`, `undefined`, or `void`. `any`, `unknown`, a type
+	 * parameter with no constraint, and every name or construct the
+	 * analysis left unread — an alias of another file, a conditional type,
+	 * an indexed access — may be nullish, so each claims nothing, and so
+	 * does `never`, which has no value to be either.
+	 * @param type The type ID.
+	 * @param depth How many unions and intersections remain to enter.
+	 * @returns `true` when the type is known not to be nullish.
+	 */
+	#nonNullish(type: number, depth: number): boolean {
+		if (type === TYPE_NONE || depth === 0) {
+			return false;
+		}
+
+		type = this.#resolved(type);
+
+		const flags = this.#buffer.typeField(type, TY_FLAGS);
+
+		if ((flags & TYF_UNION) !== 0) {
+			const parts = this.#recordedParts(type);
+
+			for (let i = 0; i < parts.length; i++) {
+				if (!this.#nonNullish(parts[i], depth - 1)) {
+					return false;
+				}
+			}
+
+			return parts.length > 0;
+		}
+
+		/*
+		 * Every constituent of an intersection describes the one value, so
+		 * one that is not nullish settles it, as long as none is nullish:
+		 * `null & Brand` is `never` to the checker.
+		 */
+		if ((flags & TYF_INTERSECTION) !== 0) {
+			if (
+				(flags & (TYF_NULLISH | TYF_ANY | TYF_UNKNOWN | TYF_NEVER)) !==
+				0
+			) {
+				return false;
+			}
+
+			const parts = this.#recordedParts(type);
+
+			for (let i = 0; i < parts.length; i++) {
+				if (this.#nonNullish(parts[i], depth - 1)) {
+					return true;
+				}
+			}
+
+			return false;
+		}
+
+		if (
+			(flags &
+				(TYF_NULLISH |
+					TYF_ANY |
+					TYF_UNKNOWN |
+					TYF_NEVER |
+					TYF_TYPE_PARAMETER)) !==
+			0
+		) {
+			return false;
+		}
+
+		/*
+		 * What `import * as ns` binds is a module's object, though the
+		 * name another file's record goes by has no flags.
+		 */
+		if ((flags & TYF_OBJECT) === 0) {
+			return flags !== 0 || this.#moduleNamespace(type);
+		}
+
+		const shape = this.#buffer.typeField(type, TY_SHAPE);
+
+		if (
+			shape === 0 ||
+			(shape & (TYS_DEFERRED | TYS_UNRESOLVED | TYS_FOREIGN)) !== 0
+		) {
+			return false;
+		}
+
+		/*
+		 * A name the walk left as a name is an object where it is an
+		 * array, and where it is a class or an interface of the standard
+		 * library's: an alias of the library's — `ReturnType`,
+		 * `NonNullable` — is whatever it evaluates to.
+		 */
+		if ((shape & TYS_REFERENCE) !== 0) {
+			return (
+				(shape & (TYS_ARRAY | TYS_TUPLE)) !== 0 ||
+				this.#libCallability(type, LOOKUP_DEPTH) !== "unknown"
+			);
+		}
+
+		return true;
+	}
+
+	/**
 	 * Whether `typeof` on a node's value definitely produces a name.
 	 * @param node The node index or reference.
 	 * @param name The `typeof` answer to test.
@@ -2514,9 +2642,16 @@ export class Types<TNode extends number = number> {
 					return true;
 				}
 
-				// An enum type is not an object: a value of it is a member.
+				/*
+				 * An enum type is not an object: a value of it is a member.
+				 * What `import * as ns` binds is one, a module's, though
+				 * the name another file's record goes by has no flags.
+				 */
 				if ((flags & TYF_OBJECT) === 0) {
-					return (flags & TYF_NON_PRIMITIVE) !== 0;
+					return (
+						(flags & TYF_NON_PRIMITIVE) !== 0 ||
+						this.#moduleNamespace(type)
+					);
 				}
 
 				const shape = this.#buffer.typeField(type, TY_SHAPE);
@@ -5124,6 +5259,72 @@ export class Types<TNode extends number = number> {
 		this.#importedLists.set(symbol, answer);
 
 		return answer;
+	}
+
+	/**
+	 * Whether a type is the object a namespace import binds, `import * as
+	 * ns from "./other"`: what the file's buffer shows to be a module that
+	 * does not assign its exports with `export =`, which would make the
+	 * import whatever was assigned. Which names it has need not be known.
+	 * @param type The type ID.
+	 * @returns `true` when it is a module's namespace object.
+	 */
+	#moduleNamespace(type: number): boolean {
+		const buffer = this.#buffer;
+
+		if (
+			type === TYPE_NONE ||
+			(buffer.typeField(type, TY_SHAPE) &
+				(TYS_REFERENCE | TYS_FOREIGN)) !==
+				(TYS_REFERENCE | TYS_FOREIGN)
+		) {
+			return false;
+		}
+
+		const symbol = buffer.typeField(type, TY_SYMBOL);
+
+		if (symbol === 0) {
+			return false;
+		}
+
+		const handle = buffer.symbolField(symbol - 1, SY_DECL);
+		const specifier = buffer.symbolField(symbol - 1, SY_SPECIFIER);
+
+		if (
+			handle === 0 ||
+			specifier === 0 ||
+			this.#reader.kind(typeNodeAtHandle(this.#reader, handle)) !==
+				N_ImportNamespaceSpecifier
+		) {
+			return false;
+		}
+
+		const name = buffer.string(specifier - 1);
+		const given = Object.hasOwn(this.#importBuffers, name)
+			? this.#importBuffers[name]
+			: null;
+
+		if (given === null || given === undefined) {
+			return false;
+		}
+
+		const foreign = new ForeignTypes(given);
+
+		if (!foreign.isModule) {
+			return false;
+		}
+
+		for (let i = 0; i < foreign.entries.length; i++) {
+			if (
+				foreign.reader.string(
+					foreign.reader.exportField(foreign.entries[i], EX_NAME),
+				) === EXPORT_ASSIGN
+			) {
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	/**
