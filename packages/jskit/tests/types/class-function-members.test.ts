@@ -371,16 +371,46 @@ z.bind(null, "a"); z.bind(null, "a", 1); z.bind(null); c.bind(null, "a"); ro.bin
 			"(string[]) => 4",
 		]);
 
-		// A read-only tuple loses the modifier, which the checker is left
-		// to do, and a name with type arguments or for an interface is
-		// not read through.
+		// A name with type arguments or for an interface is not read
+		// through.
 		expect(
 			statements(`type G<T> = T[]; interface Arr extends Array<number> {}
-declare function rt(...rest: readonly [number, string]): 4;
 declare function g(a: string, ...rest: G<number>): 5;
 declare function i(a: string, ...rest: Arr): 6;
-rt.bind(null, 1); g.bind(null, "a"); i.bind(null, "a");`),
-		).toEqual(["unknown", "unknown", "unknown"]);
+g.bind(null, "a"); i.bind(null, "a");`),
+		).toEqual(["unknown", "unknown"]);
+	});
+
+	it("writes out a read-only tuple as one that is not", () => {
+		expect(
+			statements(`declare function c(...a: readonly [number, string]): 3;
+declare function d(x: boolean, ...a: readonly [number, string?]): 4;
+declare function e(...a: readonly [number, ...string[]]): 5;
+declare function g(...a: readonly [number, ...string[], boolean]): 6;
+declare function r(x: boolean, ...a: readonly [number, ...string[], boolean]): 6;
+type RT = readonly [number, string];
+declare function h(...a: RT): 7;
+c.bind(null, 1); c.bind(null, 1, "s"); d.bind(null, true); d.bind(null, true, 1);
+e.bind(null, 1); e.bind(null, 1, "s"); g.bind(null, 1); g.bind(null, 1, "s");
+r.bind(null, true); h.bind(null, 1);`),
+		).toEqual([
+			"(string) => 3",
+			"() => 3",
+			"(number, string | undefined) => 4",
+			"(string | undefined) => 4",
+			"(string[]) => 5",
+			"(string[]) => 5",
+			"([...string[], boolean]) => 6",
+			"((string | boolean)[]) => 6",
+			"([number, ...string[], boolean]) => 6",
+			"(string) => 7",
+		]);
+
+		// One that binds the this alone is the function as it is.
+		expect(
+			statements(`declare function c(...a: readonly [number, string]): 3;
+c.bind(null);`),
+		).toEqual(["(readonly [number, string]) => 3"]);
 	});
 
 	it("produces a boolean for a type predicate that is called, applied or bound with arguments", () => {
@@ -560,20 +590,21 @@ q.bind(null, 1, "x")(true, 1); lit.bind(null, 1, "a")("b", 2);`),
 			"1",
 		]);
 
-		// An argument too many, a read-only tuple, and a union of tuples,
-		// in place or behind a name.
+		// An argument too many and a union of tuples, in place or
+		// behind a name.
 		expect(
 			statements(`declare function a(x: string, ...rest: [boolean]): 1;
 declare function b(...rest: [number, ...string[], boolean]): 2;
 declare function c(...rest: readonly [number, string]): 3;
+declare function k(...rest: readonly [number, string] | readonly [boolean]): 9;
 declare function d(...rest: [number, string] | [boolean]): 4;
 type Pair = [number, string]; type Lead = [...string[], number]; type U = [1] | [2, 3];
 declare function f(...rest: Pair): 6;
 declare function v(...rest: Lead): 7;
 declare function u(...rest: U): 8;
-a.bind(null, "x", true, 5); c.bind(null, 1); d.bind(null, 1); f.bind(null, 1, "x", 2); u.bind(null, 1); b.bind(null, 1, "x"); v.bind(null, 1);`),
+a.bind(null, "x", true, 5); c.bind(null, 1, "x", 2); d.bind(null, 1); f.bind(null, 1, "x", 2); u.bind(null, 1); k.bind(null, 1); b.bind(null, 1, "x"); v.bind(null, 1);`),
 		).toEqual([
-			...new Array(5).fill("unknown"),
+			...new Array(6).fill("unknown"),
 			"((string | boolean)[]) => 2",
 			"((string | number)[]) => 7",
 		]);

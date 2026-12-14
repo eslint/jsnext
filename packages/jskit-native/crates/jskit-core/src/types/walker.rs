@@ -21264,7 +21264,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 continue;
             }
 
-            if shape != TYS_TUPLE {
+            if (shape & !TYS_READONLY) != TYS_TUPLE {
                 return TYPE_NONE;
             }
 
@@ -21334,7 +21334,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     continue;
                 }
 
-                let remaining = if taken <= 0 {
+                // One that is read-only is written as one that is not.
+                let remaining = if taken <= 0 && shape == TYS_TUPLE {
                     type_id
                 } else {
                     let element_pool = self.builder.pool_list(&left);

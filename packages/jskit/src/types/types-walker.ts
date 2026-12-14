@@ -34368,8 +34368,9 @@ export class TypesWalker {
 		 * array, `...string[]`. A
 		 * rest parameter that is an array written in place is left as it
 		 * is however many arguments it takes up, and a read-only array is
-		 * written as one that is not, as the checker writes it. Any
-		 * other is not read.
+		 * written as one that is not, as the checker writes it. So is a
+		 * read-only tuple, whose elements are written out as any
+		 * tuple's are. Any other is not read.
 		 */
 		const types: number[] = [];
 		const marks: number[] = [];
@@ -34444,7 +34445,7 @@ export class TypesWalker {
 				continue;
 			}
 
-			if (shape !== TYS_TUPLE) {
+			if ((shape & ~TYS_READONLY) !== TYS_TUPLE) {
 				return TYPE_NONE;
 			}
 
@@ -34520,8 +34521,9 @@ export class TypesWalker {
 					continue;
 				}
 
+				// One that is read-only is written as one that is not.
 				types.push(
-					taken <= 0
+					taken <= 0 && shape === TYS_TUPLE
 						? type
 						: builder.addType(
 								TYF_OBJECT,

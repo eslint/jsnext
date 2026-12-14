@@ -1314,8 +1314,12 @@ x: string)` adds `x` to the class's member run where the constructor
   argument past the elements before it takes from the rest, and the
   checker then has an array of everything left, what the rest holds
   and each element after it: `m.bind(null, 1, "x")` is
-  `(...args: (string | boolean)[]) => 7`. A read-only tuple has no
-  type here. An array or a tuple behind a name, `...rest: Nums` for a
+  `(...args: (string | boolean)[]) => 7`. A read-only tuple is
+  written out as one that is not, as the checker writes it, so
+  `c.bind(null, 1)` is `(args_0: string) => 3` for a rest
+  parameter typed `readonly [number, string]`, and what is left of
+  one with elements after its rest is a tuple without the modifier.
+  An array or a tuple behind a name, `...rest: Nums` for a
   `type Nums = number[]`, is read as what the name stands for,
   through any number of such names, where none takes type arguments
   and the last is an alias: `z.bind(null, "a")` is a function of
