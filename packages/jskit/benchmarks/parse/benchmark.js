@@ -445,13 +445,16 @@ async function contenders(dialect) {
 
 	/*
 	 * `oxc-parser` is the other native option: a Rust parser behind Node-API
-	 * bindings. Its default path serializes the whole AST in Rust and
-	 * deserializes it into JavaScript objects, so it lands beside the
-	 * `toAST()` rows; the raw-transfer path hands back a lazy tree over a
-	 * shared buffer without materializing nodes, which is the analogue of
-	 * `parse()` returning a buffer. It reports syntax errors as data rather
-	 * than throwing, and produces no token list, which is why it has no
-	 * ESLint-tier row.
+	 * bindings. The raw-transfer path passes the AST through a shared buffer
+	 * and builds the whole tree of JavaScript objects from it before
+	 * returning, so it is the analogue of `parse()` + `toAST()`, not of
+	 * `parse()` alone. The default path serializes the AST to JSON in Rust and
+	 * calls `JSON.parse()` only when `program` is first read. Nothing here
+	 * reads it, so that row leaves out the cost of building the tree and is
+	 * not comparable to any row that includes it. Neither row uses
+	 * `experimentalLazy`, the separate mode that defers building nodes. It
+	 * reports syntax errors as data rather than throwing, and produces no
+	 * token list, which is why it has no ESLint-tier row.
 	 */
 	const oxc = await import("oxc-parser").catch(() => null);
 
@@ -466,7 +469,7 @@ async function contenders(dialect) {
 		list.push({
 			key: "oxc",
 			name: "oxc-parser",
-			note: "native (Rust); tree deserialized into JS objects",
+			note: "native (Rust); tree left as JSON, no JS objects",
 			tier: AST,
 			run: code => oxc.parseSync(oxcFilename, code),
 		});
@@ -475,7 +478,7 @@ async function contenders(dialect) {
 			list.push({
 				key: "oxc-raw",
 				name: "oxc-parser (raw transfer)",
-				note: "native (Rust); lazy tree, nodes not materialized",
+				note: "native (Rust); whole tree built as JS objects",
 				tier: AST,
 				run: code =>
 					oxc.parseSync(oxcFilename, code, {
