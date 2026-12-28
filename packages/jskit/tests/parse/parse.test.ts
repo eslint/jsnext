@@ -1297,3 +1297,24 @@ describe("the jsx option", () => {
 		});
 	});
 });
+
+describe("module declaration attributes", () => {
+	/*
+	 * The conformance comparison drops `null`, so only this says that the
+	 * forms without attributes spell the property rather than omit it.
+	 */
+	for (const [code, expected] of [
+		['declare module "m";', []],
+		['declare module "m" {}', []],
+		["declare module M {}", null],
+		["namespace N {}", null],
+		["namespace A.B {}", null],
+		["declare global {}", null],
+	] as const) {
+		it(`states ${JSON.stringify(expected)} for ${code}`, () => {
+			const [declaration] = toAST(parse(code)).body;
+
+			expect(declaration).toHaveProperty("attributes", expected);
+		});
+	}
+});

@@ -35,6 +35,7 @@ const OP_KINDS = {
 	optChildren: "node[]",
 	flag: "boolean",
 	eq1: "boolean",
+	moduleAttributes: "node[]",
 	moduleGlobal: "boolean",
 	operator: "operator union",
 	mkind: "string union",

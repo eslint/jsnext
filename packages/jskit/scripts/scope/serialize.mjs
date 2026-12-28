@@ -64,11 +64,18 @@ function binaryKey(reader, node, tsProgramExtent) {
 	let end = reader.end(node);
 
 	if (tsProgramExtent && node === reader.root) {
-		end = reader.source.length;
+		const body = reader.field(node, NODE_A);
+		const expectedStart =
+			reader.listSize(body) === 0
+				? 0
+				: reader.start(reader.listItem(body, 0));
 
-		if (reader.listSize(reader.field(node, NODE_A)) === 0) {
-			start = end;
+		// A start that is not `espree`'s answer is left alone, so it is reported.
+		if (start === expectedStart) {
+			start = 0;
 		}
+
+		end = reader.source.length;
 	}
 
 	return nodeKey(NODE_KIND_NAMES[reader.kind(node)], start, end);

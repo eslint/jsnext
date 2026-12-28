@@ -76,6 +76,7 @@ import {
 	list,
 	locOf,
 	mappedModifier,
+	moduleAttributes,
 	node,
 	nodeWords,
 	nodesBase,
@@ -6404,6 +6405,7 @@ function TSModuleDeclaration_js(pos: number): EsNode {
 		start,
 		end,
 		id: node(a),
+		attributes: moduleAttributes(a),
 		body: node(b),
 		kind: MODULE_KIND_NAMES[
 			(flags & MODULE_KIND_MASK) >>> MODULE_KIND_SHIFT
@@ -6428,6 +6430,7 @@ function TSModuleDeclaration_jsL(pos: number): EsNode {
 		range: [start, end],
 		loc: locOf(start, end),
 		id: node(a),
+		attributes: moduleAttributes(a),
 		body: node(b),
 		kind: MODULE_KIND_NAMES[
 			(flags & MODULE_KIND_MASK) >>> MODULE_KIND_SHIFT

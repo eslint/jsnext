@@ -21,7 +21,7 @@
  * reentrant, and nothing needs to be.
  */
 
-import { NODE_KIND } from "./node-kinds.js";
+import { N_Literal, NODE_KIND } from "./node-kinds.js";
 import type { AstReader } from "./reader.js";
 import type { LineIndex, SourceLocation } from "./locations.js";
 import { decodeEscapes } from "./values.js";
@@ -202,6 +202,23 @@ export function list(handle: number): (EsNode | null)[] {
 	}
 
 	return result;
+}
+
+/**
+ * The import attributes of a module declaration.
+ *
+ * Only a string-named module can carry any, so the reference parser states
+ * the list there and leaves it off `namespace N`, `module N`, and
+ * `declare global`. The `with` clause that would fill it is not parsed yet,
+ * which is why the list is always empty.
+ * @param id The node index of the declared name.
+ * @returns An empty list for a string name, or `null` for any other.
+ */
+export function moduleAttributes(id: number): EsNode[] | null {
+	return id !== 0 &&
+		words[nodesBase + id * nodeWords + NODE_KIND] === N_Literal
+		? []
+		: null;
 }
 
 /**

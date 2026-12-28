@@ -87,10 +87,9 @@ export function normalizeTokens(
  *
  * Both dialects report `espree`'s extent here — the first and last statement,
  * or the whole text for an empty program — while
- * `@typescript-eslint/parser` runs a program to the end of the source. That is
- * a deliberate deviation, documented in `docs/deviations.md`. Deriving the
- * reference's answer from ours rather than dropping the field keeps the
- * comparison total: an extent that is wrong for any other reason still fails.
+ * `@typescript-eslint/parser` gives every program the whole text. That is a
+ * deliberate deviation, documented in `docs/deviations.md`. Only a start that
+ * is `espree`'s answer is restated, so one that is wrong still fails.
  * @param program The `Program` node this parser produced.
  * @param code The source text it was parsed from.
  * @returns A shallow copy carrying the reference parser's extent.
@@ -99,12 +98,12 @@ export function asReferenceProgramExtent(
 	program: Record<string, unknown>,
 	code: string,
 ): Record<string, unknown> {
+	const [first] = program.body as { start: number }[];
+	const expectedStart = first === undefined ? 0 : first.start;
+
 	return {
 		...program,
-		start:
-			(program.body as unknown[]).length === 0
-				? code.length
-				: program.start,
+		start: program.start === expectedStart ? 0 : program.start,
 		end: code.length,
 	};
 }

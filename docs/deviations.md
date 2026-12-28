@@ -37,7 +37,7 @@ key at all, while `declare module "m" {}` produces one with a `TSModuleBlock`.
 
 ```js
 // declare module "m";
-{ type: "TSModuleDeclaration", id: …, body: null, kind: "module", … }
+{ type: "TSModuleDeclaration", id: …, attributes: [], body: null, kind: "module", … }
 ```
 
 **Why:** a node of a given type should have the same shape every time. A
@@ -101,17 +101,18 @@ and `end` are required, `range` and `loc` optional.
 **Reference:** the two disagree. `espree` trims a `Program` to its statements,
 so leading trivia, a hashbang, and trailing comments all sit outside it, and
 gives a program with no statements the whole text.
-`@typescript-eslint/parser` always runs a program to the end of the source, and
-gives an empty one the zero-width range at the end.
+`@typescript-eslint/parser` gives every program the whole text, trivia included.
+(Version 8.66.0 still started it at the first token, and gave an empty one the
+zero-width range at the end.)
 
 **Here:** `espree`'s answer, in **both** dialects.
 
 ```ts
 //   a;  (with two spaces either side)
-{ type: "Program", start: 2, end: 4, … }   // not end: 6
+{ type: "Program", start: 2, end: 4, … }   // not start: 0, end: 6
 
 // "// only a comment"
-{ type: "Program", start: 0, end: 17, … }  // not start: 17
+{ type: "Program", start: 0, end: 17, … }  // the two agree
 ```
 
 **Why:** a program's extent should not depend on which dialect decoded it. The
@@ -126,28 +127,24 @@ ordinary input rather than on an edge case, so it is the one most likely to
 surprise. Note that `range` and `loc`, when the ESLint parser object adds them,
 follow the same extent.
 
-**How conformance absorbs it:** the conversion between the two rules is exact
-in one direction, so rather than dropping the field the TypeScript comparisons
-derive the reference's answer from ours and then diff in full —
+**How conformance absorbs it:** rather than dropping the field, the TypeScript
+comparisons check that the start is `espree`'s answer, restate the extent as the
+reference's, and then diff in full —
 `asReferenceProgramExtent()` in `packages/jskit/tests/parse/helpers.ts` and in
-`packages/jskit/scripts/parse/conformance-ts.mjs`. An extent that is wrong for
+`packages/jskit/scripts/parse/conformance-ts.mjs`. A start that is wrong for
 any other reason still fails. `packages/jskit/tests/parse/parse.test.ts` pins
-the
-behavior directly.
+the behavior directly.
 
 **Unaffected:** the scope analyzer. The binary parse buffer has always carried
 `espree`'s
 extent — the decoder was the only thing that adjusted it — so the scope graph
 never saw the other rule.
 
-**Visible to one rule:** `@typescript-eslint/triple-slash-reference` finds its
-directives with `sourceCode.getCommentsBefore(program)`. In a file that has
-statements, the two extents start at the same place, so the rule sees the same
-comments. In a file of nothing but comments — a generated `.d.ts` made only of
-`/// <reference … />` lines, for one — `espree`'s extent covers every comment,
-none comes before the `Program`, and the rule reports nothing where it reports
-each directive under `@typescript-eslint/parser`. The repository's own lint
-runs this rule through `eslintParser`, which is where this showed up.
+**No longer visible to a rule:** `@typescript-eslint/triple-slash-reference`
+used to find its directives with `sourceCode.getCommentsBefore(program)`, so in
+a file of nothing but comments it reported nothing under this extent. It now
+looks before the first token, or at every comment when there is none, and
+neither depends on the extent.
 
 ### Function declarations in a class static block
 
