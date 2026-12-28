@@ -10,6 +10,7 @@ use super::binary::{
 use super::chars::*;
 use super::errors::{locate, ParseError};
 use super::token_kinds::*;
+use crate::pool::{self, Slot};
 
 /// A `{` that opened a statement block; an expression may follow its `}`.
 const CTX_BLOCK: u8 = 1;
@@ -85,7 +86,7 @@ fn hex_value(code: i32) -> u32 {
     }
 }
 
-pub type ScanResult<T = ()> = Result<T, ParseError>;
+pub type ScanResult<T = ()> = Result<T, Box<ParseError>>;
 
 /// A snapshot of tokenizer state, used to rewind after speculative scanning.
 #[derive(Clone, Copy)]
@@ -118,7 +119,11 @@ pub struct Tokenizer<'a> {
     /// Token records, four words each.
     pub records: WordBuffer,
 
-    /// Number of complete token records written.
+    /// Whether records are written at all. Nothing in the parser reads them,
+    /// so a caller that will not store them skips the work.
+    keep_records: bool,
+
+    /// Number of tokens scanned, comments included.
     pub count: u32,
 
     /// Offsets at which each line begins; `line_count` entries are valid.
@@ -195,15 +200,27 @@ impl<'a> Tokenizer<'a> {
     /// Creates a tokenizer for a source text and scans the hashbang, if any.
     /// The caller must invoke `next()` once before reading the first token,
     /// exactly as the TypeScript constructor does.
-    pub fn new(source: &'a [u16], is_module: bool) -> Self {
+    pub fn new(source: &'a [u16], is_module: bool, keep_records: bool) -> Self {
         let length = source.len();
+        let mut line_starts = pool::take(Slot::Lines, 64usize.max(length >> 4));
+
+        line_starts[0] = 0;
+
         let mut tokenizer = Tokenizer {
             source,
             length,
             pos: 0,
-            records: WordBuffer::new(1024usize.max(((length * 3) >> 3) * TOKEN_WORDS)),
+            records: if keep_records {
+                WordBuffer::pooled(
+                    Slot::Tokens,
+                    1024usize.max(((length * 3) >> 3) * TOKEN_WORDS),
+                )
+            } else {
+                WordBuffer { words: Vec::new(), length: 0 }
+            },
+            keep_records,
             count: 0,
-            line_starts: vec![0; 64usize.max(length >> 4)],
+            line_starts,
             line_count: 1,
             kind: T_EOF,
             start: 0,
@@ -278,15 +295,15 @@ impl<'a> Tokenizer<'a> {
     //-------------------------------------------------------------------------
 
     /// Creates a fatal syntax error positioned at a source offset.
-    pub fn error(&self, message: impl Into<String>, index: u32) -> ParseError {
+    pub fn error(&self, message: impl Into<String>, index: u32) -> Box<ParseError> {
         let (line, column) = locate(&self.line_starts, self.line_count as usize, index);
 
-        ParseError {
+        Box::new(ParseError {
             message: message.into(),
             index,
             line_number: line,
             column,
-        }
+        })
     }
 
     //-------------------------------------------------------------------------
@@ -469,14 +486,18 @@ impl<'a> Tokenizer<'a> {
 
     /// Appends a token record to the buffer.
     fn record(&mut self, kind: u32, start: u32, end: u32, flags: u32, extra: u32) {
+        self.count += 1;
+
+        if !self.keep_records {
+            return;
+        }
+
         let index = self.records.reserve(TOKEN_WORDS);
 
         self.records.words[index] = start;
         self.records.words[index + 1] = end;
         self.records.words[index + 2] = kind | (flags << 16);
         self.records.words[index + 3] = extra;
-
-        self.count += 1;
     }
 
     //-------------------------------------------------------------------------
@@ -523,7 +544,14 @@ impl<'a> Tokenizer<'a> {
                 let classification = CHAR_FLAGS[code as usize];
 
                 if (classification & MASK_SPACE) != 0 {
-                    self.pos += 1;
+                    // Indentation comes in runs of the same character.
+                    let unit = code as u16;
+                    let run = self.source[self.pos + 1..]
+                        .iter()
+                        .take_while(|&&next| next == unit)
+                        .count();
+
+                    self.pos += 1 + run;
                     continue;
                 }
 
@@ -606,19 +634,20 @@ impl<'a> Tokenizer<'a> {
 
         self.pos += opener_length;
 
-        while self.pos < self.length {
-            let code = self.source[self.pos] as i32;
+        self.pos += self
+            .source
+            .get(self.pos..)
+            .unwrap_or_default()
+            .iter()
+            .take_while(|&&unit| {
+                let code = unit as i32;
 
-            if code == CH_LF
-                || code == CH_CR
-                || code == CH_LINE_SEPARATOR
-                || code == CH_PARAGRAPH_SEPARATOR
-            {
-                break;
-            }
-
-            self.pos += 1;
-        }
+                code != CH_LF
+                    && code != CH_CR
+                    && code != CH_LINE_SEPARATOR
+                    && code != CH_PARAGRAPH_SEPARATOR
+            })
+            .count();
 
         self.record(T_LINE_COMMENT, start as u32, self.pos as u32, 0, 0);
     }
@@ -790,14 +819,30 @@ impl<'a> Tokenizer<'a> {
         let mut has_escape = false;
 
         while self.pos < self.length {
+            // The cursor stays local over the run of ordinary characters.
+            let run = &self.source[self.pos..];
+            let mut size = 0;
+
+            for &unit in run {
+                if unit >= ASCII_LIMIT as u16
+                    || (CHAR_FLAGS[unit as usize] & MASK_ID_PART) == 0
+                {
+                    break;
+                }
+
+                hash = hash_char(hash, unit as i32);
+                size += 1;
+            }
+
+            self.pos += size;
+
+            if self.pos >= self.length {
+                break;
+            }
+
             let code = self.source[self.pos] as i32;
 
             if code < ASCII_LIMIT {
-                if (CHAR_FLAGS[code as usize] & MASK_ID_PART) != 0 {
-                    hash = hash_char(hash, code);
-                    self.pos += 1;
-                    continue;
-                }
 
                 if code == CH_BACKSLASH {
                     has_escape = true;
@@ -1672,9 +1717,11 @@ impl<'a> Tokenizer<'a> {
 
         self.kind = T_IDENT;
 
-        let index = (self.count - 1) as usize * TOKEN_WORDS;
+        if self.keep_records {
+            let index = (self.count - 1) as usize * TOKEN_WORDS;
 
-        self.records.words[index + 2] = T_IDENT | (self.flags << 16);
+            self.records.words[index + 2] = T_IDENT | (self.flags << 16);
+        }
 
         // An identifier is never followed by a regular expression literal.
         self.expr_allowed = false;
@@ -1699,10 +1746,12 @@ impl<'a> Tokenizer<'a> {
         self.kind = T_GT;
 
         // Rewrite the record in place rather than appending a new one.
-        let index = (self.count - 1) as usize * TOKEN_WORDS;
+        if self.keep_records {
+            let index = (self.count - 1) as usize * TOKEN_WORDS;
 
-        self.records.words[index + 1] = self.end;
-        self.records.words[index + 2] = T_GT | (self.flags << 16);
+            self.records.words[index + 1] = self.end;
+            self.records.words[index + 2] = T_GT | (self.flags << 16);
+        }
 
         self.update_context();
 

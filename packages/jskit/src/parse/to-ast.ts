@@ -32,10 +32,10 @@ import {
 	PUNCT_FIRST,
 } from "./token-kinds.js";
 import {
-	DECODE_JS,
-	DECODE_JS_LOC,
-	DECODE_TS,
-	DECODE_TS_LOC,
+	decodeJs,
+	decodeJsLoc,
+	decodeTs,
+	decodeTsLoc,
 	type Decoder,
 } from "./to-ast-decode.js";
 
@@ -64,7 +64,7 @@ export let source = "";
 let lines: LineIndex | null = null;
 
 /** The decoder table of the variant being produced. */
-let decoders: readonly Decoder[] = DECODE_TS;
+let decode: Decoder = decodeTs;
 
 /**
  * Where to record each decoded node under its node index, or `null` when the
@@ -146,7 +146,7 @@ export function node(index: number): EsNode | null {
 	}
 
 	const pos = nodesBase + index * nodeWords;
-	const result = decoders[words[pos + NODE_KIND]](pos);
+	const result = decode(words[pos + NODE_KIND], pos);
 
 	if (table !== null) {
 		table[index] = result;
@@ -174,7 +174,7 @@ export function alias(index: number): EsNode | null {
 	}
 
 	const pos = nodesBase + index * nodeWords;
-	const result = decoders[words[pos + NODE_KIND]](pos);
+	const result = decode(words[pos + NODE_KIND], pos);
 
 	if (table !== null && table[index] === undefined) {
 		table[index] = result;
@@ -302,14 +302,14 @@ export function decodeTree(
 	source = reader.source;
 	lines = lineIndex;
 	table = nodeTable;
-	decoders =
+	decode =
 		lineIndex === null
 			? typescript
-				? DECODE_TS
-				: DECODE_JS
+				? decodeTs
+				: decodeJs
 			: typescript
-				? DECODE_TS_LOC
-				: DECODE_JS_LOC;
+				? decodeTsLoc
+				: decodeJsLoc;
 
 	const program = node(reader.root) as EsNode;
 

@@ -20,7 +20,7 @@ pub mod unicode_properties;
 pub mod validator;
 pub mod values;
 
-pub use api::{parse, ParseOptions, SourceType};
+pub use api::{parse, parse_program, ParseOptions, SourceType};
 pub use parser::Dialect;
 pub use errors::ParseError;
 pub use validator::{validate_ast, ValidateSourceType, ValidationProblem};

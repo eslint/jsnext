@@ -5,7 +5,7 @@
 //! TypeScript implementation builds for the same source and options.
 
 use super::binary::{
-    build_parse_buffer, ParseBufferInput, SOURCE_TYPE_COMMONJS, SOURCE_TYPE_MODULE,
+    ParsedProgram, SOURCE_TYPE_COMMONJS, SOURCE_TYPE_MODULE,
     SOURCE_TYPE_SCRIPT,
 };
 use super::errors::ParseError;
@@ -60,9 +60,28 @@ pub struct ParseOptions {
 }
 
 /// Parses source text into one binary buffer.
-pub fn parse(code: &[u16], options: &ParseOptions) -> Result<Vec<u8>, ParseError> {
+pub fn parse(code: &[u16], options: &ParseOptions) -> Result<Vec<u8>, Box<ParseError>> {
+    let program = parse_program(code, options)?;
+    let mut buffer = vec![0u8; program.byte_length()];
+
+    program.write_to(&mut buffer);
+
+    Ok(buffer)
+}
+
+/// Parses source text, leaving it to the caller to say where the buffer goes.
+pub fn parse_program<'a>(
+    code: &'a [u16],
+    options: &ParseOptions,
+) -> Result<ParsedProgram<'a>, Box<ParseError>> {
     let is_module = options.source_type == SourceType::Module;
-    let mut parser = Parser::new(code, is_module, options.jsx, options.dialect)?;
+    let mut parser = Parser::new(
+        code,
+        is_module,
+        options.jsx,
+        options.dialect,
+        options.tokens,
+    )?;
     let root = match parser.parse_program() {
         Ok(root) => root,
         Err(error) if !options.jsx => {
@@ -71,21 +90,21 @@ pub fn parse(code: &[u16], options: &ParseOptions) -> Result<Vec<u8>, ParseError
         Err(error) => return Err(error),
     };
 
-    Ok(build_parse_buffer(&ParseBufferInput {
-        nodes: &parser.writer.nodes,
+    Ok(ParsedProgram {
+        nodes: parser.writer.nodes,
         node_count: parser.writer.count,
-        lists: &parser.writer.lists,
+        lists: parser.writer.lists,
         root,
-        tokens: &parser.tokenizer.records,
+        tokens: parser.tokenizer.records,
         token_count: parser.tokenizer.count,
         store_tokens: options.tokens,
-        line_starts: &parser.tokenizer.line_starts,
+        line_starts: parser.tokenizer.line_starts,
         line_count: parser.tokenizer.line_count,
         source: code,
         embed_source: options.source,
         parents: options.parents,
         source_type: options.source_type.encoded(),
-    }))
+    })
 }
 
 /// Decides what a parse that failed without `jsx: true` should report.
@@ -100,9 +119,9 @@ fn explain_missing_jsx(
     code: &[u16],
     is_module: bool,
     dialect: Dialect,
-    error: ParseError,
-) -> ParseError {
-    let Ok(mut parser) = Parser::new(code, is_module, true, dialect) else {
+    error: Box<ParseError>,
+) -> Box<ParseError> {
+    let Ok(mut parser) = Parser::new(code, is_module, true, dialect, false) else {
         return error;
     };
 

@@ -5,6 +5,7 @@
 //! builds for the same source and options.
 
 use super::node_kinds::{NODE_A, NODE_BYTES, NODE_KIND, NODE_WORDS};
+use crate::pool::{self, copy_words, Slot};
 use super::slots::{SLOT_DATA, SLOT_DESCRIPTORS, SLOT_LIST};
 
 /// Magic number identifying a parse buffer: "JSPB" in little-endian ASCII.
@@ -76,6 +77,15 @@ impl WordBuffer {
     pub fn new(initial_words: usize) -> Self {
         WordBuffer {
             words: vec![0; initial_words.max(1)],
+            length: 0,
+        }
+    }
+
+    /// Creates a buffer over working memory kept from an earlier call. Its
+    /// words are stale, so whoever reserves from it must write every one.
+    pub fn pooled(slot: Slot, initial_words: usize) -> Self {
+        WordBuffer {
+            words: pool::take(slot, initial_words.max(1)),
             length: 0,
         }
     }
@@ -167,15 +177,19 @@ pub fn fill_parent_table(
 }
 
 /// Everything a parse produced, before it is laid out in one buffer.
-pub struct ParseBufferInput<'a> {
-    pub nodes: &'a WordBuffer,
+///
+/// The caller owns the memory the buffer is written to, so that the Node-API
+/// binding can have it written straight into an `ArrayBuffer`. Dropping this
+/// keeps the working memory for the next parse on the thread.
+pub struct ParsedProgram<'a> {
+    pub nodes: WordBuffer,
     pub node_count: u32,
-    pub lists: &'a WordBuffer,
+    pub lists: WordBuffer,
     pub root: u32,
-    pub tokens: &'a WordBuffer,
+    pub tokens: WordBuffer,
     pub token_count: u32,
     pub store_tokens: bool,
-    pub line_starts: &'a [u32],
+    pub line_starts: Vec<u32>,
     pub line_count: u32,
     pub source: &'a [u16],
     pub embed_source: bool,
@@ -183,119 +197,121 @@ pub struct ParseBufferInput<'a> {
     pub source_type: u32,
 }
 
-/// Builds the single buffer a parse returns, as little-endian bytes.
-pub fn build_parse_buffer(input: &ParseBufferInput) -> Vec<u8> {
-    let nodes_bytes = input.node_count * NODE_BYTES;
-    let parent_bytes = if input.parents { input.node_count * 4 } else { 0 };
-    let list_bytes = (input.lists.length as u32) * 4;
-    let token_bytes = if input.store_tokens {
-        input.token_count * TOKEN_BYTES
-    } else {
-        0
-    };
-    let line_bytes = input.line_count * 4;
-    let source_bytes = if input.embed_source {
-        align_words((input.source.len() as u32) * 2)
-    } else {
-        0
-    };
+impl Drop for ParsedProgram<'_> {
+    fn drop(&mut self) {
+        pool::give(Slot::Nodes, std::mem::take(&mut self.nodes.words));
+        pool::give(Slot::Lists, std::mem::take(&mut self.lists.words));
+        pool::give(Slot::Lines, std::mem::take(&mut self.line_starts));
 
-    let nodes_offset = PARSE_HEADER_BYTES;
-    let parents_offset = nodes_offset + nodes_bytes;
-    let list_offset = parents_offset + parent_bytes;
-    let tokens_offset = list_offset + list_bytes;
-    let lines_offset = tokens_offset + token_bytes;
-    let source_offset = lines_offset + line_bytes;
-
-    let total = (source_offset + source_bytes) as usize;
-    let mut buffer = vec![0u8; total];
-
-    let write_word = |buffer: &mut [u8], word_index: usize, value: u32| {
-        let at = word_index * 4;
-
-        buffer[at..at + 4].copy_from_slice(&value.to_le_bytes());
-    };
-
-    write_word(&mut buffer, PARSE_HEADER_MAGIC, PARSE_MAGIC);
-    write_word(&mut buffer, PARSE_HEADER_VERSION, PARSE_VERSION);
-    write_word(
-        &mut buffer,
-        PARSE_HEADER_FLAGS,
-        (if input.embed_source { PARSE_FLAG_SOURCE_EMBEDDED } else { 0 })
-            | (if input.parents { PARSE_FLAG_PARENTS } else { 0 })
-            | (if input.store_tokens { PARSE_FLAG_TOKENS } else { 0 })
-            | (input.source_type << PARSE_SOURCE_TYPE_SHIFT),
-    );
-    write_word(&mut buffer, PARSE_HEADER_ROOT, input.root);
-    write_word(&mut buffer, PARSE_HEADER_NODE_COUNT, input.node_count);
-    write_word(&mut buffer, PARSE_HEADER_NODE_BYTES, NODE_BYTES);
-    write_word(&mut buffer, PARSE_HEADER_NODES_OFFSET, nodes_offset);
-    write_word(&mut buffer, PARSE_HEADER_PARENTS_OFFSET, parents_offset);
-    write_word(&mut buffer, PARSE_HEADER_LIST_COUNT, input.lists.length as u32);
-    write_word(&mut buffer, PARSE_HEADER_LIST_OFFSET, list_offset);
-    write_word(&mut buffer, PARSE_HEADER_TOKEN_COUNT, input.token_count);
-    write_word(&mut buffer, PARSE_HEADER_TOKEN_BYTES, TOKEN_BYTES);
-    write_word(&mut buffer, PARSE_HEADER_TOKENS_OFFSET, tokens_offset);
-    write_word(&mut buffer, PARSE_HEADER_LINE_COUNT, input.line_count);
-    write_word(&mut buffer, PARSE_HEADER_LINES_OFFSET, lines_offset);
-    write_word(&mut buffer, PARSE_HEADER_SOURCE_LENGTH, input.source.len() as u32);
-    write_word(&mut buffer, PARSE_HEADER_SOURCE_OFFSET, source_offset);
-
-    let copy_words = |buffer: &mut [u8], byte_offset: u32, words: &[u32]| {
-        let mut at = byte_offset as usize;
-
-        for &word in words {
-            buffer[at..at + 4].copy_from_slice(&word.to_le_bytes());
-            at += 4;
+        // Nothing was taken when the records were not wanted.
+        if self.store_tokens {
+            pool::give(Slot::Tokens, std::mem::take(&mut self.tokens.words));
         }
-    };
-
-    copy_words(
-        &mut buffer,
-        nodes_offset,
-        &input.nodes.words[..(nodes_bytes / 4) as usize],
-    );
-
-    if input.parents {
-        let mut parents = vec![0u32; input.node_count as usize];
-
-        fill_parent_table(
-            &mut parents,
-            &input.nodes.words,
-            input.node_count,
-            &input.lists.words,
-        );
-        copy_words(&mut buffer, parents_offset, &parents);
     }
+}
 
-    copy_words(
-        &mut buffer,
-        list_offset,
-        &input.lists.words[..input.lists.length],
-    );
+impl ParsedProgram<'_> {
+    /// The byte offsets of every region, in order, ending with the total.
+    fn layout(&self) -> [u32; 7] {
+        let nodes_offset = PARSE_HEADER_BYTES;
+        let parents_offset = nodes_offset + self.node_count * NODE_BYTES;
+        let list_offset = parents_offset + if self.parents { self.node_count * 4 } else { 0 };
+        let tokens_offset = list_offset + (self.lists.length as u32) * 4;
+        let lines_offset = tokens_offset
+            + if self.store_tokens {
+                self.token_count * TOKEN_BYTES
+            } else {
+                0
+            };
+        let source_offset = lines_offset + self.line_count * 4;
+        let total = source_offset
+            + if self.embed_source {
+                align_words((self.source.len() as u32) * 2)
+            } else {
+                0
+            };
 
-    if input.store_tokens {
-        copy_words(
-            &mut buffer,
+        [
+            nodes_offset,
+            parents_offset,
+            list_offset,
             tokens_offset,
-            &input.tokens.words[..(token_bytes / 4) as usize],
-        );
+            lines_offset,
+            source_offset,
+            total,
+        ]
     }
 
-    copy_words(
-        &mut buffer,
-        lines_offset,
-        &input.line_starts[..input.line_count as usize],
-    );
+    /// How many bytes `write_to()` fills.
+    pub fn byte_length(&self) -> usize {
+        self.layout()[6] as usize
+    }
 
-    if input.embed_source {
-        let mut at = source_offset as usize;
+    /// Writes the parse buffer into `out`, which must be exactly
+    /// `byte_length()` long. Every byte is stored, so `out` need not be zeroed.
+    pub fn write_to(&self, out: &mut [u8]) {
+        let [nodes_offset, parents_offset, list_offset, tokens_offset, lines_offset, source_offset, _] =
+            self.layout();
+        let mut header = [0u32; (PARSE_HEADER_BYTES / 4) as usize];
 
-        for &unit in input.source {
-            buffer[at..at + 2].copy_from_slice(&unit.to_le_bytes());
-            at += 2;
+        header[PARSE_HEADER_MAGIC] = PARSE_MAGIC;
+        header[PARSE_HEADER_VERSION] = PARSE_VERSION;
+        header[PARSE_HEADER_FLAGS] = (if self.embed_source { PARSE_FLAG_SOURCE_EMBEDDED } else { 0 })
+            | (if self.parents { PARSE_FLAG_PARENTS } else { 0 })
+            | (if self.store_tokens { PARSE_FLAG_TOKENS } else { 0 })
+            | (self.source_type << PARSE_SOURCE_TYPE_SHIFT);
+        header[PARSE_HEADER_ROOT] = self.root;
+        header[PARSE_HEADER_NODE_COUNT] = self.node_count;
+        header[PARSE_HEADER_NODE_BYTES] = NODE_BYTES;
+        header[PARSE_HEADER_NODES_OFFSET] = nodes_offset;
+        header[PARSE_HEADER_PARENTS_OFFSET] = parents_offset;
+        header[PARSE_HEADER_LIST_COUNT] = self.lists.length as u32;
+        header[PARSE_HEADER_LIST_OFFSET] = list_offset;
+        header[PARSE_HEADER_TOKEN_COUNT] = self.token_count;
+        header[PARSE_HEADER_TOKEN_BYTES] = TOKEN_BYTES;
+        header[PARSE_HEADER_TOKENS_OFFSET] = tokens_offset;
+        header[PARSE_HEADER_LINE_COUNT] = self.line_count;
+        header[PARSE_HEADER_LINES_OFFSET] = lines_offset;
+        header[PARSE_HEADER_SOURCE_LENGTH] = self.source.len() as u32;
+        header[PARSE_HEADER_SOURCE_OFFSET] = source_offset;
+
+        copy_words(out, 0, &header);
+
+        let nodes = &self.nodes.words[..self.node_count as usize * NODE_WORDS];
+
+        copy_words(out, nodes_offset as usize, nodes);
+
+        if self.parents {
+            let mut parents = vec![0u32; self.node_count as usize];
+
+            fill_parent_table(&mut parents, nodes, self.node_count, &self.lists.words);
+            copy_words(out, parents_offset as usize, &parents);
+        }
+
+        copy_words(out, list_offset as usize, &self.lists.words[..self.lists.length]);
+
+        if self.store_tokens {
+            let words = self.token_count as usize * (TOKEN_BYTES / 4) as usize;
+
+            copy_words(out, tokens_offset as usize, &self.tokens.words[..words]);
+        }
+
+        copy_words(
+            out,
+            lines_offset as usize,
+            &self.line_starts[..self.line_count as usize],
+        );
+
+        if self.embed_source {
+            for (target, unit) in out[source_offset as usize..]
+                .chunks_exact_mut(2)
+                .zip(self.source)
+            {
+                target.copy_from_slice(&unit.to_le_bytes());
+            }
+
+            // An odd length leaves half a word of padding.
+            out[source_offset as usize + self.source.len() * 2..].fill(0);
         }
     }
-
-    buffer
 }

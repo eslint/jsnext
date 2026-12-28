@@ -6,10 +6,14 @@
  *
  * Each node kind decodes through its own function so that every kind builds
  * its ESTree node as one object literal — one hidden class per kind, no
- * property-by-property shape transitions. The four tables are the four
- * outputs `toAST()` and the ESLint parser ask for: each dialect, with and
+ * property-by-property shape transitions. The four dispatchers are the
+ * four outputs `toAST()` and the ESLint parser ask for: each dialect, with and
  * without `range`/`loc`. Kinds whose shape is identical across variants
  * share one function, which is why some carry no suffix.
+ *
+ * The dispatchers are `switch` statements rather than arrays of functions
+ * because an engine compiles a dense `switch` to a jump table over direct
+ * calls, where calling through an array element is an indirect call each time.
  */
 
 import {
@@ -87,8 +91,8 @@ import {
 import { decodeEscapes, decodeNumber } from "./values.js";
 import { decodeEntities } from "./entities.js";
 
-/** A generated decoder: one node record in, one ESTree node out. */
-export type Decoder = (pos: number) => EsNode;
+/** A generated dispatcher: decodes the record at `pos`, which is of `kind`. */
+export type Decoder = (kind: number, pos: number) => EsNode;
 
 function bare(pos: number): EsNode {
 	const w = words;
@@ -7435,709 +7439,1149 @@ function TSNamespaceExportDeclaration_jsL(pos: number): EsNode {
 }
 
 /** `js` dialect. */
-export const DECODE_JS: readonly Decoder[] = [
-	bare,
-	Program_js,
-	Identifier_js,
-	PrivateIdentifier_js,
-	Literal_js,
-	TemplateLiteral_js,
-	TemplateElement_js,
-	TaggedTemplateExpression_js,
-	ExpressionStatement_js,
-	BlockStatement_js,
-	StaticBlock_js,
-	bare,
-	bare,
-	WithStatement_js,
-	ReturnStatement_js,
-	LabeledStatement_js,
-	BreakStatement_js,
-	ContinueStatement_js,
-	IfStatement_js,
-	SwitchStatement_js,
-	SwitchCase_js,
-	ThrowStatement_js,
-	TryStatement_js,
-	CatchClause_js,
-	WhileStatement_js,
-	DoWhileStatement_js,
-	ForStatement_js,
-	ForInStatement_js,
-	ForOfStatement_js,
-	VariableDeclaration_js,
-	VariableDeclarator_js,
-	FunctionDeclaration_js,
-	FunctionExpression_js,
-	ArrowFunctionExpression_js,
-	ClassDeclaration_js,
-	ClassExpression_js,
-	ClassBody_js,
-	MethodDefinition_js,
-	PropertyDefinition_js,
-	AccessorProperty_js,
-	bare,
-	ArrayExpression_js,
-	ObjectExpression_js,
-	Property_js,
-	SequenceExpression_js,
-	UnaryExpression_js,
-	UpdateExpression_js,
-	BinaryExpression_js,
-	AssignmentExpression_js,
-	LogicalExpression_js,
-	ConditionalExpression_js,
-	CallExpression_js,
-	NewExpression_js,
-	MemberExpression_js,
-	YieldExpression_js,
-	AwaitExpression_js,
-	ImportExpression_js,
-	ChainExpression_js,
-	MetaProperty_js,
-	bare,
-	SpreadElement_js,
-	RestElement_js,
-	AssignmentPattern_js,
-	ArrayPattern_js,
-	ObjectPattern_js,
-	ImportDeclaration_js,
-	ImportSpecifier_js,
-	ImportDefaultSpecifier_js,
-	ImportNamespaceSpecifier_js,
-	ImportAttribute_js,
-	ExportNamedDeclaration_js,
-	ExportSpecifier_js,
-	ExportDefaultDeclaration_js,
-	ExportAllDeclaration_js,
-	Decorator_js,
-	JSXElement_js,
-	JSXFragment_js,
-	JSXOpeningElement_js,
-	JSXClosingElement_js,
-	JSXOpeningFragment_js,
-	bare,
-	JSXAttribute_js,
-	JSXSpreadAttribute_js,
-	JSXIdentifier_js,
-	JSXNamespacedName_js,
-	JSXMemberExpression_js,
-	JSXExpressionContainer_js,
-	bare,
-	JSXSpreadChild_js,
-	JSXText_js,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	TSTypeAnnotation_js,
-	TSTypeParameterDeclaration_js,
-	TSTypeParameter_js,
-	TSTypeParameterInstantiation_js,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	TSArrayType_js,
-	TSTupleType_js,
-	TSNamedTupleMember_js,
-	TSRestType_js,
-	TSOptionalType_js,
-	TSUnionType_js,
-	TSIntersectionType_js,
-	TSConditionalType_js,
-	TSInferType_js,
-	TSTypeOperator_js,
-	TSIndexedAccessType_js,
-	TSMappedType_js,
-	TSLiteralType_js,
-	TSTemplateLiteralType_js,
-	TSTypeReference_js,
-	TSQualifiedName_js,
-	TSTypeQuery_js,
-	TSTypePredicate_js,
-	TSFunctionType_js,
-	TSConstructorType_js,
-	TSTypeLiteral_js,
-	TSImportType_js,
-	TSPropertySignature_js,
-	TSMethodSignature_js,
-	TSIndexSignature_js,
-	TSCallSignatureDeclaration_js,
-	TSConstructSignatureDeclaration_js,
-	TSInterfaceDeclaration_js,
-	TSInterfaceBody_js,
-	TSInterfaceHeritage_js,
-	TSClassImplements_js,
-	TSTypeAliasDeclaration_js,
-	TSEnumDeclaration_js,
-	TSEnumBody_js,
-	TSEnumMember_js,
-	TSModuleDeclaration_js,
-	TSModuleBlock_js,
-	TSDeclareFunction_js,
-	TSAbstractMethodDefinition_js,
-	TSAbstractPropertyDefinition_js,
-	TSAbstractAccessorProperty_js,
-	TSParameterProperty_js,
-	TSEmptyBodyFunctionExpression_js,
-	TSAsExpression_js,
-	TSSatisfiesExpression_js,
-	TSNonNullExpression_js,
-	TSTypeAssertion_js,
-	TSInstantiationExpression_js,
-	TSExportAssignment_js,
-	TSImportEqualsDeclaration_js,
-	TSExternalModuleReference_js,
-	bare,
-	bare,
-	bare,
-	TSNamespaceExportDeclaration_js,
-];
+export function decodeJs(kind: number, pos: number): EsNode {
+	switch (kind) {
+		case 1:
+			return Program_js(pos);
+		case 2:
+			return Identifier_js(pos);
+		case 3:
+			return PrivateIdentifier_js(pos);
+		case 4:
+			return Literal_js(pos);
+		case 5:
+			return TemplateLiteral_js(pos);
+		case 6:
+			return TemplateElement_js(pos);
+		case 7:
+			return TaggedTemplateExpression_js(pos);
+		case 8:
+			return ExpressionStatement_js(pos);
+		case 9:
+			return BlockStatement_js(pos);
+		case 10:
+			return StaticBlock_js(pos);
+		case 13:
+			return WithStatement_js(pos);
+		case 14:
+			return ReturnStatement_js(pos);
+		case 15:
+			return LabeledStatement_js(pos);
+		case 16:
+			return BreakStatement_js(pos);
+		case 17:
+			return ContinueStatement_js(pos);
+		case 18:
+			return IfStatement_js(pos);
+		case 19:
+			return SwitchStatement_js(pos);
+		case 20:
+			return SwitchCase_js(pos);
+		case 21:
+			return ThrowStatement_js(pos);
+		case 22:
+			return TryStatement_js(pos);
+		case 23:
+			return CatchClause_js(pos);
+		case 24:
+			return WhileStatement_js(pos);
+		case 25:
+			return DoWhileStatement_js(pos);
+		case 26:
+			return ForStatement_js(pos);
+		case 27:
+			return ForInStatement_js(pos);
+		case 28:
+			return ForOfStatement_js(pos);
+		case 29:
+			return VariableDeclaration_js(pos);
+		case 30:
+			return VariableDeclarator_js(pos);
+		case 31:
+			return FunctionDeclaration_js(pos);
+		case 32:
+			return FunctionExpression_js(pos);
+		case 33:
+			return ArrowFunctionExpression_js(pos);
+		case 34:
+			return ClassDeclaration_js(pos);
+		case 35:
+			return ClassExpression_js(pos);
+		case 36:
+			return ClassBody_js(pos);
+		case 37:
+			return MethodDefinition_js(pos);
+		case 38:
+			return PropertyDefinition_js(pos);
+		case 39:
+			return AccessorProperty_js(pos);
+		case 41:
+			return ArrayExpression_js(pos);
+		case 42:
+			return ObjectExpression_js(pos);
+		case 43:
+			return Property_js(pos);
+		case 44:
+			return SequenceExpression_js(pos);
+		case 45:
+			return UnaryExpression_js(pos);
+		case 46:
+			return UpdateExpression_js(pos);
+		case 47:
+			return BinaryExpression_js(pos);
+		case 48:
+			return AssignmentExpression_js(pos);
+		case 49:
+			return LogicalExpression_js(pos);
+		case 50:
+			return ConditionalExpression_js(pos);
+		case 51:
+			return CallExpression_js(pos);
+		case 52:
+			return NewExpression_js(pos);
+		case 53:
+			return MemberExpression_js(pos);
+		case 54:
+			return YieldExpression_js(pos);
+		case 55:
+			return AwaitExpression_js(pos);
+		case 56:
+			return ImportExpression_js(pos);
+		case 57:
+			return ChainExpression_js(pos);
+		case 58:
+			return MetaProperty_js(pos);
+		case 60:
+			return SpreadElement_js(pos);
+		case 61:
+			return RestElement_js(pos);
+		case 62:
+			return AssignmentPattern_js(pos);
+		case 63:
+			return ArrayPattern_js(pos);
+		case 64:
+			return ObjectPattern_js(pos);
+		case 65:
+			return ImportDeclaration_js(pos);
+		case 66:
+			return ImportSpecifier_js(pos);
+		case 67:
+			return ImportDefaultSpecifier_js(pos);
+		case 68:
+			return ImportNamespaceSpecifier_js(pos);
+		case 69:
+			return ImportAttribute_js(pos);
+		case 70:
+			return ExportNamedDeclaration_js(pos);
+		case 71:
+			return ExportSpecifier_js(pos);
+		case 72:
+			return ExportDefaultDeclaration_js(pos);
+		case 73:
+			return ExportAllDeclaration_js(pos);
+		case 74:
+			return Decorator_js(pos);
+		case 75:
+			return JSXElement_js(pos);
+		case 76:
+			return JSXFragment_js(pos);
+		case 77:
+			return JSXOpeningElement_js(pos);
+		case 78:
+			return JSXClosingElement_js(pos);
+		case 79:
+			return JSXOpeningFragment_js(pos);
+		case 81:
+			return JSXAttribute_js(pos);
+		case 82:
+			return JSXSpreadAttribute_js(pos);
+		case 83:
+			return JSXIdentifier_js(pos);
+		case 84:
+			return JSXNamespacedName_js(pos);
+		case 85:
+			return JSXMemberExpression_js(pos);
+		case 86:
+			return JSXExpressionContainer_js(pos);
+		case 88:
+			return JSXSpreadChild_js(pos);
+		case 89:
+			return JSXText_js(pos);
+		case 100:
+			return TSTypeAnnotation_js(pos);
+		case 101:
+			return TSTypeParameterDeclaration_js(pos);
+		case 102:
+			return TSTypeParameter_js(pos);
+		case 103:
+			return TSTypeParameterInstantiation_js(pos);
+		case 118:
+			return TSArrayType_js(pos);
+		case 119:
+			return TSTupleType_js(pos);
+		case 120:
+			return TSNamedTupleMember_js(pos);
+		case 121:
+			return TSRestType_js(pos);
+		case 122:
+			return TSOptionalType_js(pos);
+		case 123:
+			return TSUnionType_js(pos);
+		case 124:
+			return TSIntersectionType_js(pos);
+		case 125:
+			return TSConditionalType_js(pos);
+		case 126:
+			return TSInferType_js(pos);
+		case 127:
+			return TSTypeOperator_js(pos);
+		case 128:
+			return TSIndexedAccessType_js(pos);
+		case 129:
+			return TSMappedType_js(pos);
+		case 130:
+			return TSLiteralType_js(pos);
+		case 131:
+			return TSTemplateLiteralType_js(pos);
+		case 132:
+			return TSTypeReference_js(pos);
+		case 133:
+			return TSQualifiedName_js(pos);
+		case 134:
+			return TSTypeQuery_js(pos);
+		case 135:
+			return TSTypePredicate_js(pos);
+		case 136:
+			return TSFunctionType_js(pos);
+		case 137:
+			return TSConstructorType_js(pos);
+		case 138:
+			return TSTypeLiteral_js(pos);
+		case 139:
+			return TSImportType_js(pos);
+		case 140:
+			return TSPropertySignature_js(pos);
+		case 141:
+			return TSMethodSignature_js(pos);
+		case 142:
+			return TSIndexSignature_js(pos);
+		case 143:
+			return TSCallSignatureDeclaration_js(pos);
+		case 144:
+			return TSConstructSignatureDeclaration_js(pos);
+		case 145:
+			return TSInterfaceDeclaration_js(pos);
+		case 146:
+			return TSInterfaceBody_js(pos);
+		case 147:
+			return TSInterfaceHeritage_js(pos);
+		case 148:
+			return TSClassImplements_js(pos);
+		case 149:
+			return TSTypeAliasDeclaration_js(pos);
+		case 150:
+			return TSEnumDeclaration_js(pos);
+		case 151:
+			return TSEnumBody_js(pos);
+		case 152:
+			return TSEnumMember_js(pos);
+		case 153:
+			return TSModuleDeclaration_js(pos);
+		case 154:
+			return TSModuleBlock_js(pos);
+		case 155:
+			return TSDeclareFunction_js(pos);
+		case 156:
+			return TSAbstractMethodDefinition_js(pos);
+		case 157:
+			return TSAbstractPropertyDefinition_js(pos);
+		case 158:
+			return TSAbstractAccessorProperty_js(pos);
+		case 159:
+			return TSParameterProperty_js(pos);
+		case 160:
+			return TSEmptyBodyFunctionExpression_js(pos);
+		case 161:
+			return TSAsExpression_js(pos);
+		case 162:
+			return TSSatisfiesExpression_js(pos);
+		case 163:
+			return TSNonNullExpression_js(pos);
+		case 164:
+			return TSTypeAssertion_js(pos);
+		case 165:
+			return TSInstantiationExpression_js(pos);
+		case 166:
+			return TSExportAssignment_js(pos);
+		case 167:
+			return TSImportEqualsDeclaration_js(pos);
+		case 168:
+			return TSExternalModuleReference_js(pos);
+		case 172:
+			return TSNamespaceExportDeclaration_js(pos);
+
+		default:
+			return bare(pos);
+	}
+}
 
 /** `ts` dialect. */
-export const DECODE_TS: readonly Decoder[] = [
-	bare,
-	Program_js,
-	Identifier_ts,
-	PrivateIdentifier_js,
-	Literal_js,
-	TemplateLiteral_js,
-	TemplateElement_js,
-	TaggedTemplateExpression_ts,
-	ExpressionStatement_ts,
-	BlockStatement_js,
-	StaticBlock_js,
-	bare,
-	bare,
-	WithStatement_js,
-	ReturnStatement_js,
-	LabeledStatement_js,
-	BreakStatement_js,
-	ContinueStatement_js,
-	IfStatement_js,
-	SwitchStatement_js,
-	SwitchCase_js,
-	ThrowStatement_js,
-	TryStatement_js,
-	CatchClause_js,
-	WhileStatement_js,
-	DoWhileStatement_js,
-	ForStatement_js,
-	ForInStatement_js,
-	ForOfStatement_js,
-	VariableDeclaration_ts,
-	VariableDeclarator_ts,
-	FunctionDeclaration_ts,
-	FunctionExpression_ts,
-	ArrowFunctionExpression_ts,
-	ClassDeclaration_ts,
-	ClassExpression_ts,
-	ClassBody_js,
-	MethodDefinition_ts,
-	PropertyDefinition_ts,
-	AccessorProperty_ts,
-	bare,
-	ArrayExpression_js,
-	ObjectExpression_js,
-	Property_ts,
-	SequenceExpression_js,
-	UnaryExpression_js,
-	UpdateExpression_js,
-	BinaryExpression_js,
-	AssignmentExpression_js,
-	LogicalExpression_js,
-	ConditionalExpression_js,
-	CallExpression_ts,
-	NewExpression_ts,
-	MemberExpression_js,
-	YieldExpression_js,
-	AwaitExpression_js,
-	ImportExpression_ts,
-	ChainExpression_js,
-	MetaProperty_js,
-	bare,
-	SpreadElement_js,
-	RestElement_ts,
-	AssignmentPattern_ts,
-	ArrayPattern_ts,
-	ObjectPattern_ts,
-	ImportDeclaration_ts,
-	ImportSpecifier_ts,
-	ImportDefaultSpecifier_js,
-	ImportNamespaceSpecifier_js,
-	ImportAttribute_js,
-	ExportNamedDeclaration_ts,
-	ExportSpecifier_ts,
-	ExportDefaultDeclaration_ts,
-	ExportAllDeclaration_ts,
-	Decorator_js,
-	JSXElement_js,
-	JSXFragment_js,
-	JSXOpeningElement_ts,
-	JSXClosingElement_js,
-	JSXOpeningFragment_ts,
-	bare,
-	JSXAttribute_js,
-	JSXSpreadAttribute_js,
-	JSXIdentifier_js,
-	JSXNamespacedName_js,
-	JSXMemberExpression_js,
-	JSXExpressionContainer_js,
-	bare,
-	JSXSpreadChild_js,
-	JSXText_js,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	TSTypeAnnotation_js,
-	TSTypeParameterDeclaration_js,
-	TSTypeParameter_js,
-	TSTypeParameterInstantiation_js,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	bare,
-	TSArrayType_js,
-	TSTupleType_js,
-	TSNamedTupleMember_js,
-	TSRestType_js,
-	TSOptionalType_js,
-	TSUnionType_js,
-	TSIntersectionType_js,
-	TSConditionalType_js,
-	TSInferType_js,
-	TSTypeOperator_js,
-	TSIndexedAccessType_js,
-	TSMappedType_js,
-	TSLiteralType_js,
-	TSTemplateLiteralType_js,
-	TSTypeReference_ts,
-	TSQualifiedName_js,
-	TSTypeQuery_ts,
-	TSTypePredicate_js,
-	TSFunctionType_ts,
-	TSConstructorType_ts,
-	TSTypeLiteral_js,
-	TSImportType_ts,
-	TSPropertySignature_js,
-	TSMethodSignature_ts,
-	TSIndexSignature_js,
-	TSCallSignatureDeclaration_ts,
-	TSConstructSignatureDeclaration_ts,
-	TSInterfaceDeclaration_ts,
-	TSInterfaceBody_js,
-	TSInterfaceHeritage_ts,
-	TSClassImplements_ts,
-	TSTypeAliasDeclaration_ts,
-	TSEnumDeclaration_js,
-	TSEnumBody_js,
-	TSEnumMember_js,
-	TSModuleDeclaration_js,
-	TSModuleBlock_js,
-	TSDeclareFunction_ts,
-	TSAbstractMethodDefinition_ts,
-	TSAbstractPropertyDefinition_ts,
-	TSAbstractAccessorProperty_ts,
-	TSParameterProperty_ts,
-	TSEmptyBodyFunctionExpression_ts,
-	TSAsExpression_js,
-	TSSatisfiesExpression_js,
-	TSNonNullExpression_js,
-	TSTypeAssertion_js,
-	TSInstantiationExpression_js,
-	TSExportAssignment_js,
-	TSImportEqualsDeclaration_ts,
-	TSExternalModuleReference_js,
-	bare,
-	bare,
-	bare,
-	TSNamespaceExportDeclaration_js,
-];
+export function decodeTs(kind: number, pos: number): EsNode {
+	switch (kind) {
+		case 1:
+			return Program_js(pos);
+		case 2:
+			return Identifier_ts(pos);
+		case 3:
+			return PrivateIdentifier_js(pos);
+		case 4:
+			return Literal_js(pos);
+		case 5:
+			return TemplateLiteral_js(pos);
+		case 6:
+			return TemplateElement_js(pos);
+		case 7:
+			return TaggedTemplateExpression_ts(pos);
+		case 8:
+			return ExpressionStatement_ts(pos);
+		case 9:
+			return BlockStatement_js(pos);
+		case 10:
+			return StaticBlock_js(pos);
+		case 13:
+			return WithStatement_js(pos);
+		case 14:
+			return ReturnStatement_js(pos);
+		case 15:
+			return LabeledStatement_js(pos);
+		case 16:
+			return BreakStatement_js(pos);
+		case 17:
+			return ContinueStatement_js(pos);
+		case 18:
+			return IfStatement_js(pos);
+		case 19:
+			return SwitchStatement_js(pos);
+		case 20:
+			return SwitchCase_js(pos);
+		case 21:
+			return ThrowStatement_js(pos);
+		case 22:
+			return TryStatement_js(pos);
+		case 23:
+			return CatchClause_js(pos);
+		case 24:
+			return WhileStatement_js(pos);
+		case 25:
+			return DoWhileStatement_js(pos);
+		case 26:
+			return ForStatement_js(pos);
+		case 27:
+			return ForInStatement_js(pos);
+		case 28:
+			return ForOfStatement_js(pos);
+		case 29:
+			return VariableDeclaration_ts(pos);
+		case 30:
+			return VariableDeclarator_ts(pos);
+		case 31:
+			return FunctionDeclaration_ts(pos);
+		case 32:
+			return FunctionExpression_ts(pos);
+		case 33:
+			return ArrowFunctionExpression_ts(pos);
+		case 34:
+			return ClassDeclaration_ts(pos);
+		case 35:
+			return ClassExpression_ts(pos);
+		case 36:
+			return ClassBody_js(pos);
+		case 37:
+			return MethodDefinition_ts(pos);
+		case 38:
+			return PropertyDefinition_ts(pos);
+		case 39:
+			return AccessorProperty_ts(pos);
+		case 41:
+			return ArrayExpression_js(pos);
+		case 42:
+			return ObjectExpression_js(pos);
+		case 43:
+			return Property_ts(pos);
+		case 44:
+			return SequenceExpression_js(pos);
+		case 45:
+			return UnaryExpression_js(pos);
+		case 46:
+			return UpdateExpression_js(pos);
+		case 47:
+			return BinaryExpression_js(pos);
+		case 48:
+			return AssignmentExpression_js(pos);
+		case 49:
+			return LogicalExpression_js(pos);
+		case 50:
+			return ConditionalExpression_js(pos);
+		case 51:
+			return CallExpression_ts(pos);
+		case 52:
+			return NewExpression_ts(pos);
+		case 53:
+			return MemberExpression_js(pos);
+		case 54:
+			return YieldExpression_js(pos);
+		case 55:
+			return AwaitExpression_js(pos);
+		case 56:
+			return ImportExpression_ts(pos);
+		case 57:
+			return ChainExpression_js(pos);
+		case 58:
+			return MetaProperty_js(pos);
+		case 60:
+			return SpreadElement_js(pos);
+		case 61:
+			return RestElement_ts(pos);
+		case 62:
+			return AssignmentPattern_ts(pos);
+		case 63:
+			return ArrayPattern_ts(pos);
+		case 64:
+			return ObjectPattern_ts(pos);
+		case 65:
+			return ImportDeclaration_ts(pos);
+		case 66:
+			return ImportSpecifier_ts(pos);
+		case 67:
+			return ImportDefaultSpecifier_js(pos);
+		case 68:
+			return ImportNamespaceSpecifier_js(pos);
+		case 69:
+			return ImportAttribute_js(pos);
+		case 70:
+			return ExportNamedDeclaration_ts(pos);
+		case 71:
+			return ExportSpecifier_ts(pos);
+		case 72:
+			return ExportDefaultDeclaration_ts(pos);
+		case 73:
+			return ExportAllDeclaration_ts(pos);
+		case 74:
+			return Decorator_js(pos);
+		case 75:
+			return JSXElement_js(pos);
+		case 76:
+			return JSXFragment_js(pos);
+		case 77:
+			return JSXOpeningElement_ts(pos);
+		case 78:
+			return JSXClosingElement_js(pos);
+		case 79:
+			return JSXOpeningFragment_ts(pos);
+		case 81:
+			return JSXAttribute_js(pos);
+		case 82:
+			return JSXSpreadAttribute_js(pos);
+		case 83:
+			return JSXIdentifier_js(pos);
+		case 84:
+			return JSXNamespacedName_js(pos);
+		case 85:
+			return JSXMemberExpression_js(pos);
+		case 86:
+			return JSXExpressionContainer_js(pos);
+		case 88:
+			return JSXSpreadChild_js(pos);
+		case 89:
+			return JSXText_js(pos);
+		case 100:
+			return TSTypeAnnotation_js(pos);
+		case 101:
+			return TSTypeParameterDeclaration_js(pos);
+		case 102:
+			return TSTypeParameter_js(pos);
+		case 103:
+			return TSTypeParameterInstantiation_js(pos);
+		case 118:
+			return TSArrayType_js(pos);
+		case 119:
+			return TSTupleType_js(pos);
+		case 120:
+			return TSNamedTupleMember_js(pos);
+		case 121:
+			return TSRestType_js(pos);
+		case 122:
+			return TSOptionalType_js(pos);
+		case 123:
+			return TSUnionType_js(pos);
+		case 124:
+			return TSIntersectionType_js(pos);
+		case 125:
+			return TSConditionalType_js(pos);
+		case 126:
+			return TSInferType_js(pos);
+		case 127:
+			return TSTypeOperator_js(pos);
+		case 128:
+			return TSIndexedAccessType_js(pos);
+		case 129:
+			return TSMappedType_js(pos);
+		case 130:
+			return TSLiteralType_js(pos);
+		case 131:
+			return TSTemplateLiteralType_js(pos);
+		case 132:
+			return TSTypeReference_ts(pos);
+		case 133:
+			return TSQualifiedName_js(pos);
+		case 134:
+			return TSTypeQuery_ts(pos);
+		case 135:
+			return TSTypePredicate_js(pos);
+		case 136:
+			return TSFunctionType_ts(pos);
+		case 137:
+			return TSConstructorType_ts(pos);
+		case 138:
+			return TSTypeLiteral_js(pos);
+		case 139:
+			return TSImportType_ts(pos);
+		case 140:
+			return TSPropertySignature_js(pos);
+		case 141:
+			return TSMethodSignature_ts(pos);
+		case 142:
+			return TSIndexSignature_js(pos);
+		case 143:
+			return TSCallSignatureDeclaration_ts(pos);
+		case 144:
+			return TSConstructSignatureDeclaration_ts(pos);
+		case 145:
+			return TSInterfaceDeclaration_ts(pos);
+		case 146:
+			return TSInterfaceBody_js(pos);
+		case 147:
+			return TSInterfaceHeritage_ts(pos);
+		case 148:
+			return TSClassImplements_ts(pos);
+		case 149:
+			return TSTypeAliasDeclaration_ts(pos);
+		case 150:
+			return TSEnumDeclaration_js(pos);
+		case 151:
+			return TSEnumBody_js(pos);
+		case 152:
+			return TSEnumMember_js(pos);
+		case 153:
+			return TSModuleDeclaration_js(pos);
+		case 154:
+			return TSModuleBlock_js(pos);
+		case 155:
+			return TSDeclareFunction_ts(pos);
+		case 156:
+			return TSAbstractMethodDefinition_ts(pos);
+		case 157:
+			return TSAbstractPropertyDefinition_ts(pos);
+		case 158:
+			return TSAbstractAccessorProperty_ts(pos);
+		case 159:
+			return TSParameterProperty_ts(pos);
+		case 160:
+			return TSEmptyBodyFunctionExpression_ts(pos);
+		case 161:
+			return TSAsExpression_js(pos);
+		case 162:
+			return TSSatisfiesExpression_js(pos);
+		case 163:
+			return TSNonNullExpression_js(pos);
+		case 164:
+			return TSTypeAssertion_js(pos);
+		case 165:
+			return TSInstantiationExpression_js(pos);
+		case 166:
+			return TSExportAssignment_js(pos);
+		case 167:
+			return TSImportEqualsDeclaration_ts(pos);
+		case 168:
+			return TSExternalModuleReference_js(pos);
+		case 172:
+			return TSNamespaceExportDeclaration_js(pos);
+
+		default:
+			return bare(pos);
+	}
+}
 
 /** `js` dialect, with `range` and `loc`. */
-export const DECODE_JS_LOC: readonly Decoder[] = [
-	bareL,
-	Program_jsL,
-	Identifier_jsL,
-	PrivateIdentifier_jsL,
-	Literal_jsL,
-	TemplateLiteral_jsL,
-	TemplateElement_jsL,
-	TaggedTemplateExpression_jsL,
-	ExpressionStatement_jsL,
-	BlockStatement_jsL,
-	StaticBlock_jsL,
-	bareL,
-	bareL,
-	WithStatement_jsL,
-	ReturnStatement_jsL,
-	LabeledStatement_jsL,
-	BreakStatement_jsL,
-	ContinueStatement_jsL,
-	IfStatement_jsL,
-	SwitchStatement_jsL,
-	SwitchCase_jsL,
-	ThrowStatement_jsL,
-	TryStatement_jsL,
-	CatchClause_jsL,
-	WhileStatement_jsL,
-	DoWhileStatement_jsL,
-	ForStatement_jsL,
-	ForInStatement_jsL,
-	ForOfStatement_jsL,
-	VariableDeclaration_jsL,
-	VariableDeclarator_jsL,
-	FunctionDeclaration_jsL,
-	FunctionExpression_jsL,
-	ArrowFunctionExpression_jsL,
-	ClassDeclaration_jsL,
-	ClassExpression_jsL,
-	ClassBody_jsL,
-	MethodDefinition_jsL,
-	PropertyDefinition_jsL,
-	AccessorProperty_jsL,
-	bareL,
-	ArrayExpression_jsL,
-	ObjectExpression_jsL,
-	Property_jsL,
-	SequenceExpression_jsL,
-	UnaryExpression_jsL,
-	UpdateExpression_jsL,
-	BinaryExpression_jsL,
-	AssignmentExpression_jsL,
-	LogicalExpression_jsL,
-	ConditionalExpression_jsL,
-	CallExpression_jsL,
-	NewExpression_jsL,
-	MemberExpression_jsL,
-	YieldExpression_jsL,
-	AwaitExpression_jsL,
-	ImportExpression_jsL,
-	ChainExpression_jsL,
-	MetaProperty_jsL,
-	bareL,
-	SpreadElement_jsL,
-	RestElement_jsL,
-	AssignmentPattern_jsL,
-	ArrayPattern_jsL,
-	ObjectPattern_jsL,
-	ImportDeclaration_jsL,
-	ImportSpecifier_jsL,
-	ImportDefaultSpecifier_jsL,
-	ImportNamespaceSpecifier_jsL,
-	ImportAttribute_jsL,
-	ExportNamedDeclaration_jsL,
-	ExportSpecifier_jsL,
-	ExportDefaultDeclaration_jsL,
-	ExportAllDeclaration_jsL,
-	Decorator_jsL,
-	JSXElement_jsL,
-	JSXFragment_jsL,
-	JSXOpeningElement_jsL,
-	JSXClosingElement_jsL,
-	JSXOpeningFragment_jsL,
-	bareL,
-	JSXAttribute_jsL,
-	JSXSpreadAttribute_jsL,
-	JSXIdentifier_jsL,
-	JSXNamespacedName_jsL,
-	JSXMemberExpression_jsL,
-	JSXExpressionContainer_jsL,
-	bareL,
-	JSXSpreadChild_jsL,
-	JSXText_jsL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	TSTypeAnnotation_jsL,
-	TSTypeParameterDeclaration_jsL,
-	TSTypeParameter_jsL,
-	TSTypeParameterInstantiation_jsL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	TSArrayType_jsL,
-	TSTupleType_jsL,
-	TSNamedTupleMember_jsL,
-	TSRestType_jsL,
-	TSOptionalType_jsL,
-	TSUnionType_jsL,
-	TSIntersectionType_jsL,
-	TSConditionalType_jsL,
-	TSInferType_jsL,
-	TSTypeOperator_jsL,
-	TSIndexedAccessType_jsL,
-	TSMappedType_jsL,
-	TSLiteralType_jsL,
-	TSTemplateLiteralType_jsL,
-	TSTypeReference_jsL,
-	TSQualifiedName_jsL,
-	TSTypeQuery_jsL,
-	TSTypePredicate_jsL,
-	TSFunctionType_jsL,
-	TSConstructorType_jsL,
-	TSTypeLiteral_jsL,
-	TSImportType_jsL,
-	TSPropertySignature_jsL,
-	TSMethodSignature_jsL,
-	TSIndexSignature_jsL,
-	TSCallSignatureDeclaration_jsL,
-	TSConstructSignatureDeclaration_jsL,
-	TSInterfaceDeclaration_jsL,
-	TSInterfaceBody_jsL,
-	TSInterfaceHeritage_jsL,
-	TSClassImplements_jsL,
-	TSTypeAliasDeclaration_jsL,
-	TSEnumDeclaration_jsL,
-	TSEnumBody_jsL,
-	TSEnumMember_jsL,
-	TSModuleDeclaration_jsL,
-	TSModuleBlock_jsL,
-	TSDeclareFunction_jsL,
-	TSAbstractMethodDefinition_jsL,
-	TSAbstractPropertyDefinition_jsL,
-	TSAbstractAccessorProperty_jsL,
-	TSParameterProperty_jsL,
-	TSEmptyBodyFunctionExpression_jsL,
-	TSAsExpression_jsL,
-	TSSatisfiesExpression_jsL,
-	TSNonNullExpression_jsL,
-	TSTypeAssertion_jsL,
-	TSInstantiationExpression_jsL,
-	TSExportAssignment_jsL,
-	TSImportEqualsDeclaration_jsL,
-	TSExternalModuleReference_jsL,
-	bareL,
-	bareL,
-	bareL,
-	TSNamespaceExportDeclaration_jsL,
-];
+export function decodeJsLoc(kind: number, pos: number): EsNode {
+	switch (kind) {
+		case 1:
+			return Program_jsL(pos);
+		case 2:
+			return Identifier_jsL(pos);
+		case 3:
+			return PrivateIdentifier_jsL(pos);
+		case 4:
+			return Literal_jsL(pos);
+		case 5:
+			return TemplateLiteral_jsL(pos);
+		case 6:
+			return TemplateElement_jsL(pos);
+		case 7:
+			return TaggedTemplateExpression_jsL(pos);
+		case 8:
+			return ExpressionStatement_jsL(pos);
+		case 9:
+			return BlockStatement_jsL(pos);
+		case 10:
+			return StaticBlock_jsL(pos);
+		case 13:
+			return WithStatement_jsL(pos);
+		case 14:
+			return ReturnStatement_jsL(pos);
+		case 15:
+			return LabeledStatement_jsL(pos);
+		case 16:
+			return BreakStatement_jsL(pos);
+		case 17:
+			return ContinueStatement_jsL(pos);
+		case 18:
+			return IfStatement_jsL(pos);
+		case 19:
+			return SwitchStatement_jsL(pos);
+		case 20:
+			return SwitchCase_jsL(pos);
+		case 21:
+			return ThrowStatement_jsL(pos);
+		case 22:
+			return TryStatement_jsL(pos);
+		case 23:
+			return CatchClause_jsL(pos);
+		case 24:
+			return WhileStatement_jsL(pos);
+		case 25:
+			return DoWhileStatement_jsL(pos);
+		case 26:
+			return ForStatement_jsL(pos);
+		case 27:
+			return ForInStatement_jsL(pos);
+		case 28:
+			return ForOfStatement_jsL(pos);
+		case 29:
+			return VariableDeclaration_jsL(pos);
+		case 30:
+			return VariableDeclarator_jsL(pos);
+		case 31:
+			return FunctionDeclaration_jsL(pos);
+		case 32:
+			return FunctionExpression_jsL(pos);
+		case 33:
+			return ArrowFunctionExpression_jsL(pos);
+		case 34:
+			return ClassDeclaration_jsL(pos);
+		case 35:
+			return ClassExpression_jsL(pos);
+		case 36:
+			return ClassBody_jsL(pos);
+		case 37:
+			return MethodDefinition_jsL(pos);
+		case 38:
+			return PropertyDefinition_jsL(pos);
+		case 39:
+			return AccessorProperty_jsL(pos);
+		case 41:
+			return ArrayExpression_jsL(pos);
+		case 42:
+			return ObjectExpression_jsL(pos);
+		case 43:
+			return Property_jsL(pos);
+		case 44:
+			return SequenceExpression_jsL(pos);
+		case 45:
+			return UnaryExpression_jsL(pos);
+		case 46:
+			return UpdateExpression_jsL(pos);
+		case 47:
+			return BinaryExpression_jsL(pos);
+		case 48:
+			return AssignmentExpression_jsL(pos);
+		case 49:
+			return LogicalExpression_jsL(pos);
+		case 50:
+			return ConditionalExpression_jsL(pos);
+		case 51:
+			return CallExpression_jsL(pos);
+		case 52:
+			return NewExpression_jsL(pos);
+		case 53:
+			return MemberExpression_jsL(pos);
+		case 54:
+			return YieldExpression_jsL(pos);
+		case 55:
+			return AwaitExpression_jsL(pos);
+		case 56:
+			return ImportExpression_jsL(pos);
+		case 57:
+			return ChainExpression_jsL(pos);
+		case 58:
+			return MetaProperty_jsL(pos);
+		case 60:
+			return SpreadElement_jsL(pos);
+		case 61:
+			return RestElement_jsL(pos);
+		case 62:
+			return AssignmentPattern_jsL(pos);
+		case 63:
+			return ArrayPattern_jsL(pos);
+		case 64:
+			return ObjectPattern_jsL(pos);
+		case 65:
+			return ImportDeclaration_jsL(pos);
+		case 66:
+			return ImportSpecifier_jsL(pos);
+		case 67:
+			return ImportDefaultSpecifier_jsL(pos);
+		case 68:
+			return ImportNamespaceSpecifier_jsL(pos);
+		case 69:
+			return ImportAttribute_jsL(pos);
+		case 70:
+			return ExportNamedDeclaration_jsL(pos);
+		case 71:
+			return ExportSpecifier_jsL(pos);
+		case 72:
+			return ExportDefaultDeclaration_jsL(pos);
+		case 73:
+			return ExportAllDeclaration_jsL(pos);
+		case 74:
+			return Decorator_jsL(pos);
+		case 75:
+			return JSXElement_jsL(pos);
+		case 76:
+			return JSXFragment_jsL(pos);
+		case 77:
+			return JSXOpeningElement_jsL(pos);
+		case 78:
+			return JSXClosingElement_jsL(pos);
+		case 79:
+			return JSXOpeningFragment_jsL(pos);
+		case 81:
+			return JSXAttribute_jsL(pos);
+		case 82:
+			return JSXSpreadAttribute_jsL(pos);
+		case 83:
+			return JSXIdentifier_jsL(pos);
+		case 84:
+			return JSXNamespacedName_jsL(pos);
+		case 85:
+			return JSXMemberExpression_jsL(pos);
+		case 86:
+			return JSXExpressionContainer_jsL(pos);
+		case 88:
+			return JSXSpreadChild_jsL(pos);
+		case 89:
+			return JSXText_jsL(pos);
+		case 100:
+			return TSTypeAnnotation_jsL(pos);
+		case 101:
+			return TSTypeParameterDeclaration_jsL(pos);
+		case 102:
+			return TSTypeParameter_jsL(pos);
+		case 103:
+			return TSTypeParameterInstantiation_jsL(pos);
+		case 118:
+			return TSArrayType_jsL(pos);
+		case 119:
+			return TSTupleType_jsL(pos);
+		case 120:
+			return TSNamedTupleMember_jsL(pos);
+		case 121:
+			return TSRestType_jsL(pos);
+		case 122:
+			return TSOptionalType_jsL(pos);
+		case 123:
+			return TSUnionType_jsL(pos);
+		case 124:
+			return TSIntersectionType_jsL(pos);
+		case 125:
+			return TSConditionalType_jsL(pos);
+		case 126:
+			return TSInferType_jsL(pos);
+		case 127:
+			return TSTypeOperator_jsL(pos);
+		case 128:
+			return TSIndexedAccessType_jsL(pos);
+		case 129:
+			return TSMappedType_jsL(pos);
+		case 130:
+			return TSLiteralType_jsL(pos);
+		case 131:
+			return TSTemplateLiteralType_jsL(pos);
+		case 132:
+			return TSTypeReference_jsL(pos);
+		case 133:
+			return TSQualifiedName_jsL(pos);
+		case 134:
+			return TSTypeQuery_jsL(pos);
+		case 135:
+			return TSTypePredicate_jsL(pos);
+		case 136:
+			return TSFunctionType_jsL(pos);
+		case 137:
+			return TSConstructorType_jsL(pos);
+		case 138:
+			return TSTypeLiteral_jsL(pos);
+		case 139:
+			return TSImportType_jsL(pos);
+		case 140:
+			return TSPropertySignature_jsL(pos);
+		case 141:
+			return TSMethodSignature_jsL(pos);
+		case 142:
+			return TSIndexSignature_jsL(pos);
+		case 143:
+			return TSCallSignatureDeclaration_jsL(pos);
+		case 144:
+			return TSConstructSignatureDeclaration_jsL(pos);
+		case 145:
+			return TSInterfaceDeclaration_jsL(pos);
+		case 146:
+			return TSInterfaceBody_jsL(pos);
+		case 147:
+			return TSInterfaceHeritage_jsL(pos);
+		case 148:
+			return TSClassImplements_jsL(pos);
+		case 149:
+			return TSTypeAliasDeclaration_jsL(pos);
+		case 150:
+			return TSEnumDeclaration_jsL(pos);
+		case 151:
+			return TSEnumBody_jsL(pos);
+		case 152:
+			return TSEnumMember_jsL(pos);
+		case 153:
+			return TSModuleDeclaration_jsL(pos);
+		case 154:
+			return TSModuleBlock_jsL(pos);
+		case 155:
+			return TSDeclareFunction_jsL(pos);
+		case 156:
+			return TSAbstractMethodDefinition_jsL(pos);
+		case 157:
+			return TSAbstractPropertyDefinition_jsL(pos);
+		case 158:
+			return TSAbstractAccessorProperty_jsL(pos);
+		case 159:
+			return TSParameterProperty_jsL(pos);
+		case 160:
+			return TSEmptyBodyFunctionExpression_jsL(pos);
+		case 161:
+			return TSAsExpression_jsL(pos);
+		case 162:
+			return TSSatisfiesExpression_jsL(pos);
+		case 163:
+			return TSNonNullExpression_jsL(pos);
+		case 164:
+			return TSTypeAssertion_jsL(pos);
+		case 165:
+			return TSInstantiationExpression_jsL(pos);
+		case 166:
+			return TSExportAssignment_jsL(pos);
+		case 167:
+			return TSImportEqualsDeclaration_jsL(pos);
+		case 168:
+			return TSExternalModuleReference_jsL(pos);
+		case 172:
+			return TSNamespaceExportDeclaration_jsL(pos);
+
+		default:
+			return bareL(pos);
+	}
+}
 
 /** `ts` dialect, with `range` and `loc`. */
-export const DECODE_TS_LOC: readonly Decoder[] = [
-	bareL,
-	Program_jsL,
-	Identifier_tsL,
-	PrivateIdentifier_jsL,
-	Literal_jsL,
-	TemplateLiteral_jsL,
-	TemplateElement_jsL,
-	TaggedTemplateExpression_tsL,
-	ExpressionStatement_tsL,
-	BlockStatement_jsL,
-	StaticBlock_jsL,
-	bareL,
-	bareL,
-	WithStatement_jsL,
-	ReturnStatement_jsL,
-	LabeledStatement_jsL,
-	BreakStatement_jsL,
-	ContinueStatement_jsL,
-	IfStatement_jsL,
-	SwitchStatement_jsL,
-	SwitchCase_jsL,
-	ThrowStatement_jsL,
-	TryStatement_jsL,
-	CatchClause_jsL,
-	WhileStatement_jsL,
-	DoWhileStatement_jsL,
-	ForStatement_jsL,
-	ForInStatement_jsL,
-	ForOfStatement_jsL,
-	VariableDeclaration_tsL,
-	VariableDeclarator_tsL,
-	FunctionDeclaration_tsL,
-	FunctionExpression_tsL,
-	ArrowFunctionExpression_tsL,
-	ClassDeclaration_tsL,
-	ClassExpression_tsL,
-	ClassBody_jsL,
-	MethodDefinition_tsL,
-	PropertyDefinition_tsL,
-	AccessorProperty_tsL,
-	bareL,
-	ArrayExpression_jsL,
-	ObjectExpression_jsL,
-	Property_tsL,
-	SequenceExpression_jsL,
-	UnaryExpression_jsL,
-	UpdateExpression_jsL,
-	BinaryExpression_jsL,
-	AssignmentExpression_jsL,
-	LogicalExpression_jsL,
-	ConditionalExpression_jsL,
-	CallExpression_tsL,
-	NewExpression_tsL,
-	MemberExpression_jsL,
-	YieldExpression_jsL,
-	AwaitExpression_jsL,
-	ImportExpression_tsL,
-	ChainExpression_jsL,
-	MetaProperty_jsL,
-	bareL,
-	SpreadElement_jsL,
-	RestElement_tsL,
-	AssignmentPattern_tsL,
-	ArrayPattern_tsL,
-	ObjectPattern_tsL,
-	ImportDeclaration_tsL,
-	ImportSpecifier_tsL,
-	ImportDefaultSpecifier_jsL,
-	ImportNamespaceSpecifier_jsL,
-	ImportAttribute_jsL,
-	ExportNamedDeclaration_tsL,
-	ExportSpecifier_tsL,
-	ExportDefaultDeclaration_tsL,
-	ExportAllDeclaration_tsL,
-	Decorator_jsL,
-	JSXElement_jsL,
-	JSXFragment_jsL,
-	JSXOpeningElement_tsL,
-	JSXClosingElement_jsL,
-	JSXOpeningFragment_tsL,
-	bareL,
-	JSXAttribute_jsL,
-	JSXSpreadAttribute_jsL,
-	JSXIdentifier_jsL,
-	JSXNamespacedName_jsL,
-	JSXMemberExpression_jsL,
-	JSXExpressionContainer_jsL,
-	bareL,
-	JSXSpreadChild_jsL,
-	JSXText_jsL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	TSTypeAnnotation_jsL,
-	TSTypeParameterDeclaration_jsL,
-	TSTypeParameter_jsL,
-	TSTypeParameterInstantiation_jsL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	bareL,
-	TSArrayType_jsL,
-	TSTupleType_jsL,
-	TSNamedTupleMember_jsL,
-	TSRestType_jsL,
-	TSOptionalType_jsL,
-	TSUnionType_jsL,
-	TSIntersectionType_jsL,
-	TSConditionalType_jsL,
-	TSInferType_jsL,
-	TSTypeOperator_jsL,
-	TSIndexedAccessType_jsL,
-	TSMappedType_jsL,
-	TSLiteralType_jsL,
-	TSTemplateLiteralType_jsL,
-	TSTypeReference_tsL,
-	TSQualifiedName_jsL,
-	TSTypeQuery_tsL,
-	TSTypePredicate_jsL,
-	TSFunctionType_tsL,
-	TSConstructorType_tsL,
-	TSTypeLiteral_jsL,
-	TSImportType_tsL,
-	TSPropertySignature_jsL,
-	TSMethodSignature_tsL,
-	TSIndexSignature_jsL,
-	TSCallSignatureDeclaration_tsL,
-	TSConstructSignatureDeclaration_tsL,
-	TSInterfaceDeclaration_tsL,
-	TSInterfaceBody_jsL,
-	TSInterfaceHeritage_tsL,
-	TSClassImplements_tsL,
-	TSTypeAliasDeclaration_tsL,
-	TSEnumDeclaration_jsL,
-	TSEnumBody_jsL,
-	TSEnumMember_jsL,
-	TSModuleDeclaration_jsL,
-	TSModuleBlock_jsL,
-	TSDeclareFunction_tsL,
-	TSAbstractMethodDefinition_tsL,
-	TSAbstractPropertyDefinition_tsL,
-	TSAbstractAccessorProperty_tsL,
-	TSParameterProperty_tsL,
-	TSEmptyBodyFunctionExpression_tsL,
-	TSAsExpression_jsL,
-	TSSatisfiesExpression_jsL,
-	TSNonNullExpression_jsL,
-	TSTypeAssertion_jsL,
-	TSInstantiationExpression_jsL,
-	TSExportAssignment_jsL,
-	TSImportEqualsDeclaration_tsL,
-	TSExternalModuleReference_jsL,
-	bareL,
-	bareL,
-	bareL,
-	TSNamespaceExportDeclaration_jsL,
-];
+export function decodeTsLoc(kind: number, pos: number): EsNode {
+	switch (kind) {
+		case 1:
+			return Program_jsL(pos);
+		case 2:
+			return Identifier_tsL(pos);
+		case 3:
+			return PrivateIdentifier_jsL(pos);
+		case 4:
+			return Literal_jsL(pos);
+		case 5:
+			return TemplateLiteral_jsL(pos);
+		case 6:
+			return TemplateElement_jsL(pos);
+		case 7:
+			return TaggedTemplateExpression_tsL(pos);
+		case 8:
+			return ExpressionStatement_tsL(pos);
+		case 9:
+			return BlockStatement_jsL(pos);
+		case 10:
+			return StaticBlock_jsL(pos);
+		case 13:
+			return WithStatement_jsL(pos);
+		case 14:
+			return ReturnStatement_jsL(pos);
+		case 15:
+			return LabeledStatement_jsL(pos);
+		case 16:
+			return BreakStatement_jsL(pos);
+		case 17:
+			return ContinueStatement_jsL(pos);
+		case 18:
+			return IfStatement_jsL(pos);
+		case 19:
+			return SwitchStatement_jsL(pos);
+		case 20:
+			return SwitchCase_jsL(pos);
+		case 21:
+			return ThrowStatement_jsL(pos);
+		case 22:
+			return TryStatement_jsL(pos);
+		case 23:
+			return CatchClause_jsL(pos);
+		case 24:
+			return WhileStatement_jsL(pos);
+		case 25:
+			return DoWhileStatement_jsL(pos);
+		case 26:
+			return ForStatement_jsL(pos);
+		case 27:
+			return ForInStatement_jsL(pos);
+		case 28:
+			return ForOfStatement_jsL(pos);
+		case 29:
+			return VariableDeclaration_tsL(pos);
+		case 30:
+			return VariableDeclarator_tsL(pos);
+		case 31:
+			return FunctionDeclaration_tsL(pos);
+		case 32:
+			return FunctionExpression_tsL(pos);
+		case 33:
+			return ArrowFunctionExpression_tsL(pos);
+		case 34:
+			return ClassDeclaration_tsL(pos);
+		case 35:
+			return ClassExpression_tsL(pos);
+		case 36:
+			return ClassBody_jsL(pos);
+		case 37:
+			return MethodDefinition_tsL(pos);
+		case 38:
+			return PropertyDefinition_tsL(pos);
+		case 39:
+			return AccessorProperty_tsL(pos);
+		case 41:
+			return ArrayExpression_jsL(pos);
+		case 42:
+			return ObjectExpression_jsL(pos);
+		case 43:
+			return Property_tsL(pos);
+		case 44:
+			return SequenceExpression_jsL(pos);
+		case 45:
+			return UnaryExpression_jsL(pos);
+		case 46:
+			return UpdateExpression_jsL(pos);
+		case 47:
+			return BinaryExpression_jsL(pos);
+		case 48:
+			return AssignmentExpression_jsL(pos);
+		case 49:
+			return LogicalExpression_jsL(pos);
+		case 50:
+			return ConditionalExpression_jsL(pos);
+		case 51:
+			return CallExpression_tsL(pos);
+		case 52:
+			return NewExpression_tsL(pos);
+		case 53:
+			return MemberExpression_jsL(pos);
+		case 54:
+			return YieldExpression_jsL(pos);
+		case 55:
+			return AwaitExpression_jsL(pos);
+		case 56:
+			return ImportExpression_tsL(pos);
+		case 57:
+			return ChainExpression_jsL(pos);
+		case 58:
+			return MetaProperty_jsL(pos);
+		case 60:
+			return SpreadElement_jsL(pos);
+		case 61:
+			return RestElement_tsL(pos);
+		case 62:
+			return AssignmentPattern_tsL(pos);
+		case 63:
+			return ArrayPattern_tsL(pos);
+		case 64:
+			return ObjectPattern_tsL(pos);
+		case 65:
+			return ImportDeclaration_tsL(pos);
+		case 66:
+			return ImportSpecifier_tsL(pos);
+		case 67:
+			return ImportDefaultSpecifier_jsL(pos);
+		case 68:
+			return ImportNamespaceSpecifier_jsL(pos);
+		case 69:
+			return ImportAttribute_jsL(pos);
+		case 70:
+			return ExportNamedDeclaration_tsL(pos);
+		case 71:
+			return ExportSpecifier_tsL(pos);
+		case 72:
+			return ExportDefaultDeclaration_tsL(pos);
+		case 73:
+			return ExportAllDeclaration_tsL(pos);
+		case 74:
+			return Decorator_jsL(pos);
+		case 75:
+			return JSXElement_jsL(pos);
+		case 76:
+			return JSXFragment_jsL(pos);
+		case 77:
+			return JSXOpeningElement_tsL(pos);
+		case 78:
+			return JSXClosingElement_jsL(pos);
+		case 79:
+			return JSXOpeningFragment_tsL(pos);
+		case 81:
+			return JSXAttribute_jsL(pos);
+		case 82:
+			return JSXSpreadAttribute_jsL(pos);
+		case 83:
+			return JSXIdentifier_jsL(pos);
+		case 84:
+			return JSXNamespacedName_jsL(pos);
+		case 85:
+			return JSXMemberExpression_jsL(pos);
+		case 86:
+			return JSXExpressionContainer_jsL(pos);
+		case 88:
+			return JSXSpreadChild_jsL(pos);
+		case 89:
+			return JSXText_jsL(pos);
+		case 100:
+			return TSTypeAnnotation_jsL(pos);
+		case 101:
+			return TSTypeParameterDeclaration_jsL(pos);
+		case 102:
+			return TSTypeParameter_jsL(pos);
+		case 103:
+			return TSTypeParameterInstantiation_jsL(pos);
+		case 118:
+			return TSArrayType_jsL(pos);
+		case 119:
+			return TSTupleType_jsL(pos);
+		case 120:
+			return TSNamedTupleMember_jsL(pos);
+		case 121:
+			return TSRestType_jsL(pos);
+		case 122:
+			return TSOptionalType_jsL(pos);
+		case 123:
+			return TSUnionType_jsL(pos);
+		case 124:
+			return TSIntersectionType_jsL(pos);
+		case 125:
+			return TSConditionalType_jsL(pos);
+		case 126:
+			return TSInferType_jsL(pos);
+		case 127:
+			return TSTypeOperator_jsL(pos);
+		case 128:
+			return TSIndexedAccessType_jsL(pos);
+		case 129:
+			return TSMappedType_jsL(pos);
+		case 130:
+			return TSLiteralType_jsL(pos);
+		case 131:
+			return TSTemplateLiteralType_jsL(pos);
+		case 132:
+			return TSTypeReference_tsL(pos);
+		case 133:
+			return TSQualifiedName_jsL(pos);
+		case 134:
+			return TSTypeQuery_tsL(pos);
+		case 135:
+			return TSTypePredicate_jsL(pos);
+		case 136:
+			return TSFunctionType_tsL(pos);
+		case 137:
+			return TSConstructorType_tsL(pos);
+		case 138:
+			return TSTypeLiteral_jsL(pos);
+		case 139:
+			return TSImportType_tsL(pos);
+		case 140:
+			return TSPropertySignature_jsL(pos);
+		case 141:
+			return TSMethodSignature_tsL(pos);
+		case 142:
+			return TSIndexSignature_jsL(pos);
+		case 143:
+			return TSCallSignatureDeclaration_tsL(pos);
+		case 144:
+			return TSConstructSignatureDeclaration_tsL(pos);
+		case 145:
+			return TSInterfaceDeclaration_tsL(pos);
+		case 146:
+			return TSInterfaceBody_jsL(pos);
+		case 147:
+			return TSInterfaceHeritage_tsL(pos);
+		case 148:
+			return TSClassImplements_tsL(pos);
+		case 149:
+			return TSTypeAliasDeclaration_tsL(pos);
+		case 150:
+			return TSEnumDeclaration_jsL(pos);
+		case 151:
+			return TSEnumBody_jsL(pos);
+		case 152:
+			return TSEnumMember_jsL(pos);
+		case 153:
+			return TSModuleDeclaration_jsL(pos);
+		case 154:
+			return TSModuleBlock_jsL(pos);
+		case 155:
+			return TSDeclareFunction_tsL(pos);
+		case 156:
+			return TSAbstractMethodDefinition_tsL(pos);
+		case 157:
+			return TSAbstractPropertyDefinition_tsL(pos);
+		case 158:
+			return TSAbstractAccessorProperty_tsL(pos);
+		case 159:
+			return TSParameterProperty_tsL(pos);
+		case 160:
+			return TSEmptyBodyFunctionExpression_tsL(pos);
+		case 161:
+			return TSAsExpression_jsL(pos);
+		case 162:
+			return TSSatisfiesExpression_jsL(pos);
+		case 163:
+			return TSNonNullExpression_jsL(pos);
+		case 164:
+			return TSTypeAssertion_jsL(pos);
+		case 165:
+			return TSInstantiationExpression_jsL(pos);
+		case 166:
+			return TSExportAssignment_jsL(pos);
+		case 167:
+			return TSImportEqualsDeclaration_tsL(pos);
+		case 168:
+			return TSExternalModuleReference_jsL(pos);
+		case 172:
+			return TSNamespaceExportDeclaration_jsL(pos);
+
+		default:
+			return bareL(pos);
+	}
+}

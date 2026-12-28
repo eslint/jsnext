@@ -108,17 +108,17 @@ impl<'a> Parser<'a> {
     //-------------------------------------------------------------------------
 
     /// Creates a fatal syntax error at the current token.
-    pub fn error(&self, message: impl Into<String>) -> ParseError {
+    pub fn error(&self, message: impl Into<String>) -> Box<ParseError> {
         self.error_at(message, self.tokenizer.start)
     }
 
     /// Creates a fatal syntax error at an explicit offset.
-    pub fn error_at(&self, message: impl Into<String>, index: u32) -> ParseError {
+    pub fn error_at(&self, message: impl Into<String>, index: u32) -> Box<ParseError> {
         self.tokenizer.error(message, index)
     }
 
     /// Creates a fatal error for a token that cannot appear here.
-    pub fn unexpected(&self) -> ParseError {
+    pub fn unexpected(&self) -> Box<ParseError> {
         if self.tokenizer.prev_kind == T_AWAIT && !self.in_async {
             return self.error(
                 "'await' is only an operator inside an async function, or at the top level of a module.",

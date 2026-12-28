@@ -2,8 +2,11 @@
 //!
 //! Each function takes the source text as a JavaScript string, works on its
 //! UTF-16 code units directly — the same units every offset in the binary
-//! formats counts — and returns the finished buffer as an `ArrayBuffer`
-//! without copying it.
+//! formats counts — and returns an `ArrayBuffer`. `parse()` and `analyze()`
+//! write theirs into memory V8 allocated, because V8 can free that as soon as
+//! it collects the object. Memory handed over from Rust is only freed when the
+//! event loop next turns, so a caller that works through files synchronously
+//! would touch fresh pages for every one.
 //!
 //! A `ParseError` crosses the boundary as an `Error` whose message packs the
 //! structured fields with `\u{1}` separators; the JavaScript wrapper in
@@ -12,13 +15,125 @@
 #![deny(clippy::all)]
 
 use napi::bindgen_prelude::*;
-use napi::{Env, JsArrayBuffer, JsObject, JsString};
+use napi::{check_status, sys, Env, JsArrayBuffer, JsObject, JsString, NapiRaw};
 use napi_derive::napi;
 
 use jskit_core::parse::{
     Dialect, ParseError, ParseOptions, SourceType, ValidateSourceType,
 };
 use jskit_core::scope::options::{ResolvedOptions, ScopeSourceType};
+
+/// A program's text as UTF-16, in memory kept from call to call.
+struct SourceText(Vec<u16>, usize);
+
+thread_local! {
+    static TEXT: std::cell::Cell<Vec<u16>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+/// Text buffers above this many code units are freed rather than kept.
+const TEXT_LIMIT: usize = 4 << 20;
+
+impl SourceText {
+    /// Copies a JavaScript string's code units out of the engine.
+    fn read(env: &Env, text: &JsString) -> Result<Self> {
+        let length = text.utf16_len()?;
+        let mut units = TEXT.with(|kept| kept.take());
+
+        // The engine writes a NUL terminator after the text.
+        if units.len() < length + 1 {
+            units = vec![0; length + 1];
+        }
+
+        let mut written = 0;
+
+        // SAFETY: the handle and environment are live for this call, and the
+        // buffer holds the `units.len()` code units the engine is told about.
+        check_status!(unsafe {
+            sys::napi_get_value_string_utf16(
+                env.raw(),
+                text.raw(),
+                units.as_mut_ptr(),
+                units.len(),
+                &mut written,
+            )
+        })?;
+
+        Ok(SourceText(units, written))
+    }
+
+    /// The text's code units.
+    fn units(&self) -> &[u16] {
+        &self.0[..self.1]
+    }
+}
+
+impl Drop for SourceText {
+    fn drop(&mut self) {
+        if self.0.len() <= TEXT_LIMIT {
+            let units = std::mem::take(&mut self.0);
+            let _ = TEXT.try_with(|kept| kept.set(units));
+        }
+    }
+}
+
+/// Creates an `ArrayBuffer` and has `write` fill it. `write` must store every
+/// byte: the memory arrives with whatever was in it.
+///
+/// V8 zeroes what `napi_create_arraybuffer()` returns, which for a buffer of
+/// megabytes costs about as much as filling it. A Node.js `Buffer` is not
+/// zeroed, and the `ArrayBuffer` underneath one is an ordinary one, so the
+/// result is taken from there whenever the `Buffer` has it to itself.
+fn create_result(
+    env: &Env,
+    byte_length: usize,
+    write: impl FnOnce(&mut [u8]),
+) -> Result<JsArrayBuffer> {
+    let mut data = std::ptr::null_mut();
+    let mut view = std::ptr::null_mut();
+    let mut backing = std::ptr::null_mut();
+    let mut backing_length = 0;
+    let mut offset = 0;
+
+    // SAFETY: every out-pointer is live for the calls, and `view` and
+    // `backing` are handles in the current scope once their calls succeed.
+    unsafe {
+        check_status!(sys::napi_create_buffer(
+            env.raw(),
+            byte_length,
+            &mut data,
+            &mut view
+        ))?;
+        check_status!(sys::napi_get_typedarray_info(
+            env.raw(),
+            view,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut backing,
+            &mut offset
+        ))?;
+        check_status!(sys::napi_get_arraybuffer_info(
+            env.raw(),
+            backing,
+            std::ptr::null_mut(),
+            &mut backing_length
+        ))?;
+    }
+
+    if offset == 0 && backing_length == byte_length && !data.is_null() {
+        // SAFETY: `data` is `byte_length` bytes that only this call can reach.
+        write(unsafe { std::slice::from_raw_parts_mut(data.cast::<u8>(), byte_length) });
+
+        // SAFETY: `backing` is a live `ArrayBuffer` handle.
+        return unsafe { JsArrayBuffer::from_napi_value(env.raw(), backing) };
+    }
+
+    let mut buffer = env.create_arraybuffer(byte_length)?;
+
+    write(&mut buffer);
+
+    Ok(buffer.into_raw())
+}
 
 /// The options `parse()` accepts, mirroring the TypeScript `ParseOptions`.
 #[napi(object)]
@@ -84,16 +199,11 @@ pub fn parse(
     code: JsString,
     options: Option<NativeParseOptions>,
 ) -> Result<JsArrayBuffer> {
-    let utf16 = code.into_utf16()?;
-    let slice = utf16.as_slice();
-
-    // The slice carries napi's trailing NUL terminator.
-    let units = &slice[..slice.len().saturating_sub(1)];
     let options = resolve_options(options)?;
-    let buffer =
-        jskit_core::parse::parse(units, &options).map_err(|error| encode_parse_error(&error))?;
-
-    Ok(env.create_arraybuffer_with_data(buffer)?.into_raw())
+    let text = SourceText::read(&env, &code)?;
+    let program = jskit_core::parse::parse_program(text.units(), &options)
+        .map_err(|error| encode_parse_error(&error))?;
+    create_result(&env, program.byte_length(), |out| program.write_to(out))
 }
 
 /// The options `validate()` accepts. The buffer's recorded source type is
@@ -250,13 +360,10 @@ pub fn analyze(
 ) -> Result<JsArrayBuffer> {
     let buffer = result.into_value()?;
     let words = jskit_core::scope::words_of(&buffer);
-    let utf16 = text.into_utf16()?;
-    let slice = utf16.as_slice();
-    let units = &slice[..slice.len().saturating_sub(1)];
+    let source = SourceText::read(&env, &text)?;
     let options = resolve_analyze_options(options)?;
-    let scope_buffer = jskit_core::scope::analyze(&words, units, options);
-
-    Ok(env.create_arraybuffer_with_data(scope_buffer)?.into_raw())
+    let graph = jskit_core::scope::analyze_program(&words, source.units(), options);
+    create_result(&env, graph.byte_length(), |out| graph.write_to(out))
 }
 
 /// Builds the control flow graph of a parsed program.

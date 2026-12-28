@@ -5,6 +5,8 @@
 //! the parse buffer's node region; `0` stands for "no node" exactly where the
 //! TypeScript code passes `null`.
 
+use std::borrow::Cow;
+
 use crate::parse::binary::{
     PARSE_HEADER_LIST_OFFSET, PARSE_HEADER_NODES_OFFSET, PARSE_HEADER_NODE_BYTES,
     PARSE_HEADER_ROOT,
@@ -152,26 +154,28 @@ impl<'a> BinaryAst<'a> {
     /// The name an identifier spells, as UTF-16 code units with any unicode
     /// escapes resolved. On an `Identifier` the name ends where slot A says;
     /// a `JSXIdentifier` leaves that slot empty and the whole node is it.
-    pub fn name(&self, node: u32) -> Vec<u16> {
+    pub fn name(&self, node: u32) -> Cow<'a, [u16]> {
         let name_end = self.word(node, NODE_A);
         let end = if name_end == 0 { self.end(node) } else { name_end };
-        let raw = &self.source[self.start(node) as usize..end as usize];
+        let source: &'a [u16] = self.source;
+        let raw = &source[self.start(node) as usize..end as usize];
 
         if raw.contains(&(b'\\' as u16)) {
-            decode_escapes(raw)
+            Cow::Owned(decode_escapes(raw))
         } else {
-            raw.to_vec()
+            Cow::Borrowed(raw)
         }
     }
 
     /// The string a literal denotes, with any escapes resolved.
-    pub fn literal_string(&self, node: u32) -> Vec<u16> {
-        let raw = &self.source[self.start(node) as usize + 1..self.end(node) as usize - 1];
+    pub fn literal_string(&self, node: u32) -> Cow<'a, [u16]> {
+        let source: &'a [u16] = self.source;
+        let raw = &source[self.start(node) as usize + 1..self.end(node) as usize - 1];
 
         if raw.contains(&(b'\\' as u16)) {
-            decode_escapes(raw)
+            Cow::Owned(decode_escapes(raw))
         } else {
-            raw.to_vec()
+            Cow::Borrowed(raw)
         }
     }
 

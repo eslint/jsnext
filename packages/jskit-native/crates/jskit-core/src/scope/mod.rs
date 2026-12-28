@@ -15,8 +15,11 @@ pub mod options;
 pub mod pattern;
 pub mod referencer;
 
+use std::borrow::Cow;
+
 use binary_ast::BinaryAst;
 use builder::ScopeBuilder;
+pub use builder::ScopeBuffer;
 use options::ResolvedOptions;
 use referencer::Referencer;
 
@@ -31,6 +34,20 @@ pub use options::ScopeSourceType;
 /// Panics on a `lib` name TypeScript does not define; a caller that takes the
 /// names from outside checks them with `lib_globals::resolve_lib` first.
 pub fn analyze(parse_words: &[u32], source: &[u16], options: ResolvedOptions) -> Vec<u8> {
+    let graph = analyze_program(parse_words, source, options);
+    let mut buffer = vec![0u8; graph.byte_length()];
+
+    graph.write_to(&mut buffer);
+
+    buffer
+}
+
+/// `analyze()`, leaving it to the caller to say where the buffer goes.
+pub fn analyze_program(
+    parse_words: &[u32],
+    source: &[u16],
+    options: ResolvedOptions,
+) -> ScopeBuffer {
     let ast = BinaryAst::new(parse_words, source);
     let root = ast.root;
     let globals = options.globals.clone();
@@ -51,8 +68,19 @@ pub fn analyze(parse_words: &[u32], source: &[u16], options: ResolvedOptions) ->
     builder.finish()
 }
 
-/// Views a parse buffer's bytes as words, copying to guarantee alignment.
-pub fn words_of(buffer: &[u8]) -> Vec<u32> {
+/// Views a parse buffer's bytes as words. A little-endian machine reads them
+/// in place; anything else, or a misaligned buffer, gets a converted copy.
+pub fn words_of(buffer: &[u8]) -> Cow<'_, [u32]> {
+    if cfg!(target_endian = "little") {
+        // SAFETY: every bit pattern is a valid `u32`, and `align_to` puts
+        // only aligned, whole words in the middle slice.
+        let (before, words, _) = unsafe { buffer.align_to::<u32>() };
+
+        if before.is_empty() {
+            return Cow::Borrowed(words);
+        }
+    }
+
     buffer
         .chunks_exact(4)
         .map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))

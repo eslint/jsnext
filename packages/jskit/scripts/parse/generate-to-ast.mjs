@@ -646,10 +646,14 @@ const header = `/**
  *
  * Each node kind decodes through its own function so that every kind builds
  * its ESTree node as one object literal — one hidden class per kind, no
- * property-by-property shape transitions. The four tables are the four
- * outputs \`toAST()\` and the ESLint parser ask for: each dialect, with and
+ * property-by-property shape transitions. The four dispatchers are the
+ * four outputs \`toAST()\` and the ESLint parser ask for: each dialect, with and
  * without \`range\`/\`loc\`. Kinds whose shape is identical across variants
  * share one function, which is why some carry no suffix.
+ *
+ * The dispatchers are \`switch\` statements rather than arrays of functions
+ * because an engine compiles a dense \`switch\` to a jump table over direct
+ * calls, where calling through an array element is an indirect call each time.
  */
 
 import {
@@ -660,21 +664,40 @@ ${helperImports.map(name => `\t${name},`).join("\n")}
 	type EsNode,
 } from "./to-ast.js";
 ${valueImports.length > 0 ? `import { ${valueImports.join(", ")} } from "./values.js";\n` : ""}${entityImports.length > 0 ? `import { ${entityImports.join(", ")} } from "./entities.js";\n` : ""}
-/** A generated decoder: one node record in, one ESTree node out. */
-export type Decoder = (pos: number) => EsNode;
+/** A generated dispatcher: decodes the record at \`pos\`, which is of \`kind\`. */
+export type Decoder = (kind: number, pos: number) => EsNode;
 `;
+
+/**
+ * Names the dispatcher for a variant.
+ * @param variant The dialect and location choice.
+ * @returns The function's name.
+ */
+function dispatcherName(variant) {
+	return `decode${variant.typescript ? "Ts" : "Js"}${variant.loc ? "Loc" : ""}`;
+}
 
 const tableCode = VARIANTS.map(variant => {
 	const entries = tables.get(variant.table);
 
 	return `/** ${variant.typescript ? "`ts`" : "`js`"} dialect${variant.loc ? ", with `range` and `loc`" : ""}. */
-export const DECODE${variant.table.slice("DECODE".length)}: readonly Decoder[] = [
-${entries.map(name => `\t${name},`).join("\n")}
-];`;
+export function ${dispatcherName(variant)}(kind: number, pos: number): EsNode {
+	switch (kind) {
+${entries
+	.map((name, kind) =>
+		name === bareNames[variant.suffix]
+			? ""
+			: `\t\tcase ${kind}:\n\t\t\treturn ${name}(pos);\n`,
+	)
+	.join("")}
+		default:
+			return ${bareNames[variant.suffix]}(pos);
+	}
+}`;
 }).join("\n\n");
 
 writeFileSync(OUT, `${header}\n${generated}\n\n${tableCode}\n`);
 
 console.log(
-	`to-ast-decode.ts: ${functions.length} decoders, ${kindCount} kinds, 4 tables`,
+	`to-ast-decode.ts: ${functions.length} decoders, ${kindCount} kinds, 4 dispatchers`,
 );
