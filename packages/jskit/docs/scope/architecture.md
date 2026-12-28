@@ -510,7 +510,9 @@ buffer plus the program it was produced from:
   the walk uses, so a rehydrated graph is indistinguishable from a freshly
   built one — including for `@eslint-community/eslint-utils`. Passing the
   `Scopes` view via its options bridges `Variable#eslintUsed` to that view's
-  bitset. Each `Variable` carries its buffer ID as `symbolId`.
+  bitset. Each `Variable` carries its buffer ID as `symbolId`. The one
+  part put off is the index behind `getDeclaredVariables()`, which
+  `ScopeManager` fills when it is first read, since most rules never ask.
 - **`toScopeTree()`** renders a nested, self-contained JSON tree for
   debugging, with nodes spelled `{type, start, end}`.
 
