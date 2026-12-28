@@ -90,5 +90,8 @@
 	"for (await using a of b) { a; }",
 	"for (using a = b; a;) break;",
 	"async function f() { await using a = b; return () => a; }",
-	"class C { static { using a = b; a; } }"
+	"class C { static { using a = b; a; } }",
+	"var f, i; i<f>>>0;",
+	"var f, i; do {} while (i>>>0<(f[75]|0)>>>0);",
+	"var a, b, c; a<b>=c;"
 ]

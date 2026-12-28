@@ -104,12 +104,36 @@ describe("the dialect option", () => {
 			["a < b , c > d", "seq[(a < b), (c > d)]"],
 			["new f < A > c", "((new(f) < A) > c)"],
 			["new f < A , B > c", "seq[(new(f) < A), (B > c)]"],
+
+			// The `>` is part of a longer operator, so it closes nothing.
+			["a<b>>c", "(a < (b >> c))"],
+			["a<b>>>c", "(a < (b >>> c))"],
+			["a<b>=c", "((a < b) >= c)"],
+			["a<b<c>>>d", "((a < b) < (c >>> d))"],
+			["a<(b|c)>>>d", "(a < ((b | c) >>> d))"],
+			["new a<b>>>c", "(new(a) < (b >>> c))"],
+			["new a<b>=c", "((new(a) < b) >= c)"],
 		];
 
 		for (const [code, expected] of cases) {
 			it(`reads ${JSON.stringify(code)} the same either way`, () => {
 				expect(shape(code, "js")).toBe(expected);
 				expect(shape(code, "ts")).toBe(expected);
+			});
+		}
+	});
+
+	describe("rejects a token starting with `>` after a type argument list", () => {
+		for (const operator of [">", ">>", ">>>", ">=", ">>=", ">>>="]) {
+			it(`throws on "a<b> ${operator} c" in either dialect`, () => {
+				const code = `a<b> ${operator} c`;
+
+				expect(() => parse(code, { dialect: "js" })).toThrow(
+					/Unexpected token/u,
+				);
+				expect(() => parse(code, { dialect: "ts" })).toThrow(
+					/Unexpected token/u,
+				);
 			});
 		}
 	});

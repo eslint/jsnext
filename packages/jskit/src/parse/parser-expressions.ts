@@ -2,6 +2,7 @@
  * @fileoverview The expression, pattern, function, and class grammar.
  */
 
+import { CH_EQ, CH_GT } from "./chars.js";
 import { TF_HAS_ESCAPE } from "./binary.js";
 import { AFTER_JSX_EXPRESSION, isBindingNameKind } from "./parser-base.js";
 import { decodeEscapes } from "./values.js";
@@ -944,22 +945,32 @@ export abstract class ExpressionParser extends TypeParser {
 			 * binary operators — `as` and `satisfies` among them — and every
 			 * closer.
 			 *
-			 * Two members of that set are left out. `>` is ambiguous with a
-			 * rescanned `>>`, which is why TypeScript declines it too, and
-			 * `.` is what separates an instantiation expression from a
-			 * property access: `f<A>.b` is TS1477, "an instantiation
-			 * expression cannot be followed by a property access", and
-			 * `(f<A>).b` is how it is written instead. `<`, `+`, and `-`
-			 * need no exclusion: each can start an expression, so none of
-			 * them is in the set to begin with.
+			 * `.` is left out of that set because it is what separates an
+			 * instantiation expression from a property access: `f<A>.b` is
+			 * TS1477, "an instantiation expression cannot be followed by a
+			 * property access", and `(f<A>).b` is how it is written instead.
+			 * `<`, `+`, and `-` need no exclusion: each can start an
+			 * expression, so none of them is in the set to begin with.
+			 *
+			 * `closerIsSplit` covers the rest. Closing the list splits a
+			 * longer operator down to its first `>`, which is right inside a
+			 * type but not here: `a<b>>>c` is a shift and `a<b>=c` is a
+			 * comparison, and in both the `>` was never a token of its own.
+			 * TypeScript declines those, along with any token beginning with
+			 * `>` that follows after a space.
 			 */
+			const nextChar = this.source.charCodeAt(this.start);
+			const closerIsSplit =
+				nextChar === CH_GT ||
+				(nextChar === CH_EQ && this.start === this.lastEnd);
+
 			if (
-				following === T_PAREN_OPEN ||
-				following === T_TEMPLATE_FULL ||
-				following === T_TEMPLATE_HEAD ||
-				(following !== T_GT &&
-					following !== T_DOT &&
-					KIND_CONTINUES_EXPR[following] !== 0)
+				!closerIsSplit &&
+				(following === T_PAREN_OPEN ||
+					following === T_TEMPLATE_FULL ||
+					following === T_TEMPLATE_HEAD ||
+					(following !== T_DOT &&
+						KIND_CONTINUES_EXPR[following] !== 0))
 			) {
 				return typeArguments;
 			}

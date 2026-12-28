@@ -463,9 +463,12 @@ and a call with type arguments in TypeScript, and `parse()` resolves it by its
 tries the type arguments in `tryParseTypeArgumentsInExpression()` and keeps
 them only when what follows the `>` leaves the comparison reading without an
 operand: a call's `(`, a tagged template, or a token that cannot begin an
-expression, which is `KIND_CONTINUES_EXPR`. Two members of that set are left
-out — `>`, which is ambiguous with a rescanned `>>`, and `.`, since `f<A>.b`
-is an error in TypeScript too. Otherwise it rewinds to the comparisons, so
+expression, which is `KIND_CONTINUES_EXPR`. `.` is left out of that set, since
+`f<A>.b` is an error in TypeScript too. The closing `>` must also be a whole
+token: in `a<b>>>c` and `a<b>=c` it is only the first character of an operator,
+which closing the list has split, so those are a shift and a comparison. For the
+same reason nothing beginning with `>` may follow the list, even after a space.
+Otherwise it rewinds to the comparisons, so
 `"ts"` still accepts everything `"js"` does. Unambiguous TypeScript syntax parses under either setting;
 reporting it in a `.js` file is `validate()`'s `dialect` option, which is
 independent of this one.
