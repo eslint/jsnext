@@ -59,9 +59,9 @@
     "@typescript-eslint/scope-manager": "^8.0.0",
     "@typescript-eslint/types": "^8.0.0",
     "@typescript-eslint/visitor-keys": "^8.0.0",
-    "@vitest/coverage-v8": "^2.1.9",
+    "@vitest/coverage-v8": "^5.1.2",
     "acorn": "^8.12.0",
-    "esbuild": "^0.24.0",
+    "esbuild": "^0.28.2",
     "eslint": "^10.15.0",
     "eslint-scope": "^9.0.0",
     "eslint-visitor-keys": "^5.0.1",
@@ -74,7 +74,7 @@
     "typescript": "^5.6.0",
     "typescript-6": "npm:typescript@^6.0.3",
     "typescript-7": "npm:typescript@^7.0.2",
-    "vitest": "^2.0.0",
+    "vitest": "^5.1.2",
     "yorkie": "^2.0.0"
   },
   "allowScripts": {
@@ -84,5 +84,9 @@
     "esbuild@0.27.7": true,
     "sharp@0.34.5": true,
     "yorkie@2.0.0": true
+  },
+  "dependencies": {
+    "astro": "7.5.3",
+    "mermaid": "13.0.0"
   }
 }

@@ -33,14 +33,16 @@
     "@eslint/jskit": "^0.0.0",
     "@radix-ui/react-tabs": "^1.1.2",
     "@tailwindcss/vite": "^4.0.0",
-    "astro": "^5.2.0",
+    "astro": "^7.5.3",
     "clsx": "^2.1.1",
     "codemirror": "^6.0.1",
-    "mermaid": "^11.17.0",
+    "esbuild": "0.28.2",
+    "mermaid": "^13.0.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "tailwind-merge": "^3.0.1",
-    "tailwindcss": "^4.0.0"
+    "tailwindcss": "^4.0.0",
+    "vitest": "5.1.2"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",
