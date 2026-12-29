@@ -1,8 +1,9 @@
 /**
  * @fileoverview Programs `parse()` accepts and either `validate()` or only the
- * checker rejects, and programs read without the standard library. The walk
- * reads the first two kinds as well, since nothing makes a caller validate,
- * and what it answers there has to be a plain reading of the text or nothing.
+ * checker rejects, valid programs whose types keep growing, and programs read
+ * without the standard library. The walk reads the first two kinds as well,
+ * since nothing makes a caller validate, and what it answers there has to be a
+ * plain reading of the text or nothing.
  */
 
 import { describe, expect, it } from "vitest";
@@ -202,13 +203,18 @@ describe("programs only the checker rejects", () => {
 			"declare function f(x: 1): 1; declare function f<T>(x: T): T; f<1, 2, 3>(1);",
 			"unknown",
 		],
-		[
-			"an alias that grows without end",
-			"type A<T> = { v: T; n: A<T[]> }; declare const a: A<1>; a.n.n.n.n.n.n.n.n.n.n.n.n.v;",
-			"1[][][][][][][][][][][][]",
-		],
 	])("reads %s", (_name, code, expected) => {
 		expect(lastType(code)).toBe(expected);
+	});
+});
+
+describe("valid programs whose types keep growing", () => {
+	it("reads an alias that grows without end", () => {
+		expect(
+			lastType(
+				"type A<T> = { v: T; n: A<T[]> }; declare const a: A<1>; a.n.n.n.n.n.n.n.n.n.n.n.n.v;",
+			),
+		).toBe("1[][][][][][][][][][][][]");
 	});
 });
 

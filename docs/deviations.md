@@ -132,7 +132,7 @@ comparisons check that the start is `espree`'s answer, restate the extent as the
 reference's, and then diff in full —
 `asReferenceProgramExtent()` in `packages/jskit/tests/parse/helpers.ts` and in
 `packages/jskit/scripts/parse/conformance-ts.mjs`. A start that is wrong for
-any other reason still fails. `packages/jskit/tests/parse/parse.test.ts` pins
+any other reason still fails, even one that is `0` already. `packages/jskit/tests/parse/parse.test.ts` pins
 the behavior directly.
 
 **Unaffected:** the scope analyzer. The binary parse buffer has always carried

@@ -82,14 +82,21 @@ export function normalizeTokens(
 	);
 }
 
+/** What finding a program's start reads of its first statement. */
+interface ProgramStatement {
+	start: number;
+	declaration?: { decorators?: { start: number }[] } | null;
+}
+
 /**
  * Restates a `Program`'s extent the way `@typescript-eslint/parser` states it.
  *
  * Both dialects report `espree`'s extent here — the first and last statement,
  * or the whole text for an empty program — while
  * `@typescript-eslint/parser` gives every program the whole text. That is a
- * deliberate deviation, documented in `docs/deviations.md`. Only a start that
- * is `espree`'s answer is restated, so one that is wrong still fails.
+ * deliberate deviation, documented in `docs/deviations.md`. A start that is
+ * not `espree`'s answer becomes `-1`, which no tree carries, so that one wrong
+ * by being `0` already cannot pass for the reference's.
  * @param program The `Program` node this parser produced.
  * @param code The source text it was parsed from.
  * @returns A shallow copy carrying the reference parser's extent.
@@ -98,12 +105,16 @@ export function asReferenceProgramExtent(
 	program: Record<string, unknown>,
 	code: string,
 ): Record<string, unknown> {
-	const [first] = program.body as { start: number }[];
-	const expectedStart = first === undefined ? 0 : first.start;
+	const [first] = program.body as ProgramStatement[];
+	// Decorators before an `export` sit outside the export, not the program.
+	const expectedStart = Math.min(
+		first?.start ?? 0,
+		first?.declaration?.decorators?.[0]?.start ?? Infinity,
+	);
 
 	return {
 		...program,
-		start: program.start === expectedStart ? 0 : program.start,
+		start: program.start === expectedStart ? 0 : -1,
 		end: code.length,
 	};
 }

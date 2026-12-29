@@ -75,5 +75,9 @@
 	"using a = b;",
 	"await using a = b;",
 	"class A { accessor x = 1; }",
-	"class A { static accessor x: B = c; }"
+	"class A { static accessor x: B = c; }",
+	"  @dec export class C {}",
+	"  @dec export default class C {}",
+	"  export const a = 1;",
+	"  export { b } from 'c';"
 ]
