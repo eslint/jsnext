@@ -186,6 +186,24 @@ describe("an accessor written twice", () => {
 		);
 	});
 
+	it("leaves the first of each kind to be the pair", () => {
+		expect(
+			read(`({ ${SET}, set a(v: boolean) {}, ${GET_UNSTATED} }).a;`),
+		).toBe("string | number");
+		expect(read(`({ ${GET}, ${second}, set a(v: boolean) {} }).a;`)).toBe(
+			"number",
+		);
+		expect(
+			read(
+				`({ ${GET}, ...{}, ${second}, b: 1, set a(v: boolean) {} }).a;`,
+			),
+		).toBe("number");
+	});
+
+	it("claims nothing for a setter repeated after a spread", () => {
+		expect(read(`({ ${GET}, ${SET}, ...{}, ${SET} }).a;`)).toBeNull();
+	});
+
 	it("is still one property in a class", () => {
 		expect(read(`class C { ${first} ${SET} ${second} } new C().a;`)).toBe(
 			"string | number",

@@ -19901,6 +19901,9 @@ export class TypesWalker {
 		// The getters and the setters written so far, a key for each.
 		let accessors: Set<number> | null = null;
 
+		// The first accessor of each name that a repeated one replaced.
+		let replaced: Map<number, MemberEntry> | null = null;
+
 		for (let i = 0; i < size; i++) {
 			const property = reader.listItem(list, i);
 
@@ -19957,6 +19960,7 @@ export class TypesWalker {
 						: 0;
 			let completes = false;
 			let repeated = false;
+			let unreadable = false;
 
 			if (pairedWith !== 0) {
 				const key = name * 2 + (methodKind === MKIND_GET ? 0 : 1);
@@ -19966,13 +19970,22 @@ export class TypesWalker {
 				accessors.add(key);
 			}
 
+			// What this one pairs with, where that has been replaced.
+			const original =
+				pairedWith === 0 || repeated ? undefined : replaced?.get(name);
+
 			/*
 			 * What was written before a spread gives way to this one. A
 			 * second getter or setter of one name starts the property over,
-			 * as the checker has it, and all that was written gives way.
+			 * as the checker has it, and all that was written gives way;
+			 * but the first getter and the first setter are the pair, so
+			 * one that was replaced is back when the other is written.
 			 */
 			for (
-				let j = (repeated ? entries.length : spreadOver) - 1;
+				let j =
+					(repeated || original !== undefined
+						? entries.length
+						: spreadOver) - 1;
 				j >= 0;
 				j--
 			) {
@@ -19981,12 +19994,25 @@ export class TypesWalker {
 				}
 
 				if (!repeated && (entries[j].flags & pairedWith) !== 0) {
-					completes = true;
-				} else {
-					entries.splice(j, 1);
+					completes ||= j < spreadOver;
+					entries[j] = original ?? entries[j];
+				} else if (repeated || j < spreadOver) {
+					const [gone] = entries.splice(j, 1);
+
+					if (
+						repeated &&
+						(gone.flags & (TMF_GETTER | TMF_SETTER)) !== 0
+					) {
+						replaced ??= new Map();
+
+						if (!replaced.has(name)) {
+							replaced.set(name, gone);
+						}
+					}
 
 					if (j < spreadOver) {
 						spreadOver--;
+						unreadable = repeated && methodKind === MKIND_SET;
 					}
 				}
 			}
@@ -20002,6 +20028,11 @@ export class TypesWalker {
 				);
 
 				unpaired = true;
+
+				// The checker reads `undefined` here, and a program may not.
+				if (unreadable) {
+					entry.type = TYPE_NONE;
+				}
 
 				// The halves of a pair give way to a later property together.
 				if (completes) {

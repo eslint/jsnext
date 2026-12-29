@@ -16848,6 +16848,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // The getters and the setters written so far, by name and kind.
         let mut accessors: HashSet<(u32, u32)> = HashSet::new();
 
+        // The first accessor of each name that a repeated one replaced.
+        let mut replaced: HashMap<u32, MemberEntry> = HashMap::new();
+
         for i in 0..size {
             let property = ast.raw_list_item(list, i);
 
@@ -16899,13 +16902,27 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 _ => 0,
             };
             let mut completes = false;
+            let mut unreadable = false;
 
             let repeated = paired_with != 0 && !accessors.insert((name, method_kind));
 
+            // What this one pairs with, where that has been replaced.
+            let original = if paired_with == 0 || repeated {
+                None
+            } else {
+                replaced.get(&name).copied()
+            };
+
             // What was written before a spread gives way to this one. A
             // second getter or setter of one name starts the property over,
-            // as the checker has it, and all that was written gives way.
-            let written = if repeated { entries.len() } else { spread_over };
+            // as the checker has it, and all that was written gives way;
+            // but the first getter and the first setter are the pair, so
+            // one that was replaced is back when the other is written.
+            let written = if repeated || original.is_some() {
+                entries.len()
+            } else {
+                spread_over
+            };
 
             for j in (0..written).rev() {
                 if entries[j].name != name {
@@ -16913,21 +16930,32 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 }
 
                 if !repeated && (entries[j].flags & paired_with) != 0 {
-                    completes = true;
-                } else {
-                    entries.remove(j);
+                    completes = completes || j < spread_over;
+                    entries[j] = original.unwrap_or(entries[j]);
+                } else if repeated || j < spread_over {
+                    let gone = entries.remove(j);
+
+                    if repeated && (gone.flags & (TMF_GETTER | TMF_SETTER)) != 0 {
+                        replaced.entry(name).or_insert(gone);
+                    }
 
                     if j < spread_over {
                         spread_over -= 1;
+                        unreadable = repeated && method_kind == MKIND_SET;
                     }
                 }
             }
 
             if method_kind == MKIND_GET || method_kind == MKIND_SET {
                 // The value is a function expression, so it always typed.
-                let entry = self.accessor_entry(name, value_type, method_kind, 0, property);
+                let mut entry = self.accessor_entry(name, value_type, method_kind, 0, property);
 
                 unpaired = true;
+
+                // The checker reads `undefined` here, and a program may not.
+                if unreadable {
+                    entry.type_id = TYPE_NONE;
+                }
 
                 // The halves of a pair give way to a later property together.
                 if completes {
