@@ -7464,29 +7464,55 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// members and one property, and everything that reads a member takes
     /// the first of its name.
     fn pair_accessors(&self, entries: &mut [MemberEntry]) {
-        for i in 0..entries.len() {
-            let mut getter = entries[i];
+        // Where the first setter of each name is.
+        let mut setters: HashMap<u32, usize> = HashMap::new();
 
-            if (getter.flags & TMF_GETTER) == 0 {
-                continue;
-            }
-
-            let Some(j) = entries
-                .iter()
-                .position(|entry| (entry.flags & TMF_SETTER) != 0 && entry.name == getter.name)
-            else {
-                continue;
-            };
-
-            if self.reads_as_setter(getter.node, entries[j].node) {
-                getter.type_id = entries[j].type_id;
-                entries[i] = getter;
-            }
-
-            if j < i {
-                entries[j..=i].rotate_right(1);
+        for (i, entry) in entries.iter().enumerate() {
+            if (entry.flags & TMF_SETTER) != 0 {
+                setters.entry(entry.name).or_insert(i);
             }
         }
+
+        if setters.is_empty() {
+            return;
+        }
+
+        // The getters written after their setter, which move before it.
+        let mut late: HashMap<usize, Vec<MemberEntry>> = HashMap::new();
+        let mut kept: Vec<usize> = Vec::with_capacity(entries.len());
+
+        for i in 0..entries.len() {
+            if (entries[i].flags & TMF_GETTER) != 0 {
+                if let Some(&at) = setters.get(&entries[i].name) {
+                    if self.reads_as_setter(entries[i].node, entries[at].node) {
+                        entries[i].type_id = entries[at].type_id;
+                    }
+
+                    if at < i {
+                        late.entry(at).or_default().push(entries[i]);
+                        continue;
+                    }
+                }
+            }
+
+            kept.push(i);
+        }
+
+        if late.is_empty() {
+            return;
+        }
+
+        let mut ordered: Vec<MemberEntry> = Vec::with_capacity(entries.len());
+
+        for i in kept {
+            if let Some(getters) = late.get(&i) {
+                ordered.extend_from_slice(getters);
+            }
+
+            ordered.push(entries[i]);
+        }
+
+        entries.copy_from_slice(&ordered);
     }
 
     /// Whether the member at a position of a run is the setter of an
@@ -16806,6 +16832,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // How many of the entries were written before the last spread.
         let mut spread_over = 0;
 
+        // Whether an accessor was written since the pairs were last put right.
+        let mut unpaired = false;
+
         for i in 0..size {
             let property = ast.raw_list_item(list, i);
 
@@ -16813,7 +16842,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 // A spread: whatever it adds is not in the member list.
                 let spread = self.express(ast.field(property, NODE_A));
 
-                self.pair_accessors(&mut entries);
+                if unpaired {
+                    self.pair_accessors(&mut entries);
+                    unpaired = false;
+                }
+
                 self.spread_over(&mut entries, spread);
                 spread_over = entries.len();
                 inexact = true;
@@ -16852,10 +16885,17 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 MKIND_SET => TMF_GETTER,
                 _ => 0,
             };
+            let mut completes = false;
 
             // What was written before a spread gives way to this one.
             for j in (0..spread_over).rev() {
-                if entries[j].name == name && (entries[j].flags & paired_with) == 0 {
+                if entries[j].name != name {
+                    continue;
+                }
+
+                if (entries[j].flags & paired_with) != 0 {
+                    completes = true;
+                } else {
                     entries.remove(j);
                     spread_over -= 1;
                 }
@@ -16863,7 +16903,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             if method_kind == MKIND_GET || method_kind == MKIND_SET {
                 // The value is a function expression, so it always typed.
-                entries.push(self.accessor_entry(name, value_type, method_kind, 0, property));
+                let entry = self.accessor_entry(name, value_type, method_kind, 0, property);
+
+                unpaired = true;
+
+                // The halves of a pair give way to a later property together.
+                if completes {
+                    entries.insert(spread_over, entry);
+                    spread_over += 1;
+                } else {
+                    entries.push(entry);
+                }
+
                 continue;
             }
 
@@ -16882,7 +16933,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             });
         }
 
-        self.pair_accessors(&mut entries);
+        if unpaired {
+            self.pair_accessors(&mut entries);
+        }
 
         let (first, count) = self.write_members(&entries);
         let handle = self.handle(node);

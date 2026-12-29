@@ -159,6 +159,13 @@ describe("an accessor pair spread or inferred from", () => {
 		).toBe("string | number | boolean");
 	});
 
+	it("gives way whole to a property written after it", () => {
+		expect(
+			read(`({ set a(v) {}, ...{}, ${GET_UNSTATED}, a: true }).a;`),
+		).toBe("boolean");
+		expect(read(`({ ${GET}, ...{}, ${SET}, a: true }).a;`)).toBe("boolean");
+	});
+
 	it("gives a type argument what its getter returns", () => {
 		expect(read(`${o} declare function f<T>(o: { a: T }): T; f(o);`)).toBe(
 			"number",
@@ -175,7 +182,7 @@ describe("an accessor pair spread or inferred from", () => {
 			read(
 				`${o} declare function f<T, U>(o: { set a(v: T); get a(): U }): T; f(o);`,
 			),
-		).not.toBe("number");
+		).toBe("unknown");
 
 		// One with no getter is all there is to read.
 		expect(

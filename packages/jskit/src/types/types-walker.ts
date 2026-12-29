@@ -8912,34 +8912,75 @@ export class TypesWalker {
 	 * @returns Nothing.
 	 */
 	#pairAccessors(entries: MemberEntry[]): void {
+		let setters: Map<number, MemberEntry> | null = null;
+
 		for (let i = 0; i < entries.length; i++) {
-			const getter = entries[i];
+			const entry = entries[i];
 
-			if ((getter.flags & TMF_GETTER) === 0) {
-				continue;
+			if ((entry.flags & TMF_SETTER) !== 0) {
+				setters ??= new Map();
+
+				if (!setters.has(entry.name)) {
+					setters.set(entry.name, entry);
+				}
 			}
+		}
 
-			for (let j = 0; j < entries.length; j++) {
-				const setter = entries[j];
+		if (setters === null) {
+			return;
+		}
 
-				if (
-					(setter.flags & TMF_SETTER) === 0 ||
-					setter.name !== getter.name
-				) {
+		// The getters written after their setter, which move before it.
+		const late = new Map<MemberEntry, MemberEntry[]>();
+		const passed = new Set<MemberEntry>();
+		const kept: MemberEntry[] = [];
+
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i];
+			const setter = setters.get(entry.name);
+
+			if (setter === entry) {
+				passed.add(entry);
+			} else if (
+				setter !== undefined &&
+				(entry.flags & TMF_GETTER) !== 0
+			) {
+				if (this.#readsAsSetter(entry.node, setter.node)) {
+					entry.type = setter.type;
+				}
+
+				if (passed.has(setter)) {
+					const getters = late.get(setter);
+
+					if (getters === undefined) {
+						late.set(setter, [entry]);
+					} else {
+						getters.push(entry);
+					}
+
 					continue;
 				}
-
-				if (this.#readsAsSetter(getter.node, setter.node)) {
-					getter.type = setter.type;
-				}
-
-				if (j < i) {
-					entries.splice(i, 1);
-					entries.splice(j, 0, getter);
-				}
-
-				break;
 			}
+
+			kept.push(entry);
+		}
+
+		if (late.size === 0) {
+			return;
+		}
+
+		let at = 0;
+
+		for (let i = 0; i < kept.length; i++) {
+			const getters = late.get(kept[i]);
+
+			if (getters !== undefined) {
+				for (let j = 0; j < getters.length; j++) {
+					entries[at++] = getters[j];
+				}
+			}
+
+			entries[at++] = kept[i];
 		}
 	}
 
@@ -19832,6 +19873,9 @@ export class TypesWalker {
 		// How many of the entries were written before the last spread.
 		let spreadOver = 0;
 
+		// Whether an accessor was written since the pairs were last put right.
+		let unpaired = false;
+
 		for (let i = 0; i < size; i++) {
 			const property = reader.listItem(list, i);
 
@@ -19839,7 +19883,11 @@ export class TypesWalker {
 				// A spread: whatever it adds is not in the member list.
 				const spread = this.#express(reader.field(property, NODE_A));
 
-				this.#pairAccessors(entries);
+				if (unpaired) {
+					this.#pairAccessors(entries);
+					unpaired = false;
+				}
+
 				this.#spreadOver(entries, spread);
 				spreadOver = entries.length;
 				inexact = true;
@@ -19882,13 +19930,17 @@ export class TypesWalker {
 					: methodKind === MKIND_SET
 						? TMF_GETTER
 						: 0;
+			let completes = false;
 
 			// What was written before a spread gives way to this one.
 			for (let j = spreadOver - 1; j >= 0; j--) {
-				if (
-					entries[j].name === name &&
-					(entries[j].flags & pairedWith) === 0
-				) {
+				if (entries[j].name !== name) {
+					continue;
+				}
+
+				if ((entries[j].flags & pairedWith) !== 0) {
+					completes = true;
+				} else {
 					entries.splice(j, 1);
 					spreadOver--;
 				}
@@ -19896,15 +19948,24 @@ export class TypesWalker {
 
 			if (methodKind === MKIND_GET || methodKind === MKIND_SET) {
 				// The value is a function expression, so it always typed.
-				entries.push(
-					this.#accessorEntry(
-						name,
-						valueType,
-						methodKind,
-						0,
-						property,
-					),
+				const entry = this.#accessorEntry(
+					name,
+					valueType,
+					methodKind,
+					0,
+					property,
 				);
+
+				unpaired = true;
+
+				// The halves of a pair give way to a later property together.
+				if (completes) {
+					entries.splice(spreadOver, 0, entry);
+					spreadOver++;
+				} else {
+					entries.push(entry);
+				}
+
 				continue;
 			}
 
@@ -19921,7 +19982,9 @@ export class TypesWalker {
 			});
 		}
 
-		this.#pairAccessors(entries);
+		if (unpaired) {
+			this.#pairAccessors(entries);
+		}
 
 		const [first, count] = this.#writeMembers(entries);
 		const type = this.#builder.addType(
