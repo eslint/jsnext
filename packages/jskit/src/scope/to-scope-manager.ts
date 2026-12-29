@@ -442,18 +442,27 @@ function rehydrate<TNode>(
 	const declaredBase = buffer.words[SCOPE_H_DECLARED_BASE];
 	const declaredCount = buffer.words[SCOPE_H_DECLARED_COUNT];
 
-	manager.deferDeclaredVariables(() => {
-		for (let i = 0; i < declaredCount; i++) {
-			const node = nodes.nodeAt(buffer.words[declaredBase + i * 2]);
-			const symbols = buffer.words[declaredBase + i * 2 + 1];
-			const symbolsCount = buffer.listCount(symbols);
+	/*
+	 * Only building the index is put off. The buffer is read now, because a
+	 * caller is free to transfer it once this returns.
+	 */
+	const declaringNodes: TNode[] = [];
+	const declared: Variable<TNode>[] = [];
 
-			for (let j = 0; j < symbolsCount; j++) {
-				manager.addDeclaredVariable(
-					variables[buffer.listItem(symbols, j)],
-					node,
-				);
-			}
+	for (let i = 0; i < declaredCount; i++) {
+		const node = nodes.nodeAt(buffer.words[declaredBase + i * 2]);
+		const symbols = buffer.words[declaredBase + i * 2 + 1];
+		const symbolsCount = buffer.listCount(symbols);
+
+		for (let j = 0; j < symbolsCount; j++) {
+			declaringNodes.push(node);
+			declared.push(variables[buffer.listItem(symbols, j)]);
+		}
+	}
+
+	manager.deferDeclaredVariables(() => {
+		for (let i = 0; i < declared.length; i++) {
+			manager.addDeclaredVariable(declared[i], declaringNodes[i]);
 		}
 	});
 
