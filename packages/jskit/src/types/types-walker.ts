@@ -13095,12 +13095,40 @@ export class TypesWalker {
 
 				return TYPE_NONE;
 
+			/*
+			 * A string that names an export is a name, not an expression:
+			 * the `"b"` in `export { a as "b" }` is never a string value
+			 * at runtime. Identifiers there still read their binding.
+			 */
 			case N_ExportSpecifier:
-				if ((reader.flags(node) & NF_TYPE_ONLY) === 0) {
-					this.#eachChild(node, child => this.#express(child));
+			case N_ImportSpecifier:
+				if (
+					reader.kind(node) === N_ImportSpecifier ||
+					(reader.flags(node) & NF_TYPE_ONLY) === 0
+				) {
+					this.#eachChild(node, child => {
+						if (reader.kind(child) !== N_Literal) {
+							this.#express(child);
+						}
+					});
 				}
 
 				return TYPE_NONE;
+
+			case N_ExportAllDeclaration: {
+				const exported = reader.field(node, NODE_A);
+
+				this.#eachChild(node, child => {
+					if (
+						child !== exported ||
+						reader.kind(child) !== N_Literal
+					) {
+						this.#express(child);
+					}
+				});
+
+				return TYPE_NONE;
+			}
 
 			/*
 			 * A module's name is a name, not an expression: the `"*.css"`
