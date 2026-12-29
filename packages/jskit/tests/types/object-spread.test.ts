@@ -201,10 +201,8 @@ describe("an accessor pair on both sides of an object spread", () => {
 	});
 
 	it("is broken by a spread that replaces the first half", () => {
-		// The getter is gone, whatever the checker says.
-		expect(read(`({ ${get}, ...{ a: true }, ${set} }).a;`)).toBe(
-			"string | number",
-		);
+		// The getter is gone, and the checker still reads what it returned.
+		expect(read(`({ ${get}, ...{ a: true }, ${set} }).a;`)).toBeNull();
 	});
 
 	it("gives way to another accessor of the same kind", () => {

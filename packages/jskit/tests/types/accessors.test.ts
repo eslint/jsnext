@@ -161,47 +161,51 @@ describe("an accessor written twice", () => {
 	const first = "get a() { return 1; }";
 	const second = 'get a() { return "x"; }';
 
-	it("starts the property over in an object literal", () => {
+	it("is the last getter's own property in an object literal", () => {
 		for (const members of [
 			[first, SET, second],
 			[SET, first, second],
 			[first, SET, "...{}", second],
 			[first, "...{}", SET, second],
 			[SET, "...{}", first, second],
+			[first, "a: true", second],
 		]) {
 			expect(read(`({ ${members.join(", ")} }).a;`)).toBe("string");
 		}
+	});
 
+	it("claims nothing when anything else follows a clash", () => {
+		for (const members of [
+			[first, second, SET],
+			[SET, "set a(v: boolean) {}", GET_UNSTATED],
+			[GET, second, "set a(v: boolean) {}"],
+			[GET, SET, "...{}", SET],
+			[GET, "...{ a: true }", second, GET, "set a(v: boolean) {}"],
+			[GET, second, "a: 2", SET],
+			["set a(v: boolean) {}", SET, "a: true", "...{}", second],
+		]) {
+			const literal = `{ ${members.join(", ")} }`;
+
+			expect(read(`(${literal}).a;`), literal).toBeNull();
+			expect(
+				read(`const o = ${literal}; o.a;`),
+				`const o = ${literal}`,
+			).toBeNull();
+		}
+	});
+
+	it("gives way to a value written last", () => {
+		expect(read(`({ ${GET}, ${SET}, ${second}, a: 2 }).a;`)).toBe("number");
 		expect(
-			read(`({ ${GET_UNSTATED}, ${SET}, set a(v: boolean) {} }).a;`),
+			read(`({ ${first}, ${SET}, ...{}, ${second}, a: true }).a;`),
 		).toBe("boolean");
+		expect(read(`({ ${second}, a: true }).a;`)).toBe("boolean");
 	});
 
-	it("still pairs with a setter written after it", () => {
-		expect(read(`({ ${first}, ${second}, ${SET} }).a;`)).toBe(
-			"string | number",
+	it("leaves the other properties alone", () => {
+		expect(read(`({ ${first}, b: true, ${second}, ...{}, c: 1 }).b;`)).toBe(
+			"boolean",
 		);
-		expect(read(`({ ${first}, ...{}, ${second}, ${SET} }).a;`)).toBe(
-			"string | number",
-		);
-	});
-
-	it("leaves the first of each kind to be the pair", () => {
-		expect(
-			read(`({ ${SET}, set a(v: boolean) {}, ${GET_UNSTATED} }).a;`),
-		).toBe("string | number");
-		expect(read(`({ ${GET}, ${second}, set a(v: boolean) {} }).a;`)).toBe(
-			"number",
-		);
-		expect(
-			read(
-				`({ ${GET}, ...{}, ${second}, b: 1, set a(v: boolean) {} }).a;`,
-			),
-		).toBe("number");
-	});
-
-	it("claims nothing for a setter repeated after a spread", () => {
-		expect(read(`({ ${GET}, ${SET}, ...{}, ${SET} }).a;`)).toBeNull();
 	});
 
 	it("is still one property in a class", () => {

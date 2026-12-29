@@ -16845,11 +16845,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // Whether an accessor was written since the pairs were last put right.
         let mut unpaired = false;
 
-        // The getters and the setters written so far, by name and kind.
-        let mut accessors: HashSet<(u32, u32)> = HashSet::new();
+        // The names written as an accessor so far, and whether a getter was.
+        let mut accessors: HashMap<u32, bool> = HashMap::new();
 
-        // The first accessor of each name that a repeated one replaced.
-        let mut replaced: HashMap<u32, MemberEntry> = HashMap::new();
+        // Of those, the ones written along with something they cannot be.
+        let mut clashing: HashSet<u32> = HashSet::new();
 
         for i in 0..size {
             let property = ast.raw_list_item(list, i);
@@ -16902,23 +16902,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 _ => 0,
             };
             let mut completes = false;
-            let mut unreadable = false;
+            let mut clashes = paired_with != 0 && clashing.contains(&name);
 
-            let repeated = paired_with != 0 && !accessors.insert((name, method_kind));
-
-            // What this one pairs with, where that has been replaced.
-            let original = if paired_with == 0 || repeated {
-                None
-            } else {
-                replaced.get(&name).copied()
-            };
-
-            // What was written before a spread gives way to this one. A
-            // second getter or setter of one name starts the property over,
-            // as the checker has it, and all that was written gives way;
-            // but the first getter and the first setter are the pair, so
-            // one that was replaced is back when the other is written.
-            let written = if repeated || original.is_some() {
+            // What was written before a spread gives way to this one, and so
+            // does an accessor before a value, wherever it was written. An
+            // accessor makes one property with its other half; with anything
+            // else of its name the program is an error.
+            let written = if paired_with != 0 || accessors.contains_key(&name) {
                 entries.len()
             } else {
                 spread_over
@@ -16929,33 +16919,57 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     continue;
                 }
 
-                if !repeated && (entries[j].flags & paired_with) != 0 {
+                if (entries[j].flags & paired_with) != 0 {
                     completes = completes || j < spread_over;
-                    entries[j] = original.unwrap_or(entries[j]);
-                } else if repeated || j < spread_over {
-                    let gone = entries.remove(j);
+                    continue;
+                }
 
-                    if repeated && (gone.flags & (TMF_GETTER | TMF_SETTER)) != 0 {
-                        replaced.entry(name).or_insert(gone);
-                    }
+                clashes = paired_with != 0;
+                entries.remove(j);
 
-                    if j < spread_over {
-                        spread_over -= 1;
-                        unreadable = repeated && method_kind == MKIND_SET;
-                    }
+                if j < spread_over {
+                    spread_over -= 1;
                 }
             }
 
-            if method_kind == MKIND_GET || method_kind == MKIND_SET {
+            if paired_with != 0 {
+                let repeated = accessors.get(&name) == Some(&true);
+
+                accessors.insert(name, repeated || method_kind == MKIND_GET);
+
+                if clashes {
+                    clashing.insert(name);
+                    completes = false;
+
+                    for j in (0..entries.len()).rev() {
+                        if entries[j].name == name {
+                            entries.remove(j);
+
+                            if j < spread_over {
+                                spread_over -= 1;
+                            }
+                        }
+                    }
+
+                    // A getter written again is a property of its own. What
+                    // the checker reads otherwise depends on all that was
+                    // written: the property is there, and nothing is claimed
+                    // of its type.
+                    if method_kind == MKIND_SET || !repeated {
+                        entries.push(MemberEntry {
+                            name,
+                            type_id: TYPE_NONE,
+                            flags: 0,
+                            node: self.handle(property),
+                        });
+                        continue;
+                    }
+                }
+
                 // The value is a function expression, so it always typed.
-                let mut entry = self.accessor_entry(name, value_type, method_kind, 0, property);
+                let entry = self.accessor_entry(name, value_type, method_kind, 0, property);
 
                 unpaired = true;
-
-                // The checker reads `undefined` here, and a program may not.
-                if unreadable {
-                    entry.type_id = TYPE_NONE;
-                }
 
                 // The halves of a pair give way to a later property together.
                 if completes {

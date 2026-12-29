@@ -19898,11 +19898,11 @@ export class TypesWalker {
 		// Whether an accessor was written since the pairs were last put right.
 		let unpaired = false;
 
-		// The getters and the setters written so far, a key for each.
-		let accessors: Set<number> | null = null;
+		// The names written as an accessor so far, and whether a getter was.
+		let accessors: Map<number, boolean> | null = null;
 
-		// The first accessor of each name that a repeated one replaced.
-		let replaced: Map<number, MemberEntry> | null = null;
+		// Of those, the ones written along with something they cannot be.
+		let clashing: Set<number> | null = null;
 
 		for (let i = 0; i < size; i++) {
 			const property = reader.listItem(list, i);
@@ -19959,31 +19959,17 @@ export class TypesWalker {
 						? TMF_GETTER
 						: 0;
 			let completes = false;
-			let repeated = false;
-			let unreadable = false;
-
-			if (pairedWith !== 0) {
-				const key = name * 2 + (methodKind === MKIND_GET ? 0 : 1);
-
-				accessors ??= new Set();
-				repeated = accessors.has(key);
-				accessors.add(key);
-			}
-
-			// What this one pairs with, where that has been replaced.
-			const original =
-				pairedWith === 0 || repeated ? undefined : replaced?.get(name);
+			let clashes = pairedWith !== 0 && clashing?.has(name) === true;
 
 			/*
-			 * What was written before a spread gives way to this one. A
-			 * second getter or setter of one name starts the property over,
-			 * as the checker has it, and all that was written gives way;
-			 * but the first getter and the first setter are the pair, so
-			 * one that was replaced is back when the other is written.
+			 * What was written before a spread gives way to this one, and
+			 * so does an accessor before a value, wherever it was written.
+			 * An accessor makes one property with its other half; with
+			 * anything else of its name the program is an error.
 			 */
 			for (
 				let j =
-					(repeated || original !== undefined
+					(pairedWith !== 0 || accessors?.has(name)
 						? entries.length
 						: spreadOver) - 1;
 				j >= 0;
@@ -19993,31 +19979,57 @@ export class TypesWalker {
 					continue;
 				}
 
-				if (!repeated && (entries[j].flags & pairedWith) !== 0) {
+				if ((entries[j].flags & pairedWith) !== 0) {
 					completes ||= j < spreadOver;
-					entries[j] = original ?? entries[j];
-				} else if (repeated || j < spreadOver) {
-					const [gone] = entries.splice(j, 1);
+					continue;
+				}
 
-					if (
-						repeated &&
-						(gone.flags & (TMF_GETTER | TMF_SETTER)) !== 0
-					) {
-						replaced ??= new Map();
+				clashes = pairedWith !== 0;
+				entries.splice(j, 1);
 
-						if (!replaced.has(name)) {
-							replaced.set(name, gone);
-						}
-					}
-
-					if (j < spreadOver) {
-						spreadOver--;
-						unreadable = repeated && methodKind === MKIND_SET;
-					}
+				if (j < spreadOver) {
+					spreadOver--;
 				}
 			}
 
-			if (methodKind === MKIND_GET || methodKind === MKIND_SET) {
+			if (pairedWith !== 0) {
+				const repeated = accessors?.get(name) === true;
+
+				accessors ??= new Map();
+				accessors.set(name, repeated || methodKind === MKIND_GET);
+
+				if (clashes) {
+					clashing ??= new Set();
+					clashing.add(name);
+					completes = false;
+
+					for (let j = entries.length - 1; j >= 0; j--) {
+						if (entries[j].name === name) {
+							entries.splice(j, 1);
+
+							if (j < spreadOver) {
+								spreadOver--;
+							}
+						}
+					}
+
+					/*
+					 * A getter written again is a property of its own. What
+					 * the checker reads otherwise depends on all that was
+					 * written: the property is there, and nothing is
+					 * claimed of its type.
+					 */
+					if (methodKind === MKIND_SET || !repeated) {
+						entries.push({
+							name,
+							type: TYPE_NONE,
+							flags: 0,
+							node: this.#handle(property),
+						});
+						continue;
+					}
+				}
+
 				// The value is a function expression, so it always typed.
 				const entry = this.#accessorEntry(
 					name,
@@ -20028,11 +20040,6 @@ export class TypesWalker {
 				);
 
 				unpaired = true;
-
-				// The checker reads `undefined` here, and a program may not.
-				if (unreadable) {
-					entry.type = TYPE_NONE;
-				}
 
 				// The halves of a pair give way to a later property together.
 				if (completes) {

@@ -300,6 +300,10 @@ The rules are fixed and conservative. The ones worth knowing:
   type and replaces an earlier one of its name, except that a getter and a
   setter the spread left alone still make a pair. What a spread adds is
   still in no member list, so the literal is `TYS_INEXACT`.
+  An accessor written along with anything but its other half is an error
+  that the checker answers by the order of all that was written: a value or
+  a repeated getter that comes last is read as itself, and otherwise the
+  property is recorded with no type.
 - **A hole in an array literal is `undefined`**: `[1, , 2]` is
   `(number | undefined)[]`.
 - **`as const`** names no type: the assertion takes the type of the
