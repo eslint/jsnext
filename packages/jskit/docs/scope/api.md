@@ -538,7 +538,10 @@ global `writeable`; see [the standard library](#the-standard-library).
 `identifier` (the node), `name`, `from` (the scope), and `resolved` (the
 variable, or `null`). `isRead()`, `isWrite()`, `isReadOnly()`, `isWriteOnly()`,
 and `isReadWrite()` classify it; `writeExpr`, `init`, and `partial` describe a
-write. `isTypeReference` and `isValueReference` say what kind of name it is.
+write. `isTypeReference` and `isValueReference` say what kind of name it is, and
+`isTypeQualifiedNameReference` is `true` for the `A` of `A.B` in type position,
+which resolves only to an import, an enum, a namespace, or a global no code
+declares.
 
 ### `Definition`
 

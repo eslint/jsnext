@@ -18,7 +18,14 @@
 import { N_ArrowFunctionExpression } from "../parse/index.js";
 import { Definition } from "./definition.js";
 import type { DefinitionType, ScopeType } from "./kinds.js";
-import { READ, REF_TYPE, REF_VALUE, SCOPE_FUNCTION, WRITE } from "./kinds.js";
+import {
+	READ,
+	REF_TYPE,
+	REF_TYPE_QUALIFIED_NAME,
+	REF_VALUE,
+	SCOPE_FUNCTION,
+	WRITE,
+} from "./kinds.js";
 import {
 	resolveNodeSource,
 	type NodeSource,
@@ -67,6 +74,7 @@ import {
 	RF_READ,
 	RF_TAINTED,
 	RF_TYPE,
+	RF_TYPE_QUALIFIED_NAME,
 	RF_VALUE,
 	RF_WRITE,
 	S_BLOCK,
@@ -379,7 +387,8 @@ function rehydrate<TNode>(
 			(flags & RF_PARTIAL) !== 0,
 			(flags & RF_INIT) !== 0,
 			(flags & RF_VALUE ? REF_VALUE : 0) |
-				(flags & RF_TYPE ? REF_TYPE : 0),
+				(flags & RF_TYPE ? REF_TYPE : 0) |
+				(flags & RF_TYPE_QUALIFIED_NAME ? REF_TYPE_QUALIFIED_NAME : 0),
 		);
 
 		const resolved = buffer.referenceField(i, R_RESOLVED);

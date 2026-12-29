@@ -1681,10 +1681,21 @@ export class Referencer<TNode> {
 				return;
 
 			case N_MemberExpression:
-			case N_TSQualifiedName:
+			case N_TSQualifiedName: {
 				// Only the leftmost name of `A.B.C` names anything bound.
-				this.visitType(ast.child(node, SLOT_A));
+				const left = ast.child(node, SLOT_A);
+
+				if (left !== null && ast.kind(left) === N_Identifier) {
+					this.builder.referenceTypeQualifiedName(
+						left,
+						ast.name(left),
+					);
+				} else {
+					this.visitType(left);
+				}
+
 				return;
+			}
 
 			case N_TSFunctionType:
 			case N_TSConstructorType:

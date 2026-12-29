@@ -24,6 +24,7 @@ import {
 	isVariableScopeType,
 	READ,
 	REF_TYPE,
+	REF_TYPE_QUALIFIED_NAME,
 	REF_VALUE,
 	REF_VALUE_TYPE,
 	SCOPE_BLOCK,
@@ -306,6 +307,29 @@ export class Scope<TNode> {
 	}
 
 	/**
+	 * Records the leftmost name of a qualified type name, the `A` of `A.B` in
+	 * type position.
+	 * @param identifier The identifier node.
+	 * @param name The name it spells.
+	 * @returns Nothing.
+	 */
+	referenceTypeQualifiedName(identifier: TNode, name: string): void {
+		this.addReference(
+			new Reference(
+				identifier,
+				name,
+				this,
+				READ,
+				null,
+				null,
+				false,
+				false,
+				REF_TYPE | REF_TYPE_QUALIFIED_NAME,
+			),
+		);
+	}
+
+	/**
 	 * Records an occurrence that could name either a value or a type, which is
 	 * what a bare `export { x }` does.
 	 * @param identifier The identifier node.
@@ -458,6 +482,14 @@ export class Scope<TNode> {
 		}
 
 		if (!this.isValidResolution(reference, variable)) {
+			return false;
+		}
+
+		// The `A` of `A.B` has to name something that can hold a type `B`.
+		if (
+			reference.isTypeQualifiedNameReference &&
+			!variable.isTypeQualifiedNameVariable
+		) {
 			return false;
 		}
 

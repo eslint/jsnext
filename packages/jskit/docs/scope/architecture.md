@@ -482,6 +482,17 @@ configured global after the fact, where the symbol's scope is the global
 scope and so its variable scope is scope 0. An unresolved reference never has
 it.
 
+A reference's flags word also has `RF_TYPE_QUALIFIED_NAME`, beside `RF_TYPE`,
+for the leftmost name of a qualified type name: the `A` of `A.B` in type
+position, whether `TSQualifiedName` or a `MemberExpression` in a heritage
+clause. That name has to hold types, so `resolve()` and `addGlobals()` accept
+only a symbol declared by an import, an enum, or a namespace — read from the
+definition-type bits — or one with no declaration at all. In
+`declare class E { m(): E.X }` beside `declare namespace E {}`, the class
+scope's own `E` is only a class, so the search goes on to the enclosing scope's
+`E`, which is both. `typeof A.B` and `import C = A.B` name a value and are not
+marked.
+
 ### What is stored and what is re-derived
 
 Serialization keeps what cannot be recomputed and drops what can, with the
@@ -547,9 +558,10 @@ fallback, because a TypeScript program without its standard library resolves
 almost none of its global types. The fourth, `export { a }` naming both a value and a type, follows the
 `dialect` option, since that is exactly the question the dialect asks.
 
-Two fields exist only because one implementation has them: `Reference#partial`
-(`eslint-scope`) and `Reference#isTypeReference` (`@typescript-eslint`). Both
-are always present here.
+Three fields exist only because one implementation has them:
+`Reference#partial` (`eslint-scope`), and `Reference#isTypeReference` and
+`Reference#isTypeQualifiedNameReference` (`@typescript-eslint`). All are always
+present here.
 
 ## Invariants
 

@@ -489,6 +489,19 @@ describe("Scope", () => {
 			expect(inner.references[0].resolved).toBe(inner.set.get("T"));
 		});
 
+		it("passes a qualified type name over a binding that holds no types", () => {
+			const { global, nest } = world();
+			const inner = nest(global, SCOPE_BLOCK);
+
+			inner.define(1, "T", typeDefinition(1, 1));
+			inner.referenceTypeQualifiedName(2, "T");
+			inner.close();
+
+			expect(inner.references[0].isTypeQualifiedNameReference).toBe(true);
+			expect(inner.references[0].resolved).toBeNull();
+			expect(inner.through).toEqual(inner.references);
+		});
+
 		it("passes every reference through a dynamic scope untouched", () => {
 			const { global, nest } = world();
 			const middle = nest(global, SCOPE_BLOCK);

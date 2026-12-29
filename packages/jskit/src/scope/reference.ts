@@ -2,7 +2,14 @@
  * @fileoverview A single occurrence of an identifier in code.
  */
 
-import { READ, READ_WRITE, REF_TYPE, REF_VALUE, WRITE } from "./kinds.js";
+import {
+	READ,
+	READ_WRITE,
+	REF_TYPE,
+	REF_TYPE_QUALIFIED_NAME,
+	REF_VALUE,
+	WRITE,
+} from "./kinds.js";
 import type { Scope } from "./scope.js";
 import type { Variable } from "./variable.js";
 
@@ -114,6 +121,16 @@ export class Reference<TNode> {
 	 */
 	get isTypeReference(): boolean {
 		return (this.referenceType & REF_TYPE) !== 0;
+	}
+
+	/**
+	 * Whether the occurrence is the leftmost name of a qualified type name,
+	 * the `A` of `A.B` in type position, and so can only name something that
+	 * holds types.
+	 * @returns `true` for the leftmost name of a qualified type name.
+	 */
+	get isTypeQualifiedNameReference(): boolean {
+		return (this.referenceType & REF_TYPE_QUALIFIED_NAME) !== 0;
 	}
 
 	/**

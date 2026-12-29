@@ -212,6 +212,20 @@ describe("the lib option", () => {
 		expect(variable.writeable).toBeUndefined();
 	});
 
+	it("resolves a qualified type name past an interface to the global", () => {
+		const code = "interface Intl {} let a: Intl.NumberFormat;";
+
+		// The module's own `Intl` cannot hold types, so the library's does.
+		expect(globalVariable(code, "Intl")!.references).toHaveLength(1);
+
+		// In a script the declaration is the global, so nothing holds them.
+		for (const options of [{}, { globals: ["Intl"] }]) {
+			expect(
+				throughNames(code, { sourceType: "script", ...options }),
+			).toEqual(["Intl"]);
+		}
+	});
+
 	it("leaves a module-scope declaration shadowing the global", () => {
 		const { manager } = analyzed("const Promise = 1; Promise;");
 

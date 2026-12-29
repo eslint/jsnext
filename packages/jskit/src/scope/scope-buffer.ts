@@ -306,6 +306,14 @@ export const RF_TYPE = 64;
  */
 export const RF_CAPTURED = 128;
 
+/**
+ * The reference is the leftmost name of a qualified type name, the `A` of
+ * `A.B` in type position. What it names has to be able to hold types, so it
+ * resolves only to an import, an enum, a namespace, or a symbol with no
+ * declaration in the file. Set only together with `RF_TYPE`.
+ */
+export const RF_TYPE_QUALIFIED_NAME = 256;
+
 /** Words per definition record. */
 export const DEFINITION_WORDS = 7;
 export const D_TYPE = 0; // definition type code

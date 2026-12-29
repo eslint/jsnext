@@ -1136,7 +1136,15 @@ impl<'a, 'b> Referencer<'a, 'b> {
             }
             // Only the leftmost name of `A.B.C` names anything bound.
             k if k == N_MEMBER_EXPRESSION || k == N_TS_QUALIFIED_NAME => {
-                self.visit_type(self.ast().child(node, 0));
+                let left = self.ast().child(node, 0);
+
+                if left != 0 && self.ast().kind(left) == N_IDENTIFIER {
+                    let name = self.ast().name(left);
+
+                    self.b.reference_type_qualified_name(left, &name);
+                } else {
+                    self.visit_type(left);
+                }
             }
             k if k == N_TS_FUNCTION_TYPE
                 || k == N_TS_CONSTRUCTOR_TYPE

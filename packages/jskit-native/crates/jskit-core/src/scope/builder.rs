@@ -47,6 +47,12 @@ pub const BV_REFS_HEAD: usize = 7;
 pub const BVF_TYPE_BINDING: u32 = 8;
 pub const BVF_VALUE_BINDING: u32 = 16;
 
+/// `BV_FLAGS` bits of the declarations a qualified type name can start with:
+/// an import, an enum, or a namespace.
+const BVF_TYPE_QUALIFIED_NAME: u32 = (1 << (VF_DEFINITION_SHIFT + DEF_CODE_IMPORT))
+    | (1 << (VF_DEFINITION_SHIFT + DEF_CODE_ENUM))
+    | (1 << (VF_DEFINITION_SHIFT + DEF_CODE_MODULE));
+
 /// The `VF_*` subset of symbol flags that is serialized.
 const BVF_SERIALIZED: u32 = VF_TAINTED
     | VF_STACK
@@ -60,6 +66,18 @@ const BVF_SERIALIZED: u32 = VF_TAINTED
 fn global_stands_for(characteristics: u32, ref_flags: u32) -> bool {
     (ref_flags & RF_TYPE != 0 && characteristics & GLOBAL_TYPE != 0)
         || (ref_flags & RF_VALUE != 0 && characteristics & GLOBAL_VALUE != 0)
+}
+
+/// Whether a symbol's declarations can stand for a reference: a type for a
+/// type reference, a value for a value reference, and something that can hold
+/// types for the leftmost name of a qualified type name.
+fn declarations_stand_for(symbol_flags: u32, ref_flags: u32) -> bool {
+    if ref_flags & RF_TYPE_QUALIFIED_NAME != 0 && symbol_flags & BVF_TYPE_QUALIFIED_NAME == 0 {
+        return false;
+    }
+
+    (ref_flags & RF_TYPE != 0 && symbol_flags & BVF_TYPE_BINDING != 0)
+        || (ref_flags & RF_VALUE != 0 && symbol_flags & BVF_VALUE_BINDING != 0)
 }
 
 /// Scope type codes whose scopes are their own variable scope, as a bitmask.
@@ -1017,6 +1035,22 @@ impl<'a> ScopeBuilder<'a> {
         );
     }
 
+    /// Records the leftmost name of a qualified type name, the `A` of `A.B` in
+    /// type position, in the current scope.
+    pub fn reference_type_qualified_name(&mut self, identifier: u32, name: &[u16]) {
+        let name_id = self.strings.intern(name);
+
+        self.add_reference(
+            self.current as u32,
+            identifier,
+            name_id,
+            RF_READ | RF_TYPE | RF_TYPE_QUALIFIED_NAME,
+            0,
+            0,
+            0,
+        );
+    }
+
     /// Records an occurrence that could name either a value or a type.
     pub fn reference_dual_value_type(&mut self, identifier: u32, name: &[u16]) {
         let name_id = self.strings.intern(name);
@@ -1155,18 +1189,14 @@ impl<'a> ScopeBuilder<'a> {
         }
 
         // A name can be bound as a type, as a value, or as both, and a
-        // reference names one or the other.
+        // reference names one or the other. A symbol with no declaration, such
+        // as `arguments`, stands for anything.
         let ref_flags = self.refs.words[ref_base + R_FLAGS];
         let symbol_base = symbol as usize * BV_WORDS;
         let mut symbol_flags = self.symbols.words[symbol_base + BV_FLAGS];
-        let binding_bits = if self.symbols.words[symbol_base + BV_DEFS_HEAD] == 0 {
-            BVF_TYPE_BINDING | BVF_VALUE_BINDING
-        } else {
-            symbol_flags
-        };
 
-        if !((ref_flags & RF_TYPE) != 0 && (binding_bits & BVF_TYPE_BINDING) != 0)
-            && !((ref_flags & RF_VALUE) != 0 && (binding_bits & BVF_VALUE_BINDING) != 0)
+        if self.symbols.words[symbol_base + BV_DEFS_HEAD] != 0
+            && !declarations_stand_for(symbol_flags, ref_flags)
         {
             return false;
         }
@@ -1551,8 +1581,7 @@ impl<'a> ScopeBuilder<'a> {
             return global_stands_for((flags & VF_GLOBAL_MASK) >> VF_GLOBAL_SHIFT, ref_flags);
         }
 
-        (ref_flags & RF_TYPE != 0 && flags & BVF_TYPE_BINDING != 0)
-            || (ref_flags & RF_VALUE != 0 && flags & BVF_VALUE_BINDING != 0)
+        declarations_stand_for(flags, ref_flags)
     }
 
     //-------------------------------------------------------------------------
