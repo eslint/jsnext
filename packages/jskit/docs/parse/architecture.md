@@ -923,8 +923,8 @@ makes in its generated deserializers. `to-ast.ts` keeps the hand-written
 machinery the generated functions share — the decode state, the dispatch
 through the active table, and the value helpers.
 
-Two choices select which of the four generated tables runs — `DECODE_JS`,
-`DECODE_TS`, `DECODE_JS_LOC`, or `DECODE_TS_LOC`:
+Two choices select which of the four generated dispatchers runs —
+`decodeJs()`, `decodeTs()`, `decodeJsLoc()`, or `decodeTsLoc()`:
 
 - `dialect` — under `"js"` the TypeScript-only properties are omitted
   entirely, so the result is structurally identical to `espree`'s. Under

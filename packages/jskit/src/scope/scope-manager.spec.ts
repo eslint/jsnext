@@ -38,6 +38,7 @@ import {
 } from "./kinds.js";
 import { resolveOptions, type AnalyzeOptions } from "./options.js";
 import { ScopeManager } from "./scope-manager.js";
+import { Variable } from "./variable.js";
 
 //-----------------------------------------------------------------------------
 // Helpers
@@ -258,6 +259,47 @@ describe("ScopeManager", () => {
 			);
 
 			expect(scopeManager.declaredVariableEntries()).toEqual([]);
+		});
+	});
+
+	describe("deferDeclaredVariables()", () => {
+		it("fills the index once, on the first read", () => {
+			const scopeManager = manager();
+			const variable = new Variable(
+				"a",
+				scopeManager.nestGlobalScope(PROGRAM),
+			);
+			let fills = 0;
+
+			scopeManager.deferDeclaredVariables(() => {
+				fills++;
+				scopeManager.addDeclaredVariable(variable, FUNCTION);
+			});
+
+			expect(fills).toBe(0);
+			expect(scopeManager.getDeclaredVariables(FUNCTION)).toEqual([
+				variable,
+			]);
+			expect(scopeManager.getDeclaredVariables(PROGRAM)).toEqual([]);
+			expect(scopeManager.declaredVariableEntries()).toHaveLength(1);
+			expect(fills).toBe(1);
+		});
+
+		it("fills the index before anything is added to it", () => {
+			const scopeManager = manager();
+			const global = scopeManager.nestGlobalScope(PROGRAM);
+			const first = new Variable("a", global);
+			const second = new Variable("b", global);
+
+			scopeManager.deferDeclaredVariables(() => {
+				scopeManager.addDeclaredVariable(first, FUNCTION);
+			});
+			scopeManager.addDeclaredVariable(second, FUNCTION);
+
+			expect(scopeManager.getDeclaredVariables(FUNCTION)).toEqual([
+				first,
+				second,
+			]);
 		});
 	});
 

@@ -67,6 +67,9 @@ export class ScopeManager<TNode> {
 	/** Every variable a node declares. */
 	private readonly declaredVariables = new Map<TNode, Variable<TNode>[]>();
 
+	/** Fills `declaredVariables`, while that is still to be done. */
+	#fillDeclaredVariables: (() => void) | null = null;
+
 	/**
 	 * Creates an empty manager.
 	 * @param ast How to read the program to analyze.
@@ -109,13 +112,42 @@ export class ScopeManager<TNode> {
 			return;
 		}
 
-		const existing = this.declaredVariables.get(node);
+		const existing = this.#declared().get(node);
 
 		if (existing === undefined) {
 			this.declaredVariables.set(node, [variable]);
 		} else if (!existing.includes(variable)) {
 			existing.push(variable);
 		}
+	}
+
+	/**
+	 * Puts off filling the declared-variables index until it is first read.
+	 *
+	 * Most rules never ask what a node declares, and the index is a map entry
+	 * and an array for every declaring node.
+	 * @param fill Records every declared variable, through
+	 *      `addDeclaredVariable()`.
+	 * @returns {void}
+	 */
+	deferDeclaredVariables(fill: () => void): void {
+		this.#fillDeclaredVariables = fill;
+	}
+
+	/**
+	 * The declared-variables index, filled if that was put off.
+	 * @returns The index.
+	 */
+	#declared(): Map<TNode, Variable<TNode>[]> {
+		const fill = this.#fillDeclaredVariables;
+
+		if (fill !== null) {
+			// Cleared first, since filling comes back through here.
+			this.#fillDeclaredVariables = null;
+			fill();
+		}
+
+		return this.declaredVariables;
 	}
 
 	//-------------------------------------------------------------------------
@@ -159,7 +191,7 @@ export class ScopeManager<TNode> {
 	 * @returns The variables, or an empty array when the node declares none.
 	 */
 	getDeclaredVariables(node: TNode): Variable<TNode>[] {
-		return this.declaredVariables.get(node) ?? [];
+		return this.#declared().get(node) ?? [];
 	}
 
 	/**
@@ -172,7 +204,7 @@ export class ScopeManager<TNode> {
 	 * @returns One entry per declaring node, in insertion order.
 	 */
 	declaredVariableEntries(): [TNode, Variable<TNode>[]][] {
-		return [...this.declaredVariables.entries()];
+		return [...this.#declared().entries()];
 	}
 
 	/**

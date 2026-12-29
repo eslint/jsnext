@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::lib_tables::LIB_TABLE;
+use crate::pool::FastMap;
 
 /// The globals one `lib` list declares, in declaration order.
 pub struct LibGlobals {
@@ -22,7 +23,7 @@ pub struct LibGlobals {
     pub characteristics: Vec<u8>,
 
     /// Each name's position, for looking a referenced name up.
-    pub positions: HashMap<Vec<u16>, usize>,
+    pub positions: FastMap<Vec<u16>, usize>,
 
     /// The list's names, lowercased and comma-joined: its cache key.
     pub key: String,

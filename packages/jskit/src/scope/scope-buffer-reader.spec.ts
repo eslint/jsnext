@@ -40,6 +40,22 @@ function readerFor(code: string): ScopeBufferReader {
 }
 
 describe("ScopeBufferReader", () => {
+	describe("string()", () => {
+		it.each([
+			["only ASCII names", ["first", "b", "longer_name"]],
+			["names of several bytes a character", ["é", "b", "变量", "z"]],
+			["names outside the basic plane", ["a", "𠮷", "last"]],
+		])("reads %s", (_, names) => {
+			const reader = readerFor(names.map(name => `${name};`).join(""));
+
+			expect(
+				names.map((_name, i) =>
+					reader.string(reader.referenceField(i, R_NAME)),
+				),
+			).toEqual(names);
+		});
+	});
+
 	describe("the header", () => {
 		it("refuses a buffer that is not a scope buffer", () => {
 			expect(() => new ScopeBufferReader(new ArrayBuffer(64))).toThrow(

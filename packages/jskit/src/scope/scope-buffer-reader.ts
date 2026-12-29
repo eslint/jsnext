@@ -101,6 +101,9 @@ export class ScopeBufferReader {
 	/** The raw bytes of the string section. */
 	private readonly stringBytes: Uint8Array;
 
+	/** Every string run together, decoded when the first is asked for. */
+	#text: string | null = null;
+
 	/** Word index of the string offset table. */
 	private readonly stringOffsetsBase: number;
 
@@ -384,7 +387,19 @@ export class ScopeBufferReader {
 			const start = this.words[this.stringOffsetsBase + id];
 			const end = this.words[this.stringOffsetsBase + id + 1];
 
-			value = decoder.decode(this.stringBytes.subarray(start, end));
+			/*
+			 * One call into the decoder costs far more than the handful of
+			 * bytes a name holds, so the whole section is decoded once. A
+			 * byte offset is a string offset only when every character took
+			 * one byte, which is what the equal lengths say; otherwise each
+			 * string is decoded from its own bytes.
+			 */
+			const text = (this.#text ??= decoder.decode(this.stringBytes));
+
+			value =
+				text.length === this.stringBytes.length
+					? text.slice(start, end)
+					: decoder.decode(this.stringBytes.subarray(start, end));
 			this.strings[id] = value;
 		}
 

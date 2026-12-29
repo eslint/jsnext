@@ -2089,7 +2089,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return None;
         }
 
-        Some(self.ast.literal_string(self.ast.field(node, NODE_B)))
+        Some(self.ast.literal_string(self.ast.field(node, NODE_B)).into_owned())
     }
 
     /// The name an import binding was exported under.
@@ -6438,7 +6438,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut at = type_name;
 
         while ast.kind(at) == N_TS_QUALIFIED_NAME {
-            names.insert(0, ast.name(ast.field(at, NODE_B)));
+            names.insert(0, ast.name(ast.field(at, NODE_B)).into_owned());
             at = ast.field(at, NODE_A);
         }
 
@@ -6446,7 +6446,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             return Vec::new();
         }
 
-        names.insert(0, ast.name(at));
+        names.insert(0, ast.name(at).into_owned());
 
         names
     }
@@ -7445,7 +7445,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         if self.ast.kind(key) == N_LITERAL {
             let subtype = self.ast.field(key, NODE_A);
             let units = if subtype == LIT_STRING {
-                self.ast.literal_string(key)
+                self.ast.literal_string(key).into_owned()
             } else {
                 self.text(key).to_vec()
             };
@@ -8094,7 +8094,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             if size > 0 {
                 let first = ast.raw_list_item(params, 0);
 
-                if ast.kind(first) == N_IDENTIFIER && ast.name(first) == [116, 104, 105, 115] {
+                if ast.kind(first) == N_IDENTIFIER && *ast.name(first) == [116, 104, 105, 115] {
                     start = 1;
                 }
             }
@@ -9030,7 +9030,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let id = ast.field(node, NODE_A);
         let scope_symbol = if id == 0 { -1 } else { self.declared_symbol(id) };
         let symbol = if scope_symbol == -1 {
-            let name_units = if id == 0 { Vec::new() } else { ast.name(id) };
+            let name_units = if id == 0 { Vec::new() } else { ast.name(id).into_owned() };
             let name = self.builder.intern(&name_units);
             let handle = self.handle(node);
 
@@ -9760,7 +9760,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             N_LITERAL => match ast.field(node, NODE_A) {
                 LIT_STRING => EnumFold {
                     kind: ENUM_VALUE_STRING,
-                    value: FoldValue::Text(ast.literal_string(node)),
+                    value: FoldValue::Text(ast.literal_string(node).into_owned()),
                 },
                 LIT_NUMBER => number_fold(numeric_literal_value(self.text(node))),
                 _ => EnumFold::of(ENUM_VALUE_COMPUTED),
@@ -18308,7 +18308,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         if !marked && size > 0 {
             let first = ast.raw_list_item(params, 0);
 
-            if ast.kind(first) == N_IDENTIFIER && ast.name(first) == [116, 104, 105, 115] {
+            if ast.kind(first) == N_IDENTIFIER && *ast.name(first) == [116, 104, 105, 115] {
                 start = 1;
             }
         }
@@ -19914,7 +19914,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             let subtype = ast.field(key, NODE_A);
 
             if subtype == LIT_STRING {
-                return Some(ast.literal_string(key));
+                return Some(ast.literal_string(key).into_owned());
             }
 
             let text = self.text(key);
@@ -20292,13 +20292,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     fn key_name(&self, key: u32) -> Vec<u16> {
         if self.ast.kind(key) == N_LITERAL {
             return if self.ast.field(key, NODE_A) == LIT_STRING {
-                self.ast.literal_string(key)
+                self.ast.literal_string(key).into_owned()
             } else {
                 self.text(key).to_vec()
             };
         }
 
-        self.ast.name(key)
+        self.ast.name(key).into_owned()
     }
 
     /// Whether no value of a type is `undefined` — nor `null`, when

@@ -6,12 +6,11 @@
 //! string IDs in first-seen order, the pool laid out in emission order — is
 //! reproduced exactly, because the buffer must be byte-identical.
 
-use std::collections::HashMap;
-
 use crate::parse::binary::WordBuffer;
 use crate::parse::node_kinds::{
     N_ARROW_FUNCTION_EXPRESSION, N_BLOCK_STATEMENT, N_PROGRAM,
 };
+use crate::pool::{self, copy_words, FastMap, Slot};
 use super::binary_ast::BinaryAst;
 use super::buffer::*;
 use super::lib_globals::LibGlobals;
@@ -96,7 +95,8 @@ const USE_STRICT: [u16; 10] = [
 
 /// Sorts `(key, value)` pairs by key, then value, and flattens them.
 fn sorted_pair_words(mut pairs: Vec<(u32, u32)>) -> Vec<u32> {
-    pairs.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    // The walk meets nodes nearly in buffer order, which this sort detects.
+    pairs.sort();
 
     let mut words = Vec::with_capacity(pairs.len() * 2);
 
@@ -109,43 +109,194 @@ fn sorted_pair_words(mut pairs: Vec<(u32, u32)>) -> Vec<u32> {
 }
 
 /// Interns UTF-16 strings, assigning IDs in first-seen order.
+///
+/// Every identifier in the program comes through here, so the table is open
+/// addressing over one run of text: a lookup touches no per-string allocation.
 pub struct StringTable {
-    strings: Vec<Vec<u16>>,
-    ids: HashMap<Vec<u16>, u32>,
+    /// Every distinct string, back to back.
+    text: Vec<u16>,
+
+    /// Where each string ends in `text`, by ID.
+    ends: Vec<u32>,
+
+    /// Each string's hash, by ID.
+    hashes: Vec<u32>,
+
+    /// The hash table: an ID plus one, or `0` for a free slot. Its length is
+    /// a power of two and at most half of it is used.
+    slots: Vec<u32>,
 }
 
 impl StringTable {
     fn new() -> Self {
         StringTable {
-            strings: Vec::new(),
-            ids: HashMap::new(),
+            text: Vec::with_capacity(4096),
+            ends: Vec::with_capacity(512),
+            hashes: Vec::with_capacity(512),
+            slots: vec![0; 1024],
+        }
+    }
+
+    /// How many strings have been interned.
+    fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    /// The string with an ID.
+    fn string(&self, id: usize) -> &[u16] {
+        let start = if id == 0 { 0 } else { self.ends[id - 1] as usize };
+
+        &self.text[start..self.ends[id] as usize]
+    }
+
+    #[inline]
+    fn hash(value: &[u16]) -> u32 {
+        let mut hash = value.len() as u32;
+
+        for &unit in value {
+            hash = (hash.rotate_left(5) ^ u32::from(unit)).wrapping_mul(0x9e37_79b9);
+        }
+
+        hash ^ (hash >> 15)
+    }
+
+    /// Finds a string's ID, or the slot it would go in.
+    #[inline]
+    fn find(&self, value: &[u16], hash: u32) -> Result<u32, usize> {
+        let mask = self.slots.len() - 1;
+        let mut slot = hash as usize & mask;
+
+        loop {
+            let entry = self.slots[slot];
+
+            if entry == 0 {
+                return Err(slot);
+            }
+
+            let id = entry as usize - 1;
+
+            if self.hashes[id] == hash {
+                let known = self.string(id);
+
+                // Compared inline because names are too short to be worth a
+                // call to the library's comparison.
+                if known.len() == value.len() && known.iter().zip(value).all(|(a, b)| a == b) {
+                    return Ok(id as u32);
+                }
+            }
+
+            slot = (slot + 1) & mask;
         }
     }
 
     /// The ID for a string, assigning one the first time it appears.
     pub fn intern(&mut self, value: &[u16]) -> u32 {
-        if let Some(&id) = self.ids.get(value) {
-            return id;
+        let hash = Self::hash(value);
+        let slot = match self.find(value, hash) {
+            Ok(id) => return id,
+            Err(slot) => slot,
+        };
+        let id = self.ends.len() as u32;
+
+        self.text.extend_from_slice(value);
+        self.ends.push(self.text.len() as u32);
+        self.hashes.push(hash);
+        self.slots[slot] = id + 1;
+
+        if self.ends.len() * 2 > self.slots.len() {
+            self.grow();
         }
-
-        let id = self.strings.len() as u32;
-
-        self.ids.insert(value.to_vec(), id);
-        self.strings.push(value.to_vec());
 
         id
     }
 
-    /// Interns an ASCII string.
-    pub fn intern_ascii(&mut self, value: &str) -> u32 {
-        let units: Vec<u16> = value.bytes().map(u16::from).collect();
+    /// Doubles the hash table and files every string again.
+    fn grow(&mut self) {
+        let size = self.slots.len() * 2;
 
-        self.intern(&units)
+        self.slots.clear();
+        self.slots.resize(size, 0);
+
+        for (id, &hash) in self.hashes.iter().enumerate() {
+            let mut slot = hash as usize & (size - 1);
+
+            while self.slots[slot] != 0 {
+                slot = (slot + 1) & (size - 1);
+            }
+
+            self.slots[slot] = id as u32 + 1;
+        }
+    }
+
+    /// Interns an ASCII string of at most 16 characters.
+    pub fn intern_ascii(&mut self, value: &str) -> u32 {
+        let mut units = [0u16; 16];
+
+        for (unit, byte) in units.iter_mut().zip(value.bytes()) {
+            *unit = u16::from(byte);
+        }
+
+        self.intern(&units[..value.len()])
     }
 
     /// The ID of a string already interned, if any.
     pub fn get(&self, value: &[u16]) -> Option<u32> {
-        self.ids.get(value).copied()
+        self.find(value, Self::hash(value)).ok()
+    }
+}
+
+/// How many bindings a scope holds before they are indexed.
+const INDEX_ABOVE: usize = 8;
+
+/// One scope's bindings by name ID.
+///
+/// A reference asks every scope between it and its declaration, and nearly
+/// all of them say no, so a filter answers most of those without a search.
+/// Most scopes bind a handful of names, which are faster to scan than hash.
+#[derive(Default)]
+struct Bindings {
+    /// A bit per name ID modulo 64: clear means the name is not bound here.
+    filter: u64,
+
+    /// The bound names and their symbols, in binding order.
+    pairs: Vec<(u32, u32)>,
+
+    /// The same pairs by name, once there are too many to scan.
+    index: Option<FastMap<u32, u32>>,
+}
+
+impl Bindings {
+    /// The symbol a name is bound to, if this scope binds it.
+    #[inline]
+    fn get(&self, name_id: u32) -> Option<u32> {
+        if self.filter & (1 << (name_id & 63)) == 0 {
+            return None;
+        }
+
+        match &self.index {
+            Some(index) => index.get(&name_id).copied(),
+            None => self
+                .pairs
+                .iter()
+                .find(|pair| pair.0 == name_id)
+                .map(|pair| pair.1),
+        }
+    }
+
+    /// Binds a name that is not bound here yet.
+    fn insert(&mut self, name_id: u32, symbol: u32) {
+        self.filter |= 1 << (name_id & 63);
+
+        if let Some(index) = &mut self.index {
+            index.insert(name_id, symbol);
+            return;
+        }
+
+        self.pairs.push((name_id, symbol));
+
+        if self.pairs.len() > INDEX_ABOVE {
+            self.index = Some(self.pairs.drain(..).collect());
+        }
     }
 }
 
@@ -184,8 +335,8 @@ pub struct ScopeBuilder<'a> {
     /// Every distinct string, in the order it was first seen.
     pub strings: StringTable,
 
-    /// Each scope's bindings by name ID, created on the first binding.
-    bindings: Vec<Option<HashMap<u32, u32>>>,
+    /// Each scope's bindings by name ID.
+    bindings: Vec<Bindings>,
 
     /// Each scope's block node.
     blocks: Vec<u32>,
@@ -209,7 +360,7 @@ pub struct ScopeBuilder<'a> {
     def_count: u32,
 
     /// The global scope's implicit variables, by name ID.
-    implicit_by_name: HashMap<u32, u32>,
+    implicit_by_name: FastMap<u32, u32>,
 
     /// Head cell of the implicit variable list.
     implicit_head: u32,
@@ -223,13 +374,13 @@ pub struct ScopeBuilder<'a> {
     declared: Vec<(u32, u32, u32)>, // (handle, head cell, tail cell)
 
     /// The index of each declaring node's entry in `declared`.
-    declared_index: HashMap<u32, usize>,
+    declared_index: FastMap<u32, usize>,
 }
 
 impl<'a> ScopeBuilder<'a> {
     /// Creates an empty builder.
     pub fn new(ast: BinaryAst<'a>, options: ResolvedOptions) -> Self {
-        let mut cells = WordBuffer::new(256);
+        let mut cells = WordBuffer::pooled(Slot::Cells, 256);
 
         // Cell 0 is the "no cell" sentinel.
         cells.push(0);
@@ -239,11 +390,11 @@ impl<'a> ScopeBuilder<'a> {
             ast,
             options,
             lib_key: String::new(),
-            scopes: WordBuffer::new(16 * BS_WORDS),
-            symbols: WordBuffer::new(32 * BV_WORDS),
-            refs: WordBuffer::new(64 * REFERENCE_WORDS),
+            scopes: WordBuffer::pooled(Slot::Scopes, 16 * BS_WORDS),
+            symbols: WordBuffer::pooled(Slot::Symbols, 32 * BV_WORDS),
+            refs: WordBuffer::pooled(Slot::References, 64 * REFERENCE_WORDS),
             ref_starts: Vec::with_capacity(64),
-            defs: WordBuffer::new(32 * DEFINITION_WORDS),
+            defs: WordBuffer::pooled(Slot::Definitions, 32 * DEFINITION_WORDS),
             def_starts: Vec::with_capacity(32),
             cells,
             strings: StringTable::new(),
@@ -255,11 +406,11 @@ impl<'a> ScopeBuilder<'a> {
             symbol_count: 0,
             ref_count: 0,
             def_count: 0,
-            implicit_by_name: HashMap::new(),
+            implicit_by_name: FastMap::default(),
             implicit_head: 0,
             implicit_tail: 0,
             declared: Vec::new(),
-            declared_index: HashMap::new(),
+            declared_index: FastMap::default(),
         }
     }
 
@@ -351,6 +502,8 @@ impl<'a> ScopeBuilder<'a> {
 
         let words = &mut self.scopes.words;
 
+        // The record may be left over from an earlier analysis.
+        words[base..base + BS_WORDS].fill(0);
         words[base + BS_TYPE] = code;
         words[base + BS_FLAGS] = flags;
         words[base + BS_BLOCK] = self.ast.handle_of(block);
@@ -361,7 +514,7 @@ impl<'a> ScopeBuilder<'a> {
             words[upper as usize * BS_WORDS + BS_VARIABLE_SCOPE]
         };
 
-        self.bindings.push(None);
+        self.bindings.push(Bindings::default());
         self.blocks.push(block);
         self.current = id as i32;
 
@@ -606,25 +759,14 @@ impl<'a> ScopeBuilder<'a> {
     /// Binds a name in a scope, creating the symbol the first time the name
     /// is seen there. `identifier` may be `0` for a binding with none.
     fn bind_symbol(&mut self, scope: u32, identifier: u32, name_id: u32) -> u32 {
-        if self.bindings[scope as usize].is_none() {
-            self.bindings[scope as usize] = Some(HashMap::new());
-        }
-
-        let existing = self.bindings[scope as usize]
-            .as_ref()
-            .unwrap()
-            .get(&name_id)
-            .copied();
+        let existing = self.bindings[scope as usize].get(name_id);
 
         let symbol = match existing {
             Some(symbol) => symbol,
             None => {
                 let symbol = self.new_symbol(scope, name_id, VF_STACK);
 
-                self.bindings[scope as usize]
-                    .as_mut()
-                    .unwrap()
-                    .insert(name_id, symbol);
+                self.bindings[scope as usize].insert(name_id, symbol);
                 self.append_to_scope(scope as usize * BS_WORDS, BS_VARS_HEAD, symbol);
 
                 symbol
@@ -652,6 +794,8 @@ impl<'a> ScopeBuilder<'a> {
 
         let base = self.symbols.reserve(BV_WORDS);
 
+        // The record may be left over from an earlier analysis.
+        self.symbols.words[base..base + BV_WORDS].fill(0);
         self.symbols.words[base + BV_NAME] = name_id;
         self.symbols.words[base + BV_SCOPE] = scope;
         self.symbols.words[base + BV_FLAGS] = flags;
@@ -1042,10 +1186,7 @@ impl<'a> ScopeBuilder<'a> {
         let mut scope = self.current;
 
         while scope != -1 {
-            let symbol = self.bindings[scope as usize]
-                .as_ref()
-                .and_then(|map| map.get(&name_id))
-                .copied();
+            let symbol = self.bindings[scope as usize].get(name_id);
 
             if let Some(symbol) = symbol {
                 let identifier = self.first_identifiers[symbol as usize];
@@ -1140,13 +1281,9 @@ impl<'a> ScopeBuilder<'a> {
 
     /// Links a reference to the symbol it names, if this scope binds it.
     fn resolve(&mut self, scope: u32, reference: u32) -> bool {
-        let Some(map) = self.bindings[scope as usize].as_ref() else {
-            return false;
-        };
-
         let ref_base = reference as usize * REFERENCE_WORDS;
         let name_id = self.refs.words[ref_base + R_NAME];
-        let Some(&symbol) = map.get(&name_id) else {
+        let Some(symbol) = self.bindings[scope as usize].get(name_id) else {
             return false;
         };
 
@@ -1261,10 +1398,7 @@ impl<'a> ScopeBuilder<'a> {
 
             let name_id = self.refs.words[ref_base + R_NAME];
 
-            if self.bindings[scope as usize]
-                .as_ref()
-                .is_some_and(|map| map.contains_key(&name_id))
-            {
+            if self.bindings[scope as usize].get(name_id).is_some() {
                 cell = self.cells.words[cell as usize + 1];
                 continue;
             }
@@ -1381,12 +1515,10 @@ impl<'a> ScopeBuilder<'a> {
         while cell != 0 {
             let ref_base = self.cells.words[cell as usize] as usize * REFERENCE_WORDS;
             let name_id = self.refs.words[ref_base + R_NAME];
-            let declared = self.bindings[0]
-                .as_ref()
-                .is_some_and(|map| map.contains_key(&name_id));
+            let declared = self.bindings[0].get(name_id).is_some();
 
             if !declared {
-                if let Some(&position) = lib.positions.get(&self.strings.strings[name_id as usize])
+                if let Some(&position) = lib.positions.get(self.strings.string(name_id as usize))
                 {
                     if global_stands_for(
                         lib.characteristics[position] as u32,
@@ -1464,7 +1596,7 @@ impl<'a> ScopeBuilder<'a> {
             let ref_base = reference as usize * REFERENCE_WORDS;
             let name_id = self.refs.words[ref_base + R_NAME];
             let symbol = if added.contains(&name_id) {
-                Some(*self.bindings[0].as_ref().unwrap().get(&name_id).unwrap())
+                self.bindings[0].get(name_id)
             } else {
                 None
             };
@@ -1560,7 +1692,7 @@ impl<'a> ScopeBuilder<'a> {
     //-------------------------------------------------------------------------
 
     /// Compacts the finished graph into the scope buffer format.
-    pub fn finish(&mut self) -> Vec<u8> {
+    pub fn finish(mut self) -> ScopeBuffer {
         // Final symbol IDs: scope by scope in binding order, with the
         // implicit globals at the end.
         let mut symbol_remap = vec![0u32; self.symbol_count as usize];
@@ -1605,22 +1737,11 @@ impl<'a> ScopeBuilder<'a> {
         }
 
         // Pool lists and record sections.
-        let mut pool = WordBuffer::new(1024);
+        let mut pool = WordBuffer::pooled(Slot::ScopePool, 1024);
 
         pool.push(0);
 
         let cells = &self.cells;
-        let count_chain = |head: u32| -> u32 {
-            let mut count = 0;
-            let mut cell = head;
-
-            while cell != 0 {
-                count += 1;
-                cell = cells.words[cell as usize + 1];
-            }
-
-            count
-        };
 
         macro_rules! list_from_cells {
             ($head:expr, $map:expr) => {{
@@ -1629,24 +1750,19 @@ impl<'a> ScopeBuilder<'a> {
                 if head == 0 {
                     0u32
                 } else {
-                    let count = count_chain(head);
-                    let handle = pool.length as u32;
-                    let base = pool.reserve(count as usize + 1);
-
-                    pool.words[base] = count;
-
-                    let mut at = base + 1;
+                    let handle = pool.push(0);
                     let mut cell = head;
 
                     while cell != 0 {
                         let value: u32 = cells.words[cell as usize];
 
-                        pool.words[at] = $map(value);
-                        at += 1;
+                        pool.push($map(value));
                         cell = cells.words[cell as usize + 1];
                     }
 
-                    handle
+                    pool.words[handle] = (pool.length - handle - 1) as u32;
+
+                    handle as u32
                 }
             }};
         }
@@ -1731,10 +1847,9 @@ impl<'a> ScopeBuilder<'a> {
             }
         }
 
-        // References are already final: copy, then remap what they resolved
-        // to.
-        let mut out_refs =
-            self.refs.words[..self.ref_count as usize * REFERENCE_WORDS].to_vec();
+        // References are already final but for what they resolved to.
+        let mut out_refs = std::mem::take(&mut self.refs.words);
+        let refs_length = self.ref_count as usize * REFERENCE_WORDS;
 
         for i in 0..self.ref_count as usize {
             let resolved = out_refs[i * REFERENCE_WORDS + R_RESOLVED];
@@ -1831,27 +1946,39 @@ impl<'a> ScopeBuilder<'a> {
             self.strings.intern(&key) + 1
         };
 
-        let encoded: Vec<Vec<u8>> = self
-            .strings
-            .strings
-            .iter()
-            .map(|units| String::from_utf16_lossy(units).into_bytes())
-            .collect();
-        let mut string_offsets = vec![0u32; encoded.len() + 1];
-        let mut byte_length = 0u32;
+        let mut encoded: Vec<u8> = Vec::with_capacity(self.strings.text.len() + 16);
+        let mut string_offsets = Vec::with_capacity(self.strings.len() + 1);
 
-        for (i, chunk) in encoded.iter().enumerate() {
-            string_offsets[i] = byte_length;
-            byte_length += chunk.len() as u32;
+        for id in 0..self.strings.len() {
+            let units = self.strings.string(id);
+
+            string_offsets.push(encoded.len() as u32);
+
+            if units.iter().all(|&unit| unit < 0x80) {
+                encoded.extend(units.iter().map(|&unit| unit as u8));
+                continue;
+            }
+
+            for unit in char::decode_utf16(units.iter().copied()) {
+                let mut bytes = [0u8; 4];
+
+                encoded.extend_from_slice(
+                    unit.unwrap_or(char::REPLACEMENT_CHARACTER)
+                        .encode_utf8(&mut bytes)
+                        .as_bytes(),
+                );
+            }
         }
 
-        string_offsets[encoded.len()] = byte_length;
+        let byte_length = encoded.len() as u32;
+
+        string_offsets.push(byte_length);
 
         // Layout.
         let scopes_base = SCOPE_HEADER_WORDS;
         let symbols_base = scopes_base + out_scopes.len();
         let references_base = symbols_base + out_symbols.len();
-        let definitions_base = references_base + out_refs.len();
+        let definitions_base = references_base + refs_length;
         let pool_base = definitions_base + out_defs.len();
         let node_scope_base = pool_base + pool.length;
         let declared_base = node_scope_base + node_scope_words.len();
@@ -1860,63 +1987,111 @@ impl<'a> ScopeBuilder<'a> {
         let string_data_base = strings_base + string_offsets.len();
         let total_words = string_data_base + byte_length.div_ceil(4) as usize;
 
-        let mut out = vec![0u32; total_words];
+        let mut header = vec![0u32; SCOPE_HEADER_WORDS];
 
-        out[SCOPE_H_MAGIC] = SCOPE_BUFFER_MAGIC;
-        out[SCOPE_H_VERSION] = SCOPE_BUFFER_VERSION;
-        out[SCOPE_H_FLAGS] = 0;
-        out[SCOPE_H_SCOPE_COUNT] = self.scope_count;
-        out[SCOPE_H_SYMBOL_COUNT] = final_symbols.len() as u32;
-        out[SCOPE_H_REFERENCE_COUNT] = self.ref_count;
-        out[SCOPE_H_DEFINITION_COUNT] = final_definitions.len() as u32;
-        out[SCOPE_H_SCOPES_BASE] = scopes_base as u32;
-        out[SCOPE_H_SYMBOLS_BASE] = symbols_base as u32;
-        out[SCOPE_H_REFERENCES_BASE] = references_base as u32;
-        out[SCOPE_H_DEFINITIONS_BASE] = definitions_base as u32;
-        out[SCOPE_H_POOL_BASE] = pool_base as u32;
-        out[SCOPE_H_NODE_SCOPE_BASE] = node_scope_base as u32;
-        out[SCOPE_H_NODE_SCOPE_COUNT] = (node_scope_words.len() / 2) as u32;
-        out[SCOPE_H_DECLARED_BASE] = declared_base as u32;
-        out[SCOPE_H_DECLARED_COUNT] = (declared_words.len() / 2) as u32;
-        out[SCOPE_H_IDENT_REF_BASE] = ident_ref_base as u32;
-        out[SCOPE_H_IDENT_REF_COUNT] = (ident_ref_words.len() / 2) as u32;
-        out[SCOPE_H_STRINGS_BASE] = strings_base as u32;
-        out[SCOPE_H_STRING_COUNT] = self.strings.strings.len() as u32;
-        out[SCOPE_H_STRING_BYTES] = byte_length;
-        out[SCOPE_H_OPTIONS] = self.options.encoded();
-        out[SCOPE_H_JSX_PRAGMA] = jsx_pragma_id;
-        out[SCOPE_H_JSX_FRAGMENT] = jsx_fragment_id;
-        out[SCOPE_H_LIB] = lib_id;
+        header[SCOPE_H_MAGIC] = SCOPE_BUFFER_MAGIC;
+        header[SCOPE_H_VERSION] = SCOPE_BUFFER_VERSION;
+        header[SCOPE_H_FLAGS] = 0;
+        header[SCOPE_H_SCOPE_COUNT] = self.scope_count;
+        header[SCOPE_H_SYMBOL_COUNT] = final_symbols.len() as u32;
+        header[SCOPE_H_REFERENCE_COUNT] = self.ref_count;
+        header[SCOPE_H_DEFINITION_COUNT] = final_definitions.len() as u32;
+        header[SCOPE_H_SCOPES_BASE] = scopes_base as u32;
+        header[SCOPE_H_SYMBOLS_BASE] = symbols_base as u32;
+        header[SCOPE_H_REFERENCES_BASE] = references_base as u32;
+        header[SCOPE_H_DEFINITIONS_BASE] = definitions_base as u32;
+        header[SCOPE_H_POOL_BASE] = pool_base as u32;
+        header[SCOPE_H_NODE_SCOPE_BASE] = node_scope_base as u32;
+        header[SCOPE_H_NODE_SCOPE_COUNT] = (node_scope_words.len() / 2) as u32;
+        header[SCOPE_H_DECLARED_BASE] = declared_base as u32;
+        header[SCOPE_H_DECLARED_COUNT] = (declared_words.len() / 2) as u32;
+        header[SCOPE_H_IDENT_REF_BASE] = ident_ref_base as u32;
+        header[SCOPE_H_IDENT_REF_COUNT] = (ident_ref_words.len() / 2) as u32;
+        header[SCOPE_H_STRINGS_BASE] = strings_base as u32;
+        header[SCOPE_H_STRING_COUNT] = self.strings.len() as u32;
+        header[SCOPE_H_STRING_BYTES] = byte_length;
+        header[SCOPE_H_OPTIONS] = self.options.encoded();
+        header[SCOPE_H_JSX_PRAGMA] = jsx_pragma_id;
+        header[SCOPE_H_JSX_FRAGMENT] = jsx_fragment_id;
+        header[SCOPE_H_LIB] = lib_id;
 
-        out[scopes_base..scopes_base + out_scopes.len()].copy_from_slice(&out_scopes);
-        out[symbols_base..symbols_base + out_symbols.len()].copy_from_slice(&out_symbols);
-        out[references_base..references_base + out_refs.len()].copy_from_slice(&out_refs);
-        out[definitions_base..definitions_base + out_defs.len()].copy_from_slice(&out_defs);
-        out[pool_base..pool_base + pool.length].copy_from_slice(&pool.words[..pool.length]);
-        out[node_scope_base..node_scope_base + node_scope_words.len()]
-            .copy_from_slice(&node_scope_words);
-        out[declared_base..declared_base + declared_words.len()]
-            .copy_from_slice(&declared_words);
-        out[ident_ref_base..ident_ref_base + ident_ref_words.len()]
-            .copy_from_slice(&ident_ref_words);
-        out[strings_base..strings_base + string_offsets.len()]
-            .copy_from_slice(&string_offsets);
+        pool::give(Slot::Scopes, std::mem::take(&mut self.scopes.words));
+        pool::give(Slot::Symbols, std::mem::take(&mut self.symbols.words));
+        pool::give(Slot::Definitions, std::mem::take(&mut self.defs.words));
+        pool::give(Slot::Cells, std::mem::take(&mut self.cells.words));
 
-        // Serialize to little-endian bytes, then splice the UTF-8 string data
-        // into its word-aligned tail.
-        let mut buffer = Vec::with_capacity(total_words * 4);
+        ScopeBuffer {
+            header,
+            scopes: out_scopes,
+            symbols: out_symbols,
+            references: out_refs,
+            references_length: refs_length,
+            definitions: out_defs,
+            pool,
+            indexes: [node_scope_words, declared_words, ident_ref_words],
+            string_offsets,
+            strings: encoded,
+            byte_length: total_words * 4,
+        }
+    }
+}
 
-        for word in &out {
-            buffer.extend_from_slice(&word.to_le_bytes());
+/// A finished scope graph, before it is laid out in one buffer.
+///
+/// As with a parse, the caller owns the memory it is written to, and dropping
+/// this keeps the working memory for the next analysis on the thread.
+pub struct ScopeBuffer {
+    header: Vec<u32>,
+    scopes: Vec<u32>,
+    symbols: Vec<u32>,
+    references: Vec<u32>,
+    references_length: usize,
+    definitions: Vec<u32>,
+    pool: WordBuffer,
+    indexes: [Vec<u32>; 3],
+    string_offsets: Vec<u32>,
+    strings: Vec<u8>,
+    byte_length: usize,
+}
+
+impl Drop for ScopeBuffer {
+    fn drop(&mut self) {
+        pool::give(Slot::References, std::mem::take(&mut self.references));
+        pool::give(Slot::ScopePool, std::mem::take(&mut self.pool.words));
+    }
+}
+
+impl ScopeBuffer {
+    /// How many bytes `write_to()` fills.
+    pub fn byte_length(&self) -> usize {
+        self.byte_length
+    }
+
+    /// Writes the scope buffer into `out`, which must be exactly
+    /// `byte_length()` long. Every byte is stored, so `out` need not be zeroed.
+    pub fn write_to(&self, out: &mut [u8]) {
+        let sections = [
+            &self.header[..],
+            &self.scopes,
+            &self.symbols,
+            &self.references[..self.references_length],
+            &self.definitions,
+            &self.pool.words[..self.pool.length],
+            &self.indexes[0],
+            &self.indexes[1],
+            &self.indexes[2],
+            &self.string_offsets,
+        ];
+        let mut at = 0;
+
+        for section in sections {
+            at = copy_words(out, at, section);
         }
 
-        let mut written = string_data_base * 4;
+        // The UTF-8 string data and its padding fill the word-aligned tail.
+        let (strings, padding) = out[at..].split_at_mut(self.strings.len());
 
-        for chunk in &encoded {
-            buffer[written..written + chunk.len()].copy_from_slice(chunk);
-            written += chunk.len();
-        }
-
-        buffer
+        strings.copy_from_slice(&self.strings);
+        padding.fill(0);
     }
 }

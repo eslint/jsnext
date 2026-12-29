@@ -255,6 +255,64 @@ describe("queries", () => {
 		expect(scopeManager.getDeclaredVariables(0)).toEqual([]);
 	});
 
+	/*
+	 * The index behind `getDeclaredVariables()` is built on first read, which
+	 * can be after the caller has transferred the buffer it came from.
+	 */
+	describe("after the scope buffer has been transferred", () => {
+		const code = "const a = 1, b = 2;";
+
+		/**
+		 * Rehydrates a graph, then detaches the buffer it was read from.
+		 * @param buffer The scope buffer.
+		 * @param source The program the buffer describes.
+		 * @returns The names the first declaration declares.
+		 */
+		function declaredNames(
+			buffer: ArrayBuffer,
+			source: Parameters<typeof toScopeManager>[1],
+		): string[] {
+			const scopeManager = toScopeManager(buffer, source);
+			const declaration =
+				scopeManager.scopes[1].variables[0].defs[0].parent!;
+
+			structuredClone(buffer, { transfer: [buffer] });
+			expect(buffer.byteLength).toBe(0);
+
+			return scopeManager
+				.getDeclaredVariables(declaration)
+				.map(variable => variable.name);
+		}
+
+		it("still reports declared variables over a parse result", () => {
+			const parsed = parse(code);
+
+			expect(
+				declaredNames(
+					analyze(parsed, { sourceType: "module" }),
+					parsed,
+				),
+			).toEqual(["a", "b"]);
+		});
+
+		it("still reports declared variables over a decoded tree", () => {
+			const parsed = parse(code);
+			const ast = toAST(parsed);
+
+			expect(
+				declaredNames(analyze(parsed, { sourceType: "module" }), ast),
+			).toEqual(["a", "b"]);
+		});
+
+		it("still reports declared variables over a walked tree", () => {
+			const ast = toAST(parse(code));
+
+			expect(
+				declaredNames(analyzeTree(ast, { sourceType: "module" }), ast),
+			).toEqual(["a", "b"]);
+		});
+	});
+
 	it("reports whether a name means anything in a scope", () => {
 		const scopeManager = scopesOf("const a = 1; missing;");
 		const moduleScope = scopeManager.scopes[1];

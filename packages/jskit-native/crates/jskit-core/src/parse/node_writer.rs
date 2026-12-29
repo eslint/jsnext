@@ -3,6 +3,7 @@
 //! Port of `packages/jskit/src/parse/node-writer.ts`.
 
 use super::binary::WordBuffer;
+use crate::pool::Slot;
 use super::node_kinds::{
     EMPTY_LIST, NODE_A, NODE_END, NODE_FLAGS, NODE_KIND, NODE_START, NODE_WORDS,
 };
@@ -34,14 +35,15 @@ impl NodeWriter {
     /// Creates a writer sized for a source text of the given length.
     pub fn new(source_length: usize) -> Self {
         let mut writer = NodeWriter {
-            nodes: WordBuffer::new((NODE_WORDS * 64).max((source_length >> 2) * NODE_WORDS)),
-            lists: WordBuffer::new(256usize.max(source_length >> 3)),
+            nodes: WordBuffer::pooled(Slot::Nodes, (NODE_WORDS * 64).max((source_length >> 2) * NODE_WORDS)),
+            lists: WordBuffer::pooled(Slot::Lists, 256usize.max(source_length >> 3)),
             count: 1,
             scratch: Vec::with_capacity(1024),
         };
 
         // Reserve node 0 as the "no node" sentinel.
         writer.nodes.reserve(NODE_WORDS);
+        writer.nodes.words[..NODE_WORDS].fill(0);
 
         // Reserve list handle 0 as the empty list.
         writer.lists.push(0);
@@ -58,8 +60,14 @@ impl NodeWriter {
 
         let base = self.nodes.reserve(NODE_WORDS);
 
-        self.nodes.words[base + NODE_START] = start;
-        self.nodes.words[base + NODE_KIND] = kind;
+        // The words may be left over from an earlier parse or a rewind.
+        let node: &mut [u32; NODE_WORDS] = (&mut self.nodes.words[base..base + NODE_WORDS])
+            .try_into()
+            .unwrap();
+
+        *node = [0; NODE_WORDS];
+        node[NODE_START] = start;
+        node[NODE_KIND] = kind;
 
         index
     }
@@ -211,9 +219,6 @@ impl NodeWriter {
     pub fn rewind(&mut self, snapshot: WriterMark) {
         let word_length = snapshot.count as usize * NODE_WORDS;
 
-        // Node slots default to zero, so the abandoned region is cleared
-        // before its indexes are handed out again.
-        self.nodes.words[word_length..self.nodes.length].fill(0);
         self.nodes.length = word_length;
         self.count = snapshot.count;
         self.lists.length = snapshot.list_length;

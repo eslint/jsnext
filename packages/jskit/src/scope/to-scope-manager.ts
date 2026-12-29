@@ -290,15 +290,20 @@ function rehydrate<TNode>(
 			});
 		}
 
-		for (const handle of buffer.listItems(
-			buffer.symbolField(i, V_IDENTIFIERS),
-		)) {
+		const identifiers = buffer.symbolField(i, V_IDENTIFIERS);
+		const identifiersCount = buffer.listCount(identifiers);
+
+		for (let j = 0; j < identifiersCount; j++) {
+			const handle = buffer.listItem(identifiers, j);
+
 			variable.identifiers.push(nodes.nodeAt(handle));
 		}
 
-		for (const definition of buffer.listItems(
-			buffer.symbolField(i, V_DEFINITIONS),
-		)) {
+		const definitions = buffer.symbolField(i, V_DEFINITIONS);
+		const definitionsCount = buffer.listCount(definitions);
+
+		for (let j = 0; j < definitionsCount; j++) {
+			const definition = buffer.listItem(definitions, j);
 			const definitionFlags = buffer.definitionField(definition, D_FLAGS);
 			const index = buffer.definitionField(definition, D_INDEX);
 			const kind = buffer.definitionField(definition, D_KIND);
@@ -397,14 +402,18 @@ function rehydrate<TNode>(
 	for (let i = 0; i < buffer.scopeCount; i++) {
 		const scope = scopes[i];
 
-		for (const ref of buffer.listItems(
-			buffer.scopeField(i, S_REFERENCES),
-		)) {
-			scope.references.push(references[ref]);
+		const own = buffer.scopeField(i, S_REFERENCES);
+		const ownCount = buffer.listCount(own);
+
+		for (let j = 0; j < ownCount; j++) {
+			scope.references.push(references[buffer.listItem(own, j)]);
 		}
 
-		for (const ref of buffer.listItems(buffer.scopeField(i, S_THROUGH))) {
-			scope.through.push(references[ref]);
+		const through = buffer.scopeField(i, S_THROUGH);
+		const throughCount = buffer.listCount(through);
+
+		for (let j = 0; j < throughCount; j++) {
+			scope.through.push(references[buffer.listItem(through, j)]);
 		}
 
 		// A closed scope has resolved everything it was ever going to.
@@ -414,10 +423,11 @@ function rehydrate<TNode>(
 	for (let i = 0; i < buffer.symbolCount; i++) {
 		const variable = variables[i];
 
-		for (const ref of buffer.listItems(
-			buffer.symbolField(i, V_REFERENCES),
-		)) {
-			variable.addReference(references[ref]);
+		const uses = buffer.symbolField(i, V_REFERENCES);
+		const usesCount = buffer.listCount(uses);
+
+		for (let j = 0; j < usesCount; j++) {
+			variable.addReference(references[buffer.listItem(uses, j)]);
 		}
 	}
 
@@ -432,15 +442,29 @@ function rehydrate<TNode>(
 	const declaredBase = buffer.words[SCOPE_H_DECLARED_BASE];
 	const declaredCount = buffer.words[SCOPE_H_DECLARED_COUNT];
 
+	/*
+	 * Only building the index is put off. The buffer is read now, because a
+	 * caller is free to transfer it once this returns.
+	 */
+	const declaringNodes: TNode[] = [];
+	const declared: Variable<TNode>[] = [];
+
 	for (let i = 0; i < declaredCount; i++) {
 		const node = nodes.nodeAt(buffer.words[declaredBase + i * 2]);
+		const symbols = buffer.words[declaredBase + i * 2 + 1];
+		const symbolsCount = buffer.listCount(symbols);
 
-		for (const symbol of buffer.listItems(
-			buffer.words[declaredBase + i * 2 + 1],
-		)) {
-			manager.addDeclaredVariable(variables[symbol], node);
+		for (let j = 0; j < symbolsCount; j++) {
+			declaringNodes.push(node);
+			declared.push(variables[buffer.listItem(symbols, j)]);
 		}
 	}
+
+	manager.deferDeclaredVariables(() => {
+		for (let i = 0; i < declared.length; i++) {
+			manager.addDeclaredVariable(declared[i], declaringNodes[i]);
+		}
+	});
 
 	manager.reader = nodes.reader;
 

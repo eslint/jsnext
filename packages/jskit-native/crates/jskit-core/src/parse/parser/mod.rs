@@ -29,7 +29,7 @@ pub const AFTER_JSX_CHILDREN: u8 = 1;
 pub const AFTER_JSX_ATTRIBUTE: u8 = 2;
 
 /// The result of a parse step: a node index or list handle on success.
-pub type PRes<T = u32> = Result<T, ParseError>;
+pub type PRes<T = u32> = Result<T, Box<ParseError>>;
 
 /// The complete parser.
 pub struct Parser<'a> {
@@ -97,8 +97,9 @@ impl<'a> Parser<'a> {
         is_module: bool,
         jsx: bool,
         dialect: Dialect,
+        keep_tokens: bool,
     ) -> PRes<Self> {
-        let mut tokenizer = Tokenizer::new(source, is_module);
+        let mut tokenizer = Tokenizer::new(source, is_module, keep_tokens);
 
         tokenizer.in_async = is_module;
 
