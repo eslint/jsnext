@@ -19531,6 +19531,7 @@ export class TypesWalker {
 
 	/**
 	 * Types an array literal as `Array<union of its widened elements>`. A
+	 * hole contributes the `undefined` that reading it produces. A
 	 * spread contributes what iterating it yields — an array's element, a
 	 * tuple's elements, a string's characters — which is not a literal
 	 * written here and so is not widened.
@@ -19571,6 +19572,9 @@ export class TypesWalker {
 
 			if (element === 0) {
 				rows = null;
+
+				// Reading a hole produces `undefined`.
+				parts.push(TYPE_UNDEFINED);
 
 				if (positions !== null) {
 					positions.push(TYPE_NONE);
@@ -19671,6 +19675,10 @@ export class TypesWalker {
 	 * value's type as written, where it would otherwise be widened — unless
 	 * the value is a type assertion, whose type the program stated.
 	 *
+	 * A spread replaces the properties written before it that its value
+	 * has as well (`#spreadOver()`), and a property written after it
+	 * replaces what was there before the spread.
+	 *
 	 * Inside a method of an object literal `this` is the literal — unless
 	 * something around the literal says what type it is to be, in which
 	 * case `this` is that type, which is the checker's to work out. So only
@@ -19702,12 +19710,19 @@ export class TypesWalker {
 		const waitingAt: number[] = [];
 		let inexact = false;
 
+		// How many of the entries were written before the last spread.
+		let spreadOver = 0;
+
 		for (let i = 0; i < size; i++) {
 			const property = reader.listItem(list, i);
 
 			if (reader.kind(property) !== N_Property) {
 				// A spread: whatever it adds is not in the member list.
-				this.#eachChild(property, child => this.#express(child));
+				this.#spreadOver(
+					entries,
+					this.#express(reader.field(property, NODE_A)),
+				);
+				spreadOver = entries.length;
 				inexact = true;
 				continue;
 			}
@@ -19740,6 +19755,14 @@ export class TypesWalker {
 			}
 
 			const name = this.#memberName(reader.field(property, NODE_A));
+
+			// What was written before a spread gives way to this one.
+			for (let j = spreadOver - 1; j >= 0; j--) {
+				if (entries[j].name === name) {
+					entries.splice(j, 1);
+					spreadOver--;
+				}
+			}
 
 			if (methodKind === MKIND_GET || methodKind === MKIND_SET) {
 				// The value is a function expression, so it always typed.
@@ -19805,6 +19828,219 @@ export class TypesWalker {
 		}
 
 		return type;
+	}
+
+	/**
+	 * Retypes the properties of an object literal that a spread written
+	 * after them may replace. One the spread does replace is a plain
+	 * property holding what the spread's value holds; one it may replace,
+	 * without that being certain, is left with no type.
+	 * @param entries The properties written before the spread, updated.
+	 * @param spread The spread expression's type ID.
+	 * @returns Nothing.
+	 */
+	#spreadOver(entries: MemberEntry[], spread: number): void {
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i];
+			const type = this.#spreadMember(
+				spread,
+				this.#builder.stringAt(entry.name),
+				(entry.flags & TMF_SETTER) !== 0 ? TYPE_NONE : entry.type,
+				MEMBER_LOOKUP_DEPTH,
+			);
+
+			if (type !== null) {
+				entry.type = type;
+				entry.flags &= ~(TMF_METHOD | TMF_GETTER | TMF_SETTER);
+			}
+		}
+	}
+
+	/**
+	 * What a property of an object literal holds once a value has been
+	 * spread over it, by the checker's rules: a member the value always
+	 * has replaces the property, an optional one makes it either of the
+	 * two, and a primitive, `null`, or `undefined` has nothing to spread.
+	 * A union is spread constituent by constituent.
+	 * @param spread The spread value's type ID.
+	 * @param name The property's name.
+	 * @param own The type the property has before the spread.
+	 * @param depth How many unions inside one another remain to follow.
+	 * @returns The type ID, `TYPE_NONE` when what the property holds is not
+	 *      certain, or `null` when the spread leaves the property alone.
+	 */
+	#spreadMember(
+		spread: number,
+		name: string,
+		own: number,
+		depth: number,
+	): number | null {
+		if (spread === TYPE_NONE || depth === 0) {
+			return TYPE_NONE;
+		}
+
+		if (spread === TYPE_ANY) {
+			return TYPE_ANY;
+		}
+
+		const builder = this.#builder;
+		const type = this.#aliasedType(spread);
+
+		if ((builder.typeField(type, TY_FLAGS) & TYF_UNION) !== 0) {
+			const spreads = this.#constituents(type);
+			const parts: number[] = [];
+			let replaced = false;
+
+			for (let i = 0; i < spreads.length; i++) {
+				const part = this.#spreadMember(
+					spreads[i],
+					name,
+					own,
+					depth - 1,
+				);
+
+				replaced ||= part !== null;
+				parts.push(part ?? own);
+			}
+
+			if (!replaced) {
+				return null;
+			}
+
+			return parts.includes(TYPE_NONE)
+				? TYPE_NONE
+				: this.#union(parts, 0);
+		}
+
+		const kind = this.#typeofKind(type, MEMBER_LOOKUP_DEPTH);
+
+		if (kind !== 0 && (kind & (TK_OBJECT | TK_FUNCTION)) === 0) {
+			// A string has its characters to spread, under their indexes.
+			return kind === TK_STRING && indexOfName(name) !== -1
+				? TYPE_NONE
+				: null;
+		}
+
+		const record = this.#recordOf(type);
+
+		/*
+		 * What the library declares does not say which members are a
+		 * value's own, and only those are spread: an array's `length` is
+		 * not.
+		 */
+		if (
+			record < TYPE_INTRINSIC_COUNT ||
+			(builder.typeField(record, TY_SHAPE) & TYS_REFERENCE) !== 0
+		) {
+			return TYPE_NONE;
+		}
+
+		const presence = this.#presence(record, name, MEMBER_LOOKUP_DEPTH);
+
+		if (presence === MEMBER_ABSENT) {
+			return null;
+		}
+
+		if (presence === MEMBER_UNKNOWN) {
+			return TYPE_NONE;
+		}
+
+		const carried = this.#carries(record, name, MEMBER_LOOKUP_DEPTH);
+
+		if (carried !== MEMBER_REQUIRED) {
+			return carried === MEMBER_ABSENT ? null : TYPE_NONE;
+		}
+
+		const found = this.#memberType(type, name, MEMBER_LOOKUP_DEPTH);
+
+		if (presence === MEMBER_REQUIRED || found === TYPE_ANY) {
+			return found;
+		}
+
+		// An optional member's `undefined` stands for its absence.
+		const present = this.#withoutUndefined(this.#aliasedType(found));
+
+		if (present === TYPE_UNDEFINED) {
+			return null;
+		}
+
+		return own === TYPE_NONE ||
+			!this.#neverUndefined(present, MEMBER_LOOKUP_DEPTH, false)
+			? TYPE_NONE
+			: this.#union([own, present], 0);
+	}
+
+	/**
+	 * Whether spreading a value carries over a member its type has. A
+	 * class's methods and accessors are its prototype's and are left
+	 * behind.
+	 * @param type The type ID: a record of this file, or a base it names.
+	 * @param name The member's name.
+	 * @param depth How many bases remain to follow.
+	 * @returns `MEMBER_REQUIRED` when it does, `MEMBER_ABSENT` when it does
+	 *      not, or `MEMBER_UNKNOWN` — for a member with a setter, one that
+	 *      is not public, and one no record of this file holds.
+	 */
+	#carries(type: number, name: string, depth: number): number {
+		const builder = this.#builder;
+		const record = this.#recordOf(type);
+
+		if (record < TYPE_INTRINSIC_COUNT || depth === 0) {
+			return MEMBER_UNKNOWN;
+		}
+
+		const shape = builder.typeField(record, TY_SHAPE);
+
+		if ((shape & (TYS_ANONYMOUS | TYS_CLASS | TYS_INTERFACE)) === 0) {
+			return MEMBER_UNKNOWN;
+		}
+
+		const nameId = builder.stringId(name);
+		const first = builder.typeField(record, TY_MEMBER_FIRST);
+		const count = builder.typeField(record, TY_MEMBER_COUNT);
+
+		for (let i = 0; i < count; i++) {
+			const flags = builder.memberField(first + i, TM_FLAGS);
+
+			if (
+				(flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !== 0 ||
+				builder.memberField(first + i, TM_NAME) !== nameId
+			) {
+				continue;
+			}
+
+			if ((flags & (TMF_PRIVATE | TMF_PROTECTED)) !== 0) {
+				return MEMBER_UNKNOWN;
+			}
+
+			if (
+				(shape & TYS_CLASS) !== 0 &&
+				(flags & (TMF_METHOD | TMF_GETTER | TMF_SETTER)) !== 0
+			) {
+				return MEMBER_ABSENT;
+			}
+
+			return (flags & TMF_SETTER) !== 0
+				? MEMBER_UNKNOWN
+				: MEMBER_REQUIRED;
+		}
+
+		if ((shape & TYS_ANONYMOUS) !== 0) {
+			return MEMBER_UNKNOWN;
+		}
+
+		// The first base to have it is the one `#presence()` found it in.
+		const pool = builder.typeField(record, TY_DATA0);
+
+		for (let i = 0; i < builder.poolCount(pool); i++) {
+			const base = builder.poolItem(pool, i);
+
+			if (this.#presence(base, name, depth - 1) !== MEMBER_ABSENT) {
+				return this.#carries(base, name, depth - 1);
+			}
+		}
+
+		return MEMBER_UNKNOWN;
 	}
 
 	/**

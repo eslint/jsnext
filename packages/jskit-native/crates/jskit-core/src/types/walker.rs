@@ -16581,6 +16581,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             if element == 0 {
                 rows = None;
 
+                // Reading a hole produces `undefined`.
+                parts.push(TYPE_UNDEFINED);
+
                 if let Some(positions) = positions.as_deref_mut() {
                     positions.push(TYPE_NONE);
                 }
@@ -16681,6 +16684,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// Types an object literal as an anonymous object. In a const context
     /// each property is readonly and keeps its value's type as written.
     ///
+    /// A spread replaces the properties written before it that its value
+    /// has as well (`spread_over()`), and a property written after it
+    /// replaces what was there before the spread.
+    ///
     /// Inside a method of an object literal `this` is the literal — unless
     /// something around the literal says what type it is to be, in which
     /// case `this` is that type, which is the checker's to work out. So only
@@ -16701,12 +16708,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut waiting_at: Vec<u32> = Vec::new();
         let mut inexact = false;
 
+        // How many of the entries were written before the last spread.
+        let mut spread_over = 0;
+
         for i in 0..size {
             let property = ast.raw_list_item(list, i);
 
             if ast.kind(property) != N_PROPERTY {
                 // A spread: whatever it adds is not in the member list.
-                self.express_children(property);
+                let spread = self.express(ast.field(property, NODE_A));
+
+                self.spread_over(&mut entries, spread);
+                spread_over = entries.len();
                 inexact = true;
                 continue;
             }
@@ -16736,6 +16749,14 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 self.express(value)
             };
             let name = self.member_name(ast.field(property, NODE_A));
+
+            // What was written before a spread gives way to this one.
+            for j in (0..spread_over).rev() {
+                if entries[j].name == name {
+                    entries.remove(j);
+                    spread_over -= 1;
+                }
+            }
 
             if method_kind == MKIND_GET || method_kind == MKIND_SET {
                 // The value is a function expression, so it always typed.
@@ -16791,6 +16812,192 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         }
 
         type_id
+    }
+
+    /// Retypes the properties of an object literal that a spread written
+    /// after them may replace. One the spread does replace is a plain
+    /// property holding what the spread's value holds; one it may replace,
+    /// without that being certain, is left with no type.
+    fn spread_over(&mut self, entries: &mut [MemberEntry], spread: u32) {
+        for entry in entries.iter_mut() {
+            let name = self.builder.string_at(entry.name).to_vec();
+            let own = if (entry.flags & TMF_SETTER) != 0 {
+                TYPE_NONE
+            } else {
+                entry.type_id
+            };
+
+            if let Some(type_id) = self.spread_member(spread, &name, own, MEMBER_LOOKUP_DEPTH) {
+                entry.type_id = type_id;
+                entry.flags &= !(TMF_METHOD | TMF_GETTER | TMF_SETTER);
+            }
+        }
+    }
+
+    /// What a property of an object literal holds once a value has been
+    /// spread over it, by the checker's rules: a member the value always
+    /// has replaces the property, an optional one makes it either of the
+    /// two, and a primitive, `null`, or `undefined` has nothing to spread.
+    /// A union is spread constituent by constituent. `TYPE_NONE` when what
+    /// the property holds is not certain, and `None` when the spread leaves
+    /// the property alone.
+    fn spread_member(&mut self, spread: u32, name: &[u16], own: u32, depth: u32) -> Option<u32> {
+        if spread == TYPE_NONE || depth == 0 {
+            return Some(TYPE_NONE);
+        }
+
+        if spread == TYPE_ANY {
+            return Some(TYPE_ANY);
+        }
+
+        let type_id = self.aliased_type(spread);
+
+        if (self.builder.type_field(type_id, TY_FLAGS) & TYF_UNION) != 0 {
+            let mut parts: Vec<u32> = Vec::new();
+            let mut replaced = false;
+
+            for constituent in self.constituents(type_id) {
+                let part = self.spread_member(constituent, name, own, depth - 1);
+
+                replaced |= part.is_some();
+                parts.push(part.unwrap_or(own));
+            }
+
+            if !replaced {
+                return None;
+            }
+
+            return Some(if parts.contains(&TYPE_NONE) {
+                TYPE_NONE
+            } else {
+                self.union(&parts, 0)
+            });
+        }
+
+        let kind = self.typeof_kind(type_id, MEMBER_LOOKUP_DEPTH);
+
+        if kind != 0 && (kind & (TK_OBJECT | TK_FUNCTION)) == 0 {
+            // A string has its characters to spread, under their indexes.
+            return if kind == TK_STRING && index_of_name(name) != -1 {
+                Some(TYPE_NONE)
+            } else {
+                None
+            };
+        }
+
+        let record = self.record_of(type_id);
+
+        // What the library declares does not say which members are a
+        // value's own, and only those are spread: an array's `length` is
+        // not.
+        if record < TYPE_INTRINSIC_COUNT
+            || (self.builder.type_field(record, TY_SHAPE) & TYS_REFERENCE) != 0
+        {
+            return Some(TYPE_NONE);
+        }
+
+        let presence = self.presence(record, name, MEMBER_LOOKUP_DEPTH);
+
+        if presence == MEMBER_ABSENT {
+            return None;
+        }
+
+        if presence == MEMBER_UNKNOWN {
+            return Some(TYPE_NONE);
+        }
+
+        match self.carries(record, name, MEMBER_LOOKUP_DEPTH) {
+            MEMBER_REQUIRED => {}
+            MEMBER_ABSENT => return None,
+            _ => return Some(TYPE_NONE),
+        }
+
+        let found = self.member_type(type_id, name, MEMBER_LOOKUP_DEPTH);
+
+        if presence == MEMBER_REQUIRED || found == TYPE_ANY {
+            return Some(found);
+        }
+
+        // An optional member's `undefined` stands for its absence.
+        let named = self.aliased_type(found);
+        let present = self.without_undefined(named);
+
+        if present == TYPE_UNDEFINED {
+            return None;
+        }
+
+        Some(
+            if own == TYPE_NONE || !self.never_undefined(present, MEMBER_LOOKUP_DEPTH, false) {
+                TYPE_NONE
+            } else {
+                self.union(&[own, present], 0)
+            },
+        )
+    }
+
+    /// Whether spreading a value carries over a member its type has. A
+    /// class's methods and accessors are its prototype's and are left
+    /// behind. `MEMBER_REQUIRED` when it does, `MEMBER_ABSENT` when it does
+    /// not, or `MEMBER_UNKNOWN` — for a member with a setter, one that is
+    /// not public, and one no record of this file holds.
+    fn carries(&self, type_id: u32, name: &[u16], depth: u32) -> u32 {
+        let builder = &self.builder;
+        let record = self.record_of(type_id);
+
+        if record < TYPE_INTRINSIC_COUNT || depth == 0 {
+            return MEMBER_UNKNOWN;
+        }
+
+        let shape = builder.type_field(record, TY_SHAPE);
+
+        if (shape & (TYS_ANONYMOUS | TYS_CLASS | TYS_INTERFACE)) == 0 {
+            return MEMBER_UNKNOWN;
+        }
+
+        let name_id = builder.string_id(name);
+        let first = builder.type_field(record, TY_MEMBER_FIRST);
+        let count = builder.type_field(record, TY_MEMBER_COUNT);
+
+        for i in 0..count {
+            let flags = builder.member_field(first + i, TM_FLAGS);
+
+            if (flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) != 0
+                || i64::from(builder.member_field(first + i, TM_NAME)) != name_id
+            {
+                continue;
+            }
+
+            if (flags & (TMF_PRIVATE | TMF_PROTECTED)) != 0 {
+                return MEMBER_UNKNOWN;
+            }
+
+            if (shape & TYS_CLASS) != 0 && (flags & (TMF_METHOD | TMF_GETTER | TMF_SETTER)) != 0 {
+                return MEMBER_ABSENT;
+            }
+
+            return if (flags & TMF_SETTER) != 0 {
+                MEMBER_UNKNOWN
+            } else {
+                MEMBER_REQUIRED
+            };
+        }
+
+        if (shape & TYS_ANONYMOUS) != 0 {
+            return MEMBER_UNKNOWN;
+        }
+
+        // The first base to have it is the one `presence()` found it in.
+        let pool = builder.type_field(record, TY_DATA0);
+
+        for i in 0..builder.pool_count(pool) {
+            let base = builder.pool_item(pool, i);
+
+            if self.presence(base, name, depth - 1) != MEMBER_ABSENT {
+                return self.carries(base, name, depth - 1);
+            }
+        }
+
+        MEMBER_UNKNOWN
     }
 
     /// Types a unary operator by its fixed result.

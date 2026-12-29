@@ -113,6 +113,13 @@ describe("the dialect option", () => {
 			["a<(b|c)>>>d", "(a < ((b | c) >>> d))"],
 			["new a<b>>>c", "(new(a) < (b >>> c))"],
 			["new a<b>=c", "((new(a) < b) >= c)"],
+			["a<b>>(c)", "(a < (b >> c))"],
+			["a<b>>>(c)", "(a < (b >>> c))"],
+			["a<b>=(c)", "((a < b) >= c)"],
+			["a<b>>`t`", "(a < (b >> TemplateLiteral))"],
+			["a<b,c>>>0", "seq[(a < b), (c >>> 0)]"],
+			["new f<A>>>(c)", "(new(f) < (A >>> c))"],
+			["new f<A>=(c)", "((new(f) < A) >= c)"],
 		];
 
 		for (const [code, expected] of cases) {
@@ -136,6 +143,33 @@ describe("the dialect option", () => {
 				);
 			});
 		}
+	});
+
+	it("rejects an assignment operator that a type argument list would split", () => {
+		for (const code of ["a<c>>=0", "a<c>>>=0"]) {
+			for (const dialect of ["js", "ts"] as const) {
+				const run = () => {
+					const problems = validate(parse(code, { dialect }), {
+						dialect,
+					});
+
+					if (problems.length > 0) {
+						throw new Error(problems[0].message);
+					}
+				};
+
+				expect(run, `${code} as ${dialect}`).toThrow();
+			}
+		}
+	});
+
+	it("still splits an operator to close nested type argument lists", () => {
+		expect(shape("f<A<B>>(x)", "ts")).toBe("call(f<>)");
+		expect(shape("f<A<B<C>>>(x)", "ts")).toBe("call(f<>)");
+		expect(shape("f<A<B<C>>>`t`", "ts")).toBe("tag(f<>)");
+		expect(shape("new f<A<B<C>>>(x)", "ts")).toBe("new(f<>)");
+		expect(shape("f<A<B<C>>>;", "ts")).toBe("inst(f<>)");
+		expect(shape("f<A<B<C>>> = x", "ts")).toBe("AssignmentExpression");
 	});
 
 	it("keeps the type arguments before a separate `=`", () => {
