@@ -72,7 +72,7 @@ function walk(dir, out = [], depth = 0) {
  * malformed `\x` or `\u`.
  */
 const READABLE_TEMPLATE =
-	/^(?:[^\\]|\\(?:0(?!\d)|x[\da-f]{2}|u[\da-f]{4}|u\{0*(?:10|[\da-f])?[\da-f]{1,4}\}|[^\dxu]))*$/iu;
+	/^(?:[^\\]|\\(?:0(?!\d)|x[\da-fA-F]{2}|u[\da-fA-F]{4}|u\{0*(?:10|[\da-fA-F])?[\da-fA-F]{1,4}\}|[^\dxu]))*$/u;
 
 /**
  * Restates the reference parser's template element the way this parser states

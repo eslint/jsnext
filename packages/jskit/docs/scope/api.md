@@ -539,9 +539,10 @@ global `writeable`; see [the standard library](#the-standard-library).
 variable, or `null`). `isRead()`, `isWrite()`, `isReadOnly()`, `isWriteOnly()`,
 and `isReadWrite()` classify it; `writeExpr`, `init`, and `partial` describe a
 write. `isTypeReference` and `isValueReference` say what kind of name it is, and
-`isTypeQualifiedNameReference` is `true` for the `A` of `A.B` in type position,
-which resolves only to an import, an enum, a namespace, or a global no code
-declares.
+`isTypeQualifiedNameReference` is `true` for the `A` of a qualified type name
+`A.B`, which resolves only to an import, an enum, a namespace, or a variable with
+no declaration, such as a `lib` global or a function's `arguments`. It is `false`
+in `typeof A.B`, where `A` names a value.
 
 ### `Definition`
 

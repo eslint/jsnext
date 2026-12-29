@@ -19,7 +19,8 @@
  *
  * A file that does not parse fails the run only when the reference parser for
  * its dialect accepts it. The corpus holds a few declaration files that are not
- * valid TypeScript, and those are counted as `skipped`.
+ * valid TypeScript, and those are counted as `skipped`. So is a fixture read as
+ * the source type it was not written for.
  *
  * `derive-shapes.mjs` is the other half of the check: it reads the decoder's
  * source rather than its output, so it catches what no corpus happens to
@@ -361,21 +362,29 @@ function record(ast, dialect, file) {
 }
 
 /**
+ * The fixtures only a module may hold, which `@typescript-eslint/parser`
+ * accepts in a script too. The specification allows a top-level `await using`
+ * in a module alone, so refusing it in a script is not a defect.
+ */
+const MODULE_ONLY_FIXTURES = new Set(["await using a = b;"]);
+
+/**
  * Whether the reference parser for a dialect accepts a program, which is what
  * makes this parser's refusal of it a defect.
  * @param code The source text.
  * @param dialect Which dialect to read it as.
  * @param jsx Whether JSX is enabled.
+ * @param sourceType Whether to read it as a module or a script.
  * @returns `true` when the reference parses it.
  */
-function referenceAccepts(code, dialect, jsx) {
+function referenceAccepts(code, dialect, jsx, sourceType) {
 	try {
 		if (dialect === "ts") {
-			tsParse(code, { sourceType: "module", jsx });
+			tsParse(code, { sourceType, jsx });
 		} else {
 			espree.parse(code, {
 				ecmaVersion: "latest",
-				sourceType: "module",
+				sourceType,
 				ecmaFeatures: { jsx },
 			});
 		}
@@ -424,7 +433,22 @@ for (const [name, dialect] of [
 					sourceType,
 					dialect,
 				});
-			} catch {
+			} catch (error) {
+				const isModuleOnly =
+					sourceType === "script" && MODULE_ONLY_FIXTURES.has(code);
+
+				if (
+					!isModuleOnly &&
+					referenceAccepts(code, dialect, jsx, sourceType)
+				) {
+					threw++;
+					console.log(
+						`THROW fixtures/${name}.json#${i} [${sourceType}]: ${error.message}`,
+					);
+				} else {
+					skipped++;
+				}
+
 				continue;
 			}
 
@@ -493,7 +517,7 @@ for (const file of files) {
 			dialect,
 		});
 	} catch (error) {
-		if (referenceAccepts(code, dialect, jsx)) {
+		if (referenceAccepts(code, dialect, jsx, "module")) {
 			threw++;
 			console.log(`THROW ${file}: ${error.message}`);
 		} else {
