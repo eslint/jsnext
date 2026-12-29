@@ -339,4 +339,8 @@ if (process.argv.includes("--list")) {
 	for (const diff of diffs) {
 		console.log(`  ${diff}`);
 	}
+
+	if (diffs.length > 0 || undeclared.length > 0) {
+		process.exitCode = 1;
+	}
 }

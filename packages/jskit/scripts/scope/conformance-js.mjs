@@ -212,4 +212,8 @@ for (const [label, tally] of Object.entries(results)) {
 		`${label.padEnd(6)} files=${files.length} ok=${tally.ok} ` +
 			`mismatch=${tally.mismatch} threw=${tally.threw}`,
 	);
+
+	if (tally.mismatch > 0 || tally.threw > 0) {
+		process.exitCode = 1;
+	}
 }

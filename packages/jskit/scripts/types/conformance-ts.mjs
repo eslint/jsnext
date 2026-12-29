@@ -681,6 +681,6 @@ console.log(
 		`unmatched=${tally.unmatched} threw=${tally.threw}`,
 );
 
-if (tally.disagree > 0) {
+if (tally.disagree > 0 || tally.threw > 0) {
 	process.exitCode = 1;
 }

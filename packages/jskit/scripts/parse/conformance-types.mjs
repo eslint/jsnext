@@ -17,11 +17,17 @@
  * inline snippets are checked first. A node kind with no declaration is
  * skipped, which is what let this run while the types were being written.
  *
+ * A file that does not parse fails the run only when the reference parser for
+ * its dialect accepts it. The corpus holds a few declaration files that are not
+ * valid TypeScript, and those are counted as `skipped`.
+ *
  * `derive-shapes.mjs` is the other half of the check: it reads the decoder's
  * source rather than its output, so it catches what no corpus happens to
  * exercise.
  */
 
+import { parse as tsParse } from "@typescript-eslint/parser";
+import * as espree from "espree";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parse, toAST } from "../../dist/jskit.js";
@@ -354,7 +360,34 @@ function record(ast, dialect, file) {
 	visit(ast, true);
 }
 
+/**
+ * Whether the reference parser for a dialect accepts a program, which is what
+ * makes this parser's refusal of it a defect.
+ * @param code The source text.
+ * @param dialect Which dialect to read it as.
+ * @param jsx Whether JSX is enabled.
+ * @returns `true` when the reference parses it.
+ */
+function referenceAccepts(code, dialect, jsx) {
+	try {
+		if (dialect === "ts") {
+			tsParse(code, { sourceType: "module", jsx });
+		} else {
+			espree.parse(code, {
+				ecmaVersion: "latest",
+				sourceType: "module",
+				ecmaFeatures: { jsx },
+			});
+		}
+
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 let done = 0;
+let skipped = 0;
 let threw = 0;
 
 /*
@@ -426,8 +459,9 @@ for (const [code, dialect, sourceType] of [
 			sourceType,
 			dialect,
 		});
-	} catch {
+	} catch (error) {
 		threw++;
+		console.log(`THROW inline: ${code}: ${error.message}`);
 		continue;
 	}
 
@@ -458,8 +492,14 @@ for (const file of files) {
 			sourceType: "module",
 			dialect,
 		});
-	} catch {
-		threw++;
+	} catch (error) {
+		if (referenceAccepts(code, dialect, jsx)) {
+			threw++;
+			console.log(`THROW ${file}: ${error.message}`);
+		} else {
+			skipped++;
+		}
+
 		continue;
 	}
 
@@ -588,7 +628,7 @@ const exercised = kinds.filter(
 );
 
 console.log(
-	`files=${done} threw=${threw} kinds=${kinds.length} ` +
+	`files=${done} skipped=${skipped} threw=${threw} kinds=${kinds.length} ` +
 		`exercised=${exercised.length} problems=${problems.length} ` +
 		`unseen=${unseen.length}`,
 );
@@ -616,4 +656,8 @@ if (missed.length > 0) {
 
 if (unseen.length > 0) {
 	console.log(`properties not exercised: ${unseen.join(", ")}`);
+}
+
+if (problems.length > 0 || threw > 0) {
+	process.exitCode = 1;
 }

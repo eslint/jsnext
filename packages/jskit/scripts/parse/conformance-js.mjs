@@ -180,6 +180,10 @@ console.log(
 	`files=${files.length} ok=${ok} mismatch=${mismatch} threw=${threw}`,
 );
 
+if (mismatch > 0 || threw > 0) {
+	process.exitCode = 1;
+}
+
 const seen = new Set();
 
 for (const [file, sourceType, kind, message] of problems) {

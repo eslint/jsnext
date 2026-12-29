@@ -247,7 +247,7 @@ diagnostics, and the differential corpus compares trees.
 ### The cooked value of an unreadable template escape
 
 **Reference:** `@typescript-eslint/parser` gives a `TemplateElement` whose
-escape it cannot read a `cooked` value equal to its `raw` text.
+escape it cannot read a `cooked` value with that escape left as written.
 
 ```ts
 String.raw`\u{}`; // cooked: "\\u{}"
@@ -265,10 +265,11 @@ a template literal type is a `TemplateLiteral` here, so the rule that makes an
 untagged one an error has to be turned off for it, and the cooked value it
 carries is the one every other template carries.
 
-**How conformance absorbs it:** the differential corpus would see this, but
-`node_modules` contains no tagged template with an unreadable escape and no
-template literal type with one. `tests/parse/validate.test.ts` and
-`tests/parse/parse.test.ts` pin the behaviour instead.
+**How conformance absorbs it:** `scripts/parse/conformance-ts.mjs` sets the
+reference's `cooked` to `null` before comparing, for an element whose raw text
+holds an unreadable escape. `css-what` has such a template among its tests.
+`tests/parse/validate.test.ts` and `tests/parse/parse.test.ts` pin the
+behaviour itself.
 
 ---
 
