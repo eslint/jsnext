@@ -83,6 +83,22 @@ describe("an accessor pair whose setter is written first", () => {
 		).toBe("number");
 	});
 
+	it("is no pair of a private name and a public one spelled alike", () => {
+		for (const modifier of ["", "static "]) {
+			expect(
+				read(
+					`class C { ${modifier}set #a(v: string) {} ${modifier}get "#a"(): number { return 1; } ${modifier}f() { return this.#a; } } ${modifier === "" ? "new C()" : "C"}.f();`,
+				),
+			).toBe("string");
+		}
+
+		expect(
+			read(
+				`class C { set #a(v: string | number) {} get #a(): number { return 1; } f() { return this.#a; } } new C().f();`,
+			),
+		).toBe("number");
+	});
+
 	it("is written to the buffer with the getter first", () => {
 		const { tree } = typesOf(`({ ${SET}, b: 1, ${GET} });`);
 		const members = tree.types

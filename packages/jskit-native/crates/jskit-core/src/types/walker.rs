@@ -7459,17 +7459,27 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         ast.field(parameter, NODE_B) != 0
     }
 
+    /// What the two halves of an accessor pair have in common: the name, and
+    /// whether it is a private one, since `#a` and `"#a"` are two
+    /// properties whose names are spelled alike.
+    fn pair_key(&self, entry: &MemberEntry) -> (u32, bool) {
+        let ast = self.ast;
+        let key = ast.field(ast.node_at_handle(entry.node), NODE_A);
+
+        (entry.name, ast.kind(key) == N_PRIVATE_IDENTIFIER)
+    }
+
     /// Puts the getter of every accessor pair before its setter, and gives
     /// it the type the pair has. A getter and a setter of one name are two
     /// members and one property, and everything that reads a member takes
     /// the first of its name.
     fn pair_accessors(&self, entries: &mut [MemberEntry]) {
         // Where the first setter of each name is.
-        let mut setters: HashMap<u32, usize> = HashMap::new();
+        let mut setters: HashMap<(u32, bool), usize> = HashMap::new();
 
         for (i, entry) in entries.iter().enumerate() {
             if (entry.flags & TMF_SETTER) != 0 {
-                setters.entry(entry.name).or_insert(i);
+                setters.entry(self.pair_key(entry)).or_insert(i);
             }
         }
 
@@ -7483,7 +7493,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         for i in 0..entries.len() {
             if (entries[i].flags & TMF_GETTER) != 0 {
-                if let Some(&at) = setters.get(&entries[i].name) {
+                if let Some(&at) = setters.get(&self.pair_key(&entries[i])) {
                     if self.reads_as_setter(entries[i].node, entries[at].node) {
                         entries[i].type_id = entries[at].type_id;
                     }

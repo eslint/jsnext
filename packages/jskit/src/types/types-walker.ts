@@ -115,6 +115,7 @@ import {
 	N_NewExpression,
 	N_ObjectExpression,
 	N_ObjectPattern,
+	N_PrivateIdentifier,
 	N_Property,
 	N_Program,
 	N_PropertyDefinition,
@@ -8904,6 +8905,22 @@ export class TypesWalker {
 	}
 
 	/**
+	 * What the two halves of an accessor pair have in common: the name, and
+	 * whether it is a private one, since `#a` and `"#a"` are two
+	 * properties whose names are spelled alike.
+	 * @param entry The entry of a getter or a setter.
+	 * @returns The name's string ID, made negative for a private name.
+	 */
+	#pairKey(entry: MemberEntry): number {
+		const reader = this.#reader;
+		const key = reader.field(typeNodeAtHandle(reader, entry.node), NODE_A);
+
+		return reader.kind(key) === N_PrivateIdentifier
+			? -entry.name
+			: entry.name;
+	}
+
+	/**
 	 * Puts the getter of every accessor pair before its setter, and gives
 	 * it the type the pair has. A getter and a setter of one name are two
 	 * members and one property, and everything that reads a member takes
@@ -8918,10 +8935,12 @@ export class TypesWalker {
 			const entry = entries[i];
 
 			if ((entry.flags & TMF_SETTER) !== 0) {
+				const key = this.#pairKey(entry);
+
 				setters ??= new Map();
 
-				if (!setters.has(entry.name)) {
-					setters.set(entry.name, entry);
+				if (!setters.has(key)) {
+					setters.set(key, entry);
 				}
 			}
 		}
@@ -8937,7 +8956,10 @@ export class TypesWalker {
 
 		for (let i = 0; i < entries.length; i++) {
 			const entry = entries[i];
-			const setter = setters.get(entry.name);
+			const setter =
+				(entry.flags & (TMF_GETTER | TMF_SETTER)) !== 0
+					? setters.get(this.#pairKey(entry))
+					: undefined;
 
 			if (setter === entry) {
 				passed.add(entry);
