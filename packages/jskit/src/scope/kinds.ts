@@ -158,3 +158,9 @@ export const REF_TYPE = 2;
 
 /** The reference is to both, as a bare `export { x }` is. */
 export const REF_VALUE_TYPE = REF_VALUE | REF_TYPE;
+
+/**
+ * The reference is the leftmost name of a qualified type name, as the `A` of
+ * `let x: A.B` is. Always combined with `REF_TYPE`.
+ */
+export const REF_TYPE_QUALIFIED_NAME = 4;

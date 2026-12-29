@@ -7,6 +7,7 @@ import {
 	READ,
 	READ_WRITE,
 	REF_TYPE,
+	REF_TYPE_QUALIFIED_NAME,
 	REF_VALUE,
 	REF_VALUE_TYPE,
 	WRITE,
@@ -123,6 +124,17 @@ describe("Reference", () => {
 
 			expect(created.isValueReference).toBe(false);
 			expect(created.isTypeReference).toBe(true);
+		});
+
+		it("reports the leftmost name of a qualified type name as a type", () => {
+			const created = reference(READ, REF_TYPE | REF_TYPE_QUALIFIED_NAME);
+
+			expect(created.isTypeQualifiedNameReference).toBe(true);
+			expect(created.isTypeReference).toBe(true);
+			expect(created.isValueReference).toBe(false);
+			expect(reference(READ, REF_TYPE).isTypeQualifiedNameReference).toBe(
+				false,
+			);
 		});
 
 		it("reports a dual reference as both", () => {

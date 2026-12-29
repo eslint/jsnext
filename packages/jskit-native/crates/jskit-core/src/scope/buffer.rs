@@ -127,6 +127,9 @@ pub const RF_TYPE: u32 = 64;
 /// The reference resolved to a symbol declared outside its own variable
 /// scope. See `scope-buffer.ts`.
 pub const RF_CAPTURED: u32 = 128;
+/// The reference is the leftmost name of a qualified type name. See
+/// `scope-buffer.ts`.
+pub const RF_TYPE_QUALIFIED_NAME: u32 = 256;
 
 /// Words per definition record.
 pub const DEFINITION_WORDS: usize = 7;

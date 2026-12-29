@@ -49,7 +49,10 @@ tests.
 | `types/conformance-ts.mjs`          | the type analysis' claims          | `ts.TypeChecker`                    |
 | `types/coverage-ts.mjs`             | how much the type analysis types   | `ts.TypeChecker`                    |
 
-Zero mismatches is the standard. Anything else is a regression.
+Zero mismatches is the standard. Anything else is a regression, and every
+check `npm run test:conformance` runs exits non-zero on one, as it does when a
+file throws. A deliberate difference is accounted for by the script that meets
+one, before it compares.
 
 The two scope checks run each file twice, once through `analyze()` over the
 binary buffers and once through `analyzeTree()` over the very tree the
@@ -183,7 +186,7 @@ library variable but lists them all.
 files=… ok=… mismatch=0 threw=0                       # parse/conformance-js
 ok=… bad=0                                            # parse/conformance-tokens
 files=… ok=… mismatch=0 threw=0                       # parse/conformance-ts
-files=… threw=0 kinds=… exercised=… problems=0        # parse/conformance-types
+files=… skipped=… threw=0 kinds=… … problems=0        # parse/conformance-types
 derived=… declared=… identical=… differ=0             # parse/derive-shapes
 binary files=… ok=… mismatch=0 threw=0                # scope/conformance-js
 tree   files=… ok=… mismatch=0 threw=0

@@ -572,7 +572,8 @@ tree   files=… ok=… mismatch=0 threw=0
 ```
 
 The file counts move with whatever `node_modules` currently holds; `mismatch`
-and `threw` are the numbers that matter. Scope analysis is checked twice per
+and `threw` are the numbers that matter, and either one makes the run exit
+non-zero. Scope analysis is checked twice per
 file, once through each entry point. The tree
 run is the more direct of the two: `analyzeTree()` is handed the very tree
 object the reference analyzer was given, so a difference can only be a

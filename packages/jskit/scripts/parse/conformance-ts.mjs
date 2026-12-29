@@ -11,7 +11,11 @@
  *   nothing to do with the syntax being checked.
  * - A property the reference parser leaves `undefined` is `null` here, so
  *   `stable()` folds the two together before comparing. That divergence is
- *   deliberate and documented; everything else is a defect.
+ *   deliberate and documented.
+ *
+ * The other documented difference, the `cooked` value of a template escape
+ * nothing can read, is absorbed by `asSpecifiedCooked()`. Everything else is a
+ * defect.
  */
 
 import { parse as tsParse } from "@typescript-eslint/parser";
@@ -63,6 +67,32 @@ function walk(dir, out = [], depth = 0) {
 }
 
 /**
+ * Matches template text whose every escape has a value in the specification.
+ * The ones that do not are a decimal digit other than a lone `\0`, and a
+ * malformed `\x` or `\u`.
+ */
+const READABLE_TEMPLATE =
+	/^(?:[^\\]|\\(?:0(?!\d)|x[\da-fA-F]{2}|u[\da-fA-F]{4}|u\{0*(?:10|[\da-fA-F])?[\da-fA-F]{1,4}\}|[^\dxu]))*$/u;
+
+/**
+ * Restates the reference parser's template element the way this parser states
+ * it.
+ *
+ * The reference gives an element whose escape it cannot read a `cooked` string
+ * with that escape left as written, where `cooked` is `null` here. That is a
+ * deliberate deviation. Whether an escape is readable is decided from the raw
+ * text alone, so a `null` this parser produces for any other reason still shows
+ * up in the diff. See `docs/deviations.md`.
+ * @param value The `value` of a `TemplateElement`.
+ * @returns The value with `cooked` as this parser has it.
+ */
+function asSpecifiedCooked(value) {
+	return READABLE_TEMPLATE.test(value.raw)
+		? value
+		: { ...value, cooked: null };
+}
+
+/**
  * Reduces a tree to a form two parsers can be compared in.
  *
  * Beyond sorting keys, this reconciles the ways the two representations differ
@@ -73,9 +103,10 @@ function walk(dir, out = [], depth = 0) {
  * `null` while the reference parsers sometimes leave the property off
  * entirely; see `docs/deviations.md`.
  * @param value The node, list, or leaf value to reduce.
+ * @param isReference Whether the reference parser produced it.
  * @returns The same value in the shared form.
  */
-function stable(value) {
+function stable(value, isReference) {
 	if (value === undefined) {
 		return null;
 	}
@@ -85,7 +116,7 @@ function stable(value) {
 	}
 
 	if (Array.isArray(value)) {
-		return value.map(stable);
+		return value.map(item => stable(item, isReference));
 	}
 
 	if (value instanceof RegExp) {
@@ -104,7 +135,10 @@ function stable(value) {
 			continue;
 		}
 
-		flat[key] = value[key];
+		flat[key] =
+			isReference && value.type === "TemplateElement" && key === "value"
+				? asSpecifiedCooked(value[key])
+				: value[key];
 	}
 
 	if (Array.isArray(value.range)) {
@@ -115,7 +149,7 @@ function stable(value) {
 	const out = {};
 
 	for (const key of Object.keys(flat).sort()) {
-		out[key] = stable(flat[key]);
+		out[key] = stable(flat[key], isReference);
 	}
 
 	return out;
@@ -214,8 +248,10 @@ for (const file of files) {
 		continue;
 	}
 
-	const a = JSON.stringify(stable(expected));
-	const b = JSON.stringify(stable(asReferenceProgramExtent(actual, code)));
+	const a = JSON.stringify(stable(expected, true));
+	const b = JSON.stringify(
+		stable(asReferenceProgramExtent(actual, code), false),
+	);
 
 	if (a === b) {
 		ok++;
@@ -245,3 +281,7 @@ for (const file of files) {
 console.log(
 	`files=${files.length} ok=${ok} mismatch=${mismatch} threw=${threw}`,
 );
+
+if (mismatch > 0 || threw > 0) {
+	process.exitCode = 1;
+}

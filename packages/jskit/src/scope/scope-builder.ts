@@ -134,6 +134,7 @@ import {
 	RF_READ,
 	RF_TAINTED,
 	RF_TYPE,
+	RF_TYPE_QUALIFIED_NAME,
 	RF_VALUE,
 	RF_WRITE,
 	S_BLOCK,
@@ -305,6 +306,29 @@ function globalStandsFor(characteristics: number, refFlags: number): boolean {
 	);
 }
 
+/**
+ * Whether a symbol's declarations can stand for a reference: a type for a
+ * type reference, a value for a value reference, and something that can hold
+ * types for the leftmost name of a qualified type name.
+ * @param symbolFlags The declared symbol's `BV_FLAGS`.
+ * @param refFlags The reference's `RF_*` flags.
+ * @returns `true` when the reference may resolve to the symbol.
+ */
+function declarationsStandFor(symbolFlags: number, refFlags: number): boolean {
+	if (
+		(refFlags & RF_TYPE_QUALIFIED_NAME) !== 0 &&
+		(symbolFlags & BVF_TYPE_QUALIFIED_NAME) === 0
+	) {
+		return false;
+	}
+
+	return (
+		((refFlags & RF_TYPE) !== 0 &&
+			(symbolFlags & BVF_TYPE_BINDING) !== 0) ||
+		((refFlags & RF_VALUE) !== 0 && (symbolFlags & BVF_VALUE_BINDING) !== 0)
+	);
+}
+
 /** Scope type codes whose scopes are their own variable scope, as a bitmask. */
 const VARIABLE_SCOPE_MASK = /* @__PURE__ */ SCOPE_TYPE_CODES.reduce(
 	(mask, type, code) =>
@@ -342,6 +366,15 @@ const DEF_CODE_ENUM_MEMBER =
 	/* @__PURE__ */ codeOfDefinitionType(DEF_TS_ENUM_MEMBER);
 const DEF_CODE_MODULE =
 	/* @__PURE__ */ codeOfDefinitionType(DEF_TS_MODULE_NAME);
+
+/**
+ * `BV_FLAGS` bits of the declarations a qualified type name can start with:
+ * an import, an enum, or a namespace.
+ */
+const BVF_TYPE_QUALIFIED_NAME =
+	(1 << (VF_DEFINITION_SHIFT + DEF_CODE_IMPORT)) |
+	(1 << (VF_DEFINITION_SHIFT + DEF_CODE_ENUM)) |
+	(1 << (VF_DEFINITION_SHIFT + DEF_CODE_MODULE));
 
 /**
  * Sorts an array of `(key, value)` pairs by key, then value, and flattens it.
@@ -1452,6 +1485,25 @@ export class ScopeBuilder<TNode> {
 	}
 
 	/**
+	 * Records the leftmost name of a qualified type name, the `A` of `A.B` in
+	 * type position, in the current scope.
+	 * @param identifier The identifier node.
+	 * @param name The name it spells.
+	 * @returns Nothing.
+	 */
+	referenceTypeQualifiedName(identifier: TNode, name: string): void {
+		this.addReference(
+			this.current,
+			identifier,
+			this.intern(name),
+			RF_READ | RF_TYPE | RF_TYPE_QUALIFIED_NAME,
+			null,
+			null,
+			null,
+		);
+	}
+
+	/**
 	 * Records an occurrence that could name either a value or a type, which
 	 * is what a bare `export { x }` does.
 	 * @param identifier The identifier node.
@@ -1639,26 +1691,17 @@ export class ScopeBuilder<TNode> {
 		 * A name can be bound as a type, as a value, or as both, and a
 		 * reference names one or the other. An interface does not satisfy a
 		 * reference from expression position, and the search has to continue
-		 * outward for a value of the same name.
+		 * outward for a value of the same name. A symbol with no declaration,
+		 * such as `arguments`, stands for anything.
 		 */
 		const refFlags = refWords[refBase + R_FLAGS];
 		const symbolBase = symbol * BV_WORDS;
 		const symbolWords = this.symbols.data;
 		let symbolFlags = symbolWords[symbolBase + BV_FLAGS];
-		const bindingBits =
-			symbolWords[symbolBase + BV_DEFS_HEAD] === 0
-				? BVF_TYPE_BINDING | BVF_VALUE_BINDING
-				: symbolFlags;
 
 		if (
-			!(
-				(refFlags & RF_TYPE) !== 0 &&
-				(bindingBits & BVF_TYPE_BINDING) !== 0
-			) &&
-			!(
-				(refFlags & RF_VALUE) !== 0 &&
-				(bindingBits & BVF_VALUE_BINDING) !== 0
-			)
+			symbolWords[symbolBase + BV_DEFS_HEAD] !== 0 &&
+			!declarationsStandFor(symbolFlags, refFlags)
 		) {
 			return false;
 		}
@@ -2142,10 +2185,7 @@ export class ScopeBuilder<TNode> {
 			);
 		}
 
-		return (
-			((refFlags & RF_TYPE) !== 0 && (flags & BVF_TYPE_BINDING) !== 0) ||
-			((refFlags & RF_VALUE) !== 0 && (flags & BVF_VALUE_BINDING) !== 0)
-		);
+		return declarationsStandFor(flags, refFlags);
 	}
 
 	//-------------------------------------------------------------------------

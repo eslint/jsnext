@@ -128,8 +128,9 @@ for (const file of files) {
 				dialect: "js",
 			},
 		);
-	} catch {
+	} catch (error) {
 		bad++;
+		console.log(`THROW ${file}: ${error.message}`);
 		continue;
 	}
 
@@ -170,3 +171,7 @@ for (const file of files) {
 }
 
 console.log(`ok=${ok} bad=${bad}`);
+
+if (bad > 0) {
+	process.exitCode = 1;
+}

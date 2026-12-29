@@ -3,6 +3,11 @@
  */
 
 import type { Definition } from "./definition.js";
+import {
+	DEF_IMPORT_BINDING,
+	DEF_TS_ENUM_NAME,
+	DEF_TS_MODULE_NAME,
+} from "./kinds.js";
 import type { Reference } from "./reference.js";
 import type { Scope } from "./scope.js";
 import { GLOBAL_TYPE, GLOBAL_VALUE } from "./scope-buffer.js";
@@ -135,6 +140,24 @@ export class Variable<TNode> {
 		}
 
 		return this.defs.some(def => def.isTypeDefinition);
+	}
+
+	/**
+	 * Whether the name can be the leftmost one of a qualified type name, the
+	 * `A` of `A.B` in type position.
+	 * @returns `true` when at least one declaration is an import, an enum, or
+	 *      a namespace, or when the variable has no declarations.
+	 */
+	get isTypeQualifiedNameVariable(): boolean {
+		return (
+			this.defs.length === 0 ||
+			this.defs.some(
+				def =>
+					def.type === DEF_IMPORT_BINDING ||
+					def.type === DEF_TS_ENUM_NAME ||
+					def.type === DEF_TS_MODULE_NAME,
+			)
+		);
 	}
 
 	/**

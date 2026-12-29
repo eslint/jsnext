@@ -7,8 +7,17 @@ import {
 	classNameDefinition,
 	typeDefinition,
 	variableDefinition,
+	type Definition,
 } from "./definition.js";
-import { READ, READ_WRITE, REF_VALUE, WRITE } from "./kinds.js";
+import {
+	DEF_IMPORT_BINDING,
+	DEF_TS_ENUM_NAME,
+	DEF_TS_MODULE_NAME,
+	READ,
+	READ_WRITE,
+	REF_VALUE,
+	WRITE,
+} from "./kinds.js";
 import { Reference } from "./reference.js";
 import type { Scope } from "./scope.js";
 import { Variable } from "./variable.js";
@@ -162,6 +171,40 @@ describe("Variable", () => {
 			variable.defs.push(typeDefinition(4, 5));
 
 			expect(variable.isTypeVariable).toBe(true);
+		});
+	});
+
+	describe("isTypeQualifiedNameVariable", () => {
+		it("is true for a variable with no declarations", () => {
+			expect(
+				new Variable("NodeJS", scope).isTypeQualifiedNameVariable,
+			).toBe(true);
+		});
+
+		it("is false for a class, an interface, and a plain variable", () => {
+			const variable = new Variable("A", scope);
+
+			variable.defs.push(classNameDefinition(1, 2));
+			variable.defs.push(typeDefinition(3, 4));
+			variable.defs.push(variableDefinition(5, 6, 7, 0, "const"));
+
+			expect(variable.isTypeQualifiedNameVariable).toBe(false);
+		});
+
+		it.each([
+			["an import", DEF_IMPORT_BINDING],
+			["an enum", DEF_TS_ENUM_NAME],
+			["a namespace", DEF_TS_MODULE_NAME],
+		])("is true once one declaration is %s", (_label, type) => {
+			const variable = new Variable("A", scope);
+
+			variable.defs.push(classNameDefinition(1, 2));
+			variable.defs.push({
+				...typeDefinition(3, 4),
+				type,
+			} as Definition<number>);
+
+			expect(variable.isTypeQualifiedNameVariable).toBe(true);
 		});
 	});
 
