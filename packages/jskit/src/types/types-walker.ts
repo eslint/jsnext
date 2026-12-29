@@ -19898,6 +19898,9 @@ export class TypesWalker {
 		// Whether an accessor was written since the pairs were last put right.
 		let unpaired = false;
 
+		// The getters and the setters written so far, a key for each.
+		let accessors: Set<number> | null = null;
+
 		for (let i = 0; i < size; i++) {
 			const property = reader.listItem(list, i);
 
@@ -19953,18 +19956,38 @@ export class TypesWalker {
 						? TMF_GETTER
 						: 0;
 			let completes = false;
+			let repeated = false;
 
-			// What was written before a spread gives way to this one.
-			for (let j = spreadOver - 1; j >= 0; j--) {
+			if (pairedWith !== 0) {
+				const key = name * 2 + (methodKind === MKIND_GET ? 0 : 1);
+
+				accessors ??= new Set();
+				repeated = accessors.has(key);
+				accessors.add(key);
+			}
+
+			/*
+			 * What was written before a spread gives way to this one. A
+			 * second getter or setter of one name starts the property over,
+			 * as the checker has it, and all that was written gives way.
+			 */
+			for (
+				let j = (repeated ? entries.length : spreadOver) - 1;
+				j >= 0;
+				j--
+			) {
 				if (entries[j].name !== name) {
 					continue;
 				}
 
-				if ((entries[j].flags & pairedWith) !== 0) {
+				if (!repeated && (entries[j].flags & pairedWith) !== 0) {
 					completes = true;
 				} else {
 					entries.splice(j, 1);
-					spreadOver--;
+
+					if (j < spreadOver) {
+						spreadOver--;
+					}
 				}
 			}
 

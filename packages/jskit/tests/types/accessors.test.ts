@@ -157,6 +157,42 @@ describe("an accessor pair whose getter states no type", () => {
 	});
 });
 
+describe("an accessor written twice", () => {
+	const first = "get a() { return 1; }";
+	const second = 'get a() { return "x"; }';
+
+	it("starts the property over in an object literal", () => {
+		for (const members of [
+			[first, SET, second],
+			[SET, first, second],
+			[first, SET, "...{}", second],
+			[first, "...{}", SET, second],
+			[SET, "...{}", first, second],
+		]) {
+			expect(read(`({ ${members.join(", ")} }).a;`)).toBe("string");
+		}
+
+		expect(
+			read(`({ ${GET_UNSTATED}, ${SET}, set a(v: boolean) {} }).a;`),
+		).toBe("boolean");
+	});
+
+	it("still pairs with a setter written after it", () => {
+		expect(read(`({ ${first}, ${second}, ${SET} }).a;`)).toBe(
+			"string | number",
+		);
+		expect(read(`({ ${first}, ...{}, ${second}, ${SET} }).a;`)).toBe(
+			"string | number",
+		);
+	});
+
+	it("is still one property in a class", () => {
+		expect(read(`class C { ${first} ${SET} ${second} } new C().a;`)).toBe(
+			"string | number",
+		);
+	});
+});
+
 describe("an accessor pair spread or inferred from", () => {
 	const o = `const o = { ${SET}, ${GET} };`;
 

@@ -16845,6 +16845,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // Whether an accessor was written since the pairs were last put right.
         let mut unpaired = false;
 
+        // The getters and the setters written so far, by name and kind.
+        let mut accessors: HashSet<(u32, u32)> = HashSet::new();
+
         for i in 0..size {
             let property = ast.raw_list_item(list, i);
 
@@ -16897,17 +16900,26 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             };
             let mut completes = false;
 
-            // What was written before a spread gives way to this one.
-            for j in (0..spread_over).rev() {
+            let repeated = paired_with != 0 && !accessors.insert((name, method_kind));
+
+            // What was written before a spread gives way to this one. A
+            // second getter or setter of one name starts the property over,
+            // as the checker has it, and all that was written gives way.
+            let written = if repeated { entries.len() } else { spread_over };
+
+            for j in (0..written).rev() {
                 if entries[j].name != name {
                     continue;
                 }
 
-                if (entries[j].flags & paired_with) != 0 {
+                if !repeated && (entries[j].flags & paired_with) != 0 {
                     completes = true;
                 } else {
                     entries.remove(j);
-                    spread_over -= 1;
+
+                    if j < spread_over {
+                        spread_over -= 1;
+                    }
                 }
             }
 
