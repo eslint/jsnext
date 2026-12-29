@@ -175,6 +175,9 @@ describe("EstreeAst", () => {
 			expect(ast.literalString(node("Literal", { value: "a" }))).toBe(
 				"a",
 			);
+			expect(ast.literalString(node("Literal", { value: 16 }))).toBe(
+				"16",
+			);
 		});
 
 		it("reports a directive only when it is a string", () => {

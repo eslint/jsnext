@@ -267,7 +267,7 @@ export class EstreeAst implements AstAccess<EsTreeNode> {
 	 * @returns Its value as a string.
 	 */
 	literalString(node: EsTreeNode): string {
-		return node.value as string;
+		return String(node.value);
 	}
 
 	/**

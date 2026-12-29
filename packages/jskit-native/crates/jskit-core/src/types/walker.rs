@@ -14,7 +14,7 @@ use crate::parse::token_kinds::{
     T_PERCENT, T_PIPE, T_PIPEPIPE, T_PLUS, T_READONLY, T_SAR, T_KEYOF, T_SHL, T_SHR, T_SLASH,
     T_STAR, T_STARSTAR, T_TILDE, T_TYPEOF, T_UNIQUE, T_VOID,
 };
-use crate::parse::values::decode_escapes;
+use crate::parse::values::{decode_escapes, number_text, numeric_literal_value};
 use crate::scope::binary_ast::BinaryAst;
 use crate::scope::buffer::{
     DEF_CODE_CLASS, DEF_CODE_ENUM, DEF_CODE_ENUM_MEMBER, DEF_CODE_FUNCTION, DEF_CODE_IMPORT,
@@ -577,55 +577,6 @@ fn fold_text(value: FoldValue) -> Option<Vec<u16>> {
         FoldValue::Text(text) => Some(text),
         FoldValue::Number(number) => Some(number_text(number).encode_utf16().collect()),
     }
-}
-
-/// A number as the language's `Number::toString` spells it: the shortest
-/// digits that read back as the same number, laid out plainly between
-/// `1e-7` and `1e21` and with an exponent outside them.
-fn number_text(value: f64) -> String {
-    if value == 0.0 {
-        return String::from("0");
-    }
-
-    if value.is_infinite() {
-        return String::from(if value < 0.0 { "-Infinity" } else { "Infinity" });
-    }
-
-    // `{:e}` writes those same shortest digits, as `d.ddde±x`.
-    let scientific = format!("{:e}", value.abs());
-    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    let digits: String = mantissa.chars().filter(|&unit| unit != '.').collect();
-    let count = digits.len() as i32;
-
-    // Where the decimal point falls, counted in digits from the left.
-    let point = exponent.parse::<i32>().unwrap_or(0) + 1;
-    let mut text = String::from(if value < 0.0 { "-" } else { "" });
-
-    if count <= point && point <= 21 {
-        text.push_str(&digits);
-        text.push_str(&"0".repeat((point - count) as usize));
-    } else if 0 < point && point <= 21 {
-        text.push_str(&digits[..point as usize]);
-        text.push('.');
-        text.push_str(&digits[point as usize..]);
-    } else if -6 < point && point <= 0 {
-        text.push_str("0.");
-        text.push_str(&"0".repeat((-point) as usize));
-        text.push_str(&digits);
-    } else {
-        text.push_str(&digits[..1]);
-
-        if count > 1 {
-            text.push('.');
-            text.push_str(&digits[1..]);
-        }
-
-        text.push('e');
-        text.push(if point > 0 { '+' } else { '-' });
-        text.push_str(&(point - 1).abs().to_string());
-    }
-
-    text
 }
 
 /// Where a run of units first occurs in a text at or after a position.
@@ -4209,11 +4160,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// iterator object; a pair of the two type arguments of a `Map`; and a
     /// number or a bigint for a typed array. `TYPE_NONE` for anything else.
     fn lib_element_type(&mut self, type_id: u32) -> u32 {
+        // The slot is a pool handle only on a reference to a library type:
+        // on other types it can hold something else, so it is counted only
+        // once the type is known to be one.
         let pool = self.builder.type_field(type_id, TY_DATA0);
-        let count = self.builder.pool_count(pool);
 
         if self.is_lib_type(type_id, &LIB_ITERABLES) {
-            return if count > 0 {
+            return if self.builder.pool_count(pool) > 0 {
                 self.builder.pool_item(pool, 0)
             } else {
                 TYPE_NONE
@@ -4223,7 +4176,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         if self.is_lib_type(type_id, &LIB_PAIR_ITERABLES) {
             let node = self.builder.type_field(type_id, TY_NODE);
 
-            if count < 2 || node == 0 {
+            if self.builder.pool_count(pool) < 2 || node == 0 {
                 return TYPE_NONE;
             }
 
@@ -5841,7 +5794,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// The type a template literal type denotes. One with no placeholder is
     /// the string literal it spells. Any other is a record of its pattern:
     /// the text parts around the placeholders, escapes resolved, and the
-    /// placeholders' types.
+    /// placeholders' types. One with a malformed escape spells nothing, and
+    /// is `string`.
     fn template_type(&mut self, node: u32) -> u32 {
         let ast = self.ast;
         let quasis = ast.field(node, NODE_A);
@@ -5856,6 +5810,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         for i in 0..ast.raw_list_size(quasis) {
             let quasi = ast.raw_list_item(quasis, i);
+
+            if (ast.flags(quasi) & NF_INVALID_ESCAPE) != 0 {
+                return TYPE_STRING;
+            }
+
             let raw =
                 &ast.source[ast.field(quasi, NODE_A) as usize..ast.field(quasi, NODE_B) as usize];
 
@@ -9767,7 +9726,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             },
 
             // A template is a string whatever it holds, and the string it
-            // spells when every substitution folds.
+            // spells when every substitution folds and no escape is
+            // malformed.
             N_TEMPLATE_LITERAL => {
                 let quasis = ast.field(node, NODE_A);
                 let holes = ast.field(node, NODE_B);
@@ -9781,6 +9741,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 for i in 0..=count {
                     let quasi = ast.raw_list_item(quasis, i);
+
+                    if (ast.flags(quasi) & NF_INVALID_ESCAPE) != 0 {
+                        return EnumFold::of(ENUM_VALUE_STRING);
+                    }
+
                     let raw = &ast.source
                         [ast.field(quasi, NODE_A) as usize..ast.field(quasi, NODE_B) as usize];
 
@@ -20440,107 +20405,6 @@ fn bigint_literal_value(text: &[u16]) -> Option<(bool, Vec<u32>)> {
     }
 
     Some((negative && !limbs.is_empty(), limbs))
-}
-
-/// The value a number literal type's text spells, for telling two spellings
-/// of one number apart from two numbers. The text is a numeric literal token
-/// as written — separators, radix prefix, legacy octal and all — or one
-/// behind a `-`. Text that is not one literal is `NaN`, equal to nothing.
-///
-/// The radix forms are accumulated digit by digit, exactly as the
-/// TypeScript implementation does, so that a literal too long for a double
-/// rounds the same way in both.
-fn numeric_literal_value(text: &[u16]) -> f64 {
-    let mut at = 0;
-    let mut negative = false;
-
-    if text.first() == Some(&45) {
-        negative = true;
-        at = 1;
-
-        while at < text.len() && text[at] <= 32 {
-            at += 1;
-        }
-    }
-
-    // `_` separates digits and means nothing.
-    let digits: Vec<u16> = text[at..].iter().copied().filter(|&unit| unit != 95).collect();
-    let first = match digits.first() {
-        Some(&unit) => unit,
-        None => return f64::NAN,
-    };
-
-    // A literal starts with a digit or a `.`; anything else is not one.
-    if !((48..=57).contains(&first) || first == 46) {
-        return f64::NAN;
-    }
-
-    let mut radix: u16 = 0;
-    let mut from = 0;
-
-    if first == 48 && digits.len() > 1 {
-        let second = digits[1] | 32;
-
-        if second == 120 {
-            radix = 16;
-            from = 2;
-        } else if second == 111 {
-            radix = 8;
-            from = 2;
-        } else if second == 98 {
-            radix = 2;
-            from = 2;
-        } else {
-            // A leading zero makes a legacy octal literal when every digit
-            // after it is one — `010` is eight — and an ordinary decimal
-            // otherwise: `08`, `0.5`, `0e1`.
-            radix = 8;
-            from = 1;
-
-            if digits[1..].iter().any(|unit| !(48..=55).contains(unit)) {
-                radix = 0;
-            }
-        }
-    }
-
-    let value = if radix == 0 {
-        // The token is ASCII, and `f64`'s parser rounds a decimal the way
-        // `Number()` does. It also accepts spellings no token has, which
-        // the check on the first character has already ruled out.
-        let ascii: String = digits
-            .iter()
-            .map(|&unit| if unit < 128 { unit as u8 as char } else { '?' })
-            .collect();
-
-        ascii.parse::<f64>().unwrap_or(f64::NAN)
-    } else {
-        let mut value: f64 = 0.0;
-
-        for &unit in &digits[from..] {
-            let lower = unit | 32;
-            let digit = if (48..=57).contains(&unit) {
-                unit - 48
-            } else if (97..=102).contains(&lower) {
-                lower - 87
-            } else {
-                return f64::NAN;
-            };
-
-            if digit >= radix {
-                return f64::NAN;
-            }
-
-            value = value * f64::from(radix) + f64::from(digit);
-        }
-
-        value
-    };
-
-    if negative {
-        -value
-    } else {
-        value
-    }
 }
 
 /// Whether UTF-16 code units spell an ASCII name.

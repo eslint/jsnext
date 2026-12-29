@@ -12,11 +12,11 @@ use crate::parse::binary::{
     PARSE_HEADER_ROOT,
 };
 use crate::parse::node_kinds::{
-    DECL_SHIFT, MKIND_SHIFT, MODULE_GLOBAL, NF_COMPUTED, NF_TYPE_ONLY, NODE_A, NODE_B, NODE_C,
-    NODE_FLAGS, NODE_KIND, N_TS_PARAMETER_PROPERTY,
+    DECL_SHIFT, LIT_NUMBER, LIT_STRING, MKIND_SHIFT, MODULE_GLOBAL, NF_COMPUTED, NF_TYPE_ONLY,
+    NODE_A, NODE_B, NODE_C, NODE_FLAGS, NODE_KIND, N_TS_PARAMETER_PROPERTY,
 };
 use crate::parse::token_kinds::T_ASSIGN;
-use crate::parse::values::decode_escapes;
+use crate::parse::values::{decode_escapes, number_text, numeric_literal_value};
 
 /// The declaration keyword codes, mirroring `DECL_KIND_NAMES` order.
 pub const KIND_VAR: u32 = 0;
@@ -167,10 +167,29 @@ impl<'a> BinaryAst<'a> {
         }
     }
 
-    /// The string a literal denotes, with any escapes resolved.
+    /// The string a literal denotes, with any escapes resolved. An enum
+    /// member may be named by a number — `validate()` is what rejects it —
+    /// and that denotes its value, spelled the way the language spells one.
+    /// A computed name may be any other literal, which is read as it is
+    /// written.
     pub fn literal_string(&self, node: u32) -> Cow<'a, [u16]> {
         let source: &'a [u16] = self.source;
-        let raw = &source[self.start(node) as usize + 1..self.end(node) as usize - 1];
+        let start = self.start(node) as usize;
+        let end = self.end(node) as usize;
+
+        let subtype = self.word(node, NODE_A);
+
+        if subtype == LIT_NUMBER {
+            let value = numeric_literal_value(&source[start..end]);
+
+            return Cow::Owned(number_text(value).encode_utf16().collect());
+        }
+
+        if subtype != LIT_STRING {
+            return Cow::Borrowed(&source[start..end]);
+        }
+
+        let raw = &source[start + 1..end - 1];
 
         if raw.contains(&(b'\\' as u16)) {
             Cow::Owned(decode_escapes(raw))

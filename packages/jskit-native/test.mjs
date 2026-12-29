@@ -254,6 +254,73 @@ if (binding === null) {
 		);
 	});
 
+	for (const code of [
+		"enum E { 1 }",
+		"enum E { 12, 123, 0x10, 1_000, 1.50, 1e21, 1e-7, .5 }",
+		"enum E { [1], [true], [null], [10n], ['a'], 'b', '\\x63' }",
+	]) {
+		test(`analyze parity: enum members named by literals: ${code}`, () => {
+			const parsed = jskit.parse(code);
+			const scope = jskit.analyze(parsed);
+
+			assertParity(() => jskit.analyze(parsed));
+			assertParity(() => jskit.inferTypes(parsed, scope));
+		});
+	}
+
+	test("inferTypes parity: a library type whose first slot is no pool handle", () => {
+		// Reduced from lodash-es/_getTag.js.
+		for (const code of [
+			"new DataView(new ArrayBuffer(1));",
+			"new Set(new ArrayBuffer(1)); new Map(new Date());",
+			"import DataView from './_DataView.js'; new DataView(new ArrayBuffer(1));",
+		]) {
+			const parsed = jskit.parse(code);
+			const scope = jskit.analyze(parsed);
+
+			assertParity(() => jskit.inferTypes(parsed, scope));
+		}
+	});
+
+	test("inferTypes parity: line endings beside escapes in a template", () => {
+		for (const code of [
+			"const a = `x\r\ny\rz`;",
+			"const a = `\\\\x\r\ny\rz`;",
+			"const a = `\\\r\nx\r\n`;",
+			"type A = `\\n\r\n${string}\r`;",
+			"enum E { A = `\\t\r\n` }",
+		]) {
+			const parsed = jskit.parse(code);
+			const scope = jskit.analyze(parsed);
+
+			assertParity(() => jskit.inferTypes(parsed, scope));
+		}
+	});
+
+	test("inferTypes parity: malformed escapes in a template", () => {
+		for (const escape of [
+			"\\u{110000}",
+			"\\u{FFFFFFFF}",
+			"\\u{r}",
+			"\\u{",
+			"\\u12",
+			"\\xg",
+			"\\01",
+		]) {
+			for (const code of [
+				`const a = \`${escape}\`;`,
+				`tag\`${escape}\`;`,
+				`type A = \`${escape}\`;`,
+				`enum E { A = \`${escape}\` }`,
+			]) {
+				const parsed = jskit.parse(code);
+				const scope = jskit.analyze(parsed);
+
+				assertParity(() => jskit.inferTypes(parsed, scope));
+			}
+		}
+	});
+
 	test("parse errors carry ParseError fields", () => {
 		assert.throws(
 			() => jskit.parse("const ="),

@@ -612,6 +612,8 @@ follow the checker's own exceptions — a template with a substitution
 that spells the empty string is `string`, and so is the template a
 tag is applied to. A `const`declared below the template is not read,
 which the checker does read; that one is`string` here.
+  A template with a malformed escape spells nothing, so it is a plain string
+  as well, and so is a template literal type with one.
 - **A template literal type** keeps its pattern: the text parts around
   its placeholders, escapes resolved, and the placeholders' types. One
   with no placeholder is the string literal it spells, and one pattern

@@ -23,7 +23,8 @@ fn push_code_point(out: &mut Vec<u16>, point: u32) {
 }
 
 /// Decodes the backslash escapes in a raw string or identifier body, matching
-/// the JavaScript implementation with `isTemplate` false.
+/// the JavaScript implementation. A raw carriage return reads as the line
+/// feed a template normalizes it to; no string or identifier can hold one.
 pub fn decode_escapes(raw: &[u16]) -> Vec<u16> {
     if !raw.contains(&(CH_BACKSLASH as u16)) {
         return raw.to_vec();
@@ -41,6 +42,12 @@ pub fn decode_escapes(raw: &[u16]) -> Vec<u16> {
 
     while index < raw.len() {
         let code = raw[index] as i32;
+
+        if code == CH_CR {
+            result.push(CH_LF as u16);
+            index += if cc(index + 1) == CH_LF { 2 } else { 1 };
+            continue;
+        }
 
         if code != CH_BACKSLASH {
             result.push(raw[index]);
@@ -153,4 +160,154 @@ fn parse_hex(raw: &[u16], start: usize, end: usize) -> u32 {
     }
 
     value
+}
+
+/// The value a number literal type's text spells, for telling two spellings
+/// of one number apart from two numbers. The text is a numeric literal token
+/// as written — separators, radix prefix, legacy octal and all — or one
+/// behind a `-`. Text that is not one literal is `NaN`, equal to nothing.
+///
+/// The radix forms are accumulated digit by digit, exactly as the
+/// TypeScript implementation does, so that a literal too long for a double
+/// rounds the same way in both.
+pub fn numeric_literal_value(text: &[u16]) -> f64 {
+    let mut at = 0;
+    let mut negative = false;
+
+    if text.first() == Some(&45) {
+        negative = true;
+        at = 1;
+
+        while at < text.len() && text[at] <= 32 {
+            at += 1;
+        }
+    }
+
+    // `_` separates digits and means nothing.
+    let digits: Vec<u16> = text[at..].iter().copied().filter(|&unit| unit != 95).collect();
+    let first = match digits.first() {
+        Some(&unit) => unit,
+        None => return f64::NAN,
+    };
+
+    // A literal starts with a digit or a `.`; anything else is not one.
+    if !((48..=57).contains(&first) || first == 46) {
+        return f64::NAN;
+    }
+
+    let mut radix: u16 = 0;
+    let mut from = 0;
+
+    if first == 48 && digits.len() > 1 {
+        let second = digits[1] | 32;
+
+        if second == 120 {
+            radix = 16;
+            from = 2;
+        } else if second == 111 {
+            radix = 8;
+            from = 2;
+        } else if second == 98 {
+            radix = 2;
+            from = 2;
+        } else {
+            // A leading zero makes a legacy octal literal when every digit
+            // after it is one — `010` is eight — and an ordinary decimal
+            // otherwise: `08`, `0.5`, `0e1`.
+            radix = 8;
+            from = 1;
+
+            if digits[1..].iter().any(|unit| !(48..=55).contains(unit)) {
+                radix = 0;
+            }
+        }
+    }
+
+    let value = if radix == 0 {
+        // The token is ASCII, and `f64`'s parser rounds a decimal the way
+        // `Number()` does. It also accepts spellings no token has, which
+        // the check on the first character has already ruled out.
+        let ascii: String = digits
+            .iter()
+            .map(|&unit| if unit < 128 { unit as u8 as char } else { '?' })
+            .collect();
+
+        ascii.parse::<f64>().unwrap_or(f64::NAN)
+    } else {
+        let mut value: f64 = 0.0;
+
+        for &unit in &digits[from..] {
+            let lower = unit | 32;
+            let digit = if (48..=57).contains(&unit) {
+                unit - 48
+            } else if (97..=102).contains(&lower) {
+                lower - 87
+            } else {
+                return f64::NAN;
+            };
+
+            if digit >= radix {
+                return f64::NAN;
+            }
+
+            value = value * f64::from(radix) + f64::from(digit);
+        }
+
+        value
+    };
+
+    if negative {
+        -value
+    } else {
+        value
+    }
+}
+
+/// A number as the language's `Number::toString` spells it: the shortest
+/// digits that read back as the same number, laid out plainly between
+/// `1e-7` and `1e21` and with an exponent outside them.
+pub fn number_text(value: f64) -> String {
+    if value == 0.0 {
+        return String::from("0");
+    }
+
+    if value.is_infinite() {
+        return String::from(if value < 0.0 { "-Infinity" } else { "Infinity" });
+    }
+
+    // `{:e}` writes those same shortest digits, as `d.ddde±x`.
+    let scientific = format!("{:e}", value.abs());
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let digits: String = mantissa.chars().filter(|&unit| unit != '.').collect();
+    let count = digits.len() as i32;
+
+    // Where the decimal point falls, counted in digits from the left.
+    let point = exponent.parse::<i32>().unwrap_or(0) + 1;
+    let mut text = String::from(if value < 0.0 { "-" } else { "" });
+
+    if count <= point && point <= 21 {
+        text.push_str(&digits);
+        text.push_str(&"0".repeat((point - count) as usize));
+    } else if 0 < point && point <= 21 {
+        text.push_str(&digits[..point as usize]);
+        text.push('.');
+        text.push_str(&digits[point as usize..]);
+    } else if -6 < point && point <= 0 {
+        text.push_str("0.");
+        text.push_str(&"0".repeat((-point) as usize));
+        text.push_str(&digits);
+    } else {
+        text.push_str(&digits[..1]);
+
+        if count > 1 {
+            text.push('.');
+            text.push_str(&digits[1..]);
+        }
+
+        text.push('e');
+        text.push(if point > 0 { '+' } else { '-' });
+        text.push_str(&(point - 1).abs().to_string());
+    }
+
+    text
 }
