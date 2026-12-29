@@ -2339,6 +2339,12 @@ export interface TSModuleDeclaration extends NodeBase {
 	/** The declared name. */
 	id: Identifier | Literal | TSQualifiedName;
 
+	/**
+	 * The import attributes of a string-named module, or `null` for the forms
+	 * that cannot carry any.
+	 */
+	attributes: ImportAttribute[] | null;
+
 	/** The body, or `null` for a bodyless `declare module "m";`. */
 	body: TSModuleBlock | null;
 

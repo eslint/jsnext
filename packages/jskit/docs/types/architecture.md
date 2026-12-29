@@ -455,7 +455,8 @@ The rules are fixed and conservative. The ones worth knowing:
   the checker leaves `undefined` out, so this errs toward possibly
   nullish.
 - **Names are not expressions**: a non-computed member key, a module
-  declaration's name literal, and the identifiers of a type-only export
+  declaration's name literal, a string that names an import or an export, and
+  the identifiers of a type-only export
   record nothing, and the expression pass never descends into type-context
   subtrees — annotations, generic parameter lists, type arguments, heritage
   clauses — where an identifier names a type, not a value.

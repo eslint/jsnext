@@ -224,5 +224,7 @@
  "async function f() { await using a = b; for (await using c of d) {} }",
  "class C { static { using a = b; } }",
  "{ using using = a; }",
- "{ using of = a, async = b; }"
+ "{ using of = a, async = b; }",
+
+ "class A { 1() {} 'constructor'() {} }"
 ]

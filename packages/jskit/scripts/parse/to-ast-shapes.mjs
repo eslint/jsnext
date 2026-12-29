@@ -35,6 +35,8 @@
  * - `methodKind(p)` — `mkind`, with `init` reported as `method`, which is
  *   what `TSMethodSignature` wants.
  * - `moduleGlobal(p)` — whether the packed module kind is `global`.
+ * - `moduleAttributes(p, slot)` — `[]` when the slot holds a string name, and
+ *   `null` for the module declarations that cannot carry attributes.
  * - `accessibility(p)` — the accessibility modifier name, or `null`.
  * - `importPhase(p)` — the import phase name, or `null` for an ordinary
  *   import. `js` mode leaves it off when it is `null`, the way `espree`
@@ -154,6 +156,15 @@ const methodKind = p => ({ p, op: "methodKind" });
  * @returns The spec.
  */
 const moduleGlobal = p => ({ p, op: "moduleGlobal" });
+
+/**
+ * Builds the import-attribute list of a module declaration, which only the
+ * string-named form has.
+ * @param p The property name.
+ * @param slot The slot letter holding the declared name.
+ * @returns The spec.
+ */
+const moduleAttributes = (p, slot) => ({ p, op: "moduleAttributes", slot });
 
 /**
  * Builds the accessibility-modifier property.
@@ -780,6 +791,7 @@ export const SHAPES = {
 
 	TSModuleDeclaration: [
 		child("id", "A"),
+		moduleAttributes("attributes", "A"),
 		child("body", "B"),
 		moduleKind("kind"),
 		flag("declare", "NF_DECLARE"),

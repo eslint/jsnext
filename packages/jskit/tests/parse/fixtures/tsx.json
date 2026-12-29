@@ -56,5 +56,10 @@
  "/// <reference path=\"react.d.ts\" />\ninterface Props {\n  foo: string;\n}\nclass MyComponent extends React.Component<Props, {}> {\n  render() {\n    return <span>{this.props.foo}</span>;\n  }\n}\n<MyComponent foo=\"bar\" />;",
  "const f = <T = unknown>() => {};",
  "const g = <const T = U>() => {};",
- "const h = <T = unknown, U = never>() => {};"
+ "const h = <T = unknown, U = never>() => {};",
+
+ "const a = <b c-ü=\"1\"/>;",
+ "const a = <b.c.d></b . c . d>;",
+ "const a = <b .c></b. c>;",
+ "const a = <b c=\"x\r\ny\rz\">\r\nt\ru</b>;"
 ]

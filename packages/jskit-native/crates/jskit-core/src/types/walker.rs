@@ -11031,10 +11031,34 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 TYPE_NONE
             }
 
-            N_EXPORT_SPECIFIER => {
-                if (ast.flags(node) & NF_TYPE_ONLY) == 0 {
-                    self.express_children(node);
+            // A string that names an export is a name, not an expression:
+            // the `"b"` in `export { a as "b" }` is never a string value
+            // at runtime. Identifiers there still read their binding.
+            N_EXPORT_SPECIFIER | N_IMPORT_SPECIFIER => {
+                if ast.kind(node) == N_IMPORT_SPECIFIER
+                    || (ast.flags(node) & NF_TYPE_ONLY) == 0 {
+                    for slot in [NODE_A, NODE_B] {
+                        let name = ast.field(node, slot);
+
+                        if name != 0 && ast.kind(name) != N_LITERAL {
+                            self.express(name);
+                        }
+                    }
                 }
+
+                TYPE_NONE
+            }
+
+            N_EXPORT_ALL_DECLARATION => {
+                let exported = ast.field(node, NODE_A);
+
+                let skipped = if ast.kind(exported) == N_LITERAL {
+                    exported
+                } else {
+                    0
+                };
+
+                self.express_children_except(node, skipped);
 
                 TYPE_NONE
             }

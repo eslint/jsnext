@@ -198,7 +198,7 @@ export const VISITOR_KEYS: Readonly<Record<string, readonly string[]>> = {
 	TSEnumDeclaration: ["id", "body"],
 	TSEnumBody: ["members"],
 	TSEnumMember: ["id", "initializer"],
-	TSModuleDeclaration: ["id", "body"],
+	TSModuleDeclaration: ["id", "attributes", "body"],
 	TSModuleBlock: ["body"],
 	TSDeclareFunction: ["id", "typeParameters", "params", "returnType", "body"],
 	TSAbstractMethodDefinition: ["key", "value"],

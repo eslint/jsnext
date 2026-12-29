@@ -138,6 +138,22 @@ describe("the dialect option", () => {
 		}
 	});
 
+	it("keeps the type arguments before a separate `=`", () => {
+		// The reference parser throws here, so no fixture can hold this one.
+		const result = parse("a<b> = c;", { dialect: "ts" });
+		const [statement] = toAST(result, { dialect: "ts" }).body;
+
+		expect(statement).toMatchObject({
+			expression: {
+				type: "AssignmentExpression",
+				left: { type: "TSInstantiationExpression" },
+			},
+		});
+		expect(
+			validate(result, { dialect: "ts" }).map(({ message }) => message),
+		).toEqual(["Invalid assignment target."]);
+	});
+
 	it("defaults to the TypeScript reading", () => {
 		const statement = toAST(parse("f < A , B > ( a + b )")).body[0];
 

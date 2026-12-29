@@ -13,7 +13,15 @@
  * report a difference that does not exist.
  */
 
-import { NODE_A, NODE_KIND_NAMES } from "../../dist/jskit.js";
+import {
+	N_ClassDeclaration,
+	N_ClassExpression,
+	N_ExportDefaultDeclaration,
+	N_ExportNamedDeclaration,
+	NODE_A,
+	NODE_G,
+	NODE_KIND_NAMES,
+} from "../../dist/jskit.js";
 
 /**
  * Renders a node as a string that both sides can produce.
@@ -43,6 +51,50 @@ function esKey(node) {
 }
 
 /**
+ * Works out where a `Program` starts from its first statement.
+ *
+ * Decorators before an `export` sit outside the export, not the program.
+ * @param reader The reader over the AST buffer.
+ * @param program The index of the `Program` node.
+ * @returns The offset `espree`'s rule gives.
+ */
+function expectedProgramStart(reader, program) {
+	const body = reader.field(program, NODE_A);
+
+	if (reader.listSize(body) === 0) {
+		return 0;
+	}
+
+	const first = reader.listItem(body, 0);
+	const start = reader.start(first);
+	const kind = reader.kind(first);
+
+	if (
+		kind !== N_ExportNamedDeclaration &&
+		kind !== N_ExportDefaultDeclaration
+	) {
+		return start;
+	}
+
+	const declaration = reader.field(first, NODE_A);
+
+	// `0` stands for no declaration.
+	if (
+		declaration === 0 ||
+		(reader.kind(declaration) !== N_ClassDeclaration &&
+			reader.kind(declaration) !== N_ClassExpression)
+	) {
+		return start;
+	}
+
+	const decorators = reader.field(declaration, NODE_G);
+
+	return reader.listSize(decorators) === 0
+		? start
+		: Math.min(start, reader.start(reader.listItem(decorators, 0)));
+}
+
+/**
  * Renders a node index from a scope analysis.
  *
  * The root gets special treatment in TypeScript mode because the two reference
@@ -64,11 +116,9 @@ function binaryKey(reader, node, tsProgramExtent) {
 	let end = reader.end(node);
 
 	if (tsProgramExtent && node === reader.root) {
+		// A start that is not `espree`'s answer matches nothing, so it is reported.
+		start = start === expectedProgramStart(reader, node) ? 0 : -1;
 		end = reader.source.length;
-
-		if (reader.listSize(reader.field(node, NODE_A)) === 0) {
-			start = end;
-		}
 	}
 
 	return nodeKey(NODE_KIND_NAMES[reader.kind(node)], start, end);

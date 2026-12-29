@@ -72,7 +72,8 @@ cross-file declaration merging the single-file analysis never promises to
 know about, and claims the checker cannot judge — `any`, type parameters,
 symbols with a declaration in another file — are counted as `skipped` rather
 than graded. The corpus is mostly declaration files, which hold almost no
-calls, so the programs in `tests/types/fixtures/conformance.json` are graded
+calls, so the programs in `tests/types/fixtures/conformance.json`, and
+those in `statements.json` beside it that import nothing, are graded
 ahead of it on every run: they are where an overloaded call or an interface
 declared twice gets checked.
 

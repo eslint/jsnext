@@ -148,6 +148,9 @@ function valueOf(spec, typescript, use) {
 			use.add("flags");
 			return "((flags & MODULE_KIND_MASK) >>> MODULE_KIND_SHIFT) === MODULE_GLOBAL";
 
+		case "moduleAttributes":
+			return `moduleAttributes(${slot})`;
+
 		case "accessibility":
 			use.add("flags");
 			return "ACCESSIBILITY_NAMES[(flags & ACCESS_MASK) >>> ACCESS_SHIFT]";
@@ -627,6 +630,7 @@ const helperImports = used([
 	"list",
 	"locOf",
 	"mappedModifier",
+	"moduleAttributes",
 	"node",
 	"nodeWords",
 	"nodesBase",

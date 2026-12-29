@@ -147,19 +147,25 @@ const files = walk(process.argv[2] ?? "../../node_modules").slice(
  *
  * Both dialects report `espree`'s extent here — the first and last statement,
  * or the whole text for an empty program. `@typescript-eslint/parser` instead
- * runs a program to the end of the source. That is a deliberate deviation, so
- * rather than dropping the field from the comparison this derives the
- * reference's answer from ours: the conversion is exact, which keeps the diff
- * total and would still catch a program whose extent is wrong for some other
- * reason. See `docs/deviations.md`.
+ * gives every program the whole text. That is a deliberate deviation. A start
+ * that is not `espree`'s answer becomes `-1`, which no tree carries, so that one
+ * wrong by being `0` already still shows up in the diff. See
+ * `docs/deviations.md`.
  * @param program The `Program` node this parser produced.
  * @param code The source text it was parsed from.
  * @returns A shallow copy carrying the reference parser's extent.
  */
 function asReferenceProgramExtent(program, code) {
+	const [first] = program.body;
+	// Decorators before an `export` sit outside the export, not the program.
+	const expectedStart = Math.min(
+		first?.start ?? 0,
+		first?.declaration?.decorators?.[0]?.start ?? Infinity,
+	);
+
 	return {
 		...program,
-		start: program.body.length === 0 ? code.length : program.start,
+		start: program.start === expectedStart ? 0 : -1,
 		end: code.length,
 	};
 }

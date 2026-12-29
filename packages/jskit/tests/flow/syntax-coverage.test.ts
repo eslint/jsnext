@@ -496,3 +496,62 @@ describe("classes and functions", () => {
 		expect(fixture.tree.graphs).toHaveLength(2);
 	});
 });
+
+describe("conditions and jumps the walk treats apart", () => {
+	/**
+	 * How many edges of a kind the whole program has.
+	 * @param code The source text.
+	 * @param kind The edge kind.
+	 * @returns The number of edges.
+	 */
+	function edgeCount(code: string, kind: string): number {
+		return tsGraph(code)
+			.tree.graphs.flatMap(graph => graph.blocks)
+			.flatMap(block => block.successors)
+			.filter(edge => edge.kind === kind).length;
+	}
+
+	it("forks once on a unary operator other than `!`", () => {
+		expect(edgeCount("if (-a) b;", "true")).toBe(1);
+		expect(edgeCount("if (-a) b;", "false")).toBe(1);
+	});
+
+	it("forks on the value of `??` in a condition", () => {
+		expect(edgeCount("if (a ?? b) c;", "true")).toBe(1);
+		expect(edgeCount("if (a ?? b) c;", "false")).toBe(1);
+	});
+
+	it("goes straight to the default of a switch with no other case", () => {
+		const code = "switch (a) { default: b; } c;";
+
+		expect(edgeCount(code, "true")).toBe(0);
+		expect(edgeCount(code, "false")).toBe(0);
+	});
+
+	it("tells apart labels of different lengths", () => {
+		const outer = tsGraph(
+			"outer: for (;;) { a: for (;;) { break outer; } } after;",
+		);
+
+		expect(outer.tree.graphs[0].returned).toHaveLength(1);
+	});
+
+	it("sends two jumps out of one finally to their own targets", () => {
+		const code =
+			"a: for (;;) { for (;;) { try { if (b) break; else break a; } finally { c; } } d; } e;";
+
+		expect(edgeCount(code, "abrupt")).toBeGreaterThanOrEqual(2);
+		expect(tsGraph(code).tree.graphs[0].returned).toHaveLength(1);
+	});
+
+	it("lets the catch around a finally take what the finally rethrows", () => {
+		const inner = tsGraph(
+			"try { try { a(); } finally { b; } } catch { c; }",
+		);
+		const alone = tsGraph("try { a(); } finally { b; }");
+
+		expect(inner.tree.graphs[0].thrown.length).toBeLessThan(
+			alone.tree.graphs[0].thrown.length,
+		);
+	});
+});

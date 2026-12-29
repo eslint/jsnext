@@ -6,11 +6,13 @@
 import { describe, expect, it } from "vitest";
 import {
 	analyze,
+	AstReader,
 	EX_NAME,
 	EX_PARAMETERS,
 	EX_TYPE,
 	EX_VALUE,
 	inferTypes,
+	N_Literal,
 	parse,
 	toTypeTree,
 	Types,
@@ -343,6 +345,39 @@ class K { constructor(public p: string, private q?: number) {} }`),
 			}),
 		).toEqual([
 			"(number, string | undefined, string[]) => number: required optional rest",
+		]);
+	});
+});
+
+describe("a string that names an export", () => {
+	it.each([
+		["a name exported", "const x = 1; export { x as 'm' };", "m"],
+		["a name re-exported", "export { 'm' as 'm' } from 'c';", "m"],
+		["a name imported", "import { 'm' as b } from 'c';", "m"],
+		["a namespace re-exported", "export * as 'm' from 'c';", "m"],
+	])("has no type, being no value: %s", (_name, code, name) => {
+		const parsed = parse(code, { source: true });
+		const types = inferTypes(parsed, analyze(parsed));
+		const queries = new Types(types, parsed);
+		const ast = new AstReader(parsed);
+		let found = 0;
+
+		for (let node = 1; node < ast.nodeCount; node++) {
+			if (
+				ast.kind(node) === N_Literal &&
+				code.slice(ast.start(node) + 1, ast.end(node) - 1) === name
+			) {
+				found++;
+				expect(queries.isTypeOf(node, "string")).toBe(false);
+			}
+		}
+
+		expect(found).toBeGreaterThan(0);
+	});
+
+	it("leaves the binding beside it typed", () => {
+		expect(exportsOf("const x = 1; export { x as 'm' };")).toEqual([
+			"m: 1 / -",
 		]);
 	});
 });

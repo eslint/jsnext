@@ -526,6 +526,51 @@ describe("RegExpValidator", () => {
 		]);
 	});
 
+	describe("the less travelled productions", () => {
+		accepts([
+			["\\1(a)", "u"],
+			["\\p{Script=Greek}", "u"],
+			["\\u{1f600}", "u"],
+			["\\ud83d\\ude00", "u"],
+			["\\ud83d\\u0061", "u"],
+			["\ud83dx", "u"],
+			["(?<\\ud835\\udc9c>a)", "u"],
+			["[\\q]"],
+			["[\\c1\\c_\\c*]"],
+			["[a&&\\q{ab}]", "v"],
+			["[\\q{ab}&&[\\q{cd}]]", "v"],
+			["[^\\q{ab}&&a]", "v"],
+			["[a-z\\q{ab|c}[d]]", "v"],
+			["[\\q{a|b}]", "v"],
+		]);
+
+		rejects([
+			["(a)\\2\\1", "u", "Invalid backreference."],
+			["]", "u", "Lone quantifier brackets."],
+			["}", "u", "Lone quantifier brackets."],
+			["(?<\ud800>a)", "", "Invalid capture group name."],
+			["(?<\ud83dx>a)", "", "Invalid capture group name."],
+			["(?<\\ud835\\u0061>a)", "u", "Invalid capture group name."],
+			["\\p{Foo=}", "u", "Invalid property name."],
+			["\\u{110000}", "u", "Invalid unicode escape."],
+			["[\\c]", "u", "Invalid class escape."],
+			["[\\1]", "u", "Invalid class escape."],
+			["[\\q]", "v", "Invalid escape."],
+			["[\\q{ab]", "v", "Invalid character in character class."],
+			["[[a]", "v", "Unterminated character class."],
+			[
+				"[^[\\q{ab}]]",
+				"v",
+				"Negated character class may contain strings.",
+			],
+			[
+				"[^\\p{RGI_Emoji}]",
+				"v",
+				"Negated character class may contain strings.",
+			],
+		]);
+	});
+
 	describe("Annex B escapes outside unicode mode", () => {
 		accepts([
 			// Legacy octal escapes, one to three digits.
