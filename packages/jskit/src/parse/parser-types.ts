@@ -497,9 +497,21 @@ export abstract class TypeParser extends ParserBase {
 
 			this.next();
 
-			const constraint = this.parseUnionType();
+			/*
+			 * Whatever follows, the constraint itself cannot be a conditional
+			 * type, so a constraint inside it keeps its `extends` even when a
+			 * `?` comes next. No `finally` is needed: `parseType()` is the
+			 * only way in here, and it restores the flag when this throws.
+			 */
+			const outerNoConditionalTypes = this.noConditionalTypes;
 
-			if (!this.noConditionalTypes && this.at(T_QUESTION)) {
+			this.noConditionalTypes = true;
+
+			const constraint = this.parseInferConstraint();
+
+			this.noConditionalTypes = outerNoConditionalTypes;
+
+			if (!outerNoConditionalTypes && this.at(T_QUESTION)) {
 				this.writer.rewind(snapshot);
 				this.tokenizer.restore(state);
 			} else {
@@ -514,6 +526,27 @@ export abstract class TypeParser extends ParserBase {
 		);
 
 		return this.writer.finish(node, this.lastEnd);
+	}
+
+	/**
+	 * Parses the type after the `extends` of an `infer` type: a function
+	 * type, a constructor type, or a union type.
+	 * @returns The index of the type node.
+	 */
+	private parseInferConstraint(): number {
+		if (this.atConstructorTypeStart()) {
+			return this.parseFunctionOrConstructorType();
+		}
+
+		if (this.atFunctionTypeStart()) {
+			const functionType = this.tryFunctionType();
+
+			if (functionType !== 0) {
+				return functionType;
+			}
+		}
+
+		return this.parseUnionType();
 	}
 
 	/**
