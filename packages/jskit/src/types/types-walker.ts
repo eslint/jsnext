@@ -1732,6 +1732,7 @@ export class TypesWalker {
 		for (const merge of this.#interfaces.values()) {
 			if (merge.merged) {
 				this.#mergeOverloads(merge.entries, merge.bounds);
+				this.#pairAccessors(merge.entries);
 
 				const [first, count] = this.#writeMembers(merge.entries);
 
@@ -8605,6 +8606,7 @@ export class TypesWalker {
 		this.#thisOpen = open;
 
 		this.#mergeOverloads(entries, null);
+		this.#pairAccessors(entries);
 
 		const [first, count] = this.#writeMembers(entries);
 
@@ -8856,6 +8858,117 @@ export class TypesWalker {
 		}
 
 		return this.#builder.intern(this.#ast.name(key));
+	}
+
+	/**
+	 * Whether an accessor pair has the type its setter takes: the getter
+	 * states no type and the setter's parameter does, which the checker
+	 * prefers to what the getter's body returns.
+	 * @param getter The handle of the node that declares the getter.
+	 * @param setter The handle of the node that declares the setter.
+	 * @returns `true` when the setter says what the pair is.
+	 */
+	#readsAsSetter(getter: number, setter: number): boolean {
+		const reader = this.#reader;
+		const getterNode = typeNodeAtHandle(reader, getter);
+		const setterNode = typeNodeAtHandle(reader, setter);
+
+		// A signature holds its own parts; a definition holds a function.
+		const returns =
+			reader.kind(getterNode) === N_TSMethodSignature
+				? reader.field(getterNode, NODE_C)
+				: reader.field(reader.field(getterNode, NODE_B), NODE_E);
+
+		if (returns !== 0) {
+			return false;
+		}
+
+		const params = reader.field(
+			reader.kind(setterNode) === N_TSMethodSignature
+				? setterNode
+				: reader.field(setterNode, NODE_B),
+			NODE_B,
+		);
+
+		if (reader.listSize(params) === 0) {
+			return false;
+		}
+
+		let parameter = reader.listItem(params, 0);
+
+		if (reader.kind(parameter) === N_AssignmentPattern) {
+			parameter = reader.field(parameter, NODE_A);
+		}
+
+		return reader.field(parameter, NODE_B) !== 0;
+	}
+
+	/**
+	 * Puts the getter of every accessor pair before its setter, and gives
+	 * it the type the pair has. A getter and a setter of one name are two
+	 * members and one property, and everything that reads a member takes
+	 * the first of its name.
+	 * @param entries The entries, in source order; reordered in place.
+	 * @returns Nothing.
+	 */
+	#pairAccessors(entries: MemberEntry[]): void {
+		for (let i = 0; i < entries.length; i++) {
+			const getter = entries[i];
+
+			if ((getter.flags & TMF_GETTER) === 0) {
+				continue;
+			}
+
+			for (let j = 0; j < entries.length; j++) {
+				const setter = entries[j];
+
+				if (
+					(setter.flags & TMF_SETTER) === 0 ||
+					setter.name !== getter.name
+				) {
+					continue;
+				}
+
+				if (this.#readsAsSetter(getter.node, setter.node)) {
+					getter.type = setter.type;
+				}
+
+				if (j < i) {
+					entries.splice(i, 1);
+					entries.splice(j, 0, getter);
+				}
+
+				break;
+			}
+		}
+	}
+
+	/**
+	 * Whether a member is the setter of an accessor pair, which reads as
+	 * the getter `#pairAccessors()` put before it.
+	 * @param first The first member ID of the run.
+	 * @param at The member's position in the run.
+	 * @returns `true` when an earlier member is its getter.
+	 */
+	#isPairedSetter(first: number, at: number): boolean {
+		const builder = this.#builder;
+
+		if ((builder.memberField(first + at, TM_FLAGS) & TMF_SETTER) === 0) {
+			return false;
+		}
+
+		const name = builder.memberField(first + at, TM_NAME);
+
+		for (let i = 0; i < at; i++) {
+			if (
+				builder.memberField(first + i, TM_NAME) === name &&
+				(builder.memberField(first + i, TM_FLAGS) & TMF_GETTER) !== 0
+			) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -10957,6 +11070,8 @@ export class TypesWalker {
 
 		this.#mergeOverloads(instanceEntries, null);
 		this.#mergeOverloads(staticEntries, null);
+		this.#pairAccessors(instanceEntries);
+		this.#pairAccessors(staticEntries);
 		this.#noteIterators(instance, iterators);
 
 		const [first, count] = this.#writeMembers(instanceEntries);
@@ -11263,6 +11378,7 @@ export class TypesWalker {
 		const written = entries.slice();
 
 		this.#mergeOverloads(written, null);
+		this.#pairAccessors(written);
 
 		const [first, count] = this.#writeMembers(written);
 		const type = builder.addType(
@@ -13208,7 +13324,8 @@ export class TypesWalker {
 	 * Gives a getter that states no type the type its body returns, which
 	 * is known once the expression pass has typed the body. It is found by
 	 * where it is declared, since another getter of its name may have
-	 * replaced it.
+	 * replaced it. One whose setter states a type already has it, from
+	 * `#pairAccessors()`.
 	 * @param owner The type ID the getter belongs to.
 	 * @param handle The handle of the node that declares the getter.
 	 * @param type The type ID to record, or `TYPE_NONE`.
@@ -19720,10 +19837,10 @@ export class TypesWalker {
 
 			if (reader.kind(property) !== N_Property) {
 				// A spread: whatever it adds is not in the member list.
-				this.#spreadOver(
-					entries,
-					this.#express(reader.field(property, NODE_A)),
-				);
+				const spread = this.#express(reader.field(property, NODE_A));
+
+				this.#pairAccessors(entries);
+				this.#spreadOver(entries, spread);
 				spreadOver = entries.length;
 				inexact = true;
 				continue;
@@ -19765,41 +19882,29 @@ export class TypesWalker {
 					: methodKind === MKIND_SET
 						? TMF_GETTER
 						: 0;
-			let pairAt = -1;
 
 			// What was written before a spread gives way to this one.
 			for (let j = spreadOver - 1; j >= 0; j--) {
-				if (entries[j].name !== name) {
-					continue;
-				}
-
-				if ((entries[j].flags & pairedWith) !== 0) {
-					pairAt = j;
-				} else {
+				if (
+					entries[j].name === name &&
+					(entries[j].flags & pairedWith) === 0
+				) {
 					entries.splice(j, 1);
 					spreadOver--;
-					pairAt--;
 				}
 			}
 
 			if (methodKind === MKIND_GET || methodKind === MKIND_SET) {
 				// The value is a function expression, so it always typed.
-				const entry = this.#accessorEntry(
-					name,
-					valueType,
-					methodKind,
-					0,
-					property,
+				entries.push(
+					this.#accessorEntry(
+						name,
+						valueType,
+						methodKind,
+						0,
+						property,
+					),
 				);
-
-				// A pair reads as its getter, which therefore comes first.
-				if (methodKind === MKIND_GET && pairAt >= 0) {
-					entries.splice(pairAt, 0, entry);
-					spreadOver++;
-				} else {
-					entries.push(entry);
-				}
-
 				continue;
 			}
 
@@ -19815,6 +19920,8 @@ export class TypesWalker {
 				node: this.#handle(property),
 			});
 		}
+
+		this.#pairAccessors(entries);
 
 		const [first, count] = this.#writeMembers(entries);
 		const type = this.#builder.addType(
@@ -20019,7 +20126,7 @@ export class TypesWalker {
 	 * @param name The member's name.
 	 * @param depth How many bases remain to follow.
 	 * @returns `MEMBER_REQUIRED` when it does, `MEMBER_ABSENT` when it does
-	 *      not, or `MEMBER_UNKNOWN` — for a member with a setter, one that
+	 *      not, or `MEMBER_UNKNOWN` — for a setter with no getter, one that
 	 *      is not public, and one no record of this file holds.
 	 */
 	#carries(type: number, name: string, depth: number): number {
@@ -22743,7 +22850,10 @@ export class TypesWalker {
 		for (let i = 0; i < count; i++) {
 			const member = builder.memberField(first + i, TM_TYPE);
 
-			if (!this.#mentions(member, state)) {
+			if (
+				!this.#mentions(member, state) ||
+				this.#isPairedSetter(first, i)
+			) {
 				continue;
 			}
 
