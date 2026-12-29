@@ -381,6 +381,8 @@
  "const x = async => async;",
  "async => async => async;",
  "@dec export class C {}",
+ "  @dec export class C {}",
+ "  @dec export default class C {}",
  "@dec export default class C {}",
  "@dec export abstract class C {}",
  "@a @b export class C {}",
@@ -507,5 +509,15 @@
  "let a: abstract new <T>(b: T) => C;",
  "let a: import('b').C<D>;",
  "class A { b<T>(c: T): void; }",
- "abstract class A { abstract accessor b: C; abstract accessor d; @e abstract accessor f: G; }"
+ "abstract class A { abstract accessor b: C; abstract accessor d; @e abstract accessor f: G; }",
+
+ "i<f>>>0;",
+ "i<(f|0)>>>0;",
+ "a<b>=c;",
+ "a<b<c>>>d;",
+ "a.b<c>>>d;",
+ "a?.b<c>>>d;",
+ "new a<b>>>c;",
+ "new a<b>=c;",
+ "a<b<c>>(d);"
 ]

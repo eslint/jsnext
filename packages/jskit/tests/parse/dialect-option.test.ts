@@ -104,6 +104,15 @@ describe("the dialect option", () => {
 			["a < b , c > d", "seq[(a < b), (c > d)]"],
 			["new f < A > c", "((new(f) < A) > c)"],
 			["new f < A , B > c", "seq[(new(f) < A), (B > c)]"],
+
+			// The `>` is part of a longer operator, so it closes nothing.
+			["a<b>>c", "(a < (b >> c))"],
+			["a<b>>>c", "(a < (b >>> c))"],
+			["a<b>=c", "((a < b) >= c)"],
+			["a<b<c>>>d", "((a < b) < (c >>> d))"],
+			["a<(b|c)>>>d", "(a < ((b | c) >>> d))"],
+			["new a<b>>>c", "(new(a) < (b >>> c))"],
+			["new a<b>=c", "((new(a) < b) >= c)"],
 		];
 
 		for (const [code, expected] of cases) {
@@ -112,6 +121,37 @@ describe("the dialect option", () => {
 				expect(shape(code, "ts")).toBe(expected);
 			});
 		}
+	});
+
+	describe("rejects a token starting with `>` after a type argument list", () => {
+		for (const operator of [">", ">>", ">>>", ">=", ">>=", ">>>="]) {
+			it(`throws on "a<b> ${operator} c" in either dialect`, () => {
+				const code = `a<b> ${operator} c`;
+
+				expect(() => parse(code, { dialect: "js" })).toThrow(
+					/Unexpected token/u,
+				);
+				expect(() => parse(code, { dialect: "ts" })).toThrow(
+					/Unexpected token/u,
+				);
+			});
+		}
+	});
+
+	it("keeps the type arguments before a separate `=`", () => {
+		// The reference parser throws here, so no fixture can hold this one.
+		const result = parse("a<b> = c;", { dialect: "ts" });
+		const [statement] = toAST(result, { dialect: "ts" }).body;
+
+		expect(statement).toMatchObject({
+			expression: {
+				type: "AssignmentExpression",
+				left: { type: "TSInstantiationExpression" },
+			},
+		});
+		expect(
+			validate(result, { dialect: "ts" }).map(({ message }) => message),
+		).toEqual(["Invalid assignment target."]);
 	});
 
 	it("defaults to the TypeScript reading", () => {

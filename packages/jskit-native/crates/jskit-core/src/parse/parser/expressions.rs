@@ -700,20 +700,28 @@ impl<'a> Parser<'a> {
             // binary operators — `as` and `satisfies` among them — and every
             // closer.
             //
-            // Two members of that set are left out. `>` is ambiguous with a
-            // rescanned `>>`, which is why TypeScript declines it too, and
-            // `.` is what separates an instantiation expression from a
-            // property access: `f<A>.b` is TS1477, "an instantiation
-            // expression cannot be followed by a property access", and
-            // `(f<A>).b` is how it is written instead. `<`, `+`, and `-`
-            // need no exclusion: each can start an expression, so none of
-            // them is in the set to begin with.
-            if following == T_PAREN_OPEN
-                || following == T_TEMPLATE_FULL
-                || following == T_TEMPLATE_HEAD
-                || (following != T_GT
-                    && following != T_DOT
-                    && KIND_CONTINUES_EXPR[following as usize] != 0)
+            // `.` is left out of that set because it is what separates an
+            // instantiation expression from a property access: `f<A>.b` is
+            // TS1477, "an instantiation expression cannot be followed by a
+            // property access", and `(f<A>).b` is how it is written instead.
+            // `<`, `+`, and `-` need no exclusion: each can start an
+            // expression, so none of them is in the set to begin with.
+            //
+            // `closer_is_split` covers the rest. Closing the list splits a
+            // longer operator down to its first `>`, which is right inside a
+            // type but not here: `a<b>>>c` is a shift and `a<b>=c` is a
+            // comparison, and in both the `>` was never a token of its own.
+            // TypeScript declines those, along with any token beginning with
+            // `>` that follows after a space.
+            let next_unit = self.source.get(self.start() as usize).copied();
+            let closer_is_split = next_unit == Some(u16::from(b'>'))
+                || (next_unit == Some(u16::from(b'=')) && self.start() == self.last_end());
+
+            if !closer_is_split
+                && (following == T_PAREN_OPEN
+                    || following == T_TEMPLATE_FULL
+                    || following == T_TEMPLATE_HEAD
+                    || (following != T_DOT && KIND_CONTINUES_EXPR[following as usize] != 0))
             {
                 return Ok(type_arguments);
             }
