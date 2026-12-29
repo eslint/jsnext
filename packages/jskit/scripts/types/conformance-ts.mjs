@@ -27,7 +27,8 @@
  *
  * The corpus is working code other people wrote, and nearly all of it is
  * declaration files, so it holds almost no calls. The programs in
- * `tests/types/fixtures/conformance.json` are graded ahead of it on every
+ * `tests/types/fixtures/conformance.json`, and those in `statements.json`
+ * beside it that import nothing, are graded ahead of it on every
  * run, to reach what it does not: a call through an overloaded function, a
  * member read off an interface declared twice.
  */
@@ -471,8 +472,18 @@ const uncachedGetSourceFile = host.getSourceFile.bind(host);
 const fixturesFile = fileURLToPath(
 	new URL("../../tests/types/fixtures/conformance.json", import.meta.url),
 );
+const statementsFile = fileURLToPath(
+	new URL("../../tests/types/fixtures/statements.json", import.meta.url),
+);
 const fixtures = new Map(
-	JSON.parse(readFileSync(fixturesFile, "utf8")).map((code, index) => [
+	[
+		...JSON.parse(readFileSync(fixturesFile, "utf8")),
+
+		// A program that imports another is one a single file cannot grade.
+		...JSON.parse(readFileSync(statementsFile, "utf8"))
+			.filter(entry => entry.modules === undefined)
+			.map(entry => entry.code.join("\n")),
+	].map((code, index) => [
 		// The checker asks its host for paths with forward slashes.
 		join(fixturesFile, `../conformance-${index}.ts`).replaceAll("\\", "/"),
 		code,
