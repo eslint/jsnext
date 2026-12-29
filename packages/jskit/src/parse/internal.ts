@@ -16,3 +16,9 @@
  * `toScopeManager()`, `Scopes`, or `toScopeTree()`.
  */
 export { decodedNodes, type DecodedNodes } from "./to-ast.js";
+
+/*
+ * The value of a numeric literal's text. `scope/` names an enum member
+ * written as a number by it, and `types/` folds and compares literals.
+ */
+export { numericLiteralValue } from "./values.js";

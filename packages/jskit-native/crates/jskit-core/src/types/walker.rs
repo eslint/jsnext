@@ -14,7 +14,7 @@ use crate::parse::token_kinds::{
     T_PERCENT, T_PIPE, T_PIPEPIPE, T_PLUS, T_READONLY, T_SAR, T_KEYOF, T_SHL, T_SHR, T_SLASH,
     T_STAR, T_STARSTAR, T_TILDE, T_TYPEOF, T_UNIQUE, T_VOID,
 };
-use crate::parse::values::decode_escapes;
+use crate::parse::values::{decode_escapes, number_text, numeric_literal_value};
 use crate::scope::binary_ast::BinaryAst;
 use crate::scope::buffer::{
     DEF_CODE_CLASS, DEF_CODE_ENUM, DEF_CODE_ENUM_MEMBER, DEF_CODE_FUNCTION, DEF_CODE_IMPORT,
@@ -577,55 +577,6 @@ fn fold_text(value: FoldValue) -> Option<Vec<u16>> {
         FoldValue::Text(text) => Some(text),
         FoldValue::Number(number) => Some(number_text(number).encode_utf16().collect()),
     }
-}
-
-/// A number as the language's `Number::toString` spells it: the shortest
-/// digits that read back as the same number, laid out plainly between
-/// `1e-7` and `1e21` and with an exponent outside them.
-fn number_text(value: f64) -> String {
-    if value == 0.0 {
-        return String::from("0");
-    }
-
-    if value.is_infinite() {
-        return String::from(if value < 0.0 { "-Infinity" } else { "Infinity" });
-    }
-
-    // `{:e}` writes those same shortest digits, as `d.ddde±x`.
-    let scientific = format!("{:e}", value.abs());
-    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    let digits: String = mantissa.chars().filter(|&unit| unit != '.').collect();
-    let count = digits.len() as i32;
-
-    // Where the decimal point falls, counted in digits from the left.
-    let point = exponent.parse::<i32>().unwrap_or(0) + 1;
-    let mut text = String::from(if value < 0.0 { "-" } else { "" });
-
-    if count <= point && point <= 21 {
-        text.push_str(&digits);
-        text.push_str(&"0".repeat((point - count) as usize));
-    } else if 0 < point && point <= 21 {
-        text.push_str(&digits[..point as usize]);
-        text.push('.');
-        text.push_str(&digits[point as usize..]);
-    } else if -6 < point && point <= 0 {
-        text.push_str("0.");
-        text.push_str(&"0".repeat((-point) as usize));
-        text.push_str(&digits);
-    } else {
-        text.push_str(&digits[..1]);
-
-        if count > 1 {
-            text.push('.');
-            text.push_str(&digits[1..]);
-        }
-
-        text.push('e');
-        text.push(if point > 0 { '+' } else { '-' });
-        text.push_str(&(point - 1).abs().to_string());
-    }
-
-    text
 }
 
 /// Where a run of units first occurs in a text at or after a position.
@@ -4209,11 +4160,13 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// iterator object; a pair of the two type arguments of a `Map`; and a
     /// number or a bigint for a typed array. `TYPE_NONE` for anything else.
     fn lib_element_type(&mut self, type_id: u32) -> u32 {
+        // The slot is a pool handle only on a reference to a library type:
+        // on other types it can hold something else, so it is counted only
+        // once the type is known to be one.
         let pool = self.builder.type_field(type_id, TY_DATA0);
-        let count = self.builder.pool_count(pool);
 
         if self.is_lib_type(type_id, &LIB_ITERABLES) {
-            return if count > 0 {
+            return if self.builder.pool_count(pool) > 0 {
                 self.builder.pool_item(pool, 0)
             } else {
                 TYPE_NONE
@@ -4223,7 +4176,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         if self.is_lib_type(type_id, &LIB_PAIR_ITERABLES) {
             let node = self.builder.type_field(type_id, TY_NODE);
 
-            if count < 2 || node == 0 {
+            if self.builder.pool_count(pool) < 2 || node == 0 {
                 return TYPE_NONE;
             }
 
@@ -5841,7 +5794,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// The type a template literal type denotes. One with no placeholder is
     /// the string literal it spells. Any other is a record of its pattern:
     /// the text parts around the placeholders, escapes resolved, and the
-    /// placeholders' types.
+    /// placeholders' types. One with a malformed escape spells nothing, and
+    /// is `string`.
     fn template_type(&mut self, node: u32) -> u32 {
         let ast = self.ast;
         let quasis = ast.field(node, NODE_A);
@@ -5856,6 +5810,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         for i in 0..ast.raw_list_size(quasis) {
             let quasi = ast.raw_list_item(quasis, i);
+
+            if (ast.flags(quasi) & NF_INVALID_ESCAPE) != 0 {
+                return TYPE_STRING;
+            }
+
             let raw =
                 &ast.source[ast.field(quasi, NODE_A) as usize..ast.field(quasi, NODE_B) as usize];
 
@@ -9767,7 +9726,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             },
 
             // A template is a string whatever it holds, and the string it
-            // spells when every substitution folds.
+            // spells when every substitution folds and no escape is
+            // malformed.
             N_TEMPLATE_LITERAL => {
                 let quasis = ast.field(node, NODE_A);
                 let holes = ast.field(node, NODE_B);
@@ -9781,6 +9741,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
                 for i in 0..=count {
                     let quasi = ast.raw_list_item(quasis, i);
+
+                    if (ast.flags(quasi) & NF_INVALID_ESCAPE) != 0 {
+                        return EnumFold::of(ENUM_VALUE_STRING);
+                    }
+
                     let raw = &ast.source
                         [ast.field(quasi, NODE_A) as usize..ast.field(quasi, NODE_B) as usize];
 
@@ -11130,10 +11095,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         if (flags & NF_COMPUTED) == 0
                             && (flags & MKIND_MASK) >> MKIND_SHIFT == MKIND_GET
                         {
-                            let name = self.key_name(key);
+                            let handle = self.handle(node);
                             let returns = self.builder.type_field(method, TY_DATA1);
 
-                            self.patch_getter(own, &name, returns);
+                            self.patch_getter(own, handle, returns);
                         }
                     } else {
                         let outer = self.this_type;
@@ -11215,11 +11180,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     }
 
     /// Gives a getter that states no type the type its body returns, which
-    /// is known once the expression pass has typed the body.
-    fn patch_getter(&mut self, owner: u32, name: &[u16], type_id: u32) {
-        let name_id = self.builder.string_id(name);
-
-        if owner == TYPE_NONE || type_id == TYPE_NONE || name_id == -1 {
+    /// is known once the expression pass has typed the body. It is found by
+    /// where it is declared, since another getter of its name may have
+    /// replaced it.
+    fn patch_getter(&mut self, owner: u32, handle: u32, type_id: u32) {
+        if owner == TYPE_NONE || type_id == TYPE_NONE {
             return;
         }
 
@@ -11227,7 +11192,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let count = self.builder.type_field(owner, TY_MEMBER_COUNT);
 
         for i in 0..count {
-            if i64::from(self.builder.member_field(first + i, TM_NAME)) == name_id
+            if self.builder.member_field(first + i, TM_NODE) == handle
                 && self.builder.member_field(first + i, TM_TYPE) == TYPE_NONE
                 && (self.builder.member_field(first + i, TM_FLAGS) & TMF_GETTER) != 0
             {
@@ -16616,6 +16581,9 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             if element == 0 {
                 rows = None;
 
+                // Reading a hole produces `undefined`.
+                parts.push(TYPE_UNDEFINED);
+
                 if let Some(positions) = positions.as_deref_mut() {
                     positions.push(TYPE_NONE);
                 }
@@ -16716,6 +16684,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// Types an object literal as an anonymous object. In a const context
     /// each property is readonly and keeps its value's type as written.
     ///
+    /// A spread replaces the properties written before it that its value
+    /// has as well (`spread_over()`), and a property written after it
+    /// replaces what was there before the spread — except that a getter and
+    /// a setter the spread left alone still make one property.
+    ///
     /// Inside a method of an object literal `this` is the literal — unless
     /// something around the literal says what type it is to be, in which
     /// case `this` is that type, which is the checker's to work out. So only
@@ -16736,12 +16709,18 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut waiting_at: Vec<u32> = Vec::new();
         let mut inexact = false;
 
+        // How many of the entries were written before the last spread.
+        let mut spread_over = 0;
+
         for i in 0..size {
             let property = ast.raw_list_item(list, i);
 
             if ast.kind(property) != N_PROPERTY {
                 // A spread: whatever it adds is not in the member list.
-                self.express_children(property);
+                let spread = self.express(ast.field(property, NODE_A));
+
+                self.spread_over(&mut entries, spread);
+                spread_over = entries.len();
                 inexact = true;
                 continue;
             }
@@ -16772,9 +16751,42 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             };
             let name = self.member_name(ast.field(property, NODE_A));
 
+            // The other half of an accessor pair, which this one completes.
+            let paired_with = match method_kind {
+                MKIND_GET => TMF_SETTER,
+                MKIND_SET => TMF_GETTER,
+                _ => 0,
+            };
+            let mut pair_at = None;
+
+            // What was written before a spread gives way to this one.
+            for j in (0..spread_over).rev() {
+                if entries[j].name != name {
+                    continue;
+                }
+
+                if (entries[j].flags & paired_with) != 0 {
+                    pair_at = Some(j);
+                } else {
+                    entries.remove(j);
+                    spread_over -= 1;
+                    pair_at = pair_at.map(|at| at - 1);
+                }
+            }
+
             if method_kind == MKIND_GET || method_kind == MKIND_SET {
                 // The value is a function expression, so it always typed.
-                entries.push(self.accessor_entry(name, value_type, method_kind, 0, property));
+                let entry = self.accessor_entry(name, value_type, method_kind, 0, property);
+
+                // A pair reads as its getter, which therefore comes first.
+                match pair_at {
+                    Some(at) if method_kind == MKIND_GET => {
+                        entries.insert(at, entry);
+                        spread_over += 1;
+                    }
+                    _ => entries.push(entry),
+                }
+
                 continue;
             }
 
@@ -16817,15 +16829,216 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             // A getter with no annotation is what its body returns.
             if (ast.flags(property) & MKIND_MASK) >> MKIND_SHIFT == MKIND_GET {
-                let name_id = self.member_name(ast.field(property, NODE_A));
-                let name = self.builder.string_at(name_id).to_vec();
+                let handle = self.handle(property);
                 let returns = self.builder.type_field(method, TY_DATA1);
 
-                self.patch_getter(type_id, &name, returns);
+                self.patch_getter(type_id, handle, returns);
             }
         }
 
         type_id
+    }
+
+    /// Retypes the properties of an object literal that a spread written
+    /// after them may replace. One the spread does replace is a plain
+    /// property holding what the spread's value holds; one it may replace,
+    /// without that being certain, is left with no type.
+    fn spread_over(&mut self, entries: &mut [MemberEntry], spread: u32) {
+        for entry in entries.iter_mut() {
+            let name = self.builder.string_at(entry.name).to_vec();
+            let own = if (entry.flags & TMF_SETTER) != 0 {
+                TYPE_NONE
+            } else {
+                entry.type_id
+            };
+
+            if let Some(type_id) = self.spread_member(spread, &name, own, MEMBER_LOOKUP_DEPTH) {
+                entry.type_id = type_id;
+                entry.flags &= !(TMF_METHOD | TMF_GETTER | TMF_SETTER);
+            }
+        }
+    }
+
+    /// What a property of an object literal holds once a value has been
+    /// spread over it, by the checker's rules: a member the value always
+    /// has replaces the property, an optional one makes it either of the
+    /// two, and a primitive, `null`, or `undefined` has nothing to spread.
+    /// A union is spread constituent by constituent. `TYPE_NONE` when what
+    /// the property holds is not certain, and `None` when the spread leaves
+    /// the property alone.
+    fn spread_member(&mut self, spread: u32, name: &[u16], own: u32, depth: u32) -> Option<u32> {
+        if spread == TYPE_NONE || depth == 0 {
+            return Some(TYPE_NONE);
+        }
+
+        if spread == TYPE_ANY {
+            return Some(TYPE_ANY);
+        }
+
+        let type_id = self.aliased_type(spread);
+
+        if (self.builder.type_field(type_id, TY_FLAGS) & TYF_UNION) != 0 {
+            let mut parts: Vec<u32> = Vec::new();
+            let mut replaced = false;
+
+            for constituent in self.constituents(type_id) {
+                let part = self.spread_member(constituent, name, own, depth - 1);
+
+                replaced |= part.is_some();
+                parts.push(part.unwrap_or(own));
+            }
+
+            if !replaced {
+                return None;
+            }
+
+            return Some(if parts.contains(&TYPE_NONE) {
+                TYPE_NONE
+            } else {
+                self.union(&parts, 0)
+            });
+        }
+
+        let kind = self.typeof_kind(type_id, MEMBER_LOOKUP_DEPTH);
+
+        if kind != 0 && (kind & (TK_OBJECT | TK_FUNCTION)) == 0 {
+            // A string has its characters to spread, under their indexes.
+            return if kind == TK_STRING && index_of_name(name) != -1 {
+                Some(TYPE_NONE)
+            } else {
+                None
+            };
+        }
+
+        let record = self.record_of(type_id);
+
+        // What the library declares does not say which members are a
+        // value's own, and only those are spread: an array's `length` is
+        // not.
+        if record < TYPE_INTRINSIC_COUNT
+            || (self.builder.type_field(record, TY_SHAPE) & TYS_REFERENCE) != 0
+        {
+            return Some(TYPE_NONE);
+        }
+
+        let presence = self.presence(record, name, MEMBER_LOOKUP_DEPTH);
+
+        if presence == MEMBER_ABSENT {
+            return None;
+        }
+
+        if presence == MEMBER_UNKNOWN {
+            return Some(TYPE_NONE);
+        }
+
+        match self.carries(record, name, MEMBER_LOOKUP_DEPTH) {
+            MEMBER_REQUIRED => {}
+            MEMBER_ABSENT => return None,
+            _ => return Some(TYPE_NONE),
+        }
+
+        let found = self.member_type(type_id, name, MEMBER_LOOKUP_DEPTH);
+
+        if presence == MEMBER_REQUIRED || found == TYPE_ANY {
+            return Some(found);
+        }
+
+        // An optional member's `undefined` stands for its absence.
+        let named = self.aliased_type(found);
+        let present = self.without_undefined(named);
+
+        if present == TYPE_UNDEFINED {
+            return None;
+        }
+
+        Some(
+            if own == TYPE_NONE || !self.never_undefined(present, MEMBER_LOOKUP_DEPTH, false) {
+                TYPE_NONE
+            } else {
+                self.union(&[own, present], 0)
+            },
+        )
+    }
+
+    /// Whether a member is declared with `accessor`, which its flags do not
+    /// say: it reads as a field but lives on the prototype. The handle is
+    /// that of the node that declares it, 0 for none.
+    fn is_auto_accessor(&self, handle: u32) -> bool {
+        if handle == 0 {
+            return false;
+        }
+
+        let kind = self.ast.kind(self.ast.node_at_handle(handle));
+
+        kind == N_ACCESSOR_PROPERTY || kind == N_TS_ABSTRACT_ACCESSOR_PROPERTY
+    }
+
+    /// Whether spreading a value carries over a member its type has. A
+    /// class's methods and accessors are its prototype's and are left
+    /// behind. `MEMBER_REQUIRED` when it does, `MEMBER_ABSENT` when it does
+    /// not, or `MEMBER_UNKNOWN` — for a member with a setter, one that is
+    /// not public, and one no record of this file holds.
+    fn carries(&self, type_id: u32, name: &[u16], depth: u32) -> u32 {
+        let builder = &self.builder;
+        let record = self.record_of(type_id);
+
+        if record < TYPE_INTRINSIC_COUNT || depth == 0 {
+            return MEMBER_UNKNOWN;
+        }
+
+        let shape = builder.type_field(record, TY_SHAPE);
+
+        if (shape & (TYS_ANONYMOUS | TYS_CLASS | TYS_INTERFACE)) == 0 {
+            return MEMBER_UNKNOWN;
+        }
+
+        let name_id = builder.string_id(name);
+        let first = builder.type_field(record, TY_MEMBER_FIRST);
+        let count = builder.type_field(record, TY_MEMBER_COUNT);
+
+        for i in 0..count {
+            let flags = builder.member_field(first + i, TM_FLAGS);
+
+            if (flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) != 0
+                || i64::from(builder.member_field(first + i, TM_NAME)) != name_id
+            {
+                continue;
+            }
+
+            if (flags & (TMF_PRIVATE | TMF_PROTECTED)) != 0 {
+                return MEMBER_UNKNOWN;
+            }
+
+            if (shape & TYS_CLASS) != 0
+                && ((flags & (TMF_METHOD | TMF_GETTER | TMF_SETTER)) != 0
+                    || self.is_auto_accessor(builder.member_field(first + i, TM_NODE)))
+            {
+                return MEMBER_ABSENT;
+            }
+
+            return if (flags & TMF_SETTER) != 0 {
+                MEMBER_UNKNOWN
+            } else {
+                MEMBER_REQUIRED
+            };
+        }
+
+        if (shape & TYS_ANONYMOUS) != 0 {
+            return MEMBER_UNKNOWN;
+        }
+
+        // The first base to have it is the one `presence()` found it in.
+        let pool = builder.type_field(record, TY_DATA0);
+
+        for i in 0..builder.pool_count(pool) {
+            let base = builder.pool_item(pool, i);
+
+            if self.presence(base, name, depth - 1) != MEMBER_ABSENT {
+                return self.carries(base, name, depth - 1);
+            }
+        }
+
+        MEMBER_UNKNOWN
     }
 
     /// Types a unary operator by its fixed result.
@@ -20440,107 +20653,6 @@ fn bigint_literal_value(text: &[u16]) -> Option<(bool, Vec<u32>)> {
     }
 
     Some((negative && !limbs.is_empty(), limbs))
-}
-
-/// The value a number literal type's text spells, for telling two spellings
-/// of one number apart from two numbers. The text is a numeric literal token
-/// as written — separators, radix prefix, legacy octal and all — or one
-/// behind a `-`. Text that is not one literal is `NaN`, equal to nothing.
-///
-/// The radix forms are accumulated digit by digit, exactly as the
-/// TypeScript implementation does, so that a literal too long for a double
-/// rounds the same way in both.
-fn numeric_literal_value(text: &[u16]) -> f64 {
-    let mut at = 0;
-    let mut negative = false;
-
-    if text.first() == Some(&45) {
-        negative = true;
-        at = 1;
-
-        while at < text.len() && text[at] <= 32 {
-            at += 1;
-        }
-    }
-
-    // `_` separates digits and means nothing.
-    let digits: Vec<u16> = text[at..].iter().copied().filter(|&unit| unit != 95).collect();
-    let first = match digits.first() {
-        Some(&unit) => unit,
-        None => return f64::NAN,
-    };
-
-    // A literal starts with a digit or a `.`; anything else is not one.
-    if !((48..=57).contains(&first) || first == 46) {
-        return f64::NAN;
-    }
-
-    let mut radix: u16 = 0;
-    let mut from = 0;
-
-    if first == 48 && digits.len() > 1 {
-        let second = digits[1] | 32;
-
-        if second == 120 {
-            radix = 16;
-            from = 2;
-        } else if second == 111 {
-            radix = 8;
-            from = 2;
-        } else if second == 98 {
-            radix = 2;
-            from = 2;
-        } else {
-            // A leading zero makes a legacy octal literal when every digit
-            // after it is one — `010` is eight — and an ordinary decimal
-            // otherwise: `08`, `0.5`, `0e1`.
-            radix = 8;
-            from = 1;
-
-            if digits[1..].iter().any(|unit| !(48..=55).contains(unit)) {
-                radix = 0;
-            }
-        }
-    }
-
-    let value = if radix == 0 {
-        // The token is ASCII, and `f64`'s parser rounds a decimal the way
-        // `Number()` does. It also accepts spellings no token has, which
-        // the check on the first character has already ruled out.
-        let ascii: String = digits
-            .iter()
-            .map(|&unit| if unit < 128 { unit as u8 as char } else { '?' })
-            .collect();
-
-        ascii.parse::<f64>().unwrap_or(f64::NAN)
-    } else {
-        let mut value: f64 = 0.0;
-
-        for &unit in &digits[from..] {
-            let lower = unit | 32;
-            let digit = if (48..=57).contains(&unit) {
-                unit - 48
-            } else if (97..=102).contains(&lower) {
-                lower - 87
-            } else {
-                return f64::NAN;
-            };
-
-            if digit >= radix {
-                return f64::NAN;
-            }
-
-            value = value * f64::from(radix) + f64::from(digit);
-        }
-
-        value
-    };
-
-    if negative {
-        -value
-    } else {
-        value
-    }
 }
 
 /// Whether UTF-16 code units spell an ASCII name.

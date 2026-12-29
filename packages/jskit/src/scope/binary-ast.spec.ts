@@ -143,6 +143,25 @@ describe("BinaryAst", () => {
 		});
 	});
 
+	describe("enum members named by a literal that is no string", () => {
+		it.each([
+			["1", "1"],
+			["123", "123"],
+			["0x10", "16"],
+			["1_000", "1000"],
+			["1.50", "1.5"],
+			["0x200000000000011", "144115188075855900"],
+			["0x1_0000000000000800000000000001", "5.192296858534829e+33"],
+			["1000000000000000.25", "1000000000000000.2"],
+			["[true]", "true"],
+			["[null]", "null"],
+		])("reads %s as %s", (key, name) => {
+			const { ast, reader } = read(`enum E { ${key} }`);
+
+			expect(ast.literalString(find(reader, N_Literal))).toBe(name);
+		});
+	});
+
 	describe("directives", () => {
 		it("reads the directive a prologue statement states", () => {
 			const { ast, reader } = read('"use strict"; a;');

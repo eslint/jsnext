@@ -12,6 +12,8 @@ import {
 	DECL_KIND_NAMES,
 	DECL_MASK,
 	DECL_SHIFT,
+	LIT_NUMBER,
+	LIT_STRING,
 	MODULE_GLOBAL,
 	MODULE_KIND_MASK,
 	MODULE_KIND_SHIFT,
@@ -25,6 +27,7 @@ import {
 	T_ASSIGN,
 	type AstReader,
 } from "../parse/index.js";
+import { numericLiteralValue } from "../parse/internal.js";
 import { SLOT_B, SLOT_C, type AstAccess } from "./ast-access.js";
 
 /** No node ever has children this way, so one empty array is enough. */
@@ -154,11 +157,24 @@ export class BinaryAst implements AstAccess<number> {
 	}
 
 	/**
-	 * The string a literal denotes.
+	 * The string a literal denotes. An enum member may be named by a number —
+	 * `validate()` is what rejects it — and that denotes its value, spelled
+	 * the way the language spells one. A computed name may be any other
+	 * literal, which is read as it is written.
 	 * @param node The `Literal` node index.
 	 * @returns The string, with any escapes resolved.
 	 */
 	literalString(node: number): string {
+		const subtype = this.reader.field(node, NODE_A);
+
+		if (subtype !== LIT_STRING) {
+			const text = this.reader.text(node);
+
+			return subtype === LIT_NUMBER
+				? String(numericLiteralValue(text))
+				: text;
+		}
+
 		const raw = this.source.slice(
 			this.reader.start(node) + 1,
 			this.reader.end(node) - 1,

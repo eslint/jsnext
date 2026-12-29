@@ -308,9 +308,19 @@ impl<'a> Parser<'a> {
 
             self.next()?;
 
-            let constraint = self.parse_union_type()?;
+            // Whatever follows, the constraint itself cannot be a conditional
+            // type, so a constraint inside it keeps its `extends` even when a
+            // `?` comes next. `parse_type()` is the only way in here, and it
+            // restores the flag when this fails.
+            let outer_no_conditional_types = self.no_conditional_types;
 
-            if !self.no_conditional_types && self.at(T_QUESTION) {
+            self.no_conditional_types = true;
+
+            let constraint = self.parse_infer_constraint()?;
+
+            self.no_conditional_types = outer_no_conditional_types;
+
+            if !outer_no_conditional_types && self.at(T_QUESTION) {
                 self.writer.rewind(snapshot);
                 self.tokenizer.restore(&state);
             } else {
@@ -323,6 +333,24 @@ impl<'a> Parser<'a> {
         self.writer.set(node, NODE_A, finished);
 
         Ok(self.writer.finish(node, self.last_end()))
+    }
+
+    /// Parses the type after the `extends` of an `infer` type: a function
+    /// type, a constructor type, or a union type.
+    fn parse_infer_constraint(&mut self) -> PRes {
+        if self.at_constructor_type_start()? {
+            return self.parse_function_or_constructor_type();
+        }
+
+        if self.at_function_type_start()? {
+            let function_type = self.try_function_type()?;
+
+            if function_type != 0 {
+                return Ok(function_type);
+            }
+        }
+
+        self.parse_union_type()
     }
 
     /// Parses array and indexed access suffixes.

@@ -61,6 +61,7 @@ import {
 	NF_TYPE_ONLY,
 	NF_ASYNC,
 	NF_GENERATOR,
+	NF_INVALID_ESCAPE,
 	NF_METHOD,
 	NF_OPTIONAL,
 	NF_READONLY,
@@ -234,6 +235,7 @@ import {
 	T_void,
 	decodeEscapes,
 } from "../parse/index.js";
+import { numericLiteralValue } from "../parse/internal.js";
 import {
 	BinaryAst,
 	DEF_IMPORT_BINDING,
@@ -649,115 +651,6 @@ interface InterfaceMerge {
 
 	/** Whether a later declaration has added to `bases`. */
 	extended: boolean;
-}
-
-/**
- * The value a number literal type's text spells, for telling two spellings
- * of one number apart from two numbers. The text is a numeric literal token
- * as written — separators, radix prefix, legacy octal and all — or one
- * behind a `-`.
- *
- * The radix forms are accumulated digit by digit rather than handed to
- * `Number()`, so that the Rust implementation, which has no `Number()`,
- * rounds a literal too long for a double exactly the same way.
- * @param text The literal's source text.
- * @returns The value, or `NaN` — equal to nothing — for text that is not
- *      one literal, such as a `-` with a comment after it.
- */
-function numericLiteralValue(text: string): number {
-	let at = 0;
-	let negative = false;
-
-	if (text.charCodeAt(0) === 45) {
-		negative = true;
-		at = 1;
-
-		while (at < text.length && text.charCodeAt(at) <= 32) {
-			at++;
-		}
-	}
-
-	let digits = "";
-
-	for (; at < text.length; at++) {
-		const unit = text.charCodeAt(at);
-
-		// `_` separates digits and means nothing.
-		if (unit !== 95) {
-			digits += String.fromCharCode(unit);
-		}
-	}
-
-	const first = digits.charCodeAt(0);
-
-	// A literal starts with a digit or a `.`; anything else is not one.
-	if (!((first >= 48 && first <= 57) || first === 46)) {
-		return NaN;
-	}
-
-	let radix = 0;
-	let from = 0;
-
-	if (first === 48 && digits.length > 1) {
-		const second = digits.charCodeAt(1) | 32;
-
-		if (second === 120) {
-			radix = 16;
-			from = 2;
-		} else if (second === 111) {
-			radix = 8;
-			from = 2;
-		} else if (second === 98) {
-			radix = 2;
-			from = 2;
-		} else {
-			/*
-			 * A leading zero makes a legacy octal literal when every digit
-			 * after it is one — `010` is eight — and an ordinary decimal
-			 * otherwise: `08`, `0.5`, `0e1`.
-			 */
-			radix = 8;
-			from = 1;
-
-			for (let i = 1; i < digits.length; i++) {
-				const unit = digits.charCodeAt(i);
-
-				if (unit < 48 || unit > 55) {
-					radix = 0;
-					break;
-				}
-			}
-		}
-	}
-
-	let value: number;
-
-	if (radix === 0) {
-		value = Number(digits);
-	} else {
-		value = 0;
-
-		for (let i = from; i < digits.length; i++) {
-			const unit = digits.charCodeAt(i);
-			let digit: number;
-
-			if (unit >= 48 && unit <= 57) {
-				digit = unit - 48;
-			} else if ((unit | 32) >= 97 && (unit | 32) <= 102) {
-				digit = (unit | 32) - 87;
-			} else {
-				return NaN;
-			}
-
-			if (digit >= radix) {
-				return NaN;
-			}
-
-			value = value * radix + digit;
-		}
-	}
-
-	return negative ? -value : value;
 }
 
 /**
@@ -7115,7 +7008,8 @@ export class TypesWalker {
 	 * The type a template literal type denotes. One with no placeholder is
 	 * the string literal it spells. Any other is a record of its pattern:
 	 * the text parts around the placeholders, escapes resolved, and the
-	 * placeholders' types.
+	 * placeholders' types. One with a malformed escape spells nothing, and
+	 * is `string`.
 	 * @param node The `TSTemplateLiteralType` or `TemplateLiteral` node.
 	 * @returns The type ID.
 	 */
@@ -7134,6 +7028,10 @@ export class TypesWalker {
 
 		for (let i = 0; i < reader.listSize(quasis); i++) {
 			const quasi = reader.listItem(quasis, i);
+
+			if ((reader.flags(quasi) & NF_INVALID_ESCAPE) !== 0) {
+				return TYPE_STRING;
+			}
 
 			textIds.push(
 				builder.intern(
@@ -11966,7 +11864,8 @@ export class TypesWalker {
 
 			/*
 			 * A template is a string whatever it holds, and the string it
-			 * spells when every substitution folds.
+			 * spells when every substitution folds and no escape is
+			 * malformed.
 			 */
 			case N_TemplateLiteral: {
 				const quasis = reader.field(node, NODE_A);
@@ -11981,6 +11880,10 @@ export class TypesWalker {
 
 				for (let i = 0; i <= count; i++) {
 					const quasi = reader.listItem(quasis, i);
+
+					if ((reader.flags(quasi) & NF_INVALID_ESCAPE) !== 0) {
+						return FOLD_STRING;
+					}
 
 					text += decodeEscapes(
 						reader.source.slice(
@@ -13215,7 +13118,7 @@ export class TypesWalker {
 						) {
 							this.#patchGetter(
 								own,
-								this.#keyName(key),
+								this.#handle(node),
 								this.#builder.typeField(method, TY_DATA1),
 							);
 						}
@@ -13303,17 +13206,18 @@ export class TypesWalker {
 
 	/**
 	 * Gives a getter that states no type the type its body returns, which
-	 * is known once the expression pass has typed the body.
+	 * is known once the expression pass has typed the body. It is found by
+	 * where it is declared, since another getter of its name may have
+	 * replaced it.
 	 * @param owner The type ID the getter belongs to.
-	 * @param name The getter's name.
+	 * @param handle The handle of the node that declares the getter.
 	 * @param type The type ID to record, or `TYPE_NONE`.
 	 * @returns Nothing.
 	 */
-	#patchGetter(owner: number, name: string, type: number): void {
+	#patchGetter(owner: number, handle: number, type: number): void {
 		const builder = this.#builder;
-		const nameId = builder.stringId(name);
 
-		if (owner === TYPE_NONE || type === TYPE_NONE || nameId === -1) {
+		if (owner === TYPE_NONE || type === TYPE_NONE) {
 			return;
 		}
 
@@ -13322,7 +13226,7 @@ export class TypesWalker {
 
 		for (let i = 0; i < count; i++) {
 			if (
-				builder.memberField(first + i, TM_NAME) === nameId &&
+				builder.memberField(first + i, TM_NODE) === handle &&
 				builder.memberField(first + i, TM_TYPE) === TYPE_NONE &&
 				(builder.memberField(first + i, TM_FLAGS) & TMF_GETTER) !== 0
 			) {
@@ -19628,6 +19532,7 @@ export class TypesWalker {
 
 	/**
 	 * Types an array literal as `Array<union of its widened elements>`. A
+	 * hole contributes the `undefined` that reading it produces. A
 	 * spread contributes what iterating it yields — an array's element, a
 	 * tuple's elements, a string's characters — which is not a literal
 	 * written here and so is not widened.
@@ -19668,6 +19573,9 @@ export class TypesWalker {
 
 			if (element === 0) {
 				rows = null;
+
+				// Reading a hole produces `undefined`.
+				parts.push(TYPE_UNDEFINED);
 
 				if (positions !== null) {
 					positions.push(TYPE_NONE);
@@ -19768,6 +19676,11 @@ export class TypesWalker {
 	 * value's type as written, where it would otherwise be widened — unless
 	 * the value is a type assertion, whose type the program stated.
 	 *
+	 * A spread replaces the properties written before it that its value
+	 * has as well (`#spreadOver()`), and a property written after it
+	 * replaces what was there before the spread — except that a getter and
+	 * a setter the spread left alone still make one property.
+	 *
 	 * Inside a method of an object literal `this` is the literal — unless
 	 * something around the literal says what type it is to be, in which
 	 * case `this` is that type, which is the checker's to work out. So only
@@ -19799,12 +19712,19 @@ export class TypesWalker {
 		const waitingAt: number[] = [];
 		let inexact = false;
 
+		// How many of the entries were written before the last spread.
+		let spreadOver = 0;
+
 		for (let i = 0; i < size; i++) {
 			const property = reader.listItem(list, i);
 
 			if (reader.kind(property) !== N_Property) {
 				// A spread: whatever it adds is not in the member list.
-				this.#eachChild(property, child => this.#express(child));
+				this.#spreadOver(
+					entries,
+					this.#express(reader.field(property, NODE_A)),
+				);
+				spreadOver = entries.length;
 				inexact = true;
 				continue;
 			}
@@ -19838,17 +19758,48 @@ export class TypesWalker {
 
 			const name = this.#memberName(reader.field(property, NODE_A));
 
+			// The other half of an accessor pair, which this one completes.
+			const pairedWith =
+				methodKind === MKIND_GET
+					? TMF_SETTER
+					: methodKind === MKIND_SET
+						? TMF_GETTER
+						: 0;
+			let pairAt = -1;
+
+			// What was written before a spread gives way to this one.
+			for (let j = spreadOver - 1; j >= 0; j--) {
+				if (entries[j].name !== name) {
+					continue;
+				}
+
+				if ((entries[j].flags & pairedWith) !== 0) {
+					pairAt = j;
+				} else {
+					entries.splice(j, 1);
+					spreadOver--;
+					pairAt--;
+				}
+			}
+
 			if (methodKind === MKIND_GET || methodKind === MKIND_SET) {
 				// The value is a function expression, so it always typed.
-				entries.push(
-					this.#accessorEntry(
-						name,
-						valueType,
-						methodKind,
-						0,
-						property,
-					),
+				const entry = this.#accessorEntry(
+					name,
+					valueType,
+					methodKind,
+					0,
+					property,
 				);
+
+				// A pair reads as its getter, which therefore comes first.
+				if (methodKind === MKIND_GET && pairAt >= 0) {
+					entries.splice(pairAt, 0, entry);
+					spreadOver++;
+				} else {
+					entries.push(entry);
+				}
+
 				continue;
 			}
 
@@ -19893,15 +19844,247 @@ export class TypesWalker {
 			) {
 				this.#patchGetter(
 					type,
-					this.#builder.stringAt(
-						this.#memberName(reader.field(property, NODE_A)),
-					),
+					this.#handle(property),
 					this.#builder.typeField(method, TY_DATA1),
 				);
 			}
 		}
 
 		return type;
+	}
+
+	/**
+	 * Retypes the properties of an object literal that a spread written
+	 * after them may replace. One the spread does replace is a plain
+	 * property holding what the spread's value holds; one it may replace,
+	 * without that being certain, is left with no type.
+	 * @param entries The properties written before the spread, updated.
+	 * @param spread The spread expression's type ID.
+	 * @returns Nothing.
+	 */
+	#spreadOver(entries: MemberEntry[], spread: number): void {
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i];
+			const type = this.#spreadMember(
+				spread,
+				this.#builder.stringAt(entry.name),
+				(entry.flags & TMF_SETTER) !== 0 ? TYPE_NONE : entry.type,
+				MEMBER_LOOKUP_DEPTH,
+			);
+
+			if (type !== null) {
+				entry.type = type;
+				entry.flags &= ~(TMF_METHOD | TMF_GETTER | TMF_SETTER);
+			}
+		}
+	}
+
+	/**
+	 * What a property of an object literal holds once a value has been
+	 * spread over it, by the checker's rules: a member the value always
+	 * has replaces the property, an optional one makes it either of the
+	 * two, and a primitive, `null`, or `undefined` has nothing to spread.
+	 * A union is spread constituent by constituent.
+	 * @param spread The spread value's type ID.
+	 * @param name The property's name.
+	 * @param own The type the property has before the spread.
+	 * @param depth How many unions inside one another remain to follow.
+	 * @returns The type ID, `TYPE_NONE` when what the property holds is not
+	 *      certain, or `null` when the spread leaves the property alone.
+	 */
+	#spreadMember(
+		spread: number,
+		name: string,
+		own: number,
+		depth: number,
+	): number | null {
+		if (spread === TYPE_NONE || depth === 0) {
+			return TYPE_NONE;
+		}
+
+		if (spread === TYPE_ANY) {
+			return TYPE_ANY;
+		}
+
+		const builder = this.#builder;
+		const type = this.#aliasedType(spread);
+
+		if ((builder.typeField(type, TY_FLAGS) & TYF_UNION) !== 0) {
+			const spreads = this.#constituents(type);
+			const parts: number[] = [];
+			let replaced = false;
+
+			for (let i = 0; i < spreads.length; i++) {
+				const part = this.#spreadMember(
+					spreads[i],
+					name,
+					own,
+					depth - 1,
+				);
+
+				replaced ||= part !== null;
+				parts.push(part ?? own);
+			}
+
+			if (!replaced) {
+				return null;
+			}
+
+			return parts.includes(TYPE_NONE)
+				? TYPE_NONE
+				: this.#union(parts, 0);
+		}
+
+		const kind = this.#typeofKind(type, MEMBER_LOOKUP_DEPTH);
+
+		if (kind !== 0 && (kind & (TK_OBJECT | TK_FUNCTION)) === 0) {
+			// A string has its characters to spread, under their indexes.
+			return kind === TK_STRING && indexOfName(name) !== -1
+				? TYPE_NONE
+				: null;
+		}
+
+		const record = this.#recordOf(type);
+
+		/*
+		 * What the library declares does not say which members are a
+		 * value's own, and only those are spread: an array's `length` is
+		 * not.
+		 */
+		if (
+			record < TYPE_INTRINSIC_COUNT ||
+			(builder.typeField(record, TY_SHAPE) & TYS_REFERENCE) !== 0
+		) {
+			return TYPE_NONE;
+		}
+
+		const presence = this.#presence(record, name, MEMBER_LOOKUP_DEPTH);
+
+		if (presence === MEMBER_ABSENT) {
+			return null;
+		}
+
+		if (presence === MEMBER_UNKNOWN) {
+			return TYPE_NONE;
+		}
+
+		const carried = this.#carries(record, name, MEMBER_LOOKUP_DEPTH);
+
+		if (carried !== MEMBER_REQUIRED) {
+			return carried === MEMBER_ABSENT ? null : TYPE_NONE;
+		}
+
+		const found = this.#memberType(type, name, MEMBER_LOOKUP_DEPTH);
+
+		if (presence === MEMBER_REQUIRED || found === TYPE_ANY) {
+			return found;
+		}
+
+		// An optional member's `undefined` stands for its absence.
+		const present = this.#withoutUndefined(this.#aliasedType(found));
+
+		if (present === TYPE_UNDEFINED) {
+			return null;
+		}
+
+		return own === TYPE_NONE ||
+			!this.#neverUndefined(present, MEMBER_LOOKUP_DEPTH, false)
+			? TYPE_NONE
+			: this.#union([own, present], 0);
+	}
+
+	/**
+	 * Whether a member is declared with `accessor`, which its flags do not
+	 * say: it reads as a field but lives on the prototype.
+	 * @param handle The handle of the node that declares it, 0 for none.
+	 * @returns `true` when it is.
+	 */
+	#isAutoAccessor(handle: number): boolean {
+		if (handle === 0) {
+			return false;
+		}
+
+		const kind = this.#reader.kind(typeNodeAtHandle(this.#reader, handle));
+
+		return (
+			kind === N_AccessorProperty || kind === N_TSAbstractAccessorProperty
+		);
+	}
+
+	/**
+	 * Whether spreading a value carries over a member its type has. A
+	 * class's methods and accessors are its prototype's and are left
+	 * behind.
+	 * @param type The type ID: a record of this file, or a base it names.
+	 * @param name The member's name.
+	 * @param depth How many bases remain to follow.
+	 * @returns `MEMBER_REQUIRED` when it does, `MEMBER_ABSENT` when it does
+	 *      not, or `MEMBER_UNKNOWN` — for a member with a setter, one that
+	 *      is not public, and one no record of this file holds.
+	 */
+	#carries(type: number, name: string, depth: number): number {
+		const builder = this.#builder;
+		const record = this.#recordOf(type);
+
+		if (record < TYPE_INTRINSIC_COUNT || depth === 0) {
+			return MEMBER_UNKNOWN;
+		}
+
+		const shape = builder.typeField(record, TY_SHAPE);
+
+		if ((shape & (TYS_ANONYMOUS | TYS_CLASS | TYS_INTERFACE)) === 0) {
+			return MEMBER_UNKNOWN;
+		}
+
+		const nameId = builder.stringId(name);
+		const first = builder.typeField(record, TY_MEMBER_FIRST);
+		const count = builder.typeField(record, TY_MEMBER_COUNT);
+
+		for (let i = 0; i < count; i++) {
+			const flags = builder.memberField(first + i, TM_FLAGS);
+
+			if (
+				(flags & (TMF_INDEX_STRING | TMF_INDEX_NUMBER)) !== 0 ||
+				builder.memberField(first + i, TM_NAME) !== nameId
+			) {
+				continue;
+			}
+
+			if ((flags & (TMF_PRIVATE | TMF_PROTECTED)) !== 0) {
+				return MEMBER_UNKNOWN;
+			}
+
+			if (
+				(shape & TYS_CLASS) !== 0 &&
+				((flags & (TMF_METHOD | TMF_GETTER | TMF_SETTER)) !== 0 ||
+					this.#isAutoAccessor(
+						builder.memberField(first + i, TM_NODE),
+					))
+			) {
+				return MEMBER_ABSENT;
+			}
+
+			return (flags & TMF_SETTER) !== 0
+				? MEMBER_UNKNOWN
+				: MEMBER_REQUIRED;
+		}
+
+		if ((shape & TYS_ANONYMOUS) !== 0) {
+			return MEMBER_UNKNOWN;
+		}
+
+		// The first base to have it is the one `#presence()` found it in.
+		const pool = builder.typeField(record, TY_DATA0);
+
+		for (let i = 0; i < builder.poolCount(pool); i++) {
+			const base = builder.poolItem(pool, i);
+
+			if (this.#presence(base, name, depth - 1) !== MEMBER_ABSENT) {
+				return this.#carries(base, name, depth - 1);
+			}
+		}
+
+		return MEMBER_UNKNOWN;
 	}
 
 	/**

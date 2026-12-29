@@ -287,6 +287,21 @@ The rules are fixed and conservative. The ones worth knowing:
   binding whose widened initializer is purely nullish — `let x = null` — is
   an _evolving_ binding the checker types by its later assignments, which
   one pass cannot see, so it stays untyped.
+- **An object spread replaces what was written before it.** Each property
+  of the literal written before `...o` is retyped by what `o` is: a member
+  `o` always has gives the property its type, an optional one makes it
+  the union of the two, and one `o` certainly lacks leaves it as it was. A
+  union is spread constituent by constituent, and a primitive, `null`, or
+  `undefined` spreads nothing. A class's methods and accessors are its
+  prototype's and are not spread. Where `o` may have the member — it is
+  untyped, inexact, has an index signature, or is a library type, whose
+  declaration does not say which members are a value's own — the property
+  is left with no type. A property written after the spread keeps its own
+  type and replaces an earlier one of its name, except that a getter and a
+  setter the spread left alone still make a pair. What a spread adds is
+  still in no member list, so the literal is `TYS_INEXACT`.
+- **A hole in an array literal is `undefined`**: `[1, , 2]` is
+  `(number | undefined)[]`.
 - **`as const`** names no type: the assertion takes the type of the
   expression it wraps, and puts the object and array literals written
   directly under it — at any depth — in a const context. There an object
@@ -612,6 +627,8 @@ follow the checker's own exceptions — a template with a substitution
 that spells the empty string is `string`, and so is the template a
 tag is applied to. A `const`declared below the template is not read,
 which the checker does read; that one is`string` here.
+  A template with a malformed escape spells nothing, so it is a plain string
+  as well, and so is a template literal type with one.
 - **A template literal type** keeps its pattern: the text parts around
   its placeholders, escapes resolved, and the placeholders' types. One
   with no placeholder is the string literal it spells, and one pattern

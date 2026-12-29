@@ -1944,6 +1944,23 @@ enum Ar { A = 1 << 4, B = 16, C = 0x10, D = 2 ** 4, E = 32 >> 1, F = -16 >>> 28,
 		expect(unit("Tp", prelude).slice(1)).toEqual(["Tp.A", "Tp.C", "Tp.E"]);
 	});
 
+	it("types a template with a malformed escape as a string", () => {
+		for (const escape of ["\\u{110000}", "\\u{r}", "\\xg"]) {
+			const fixture = typesOf(
+				`const a = \`${escape}\`; type T = \`${escape}\`; tag\`${escape}\`;`,
+			);
+
+			expect(
+				fixture.queries.getTypeId(nodeOf(fixture, "TemplateLiteral")),
+			).toBe(TYPE_STRING);
+
+			// The type is read by a path of its own.
+			expect(
+				fixture.queries.getTypeId(nodeOf(fixture, "TSLiteralType")),
+			).toBe(TYPE_STRING);
+		}
+	});
+
 	it("folds a template whose substitutions fold", () => {
 		const prelude =
 			'const s = "s"; enum St { A = `x${s}`, B = "xs", C = `n${1 + 1}${St.A}`, D = "n2xs", E = `${""}`, F = "" } ';
