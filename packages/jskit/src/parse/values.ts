@@ -206,9 +206,8 @@ export function decodeNumber(raw: string): number {
  * as written — separators, radix prefix, legacy octal and all — or one
  * behind a `-`.
  *
- * The radix forms are accumulated digit by digit rather than handed to
- * `Number()`, so that the Rust implementation, which has no `Number()`,
- * rounds a literal too long for a double exactly the same way.
+ * A literal too long for a double is rounded once, from all of its digits,
+ * as the language does.
  * @param text The literal's source text.
  * @returns The value, or `NaN` — equal to nothing — for text that is not
  *      one literal, such as a `-` with a comment after it.
@@ -284,8 +283,6 @@ export function numericLiteralValue(text: string): number {
 	if (radix === 0) {
 		value = Number(digits);
 	} else {
-		value = 0;
-
 		for (let i = from; i < digits.length; i++) {
 			const unit = digits.charCodeAt(i);
 			let digit: number;
@@ -301,9 +298,10 @@ export function numericLiteralValue(text: string): number {
 			if (digit >= radix) {
 				return NaN;
 			}
-
-			value = value * radix + digit;
 		}
+
+		// Exact for a power of two: every digit counts toward the rounding.
+		value = parseInt(digits.slice(from), radix);
 	}
 
 	return negative ? -value : value;

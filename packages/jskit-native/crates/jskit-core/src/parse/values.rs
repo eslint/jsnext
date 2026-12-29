@@ -234,7 +234,14 @@ pub fn numeric_literal_value(text: &[u16]) -> f64 {
 
         ascii.parse::<f64>().unwrap_or(f64::NAN)
     } else {
-        let mut value: f64 = 0.0;
+        // Every radix here is a power of two, so each digit is a run of
+        // bits. The leading 61 or more are kept as they are, and whether any
+        // bit after them is set goes in the lowest one, which leaves a single
+        // rounding, to the nearest double, for the conversion.
+        let bits = radix.trailing_zeros();
+        let mut mantissa: u64 = 0;
+        let mut dropped: i32 = 0;
+        let mut rest = false;
 
         for &unit in &digits[from..] {
             let lower = unit | 32;
@@ -250,10 +257,16 @@ pub fn numeric_literal_value(text: &[u16]) -> f64 {
                 return f64::NAN;
             }
 
-            value = value * f64::from(radix) + f64::from(digit);
+            if mantissa >> (64 - bits) == 0 {
+                mantissa = (mantissa << bits) | u64::from(digit);
+            } else {
+                dropped = dropped.saturating_add(bits as i32);
+                rest |= digit != 0;
+            }
         }
 
-        value
+        // Past 1024 the result is infinite whatever the exponent.
+        (mantissa | u64::from(rest)) as f64 * 2f64.powi(dropped.min(1024))
     };
 
     if negative {
@@ -275,8 +288,22 @@ pub fn number_text(value: f64) -> String {
         return String::from(if value < 0.0 { "-Infinity" } else { "Infinity" });
     }
 
-    // `{:e}` writes those same shortest digits, as `d.ddde±x`.
-    let scientific = format!("{:e}", value.abs());
+    // `{:e}` writes that many digits, as `d.ddde±x`, but where two choices
+    // for the last one are equally close it takes the higher, and the
+    // language's engines take the even one, as an exact precision does.
+    let magnitude = value.abs();
+    let shortest = format!("{:e}", magnitude);
+    let precision = shortest
+        .split_once('e')
+        .map_or(0, |(mantissa, _)| mantissa.len().saturating_sub(2));
+    let nearest = format!("{:.*e}", precision, magnitude);
+
+    // Beside a power of two the nearest may belong to the next number down.
+    let scientific = if nearest.parse() == Ok(magnitude) {
+        nearest
+    } else {
+        shortest
+    };
     let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
     let digits: String = mantissa.chars().filter(|&unit| unit != '.').collect();
     let count = digits.len() as i32;

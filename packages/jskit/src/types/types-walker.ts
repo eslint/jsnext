@@ -19677,7 +19677,8 @@ export class TypesWalker {
 	 *
 	 * A spread replaces the properties written before it that its value
 	 * has as well (`#spreadOver()`), and a property written after it
-	 * replaces what was there before the spread.
+	 * replaces what was there before the spread — except that a getter and
+	 * a setter the spread left alone still make one property.
 	 *
 	 * Inside a method of an object literal `this` is the literal — unless
 	 * something around the literal says what type it is to be, in which
@@ -19756,25 +19757,48 @@ export class TypesWalker {
 
 			const name = this.#memberName(reader.field(property, NODE_A));
 
+			// The other half of an accessor pair, which this one completes.
+			const pairedWith =
+				methodKind === MKIND_GET
+					? TMF_SETTER
+					: methodKind === MKIND_SET
+						? TMF_GETTER
+						: 0;
+			let pairAt = -1;
+
 			// What was written before a spread gives way to this one.
 			for (let j = spreadOver - 1; j >= 0; j--) {
-				if (entries[j].name === name) {
+				if (entries[j].name !== name) {
+					continue;
+				}
+
+				if ((entries[j].flags & pairedWith) !== 0) {
+					pairAt = j;
+				} else {
 					entries.splice(j, 1);
 					spreadOver--;
+					pairAt--;
 				}
 			}
 
 			if (methodKind === MKIND_GET || methodKind === MKIND_SET) {
 				// The value is a function expression, so it always typed.
-				entries.push(
-					this.#accessorEntry(
-						name,
-						valueType,
-						methodKind,
-						0,
-						property,
-					),
+				const entry = this.#accessorEntry(
+					name,
+					valueType,
+					methodKind,
+					0,
+					property,
 				);
+
+				// A pair reads as its getter, which therefore comes first.
+				if (methodKind === MKIND_GET && pairAt >= 0) {
+					entries.splice(pairAt, 0, entry);
+					spreadOver++;
+				} else {
+					entries.push(entry);
+				}
+
 				continue;
 			}
 
@@ -19971,6 +19995,24 @@ export class TypesWalker {
 	}
 
 	/**
+	 * Whether a member is declared with `accessor`, which its flags do not
+	 * say: it reads as a field but lives on the prototype.
+	 * @param handle The handle of the node that declares it, 0 for none.
+	 * @returns `true` when it is.
+	 */
+	#isAutoAccessor(handle: number): boolean {
+		if (handle === 0) {
+			return false;
+		}
+
+		const kind = this.#reader.kind(typeNodeAtHandle(this.#reader, handle));
+
+		return (
+			kind === N_AccessorProperty || kind === N_TSAbstractAccessorProperty
+		);
+	}
+
+	/**
 	 * Whether spreading a value carries over a member its type has. A
 	 * class's methods and accessors are its prototype's and are left
 	 * behind.
@@ -20015,7 +20057,10 @@ export class TypesWalker {
 
 			if (
 				(shape & TYS_CLASS) !== 0 &&
-				(flags & (TMF_METHOD | TMF_GETTER | TMF_SETTER)) !== 0
+				((flags & (TMF_METHOD | TMF_GETTER | TMF_SETTER)) !== 0 ||
+					this.#isAutoAccessor(
+						builder.memberField(first + i, TM_NODE),
+					))
 			) {
 				return MEMBER_ABSENT;
 			}

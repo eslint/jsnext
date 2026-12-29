@@ -257,6 +257,8 @@ if (binding === null) {
 	for (const code of [
 		"enum E { 1 }",
 		"enum E { 12, 123, 0x10, 1_000, 1.50, 1e21, 1e-7, .5 }",
+		// Rounded once, from every digit, and printed with the even last digit.
+		"enum E { 0x200000000000011, 0x20000000000001000000000001, 0b1111, 1000000000000000.25, 5e-324, 9007199254740993 }",
 		"enum E { [1], [true], [null], [10n], ['a'], 'b', '\\x63' }",
 	]) {
 		test(`analyze parity: enum members named by literals: ${code}`, () => {
@@ -274,6 +276,25 @@ if (binding === null) {
 			"new DataView(new ArrayBuffer(1));",
 			"new Set(new ArrayBuffer(1)); new Map(new Date());",
 			"import DataView from './_DataView.js'; new DataView(new ArrayBuffer(1));",
+		]) {
+			const parsed = jskit.parse(code);
+			const scope = jskit.analyze(parsed);
+
+			assertParity(() => jskit.inferTypes(parsed, scope));
+		}
+	});
+
+	test("inferTypes parity: accessors around an object spread", () => {
+		const get = "get a(): number { return 1; }";
+		const set = "set a(v: string | number) {}";
+
+		for (const code of [
+			`({ ${get}, ...{}, ${set} }).a;`,
+			`({ ${set}, ...{}, ${get} }).a;`,
+			`({ a: "x", ${set}, ...{}, ${get}, ...{}, a: 1 }).a;`,
+			`({ ${get}, ...{ a: true }, ${set} }).a;`,
+			"class C { accessor a = 1; } ({ a: 'x', ...new C() }).a;",
+			"class C { accessor a = 1; } class D extends C {} ({ a: 'x', ...new D() }).a;",
 		]) {
 			const parsed = jskit.parse(code);
 			const scope = jskit.analyze(parsed);

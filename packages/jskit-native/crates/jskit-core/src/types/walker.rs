@@ -16686,7 +16686,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     ///
     /// A spread replaces the properties written before it that its value
     /// has as well (`spread_over()`), and a property written after it
-    /// replaces what was there before the spread.
+    /// replaces what was there before the spread — except that a getter and
+    /// a setter the spread left alone still make one property.
     ///
     /// Inside a method of an object literal `this` is the literal — unless
     /// something around the literal says what type it is to be, in which
@@ -16750,17 +16751,42 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
             };
             let name = self.member_name(ast.field(property, NODE_A));
 
+            // The other half of an accessor pair, which this one completes.
+            let paired_with = match method_kind {
+                MKIND_GET => TMF_SETTER,
+                MKIND_SET => TMF_GETTER,
+                _ => 0,
+            };
+            let mut pair_at = None;
+
             // What was written before a spread gives way to this one.
             for j in (0..spread_over).rev() {
-                if entries[j].name == name {
+                if entries[j].name != name {
+                    continue;
+                }
+
+                if (entries[j].flags & paired_with) != 0 {
+                    pair_at = Some(j);
+                } else {
                     entries.remove(j);
                     spread_over -= 1;
+                    pair_at = pair_at.map(|at| at - 1);
                 }
             }
 
             if method_kind == MKIND_GET || method_kind == MKIND_SET {
                 // The value is a function expression, so it always typed.
-                entries.push(self.accessor_entry(name, value_type, method_kind, 0, property));
+                let entry = self.accessor_entry(name, value_type, method_kind, 0, property);
+
+                // A pair reads as its getter, which therefore comes first.
+                match pair_at {
+                    Some(at) if method_kind == MKIND_GET => {
+                        entries.insert(at, entry);
+                        spread_over += 1;
+                    }
+                    _ => entries.push(entry),
+                }
+
                 continue;
             }
 
@@ -16935,6 +16961,19 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         )
     }
 
+    /// Whether a member is declared with `accessor`, which its flags do not
+    /// say: it reads as a field but lives on the prototype. The handle is
+    /// that of the node that declares it, 0 for none.
+    fn is_auto_accessor(&self, handle: u32) -> bool {
+        if handle == 0 {
+            return false;
+        }
+
+        let kind = self.ast.kind(self.ast.node_at_handle(handle));
+
+        kind == N_ACCESSOR_PROPERTY || kind == N_TS_ABSTRACT_ACCESSOR_PROPERTY
+    }
+
     /// Whether spreading a value carries over a member its type has. A
     /// class's methods and accessors are its prototype's and are left
     /// behind. `MEMBER_REQUIRED` when it does, `MEMBER_ABSENT` when it does
@@ -16971,7 +17010,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 return MEMBER_UNKNOWN;
             }
 
-            if (shape & TYS_CLASS) != 0 && (flags & (TMF_METHOD | TMF_GETTER | TMF_SETTER)) != 0 {
+            if (shape & TYS_CLASS) != 0
+                && ((flags & (TMF_METHOD | TMF_GETTER | TMF_SETTER)) != 0
+                    || self.is_auto_accessor(builder.member_field(first + i, TM_NODE)))
+            {
                 return MEMBER_ABSENT;
             }
 

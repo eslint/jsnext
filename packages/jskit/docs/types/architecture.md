@@ -297,8 +297,9 @@ The rules are fixed and conservative. The ones worth knowing:
   untyped, inexact, has an index signature, or is a library type, whose
   declaration does not say which members are a value's own — the property
   is left with no type. A property written after the spread keeps its own
-  type and replaces an earlier one of its name. What a spread adds is still
-  in no member list, so the literal is `TYS_INEXACT`.
+  type and replaces an earlier one of its name, except that a getter and a
+  setter the spread left alone still make a pair. What a spread adds is
+  still in no member list, so the literal is `TYS_INEXACT`.
 - **A hole in an array literal is `undefined`**: `[1, , 2]` is
   `(number | undefined)[]`.
 - **`as const`** names no type: the assertion takes the type of the

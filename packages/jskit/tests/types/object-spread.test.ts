@@ -190,6 +190,46 @@ describe("a property written after an object spread", () => {
 	});
 });
 
+describe("an accessor pair on both sides of an object spread", () => {
+	const get = "get a(): number { return 1; }";
+	const set = "set a(v: string | number) {}";
+
+	it("stays a pair when the spread leaves it alone", () => {
+		expect(read(`({ ${get}, ...{}, ${set} }).a;`)).toBe("number");
+		expect(read(`({ ${set}, ...{}, ${get} }).a;`)).toBe("number");
+		expect(read(`({ ${get}, ...{ b: 1 }, ${set} }).a;`)).toBe("number");
+	});
+
+	it("is broken by a spread that replaces the first half", () => {
+		// The getter is gone, whatever the checker says.
+		expect(read(`({ ${get}, ...{ a: true }, ${set} }).a;`)).toBe(
+			"string | number",
+		);
+	});
+
+	it("gives way to another accessor of the same kind", () => {
+		expect(
+			read(`({ ${get}, ...{}, get a(): string { return ""; } }).a;`),
+		).toBe("string");
+	});
+});
+
+describe("an auto-accessor of a spread class instance", () => {
+	it("is the prototype's and is left behind", () => {
+		expect(over("C", "class C { accessor a = 1; }")).toBe("string");
+		expect(
+			over("D", "class C { accessor a = 1; } class D extends C {}"),
+		).toBe("string");
+		expect(
+			over("C", "abstract class C { abstract accessor a: number; }"),
+		).toBe("string");
+	});
+
+	it("does not keep a field from being carried over", () => {
+		expect(over("C", "class C { accessor b = 1; a = 1; }")).toBe("number");
+	});
+});
+
 describe("a hole in an array literal", () => {
 	it("adds undefined to the element type", () => {
 		const cases = [

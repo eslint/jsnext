@@ -1953,6 +1953,11 @@ enum Ar { A = 1 << 4, B = 16, C = 0x10, D = 2 ** 4, E = 32 >> 1, F = -16 >>> 28,
 			expect(
 				fixture.queries.getTypeId(nodeOf(fixture, "TemplateLiteral")),
 			).toBe(TYPE_STRING);
+
+			// The type is read by a path of its own.
+			expect(
+				fixture.queries.getTypeId(nodeOf(fixture, "TSLiteralType")),
+			).toBe(TYPE_STRING);
 		}
 	});
 
