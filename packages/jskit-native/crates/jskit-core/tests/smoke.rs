@@ -30,7 +30,7 @@ fn parses_analyzes_and_graphs() {
 
     assert_eq!(flow_words[0], 0x4746434a, "flow magic");
 
-    let types = infer_types(&parse_words, &source, &scope_words);
+    let types = infer_types(&parse_words, &source, &scope_words, true, &[]);
     let type_words = words_of(&types);
 
     assert_eq!(type_words[0], 0x5954534a, "type magic");

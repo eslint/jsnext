@@ -465,5 +465,15 @@
  "import defer * as ns from \"./m.js\";\nexport const v = ns.value;",
  "import defer * as ns from \"./m.json\" with { type: \"json\" };",
  "import defer from \"./m.js\";\nimport defer2, * as all from \"./n.js\";",
- "const lazy = import.defer(\"./m.js\");\nconst withOptions = import.defer(\"./m.json\", { with: { type: \"json\" } });"
+ "const lazy = import.defer(\"./m.js\");\nconst withOptions = import.defer(\"./m.json\", { with: { type: \"json\" } });",
+ "i<f>>>0;",
+ "i<(f|0)>>>0;",
+ "a<b>=c;",
+ "a<b<c>>>d;",
+ "a.b<c>>>d;",
+ "a?.b<c>>>d;",
+ "new a<b>>>c;",
+ "new a<b>=c;",
+ "a<b<c>>(d);",
+ "a<b> = c;"
 ]
