@@ -11095,10 +11095,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                         if (flags & NF_COMPUTED) == 0
                             && (flags & MKIND_MASK) >> MKIND_SHIFT == MKIND_GET
                         {
-                            let name = self.key_name(key);
+                            let handle = self.handle(node);
                             let returns = self.builder.type_field(method, TY_DATA1);
 
-                            self.patch_getter(own, &name, returns);
+                            self.patch_getter(own, handle, returns);
                         }
                     } else {
                         let outer = self.this_type;
@@ -11180,11 +11180,11 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     }
 
     /// Gives a getter that states no type the type its body returns, which
-    /// is known once the expression pass has typed the body.
-    fn patch_getter(&mut self, owner: u32, name: &[u16], type_id: u32) {
-        let name_id = self.builder.string_id(name);
-
-        if owner == TYPE_NONE || type_id == TYPE_NONE || name_id == -1 {
+    /// is known once the expression pass has typed the body. It is found by
+    /// where it is declared, since another getter of its name may have
+    /// replaced it.
+    fn patch_getter(&mut self, owner: u32, handle: u32, type_id: u32) {
+        if owner == TYPE_NONE || type_id == TYPE_NONE {
             return;
         }
 
@@ -11192,7 +11192,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let count = self.builder.type_field(owner, TY_MEMBER_COUNT);
 
         for i in 0..count {
-            if i64::from(self.builder.member_field(first + i, TM_NAME)) == name_id
+            if self.builder.member_field(first + i, TM_NODE) == handle
                 && self.builder.member_field(first + i, TM_TYPE) == TYPE_NONE
                 && (self.builder.member_field(first + i, TM_FLAGS) & TMF_GETTER) != 0
             {
@@ -16829,11 +16829,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
             // A getter with no annotation is what its body returns.
             if (ast.flags(property) & MKIND_MASK) >> MKIND_SHIFT == MKIND_GET {
-                let name_id = self.member_name(ast.field(property, NODE_A));
-                let name = self.builder.string_at(name_id).to_vec();
+                let handle = self.handle(property);
                 let returns = self.builder.type_field(method, TY_DATA1);
 
-                self.patch_getter(type_id, &name, returns);
+                self.patch_getter(type_id, handle, returns);
             }
         }
 

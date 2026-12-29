@@ -293,6 +293,8 @@ if (binding === null) {
 			`({ ${set}, ...{}, ${get} }).a;`,
 			`({ a: "x", ${set}, ...{}, ${get}, ...{}, a: 1 }).a;`,
 			`({ ${get}, ...{ a: true }, ${set} }).a;`,
+			`const o = { get a() { return this.b; }, b: "x", ...{ b: 1 }, get a() { return "z"; } }; o.a;`,
+			`const o = { get a() { return 1; }, ...{}, set a(v) {}, ...{}, get a() { return "z"; } }; o.a;`,
 			"class C { accessor a = 1; } ({ a: 'x', ...new C() }).a;",
 			"class C { accessor a = 1; } class D extends C {} ({ a: 'x', ...new D() }).a;",
 		]) {

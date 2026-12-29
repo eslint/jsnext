@@ -13118,7 +13118,7 @@ export class TypesWalker {
 						) {
 							this.#patchGetter(
 								own,
-								this.#keyName(key),
+								this.#handle(node),
 								this.#builder.typeField(method, TY_DATA1),
 							);
 						}
@@ -13206,17 +13206,18 @@ export class TypesWalker {
 
 	/**
 	 * Gives a getter that states no type the type its body returns, which
-	 * is known once the expression pass has typed the body.
+	 * is known once the expression pass has typed the body. It is found by
+	 * where it is declared, since another getter of its name may have
+	 * replaced it.
 	 * @param owner The type ID the getter belongs to.
-	 * @param name The getter's name.
+	 * @param handle The handle of the node that declares the getter.
 	 * @param type The type ID to record, or `TYPE_NONE`.
 	 * @returns Nothing.
 	 */
-	#patchGetter(owner: number, name: string, type: number): void {
+	#patchGetter(owner: number, handle: number, type: number): void {
 		const builder = this.#builder;
-		const nameId = builder.stringId(name);
 
-		if (owner === TYPE_NONE || type === TYPE_NONE || nameId === -1) {
+		if (owner === TYPE_NONE || type === TYPE_NONE) {
 			return;
 		}
 
@@ -13225,7 +13226,7 @@ export class TypesWalker {
 
 		for (let i = 0; i < count; i++) {
 			if (
-				builder.memberField(first + i, TM_NAME) === nameId &&
+				builder.memberField(first + i, TM_NODE) === handle &&
 				builder.memberField(first + i, TM_TYPE) === TYPE_NONE &&
 				(builder.memberField(first + i, TM_FLAGS) & TMF_GETTER) !== 0
 			) {
@@ -19843,9 +19844,7 @@ export class TypesWalker {
 			) {
 				this.#patchGetter(
 					type,
-					this.#builder.stringAt(
-						this.#memberName(reader.field(property, NODE_A)),
-					),
+					this.#handle(property),
 					this.#builder.typeField(method, TY_DATA1),
 				);
 			}

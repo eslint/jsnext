@@ -212,6 +212,27 @@ describe("an accessor pair on both sides of an object spread", () => {
 			read(`({ ${get}, ...{}, get a(): string { return ""; } }).a;`),
 		).toBe("string");
 	});
+
+	it("is not typed by the body of a getter that was replaced", () => {
+		const typeOfRead = (code: string): string => {
+			const fixture = typesOf(code);
+
+			return fixture.queries.typeToString(
+				nodeOf(fixture, "ExpressionStatement") - 1,
+			);
+		};
+
+		expect(
+			typeOfRead(
+				`const o = { get a() { return this.b; }, b: "x", ...{ b: 1 }, get a() { return "z"; } }; o.a;`,
+			),
+		).toBe("string");
+		expect(
+			typeOfRead(
+				`const o = { get a() { return 1; }, ...{}, set a(v) {}, ...{}, get a() { return "z"; } }; o.a;`,
+			),
+		).toBe("string");
+	});
 });
 
 describe("an auto-accessor of a spread class instance", () => {
