@@ -345,10 +345,17 @@ async function sample(project, configName, parserId, nodeOptions = []) {
  * @param configName The name of the rule set.
  * @param parserId Which parser to use, `CURRENT` or `JSKIT`.
  * @returns The milliseconds spent in each section, keyed by name.
- * @throws {Error} When the process fails.
+ * @throws {Error} When the process fails, or leaves no profile behind.
  */
 async function profile(project, configName, parserId) {
 	const name = `${project.name}-${configName}-${parserId}.cpuprofile`;
+	const file = join(PROFILES, name);
+
+	/*
+	 * Node.js exits normally even when it cannot write a profile, so one left
+	 * by an earlier run would be read in place of the missing one.
+	 */
+	rmSync(file, { force: true });
 
 	await sample(project, configName, parserId, [
 		"--cpu-prof",
@@ -356,7 +363,7 @@ async function profile(project, configName, parserId) {
 		`--cpu-prof-name=${name}`,
 	]);
 
-	return readProfile(join(PROFILES, name)).milliseconds;
+	return readProfile(file).milliseconds;
 }
 
 //-----------------------------------------------------------------------------
