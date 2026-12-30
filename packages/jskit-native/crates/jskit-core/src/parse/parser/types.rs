@@ -1116,9 +1116,10 @@ impl<'a> Parser<'a> {
         let mut scan = || -> PRes<u32> {
             let mut depth = 0i32;
 
-            // The depth of the innermost open statement head, or `0`.
-            let mut head_depth = 0i32;
+            // The depths of the open statement heads, innermost last.
+            let mut heads: Vec<i32> = Vec::new();
             let mut closed_head = false;
+            let mut for_await = false;
             let mut postfix_not = false;
 
             loop {
@@ -1138,18 +1139,19 @@ impl<'a> Parser<'a> {
                             || previous == T_FOR
                             || previous == T_WHILE
                             || previous == T_WITH
+                            || (previous == T_AWAIT && for_await)
                         {
-                            head_depth = depth;
+                            heads.push(depth);
                         }
                     }
                 } else if kind == T_PAREN_CLOSE
                     || kind == T_BRACKET_CLOSE
                     || kind == T_BRACE_CLOSE
                 {
-                    closed_head = depth == head_depth;
+                    closed_head = heads.last() == Some(&depth);
 
                     if closed_head {
-                        head_depth = 0;
+                        heads.pop();
                     }
 
                     depth -= 1;
@@ -1158,6 +1160,8 @@ impl<'a> Parser<'a> {
                         self.next()?;
                         break;
                     }
+                } else if kind == T_AWAIT {
+                    for_await = self.tokenizer.prev_kind == T_FOR;
                 } else if kind == T_NOT {
                     let previous = self.tokenizer.prev_kind;
 

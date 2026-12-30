@@ -115,6 +115,7 @@ import {
 	T_any,
 	T_as,
 	T_asserts,
+	T_await,
 	T_bigint,
 	T_boolean,
 	T_const,
@@ -1437,9 +1438,10 @@ export abstract class TypeParser extends ParserBase {
 		try {
 			let depth = 0;
 
-			// The depth of the innermost open statement head, or `0`.
-			let headDepth = 0;
+			// The depths of the open statement heads, innermost last.
+			const heads: number[] = [];
 			let closedHead = false;
+			let forAwait = false;
 			let postfixNot = false;
 
 			for (;;) {
@@ -1463,9 +1465,10 @@ export abstract class TypeParser extends ParserBase {
 							previous === T_if ||
 							previous === T_for ||
 							previous === T_while ||
-							previous === T_with
+							previous === T_with ||
+							(previous === T_await && forAwait)
 						) {
-							headDepth = depth;
+							heads.push(depth);
 						}
 					}
 				} else if (
@@ -1473,10 +1476,11 @@ export abstract class TypeParser extends ParserBase {
 					kind === T_BRACKET_CLOSE ||
 					kind === T_BRACE_CLOSE
 				) {
-					closedHead = depth === headDepth;
+					closedHead =
+						heads.length > 0 && heads[heads.length - 1] === depth;
 
 					if (closedHead) {
-						headDepth = 0;
+						heads.pop();
 					}
 
 					depth--;
@@ -1485,6 +1489,8 @@ export abstract class TypeParser extends ParserBase {
 						this.next();
 						break;
 					}
+				} else if (kind === T_await) {
+					forAwait = this.tokenizer.prevKind === T_for;
 				} else if (kind === T_NOT) {
 					const previous = this.tokenizer.prevKind;
 
