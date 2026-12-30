@@ -53,6 +53,7 @@
     "test:conformance:typescript": "npm run build && node scripts/parse/conformance-ts-negative.mjs",
     "test:coverage": "vitest run --coverage",
     "test:performance": "npm run build && node benchmarks/parse/benchmark.js && node benchmarks/scope/benchmark.js",
+    "test:performance:eslint": "npm run build && node benchmarks/eslint/benchmark.js",
     "test:watch": "vitest"
   },
   "keywords": [

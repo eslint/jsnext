@@ -7,6 +7,9 @@ package-lock.json
 # repository. `eslint.config.js` ignores it for the same reason.
 test262/
 
+# Other people's repositories, cloned by the end-to-end ESLint benchmark.
+.benchmark-projects/
+
 # Source strings quoted exactly as a reference parser tests them. Reformatting
 # one changes what is being tested.
 packages/jskit/tests/parse/fixtures/

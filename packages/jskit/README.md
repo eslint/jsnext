@@ -210,6 +210,7 @@ recording what it was built to do.
 npm test                  # vitest: unit tests in src/, integration tests in tests/
 npm run test:conformance  # differential tests against every reference implementation
 npm run test:performance  # performance comparisons
+npm run test:performance:eslint  # ESLint end to end, over whole codebases
 npm run test:watch        # vitest in watch mode
 npm run lint:types        # tsc --noEmit
 npm run build             # esbuild bundle + .d.ts files

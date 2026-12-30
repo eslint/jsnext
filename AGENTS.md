@@ -228,6 +228,7 @@ npm run test:coverage     # the same run, with a coverage report and its gate
 npm run test:affected -- <area>...   # only the tests those areas can break
 npm run test:conformance  # differential tests against every reference implementation
 npm run test:performance  # performance comparisons
+npm run test:performance:eslint --workspace=@eslint/jskit  # ESLint end to end
 npm run lint              # eslint and tsc: every static check there is
 npm run lint:fix          # the same, applying what is fixable
 npm run lint:js+ts        # the eslint half, which builds the parser first
@@ -837,6 +838,44 @@ that two charts of different runs can be laid over each other.
 
 The scope analyzer's benchmark is unrelated and still measures its contenders in
 one process.
+
+### ESLint, end to end
+
+`npm run test:performance:eslint --workspace=@eslint/jskit` lints whole
+codebases with `eslintParser` and with the parser each would use today —
+`espree` for a JavaScript project, `@typescript-eslint/parser` for a TypeScript
+one — under no rules, `js/recommended`, and either `js/all` or the
+`typescript-eslint` recommended rules, none of which is type-aware. It is the
+benchmark that says what a faster parser is worth to somebody running ESLint.
+
+```bash
+npm run test:performance:eslint --workspace=@eslint/jskit               # every project
+npm run test:performance:eslint --workspace=@eslint/jskit -- eslint     # one, or several in order
+npm run test:performance:eslint --workspace=@eslint/jskit -- eslint --configs=none --runs=1
+```
+
+- **It is not part of `test:performance`,** because it clones its projects, at
+  pinned tags, into `.benchmark-projects/` on first use, and because VS Code
+  alone is some 15,000 files linted a dozen times or more. Expect an hour or
+  more for it; `--configs` and `--runs` are how to ask for less.
+- **Adding a project is one entry in `benchmarks/eslint/projects.js`,** which
+  documents the fields. `language` decides everything else.
+- **A line beginning `DIFFERENT` means the two parsers did not do the same
+  job** — a file only one of them parsed, or a problem only one led to. Read it
+  before the speedup above it: it is a compatibility bug, or a deviation.
+- **Every combination is profiled once more after the timed runs,** and the
+  shares are printed by section: parsing, scope analysis, control flow
+  analysis, traversal, rules, garbage collection, and so on. The profiler slows
+  ESLint by a quarter or more, which is why its times are not reported.
+  `benchmarks/eslint/profile.js` attributes frames by the file they come from,
+  so an ESLint release that moves files can send time to "Other". The
+  `.cpuprofile` files stay in `.benchmark-projects/profiles/`.
+- **On a processor with more than one kind of core, pin the run to one kind.**
+  Low-power cores can lint at half the speed or less, and an operating system
+  may leave a long run on them, so two samples can differ by more than the
+  parsers do while `±` stays near zero. Child processes inherit the pinning. In
+  PowerShell, for cores 0 to 3, run this first in the same window:
+  `[Diagnostics.Process]::GetCurrentProcess().ProcessorAffinity = [IntPtr]0xF`.
 
 ## Notes
 

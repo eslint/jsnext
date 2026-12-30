@@ -6,6 +6,10 @@ node_modules
 # else's repository; see packages/jskit/scripts/README.md.
 /test262
 
+# The codebases `npm run test:performance:eslint --workspace=@eslint/jskit`
+# clones to lint, and the CPU profiles it leaves beside them.
+/.benchmark-projects
+
 # What `npm run bench:chart` produces. Regenerable in one command, and a
 # committed benchmark number is stale the moment the parser changes.
 packages/jskit/benchmarks/*/results.json
