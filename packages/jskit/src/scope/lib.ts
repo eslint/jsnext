@@ -38,6 +38,14 @@ export interface LibGlobals {
 /** The `lib` an analysis gets when it is not told one. */
 export const DEFAULT_LIB: readonly string[] = ["esnext"];
 
+/**
+ * The name `x as const` and `<const>x` write where a type goes. TypeScript's
+ * grammar makes it a type reference and no `lib` file declares it, so an
+ * analysis declares it itself, as a type, whatever the `lib` — the way
+ * `@typescript-eslint/scope-manager` does.
+ */
+export const CONST_ASSERTION_NAME = "const";
+
 /** Character code of `0`, the base the characteristics digits count from. */
 const DIGIT_ZERO = 48;
 

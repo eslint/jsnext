@@ -64,14 +64,12 @@ function compare(code: string, jsx: boolean): void {
 	});
 	/*
 	 * The reference runs with `lib: []`, and so does this. `const` is the one
-	 * name the reference analyzer injects even then, so that `x as const`
-	 * resolves.
+	 * name both analyzers declare even then, so that `x as const` resolves.
 	 */
 	const options = {
 		sourceType: "module" as const,
 		dialect: "ts" as const,
 		jsx,
-		globals: ["const"],
 		lib: [],
 	};
 	/*

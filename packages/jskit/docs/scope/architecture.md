@@ -455,7 +455,10 @@ declared after the walk, `lib` first and then `globals`. A `lib` global is
 declared only when a reference waiting in the global scope's `through` list
 can resolve to it — one pass over that list, a map lookup per reference, then
 the chosen globals in library order — so a buffer carries the dozen globals a
-file uses rather than the hundreds its library defines. `SCOPE_H_LIB` records
+file uses rather than the hundreds its library defines. The `const` of
+`x as const` is chosen in the same pass and declared after them, as a
+`GLOBAL_TYPE` with `VF_LIB_GLOBAL` set, whatever the `lib` — an empty one
+included. `SCOPE_H_LIB` records
 the `lib` itself — its names, lowercased and comma-joined, as a string — so
 that `toScopeManager()` can give the global scope a `set` that materializes
 any other `lib` global the first time a rule asks for it by name

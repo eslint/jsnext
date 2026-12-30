@@ -56,10 +56,9 @@ pub fn analyze_program(
 
     Referencer::new(&mut builder).visit(root);
 
-    if !lib.names.is_empty() {
-        builder.lib_key = lib.key.clone();
-        builder.add_lib_globals(&lib);
-    }
+    // Even an empty `lib` declares the `const` of `x as const`.
+    builder.lib_key = lib.key.clone();
+    builder.add_lib_globals(&lib);
 
     if let Some(globals) = globals {
         builder.add_globals(&globals);

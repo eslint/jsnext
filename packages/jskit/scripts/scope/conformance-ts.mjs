@@ -168,16 +168,14 @@ for (const file of files) {
 	}
 
 	/*
-	 * The reference runs with `lib: []`, and so does this. `const` is the one
-	 * name the reference analyzer injects even then, so that `x as const`
-	 * resolves. Supplying it here is what the
-	 * `globals` option is for, and it keeps the comparison about the program.
+	 * The reference runs with `lib: []`, and so does this, which keeps the
+	 * comparison about the program. `const` is the one name both analyzers
+	 * declare even then, so that `x as const` resolves.
 	 */
 	const options = {
 		sourceType: "module",
 		dialect: "ts",
 		jsx,
-		globals: ["const"],
 		lib: [],
 	};
 	/*

@@ -393,7 +393,7 @@ global; the declaration wins.
 `compilerOptions.lib` does — `"esnext"`, `"es2015.promise"`, `"dom"`, in any
 case — and the globals they declare become symbols in the global scope. It
 defaults to `["esnext"]`, which is also what `@typescript-eslint/parser` falls
-back to without a project. An empty list declares nothing, which is what
+back to without a project. An empty list declares no library, which is what
 `eslint-scope` does; a name TypeScript does not define throws a `TypeError`.
 
 Unlike a configured global, each `lib` global is a value, a type, or both,
@@ -421,6 +421,12 @@ globalScope.set.get("PropertyKey").references.length; // 1: the annotation
 globalScope.set.get("Map").references.length; // 0: looked up on demand
 globalScope.through.map(reference => reference.identifier.name); // ["PropertyKey"]
 ```
+
+One name comes from no library. `x as const` and `<const>x` write `const` where
+a type goes, which makes it a type reference, so a file that uses either gets a
+`const` global that is only a type, whatever `lib` says. It counts as a `lib`
+global everywhere else: `getBindingOrigins()` answers
+`BINDING_ORIGIN_LIB_GLOBAL` for it.
 
 What a global is comes from TypeScript's own `lib.*.d.ts` files, through the
 tables `scripts/scope/generate-lib.mjs` writes (`npm run build:lib`):
@@ -563,9 +569,9 @@ its declaration; `rest` marks a rest parameter.
 - **The standard library.** The TypeScript analyzer seeds the global scope with
   every name in whichever `lib` is configured, plus `const` so that `x as const`
   resolves; `eslint-scope` seeds nothing. The `lib` option here does what the
-  TypeScript analyzer's does and defaults to `["esnext"]`, which makes this the
-  one disagreement whose default is not `eslint-scope`'s; pass `lib: []` for
-  that. It also differs from the TypeScript analyzer's in what the globals are
+  TypeScript analyzer's does, `const` included, and defaults to `["esnext"]`,
+  which makes this the one disagreement whose default is not
+  `eslint-scope`'s; pass `lib: []` for that. It also differs from the TypeScript analyzer's in what the globals are
   and how references reach them;
   [`docs/deviations.md`](../../../../docs/deviations.md#the-typescript-standard-library)
   has the list.

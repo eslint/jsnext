@@ -13,7 +13,7 @@ use crate::parse::node_kinds::{
 use crate::pool::{self, copy_words, FastMap, Slot};
 use super::binary_ast::BinaryAst;
 use super::buffer::*;
-use super::lib_globals::LibGlobals;
+use super::lib_globals::{CONST_ASSERTION_NAME, LibGlobals};
 use super::options::ResolvedOptions;
 
 // Build-time record layouts. Scopes and symbols carry their list heads and
@@ -1532,7 +1532,8 @@ impl<'a> ScopeBuilder<'a> {
     }
 
     /// Declares the globals of a `lib` list that some waiting reference
-    /// resolves to, in library order, and resolves those references. See
+    /// resolves to, in library order, then the `const` of `x as const` on the
+    /// same terms, and resolves those references. See
     /// `addLibGlobals()` in `scope-builder.ts`.
     pub fn add_lib_globals(&mut self, lib: &LibGlobals) {
         if self.scope_count == 0 {
@@ -1548,10 +1549,18 @@ impl<'a> ScopeBuilder<'a> {
             let declared = self.bindings[0].get(name_id).is_some();
 
             if !declared {
-                if let Some(&position) = lib.positions.get(self.strings.string(name_id as usize))
-                {
+                let name = self.strings.string(name_id as usize);
+                let global = match lib.positions.get(name) {
+                    Some(&position) => Some((position, lib.characteristics[position] as u32)),
+                    None if name.iter().copied().eq(CONST_ASSERTION_NAME.encode_utf16()) => {
+                        Some((lib.names.len(), GLOBAL_TYPE))
+                    }
+                    None => None,
+                };
+
+                if let Some((position, characteristics)) = global {
                     if global_stands_for(
-                        lib.characteristics[position] as u32,
+                        characteristics,
                         self.refs.words[ref_base + R_FLAGS] & self.lib_reference_mask(),
                     ) {
                         chosen.push(position);
@@ -1569,8 +1578,18 @@ impl<'a> ScopeBuilder<'a> {
         chosen.sort_unstable();
         chosen.dedup();
 
-        let names: Vec<Vec<u16>> = chosen.iter().map(|&i| lib.names[i].clone()).collect();
-        let characteristics: Vec<u8> = chosen.iter().map(|&i| lib.characteristics[i]).collect();
+        let mut names: Vec<Vec<u16>> = Vec::with_capacity(chosen.len());
+        let mut characteristics: Vec<u8> = Vec::with_capacity(chosen.len());
+
+        for &position in &chosen {
+            if position == lib.names.len() {
+                names.push(CONST_ASSERTION_NAME.encode_utf16().collect());
+                characteristics.push(GLOBAL_TYPE as u8);
+            } else {
+                names.push(lib.names[position].clone());
+                characteristics.push(lib.characteristics[position]);
+            }
+        }
 
         self.declare_globals(&names, Some(&characteristics), VF_LIB_GLOBAL);
     }

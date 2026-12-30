@@ -29,6 +29,10 @@ pub struct LibGlobals {
     pub key: String,
 }
 
+/// The name `x as const` and `<const>x` write where a type goes, declared as
+/// a type whatever the `lib`. See `CONST_ASSERTION_NAME` in `lib.ts`.
+pub const CONST_ASSERTION_NAME: &str = "const";
+
 /// The `lib` an analysis gets when it is not told one.
 pub fn default_lib() -> Vec<String> {
     vec!["esnext".to_string()]

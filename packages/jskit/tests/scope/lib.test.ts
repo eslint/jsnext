@@ -299,6 +299,79 @@ describe("the lib option", () => {
 	});
 });
 
+describe("the `const` of a const assertion", () => {
+	it.each([
+		["x as const", "[1] as const;", {}],
+		["<const>x", "<const>[1];", {}],
+		["an empty lib", "[1] as const;", { lib: [] }],
+		["libReferences: types", "1 as const;", { libReferences: "types" }],
+	] as [string, string, AnalyzeOptions][])(
+		"is declared as a type, for %s",
+		(_, code, options) => {
+			const { manager } = analyzed(code, options);
+			const { variables, through } = manager.globalScope!;
+
+			expect(through).toEqual([]);
+			expect(variables.map(variable => variable.name)).toEqual(["const"]);
+			expect(variables[0].globalCharacteristics).toBe(GLOBAL_TYPE);
+			expect(variables[0].isTypeVariable).toBe(true);
+			expect(variables[0].isValueVariable).toBe(false);
+			expect(variables[0].writeable).toBe(false);
+			expect(variables[0].references).toHaveLength(1);
+		},
+	);
+
+	it("is one variable, after every library global", () => {
+		const { manager } = analyzed(
+			"1 as const; let k: PropertyKey; 2 as const;",
+		);
+		const { variables, set } = manager.globalScope!;
+
+		expect(variables.map(variable => variable.name)).toEqual([
+			"PropertyKey",
+			"const",
+		]);
+		expect(set.get("const")!.references).toHaveLength(2);
+	});
+
+	it("is declared only where something uses it", () => {
+		const { manager } = analyzed("const a = 1;", { lib: [] });
+
+		expect(manager.globalScope!.variables).toEqual([]);
+		expect(manager.globalScope!.set.has("const")).toBe(false);
+	});
+
+	it("is declared on the tree path too", () => {
+		const program = toAST(parse("[1] as const;")) as unknown as EsTreeNode;
+		const { globalScope } = toScopeManager(
+			analyzeTree(program, { lib: [] }),
+			program,
+		);
+
+		expect(globalScope!.through).toEqual([]);
+		expect(globalScope!.set.get("const")!.globalCharacteristics).toBe(
+			GLOBAL_TYPE,
+		);
+	});
+
+	it("keeps no-undef quiet without hiding undefined names", () => {
+		const messages = new Linter().verify(
+			"[1] as const; <const>[2]; missing as Missing;",
+			{
+				files: ["**/*.ts"],
+				languageOptions: { parser: eslintParser },
+				rules: { "no-undef": "error" },
+			},
+			"a.ts",
+		);
+
+		expect(messages.map(message => message.message)).toEqual([
+			"'missing' is not defined.",
+			"'Missing' is not defined.",
+		]);
+	});
+});
+
 describe("the global scope's set", () => {
 	it("looks a lib global no reference used up on demand", () => {
 		const { manager } = analyzed("Map;");
