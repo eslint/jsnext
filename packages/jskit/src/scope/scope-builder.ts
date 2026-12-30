@@ -67,7 +67,7 @@ import {
 	SCOPE_WITH,
 	type ScopeType,
 } from "./kinds.js";
-import type { LibGlobals } from "./lib.js";
+import { CONST_ASSERTION_NAME, type LibGlobals } from "./lib.js";
 import type { ResolvedOptions } from "./options.js";
 import {
 	BUFFER_TREE_HANDLES,
@@ -1970,6 +1970,9 @@ export class ScopeBuilder<TNode> {
 	 * only ever used as a value — is not declared. The chosen globals are
 	 * declared in library order, which is what keeps the buffer independent
 	 * of the order the references were written in.
+	 *
+	 * The `const` of `x as const` is declared on the same terms, as a type
+	 * after every library global, whatever the list — an empty one included.
 	 * @param lib The resolved globals.
 	 * @returns Nothing.
 	 */
@@ -1995,12 +1998,21 @@ export class ScopeBuilder<TNode> {
 				continue;
 			}
 
-			const position = lib.positions.get(this.strings[nameId]);
+			const name = this.strings[nameId];
+			let position = lib.positions.get(name);
+			let characteristics = GLOBAL_TYPE;
+
+			if (position !== undefined) {
+				characteristics = lib.characteristics[position];
+			} else if (name === CONST_ASSERTION_NAME) {
+				position = lib.names.length;
+			} else {
+				continue;
+			}
 
 			if (
-				position !== undefined &&
 				globalStandsFor(
-					lib.characteristics[position],
+					characteristics,
 					refWords[refBase + R_FLAGS] & this.libReferenceMask,
 				)
 			) {
@@ -2018,9 +2030,18 @@ export class ScopeBuilder<TNode> {
 		const characteristics: number[] = [];
 
 		for (let i = 0; i < chosen.length; i++) {
-			if (i === 0 || chosen[i] !== chosen[i - 1]) {
-				names.push(lib.names[chosen[i]]);
-				characteristics.push(lib.characteristics[chosen[i]]);
+			const position = chosen[i];
+
+			if (i > 0 && position === chosen[i - 1]) {
+				continue;
+			}
+
+			if (position === lib.names.length) {
+				names.push(CONST_ASSERTION_NAME);
+				characteristics.push(GLOBAL_TYPE);
+			} else {
+				names.push(lib.names[position]);
+				characteristics.push(lib.characteristics[position]);
 			}
 		}
 

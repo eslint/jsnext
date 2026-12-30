@@ -404,27 +404,29 @@ resolves. `eslint-scope` seeds nothing.
 analyzer's does, and defaults to `["esnext"]` — the fallback
 `@typescript-eslint/parser` uses without a project — in both dialects. This is
 the one disagreement whose default is not `eslint-scope`'s: pass `lib: []` to
-seed nothing, which is what the `eslint-scope` comparisons do and what the
-ESLint parser object does for a JavaScript file. Five differences from the
-TypeScript analyzer remain whatever the option says:
+seed no library, which is what the `eslint-scope` comparisons do and what the
+ESLint parser object does for a JavaScript file. The `const` of `x as const`
+is declared as a type whatever the option says, as the TypeScript analyzer
+does; JavaScript has no way to write one, so `eslint-scope` has no answer to
+differ from. Four differences from the TypeScript analyzer remain:
 
-- **References resolve.** The TypeScript analyzer declares its library
-  variables but resolves nothing to them, in a script or a module: every
-  reference stays in the global scope's `through` until ESLint resolves it by
-  name afterward, a type and a value alike. Here the analysis resolves each
-  reference itself, and only to a global that can stand for it, so
-  `PropertyKey;` stays unresolved because `PropertyKey` is only a type. The
-  ESLint parser object analyzes with `libReferences: "types"`, which leaves
-  every value reference to ESLint the way the reference does and resolves
-  type references itself, so `no-undef` reports neither a type name nor a
-  built-in ESLint's configuration turns on, and does report one it turns off.
+- **ESLint has the last word on values.** Both analyzers resolve a reference
+  only to a global that can stand for it, so `PropertyKey;` stays unresolved
+  because `PropertyKey` is only a type. The TypeScript analyzer does so for
+  values under ESLint too, so `no-undef` says nothing about `Map;` even when
+  `languageOptions.globals` turns `Map` off. The ESLint parser object here
+  analyzes with `libReferences: "types"`, which resolves type references
+  itself and leaves every value reference to ESLint, so `no-undef` reports
+  neither a type name nor a built-in ESLint's configuration turns on, and
+  does report one it turns off.
 - **Unused globals are looked up on demand.** The TypeScript analyzer puts
   every library variable in `globalScope.variables` up front. Here the buffer
   holds a `lib` global only when some reference resolves to it, and the
   global scope's `set` materializes any other the first time it is asked for
   by name, appending it to `variables` then. `set.get()` and `set.has()`
   answer the same as the reference's; `variables`, and iterating `set`, list
-  only what the file used and what has been asked for so far.
+  only what the file used and what has been asked for so far. `const` is in
+  no library, so `set` has it only in a file that uses it.
 - **The tables are TypeScript's.** They are generated from the
   `lib.*.d.ts` files by `scripts/scope/generate-lib.mjs` rather than copied
   from `@typescript-eslint/scope-manager`, whose tables leave out a
@@ -435,7 +437,6 @@ TypeScript analyzer remain whatever the option says:
 - **A declaration wins.** A name the file declares in the global scope keeps
   its own symbol rather than adding a definition to the library's, the same
   way a configured global gives way.
-- **`const` is never declared.** Pass `globals: ["const"]` for it.
 
 ### `export { a }`
 

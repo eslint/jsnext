@@ -233,7 +233,10 @@ export const VF_GLOBAL_SHIFT = 19;
 /** Every characteristic bit. */
 export const VF_GLOBAL_MASK = 0b111 << VF_GLOBAL_SHIFT;
 
-/** The global comes from the TypeScript standard library: the `lib` option. */
+/**
+ * The global comes from the TypeScript standard library, the `lib` option, or
+ * is the `const` of `x as const`, which TypeScript itself supplies.
+ */
 export const VF_LIB_GLOBAL = 1 << 22;
 
 /*

@@ -100,14 +100,13 @@ function run<TNode>(
 
 	const lib = resolveLib(builder.options.lib);
 
-	if (lib.names.length > 0) {
-		builder.libKey = lib.key;
-		builder.libReferenceMask =
-			builder.options.libReferences === "types"
-				? RF_TYPE
-				: RF_TYPE | RF_VALUE;
-		builder.addLibGlobals(lib);
-	}
+	// Even an empty `lib` declares the `const` of `x as const`.
+	builder.libKey = lib.key;
+	builder.libReferenceMask =
+		builder.options.libReferences === "types"
+			? RF_TYPE
+			: RF_TYPE | RF_VALUE;
+	builder.addLibGlobals(lib);
 
 	if (builder.options.globals !== null) {
 		builder.addGlobals(builder.options.globals);

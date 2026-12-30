@@ -147,6 +147,17 @@ if (binding === null) {
 		});
 	}
 
+	test("analyze parity: the `const` of a const assertion", () => {
+		const parsed = jskit.parse(
+			"[1] as const; let k: PropertyKey; <const>[2]; k as Missing;",
+		);
+
+		assertParity(() => jskit.analyze(parsed));
+		assertParity(() => jskit.analyze(parsed, { lib: [] }));
+		assertParity(() => jskit.analyze(parsed, { libReferences: "types" }));
+		assertParity(() => jskit.analyze(parsed, { globals: ["const"] }));
+	});
+
 	test("inferTypes parity: a name imported from another file", () => {
 		const exporting = jskit.parse(
 			[
