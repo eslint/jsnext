@@ -707,6 +707,16 @@ export class Tokenizer {
 		}
 	}
 
+	/**
+	 * Tells the tokenizer that the current `!` is a non-null assertion rather
+	 * than the prefix operator, so the `/` in `a! / b` is division. Only the
+	 * parser can tell the two apart, and it must say so before advancing.
+	 * @returns Nothing.
+	 */
+	markPostfixNot(): void {
+		this.exprAllowed = false;
+	}
+
 	//-------------------------------------------------------------------------
 	// Line Tracking
 	//-------------------------------------------------------------------------

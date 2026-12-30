@@ -729,6 +729,7 @@ export abstract class ExpressionParser extends TypeParser {
 				const node = this.writer.alloc(N_TSNonNullExpression, start);
 				const end = this.end;
 
+				this.tokenizer.markPostfixNot();
 				this.next();
 				this.writer.set(node, NODE_A, expression);
 				expression = this.writer.finish(node, end);

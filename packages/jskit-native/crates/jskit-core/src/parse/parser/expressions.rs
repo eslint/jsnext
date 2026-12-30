@@ -499,6 +499,7 @@ impl<'a> Parser<'a> {
                 let node = self.writer.alloc(N_TS_NON_NULL_EXPRESSION, start);
                 let end = self.end();
 
+                self.tokenizer.mark_postfix_not();
                 self.next()?;
                 self.writer.set(node, NODE_A, expression);
                 expression = self.writer.finish(node, end);

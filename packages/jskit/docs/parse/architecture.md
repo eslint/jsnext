@@ -270,7 +270,9 @@ at the next token". After most tokens it is set from
 
 The parser tells the scanner which kind of `{` it is about to consume with
 `markBrace(isBlock)`, and flags a statement head with `markStatementParen()`,
-because only the parser knows.
+because only the parser knows. For the same reason it calls `markPostfixNot()`
+before advancing past the `!` of a non-null assertion: the `/` in `a! / b` is
+division, while the one in `!/a/.test(b)` opens a regular expression.
 
 ### Rescanning
 

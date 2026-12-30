@@ -464,6 +464,12 @@ impl<'a> Tokenizer<'a> {
         }
     }
 
+    /// Tells the tokenizer the current `!` is a non-null assertion rather
+    /// than the prefix operator, so the `/` in `a! / b` is division.
+    pub fn mark_postfix_not(&mut self) {
+        self.expr_allowed = false;
+    }
+
     //-------------------------------------------------------------------------
     // Line Tracking
     //-------------------------------------------------------------------------

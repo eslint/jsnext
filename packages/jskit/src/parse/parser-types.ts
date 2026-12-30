@@ -81,6 +81,7 @@ import {
 } from "./node-kinds.js";
 import { TF_INVALID_ESCAPE } from "./binary.js";
 import {
+	KIND_BEFORE_EXPR,
 	T_AMP,
 	T_ARROW,
 	T_ASSIGN,
@@ -97,6 +98,7 @@ import {
 	T_GT,
 	T_LT,
 	T_MINUS,
+	T_NOT,
 	T_NUMBER,
 	T_PAREN_CLOSE,
 	T_PAREN_OPEN,
@@ -118,7 +120,9 @@ import {
 	T_const,
 	T_extends,
 	T_false,
+	T_for,
 	T_get,
+	T_if,
 	T_import,
 	T_in,
 	T_infer,
@@ -130,6 +134,7 @@ import {
 	T_null,
 	T_number,
 	T_object,
+	T_of,
 	T_out,
 	T_readonly,
 	T_set,
@@ -142,6 +147,8 @@ import {
 	T_unique,
 	T_unknown,
 	T_void,
+	T_while,
+	T_with,
 	isIdentifierNameKind,
 } from "./token-kinds.js";
 
@@ -1413,6 +1420,12 @@ export abstract class TypeParser extends ParserBase {
 	/**
 	 * Scans forward from the current `(`, `[`, or `{` to its match and reports
 	 * the kind of the token that follows it.
+	 *
+	 * Nothing is parsed on the way, so whether a `!` is a non-null assertion
+	 * has to be read off the token before it: it is one when that token ends
+	 * an operand. A `)` ends one unless it closed a statement head, as in
+	 * `if (a) !/b/.test(c)`. The cases the tokens cannot settle — a `}`, which
+	 * may have closed a block, and `of` — count as the prefix operator.
 	 * @returns The kind of the token after the matching closer.
 	 */
 	protected kindAfterMatchingParen(): number {
@@ -1423,6 +1436,11 @@ export abstract class TypeParser extends ParserBase {
 
 		try {
 			let depth = 0;
+
+			// The depth of the innermost open statement head, or `0`.
+			let headDepth = 0;
+			let closedHead = false;
+			let postfixNot = false;
 
 			for (;;) {
 				const kind = this.kind;
@@ -1437,16 +1455,52 @@ export abstract class TypeParser extends ParserBase {
 					kind === T_BRACE_OPEN
 				) {
 					depth++;
+
+					if (kind === T_PAREN_OPEN) {
+						const previous = this.tokenizer.prevKind;
+
+						if (
+							previous === T_if ||
+							previous === T_for ||
+							previous === T_while ||
+							previous === T_with
+						) {
+							headDepth = depth;
+						}
+					}
 				} else if (
 					kind === T_PAREN_CLOSE ||
 					kind === T_BRACKET_CLOSE ||
 					kind === T_BRACE_CLOSE
 				) {
+					closedHead = depth === headDepth;
+
+					if (closedHead) {
+						headDepth = 0;
+					}
+
 					depth--;
 
 					if (depth === 0) {
 						this.next();
 						break;
+					}
+				} else if (kind === T_NOT) {
+					const previous = this.tokenizer.prevKind;
+
+					if (this.newlineBefore) {
+						postfixNot = false;
+					} else if (previous === T_PAREN_CLOSE) {
+						postfixNot = !closedHead;
+					} else if (previous !== T_NOT) {
+						postfixNot =
+							previous !== T_BRACE_CLOSE &&
+							previous !== T_of &&
+							KIND_BEFORE_EXPR[previous] === 0;
+					}
+
+					if (postfixNot) {
+						this.tokenizer.markPostfixNot();
 					}
 				}
 

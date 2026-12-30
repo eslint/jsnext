@@ -39,6 +39,7 @@ import {
 	T_NUMBER,
 	T_PRIVATE_IDENT,
 	T_REGEXP,
+	T_SLASH,
 	T_STRING,
 	T_TEMPLATE_FULL,
 	T_TEMPLATE_HEAD,
@@ -696,6 +697,25 @@ describe("Tokenizer", () => {
 			tokenizer.next();
 
 			expect(tokenizer.kind).toBe(T_REGEXP);
+		});
+
+		it("reads division after a `!` marked as postfix", () => {
+			const prefix = new Tokenizer("! /b/");
+			const postfix = new Tokenizer("a! /b/");
+
+			prefix.next();
+			prefix.next();
+
+			expect(prefix.kind).toBe(T_REGEXP);
+
+			postfix.next();
+			postfix.next();
+			// A peek cached before the mark must not survive it.
+			postfix.peek();
+			postfix.markPostfixNot();
+			postfix.next();
+
+			expect(postfix.kind).toBe(T_SLASH);
 		});
 
 		it("grows its context stack past the depth it started with", () => {

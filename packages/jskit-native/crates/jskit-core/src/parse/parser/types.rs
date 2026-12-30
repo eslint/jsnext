@@ -1105,10 +1105,21 @@ impl<'a> Parser<'a> {
 
     /// Scans forward from the current `(`, `[`, or `{` to its match and
     /// reports the kind of the token that follows it.
+    ///
+    /// Nothing is parsed on the way, so whether a `!` is a non-null assertion
+    /// has to be read off the token before it: it is one when that token ends
+    /// an operand. A `)` ends one unless it closed a statement head, as in
+    /// `if (a) !/b/.test(c)`. The cases the tokens cannot settle — a `}`,
+    /// which may have closed a block, and `of` — count as the prefix operator.
     pub(crate) fn kind_after_matching_paren(&mut self) -> PRes<u32> {
         let state = self.tokenizer.save();
         let mut scan = || -> PRes<u32> {
             let mut depth = 0i32;
+
+            // The depth of the innermost open statement head, or `0`.
+            let mut head_depth = 0i32;
+            let mut closed_head = false;
+            let mut postfix_not = false;
 
             loop {
                 let kind = self.kind();
@@ -1119,15 +1130,49 @@ impl<'a> Parser<'a> {
 
                 if kind == T_PAREN_OPEN || kind == T_BRACKET_OPEN || kind == T_BRACE_OPEN {
                     depth += 1;
+
+                    if kind == T_PAREN_OPEN {
+                        let previous = self.tokenizer.prev_kind;
+
+                        if previous == T_IF
+                            || previous == T_FOR
+                            || previous == T_WHILE
+                            || previous == T_WITH
+                        {
+                            head_depth = depth;
+                        }
+                    }
                 } else if kind == T_PAREN_CLOSE
                     || kind == T_BRACKET_CLOSE
                     || kind == T_BRACE_CLOSE
                 {
+                    closed_head = depth == head_depth;
+
+                    if closed_head {
+                        head_depth = 0;
+                    }
+
                     depth -= 1;
 
                     if depth == 0 {
                         self.next()?;
                         break;
+                    }
+                } else if kind == T_NOT {
+                    let previous = self.tokenizer.prev_kind;
+
+                    if self.newline_before() {
+                        postfix_not = false;
+                    } else if previous == T_PAREN_CLOSE {
+                        postfix_not = !closed_head;
+                    } else if previous != T_NOT {
+                        postfix_not = previous != T_BRACE_CLOSE
+                            && previous != T_OF
+                            && KIND_BEFORE_EXPR[previous as usize] == 0;
+                    }
+
+                    if postfix_not {
+                        self.tokenizer.mark_postfix_not();
                     }
                 }
 
