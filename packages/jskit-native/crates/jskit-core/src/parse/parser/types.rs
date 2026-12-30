@@ -1166,7 +1166,7 @@ impl<'a> Parser<'a> {
                         break;
                     }
                 } else if kind == T_AWAIT {
-                    for_await = self.tokenizer.prev_kind == T_FOR;
+                    for_await = !after_member_name && self.tokenizer.prev_kind == T_FOR;
                 } else if kind == T_NOT {
                     let previous = self.tokenizer.prev_kind;
 

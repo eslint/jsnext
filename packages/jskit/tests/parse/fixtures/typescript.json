@@ -148,6 +148,7 @@
  "(b = () => { if (a) !/[(]/.test(c); }) => b;",
  "(b = () => { while (f(a)) !/[(]/.test(c); }) => b;",
  "(b = async () => { for await (const x of y) !/[(]/.test(x); }) => b;",
+ "(b = async () => { a.for\nawait (x)! / 2; }) => b;",
  "(b = () => { if ((() => { if (a) b(); })()) !/[(]/.test(c); }) => b;",
  "(b = () => { while (f(() => { for (;;) if (a) b(); })) !/[(]/.test(c); }) => b;",
  "async () => { (b = (await (a))! / 2); };",

@@ -1495,7 +1495,8 @@ export abstract class TypeParser extends ParserBase {
 						break;
 					}
 				} else if (kind === T_await) {
-					forAwait = this.tokenizer.prevKind === T_for;
+					forAwait =
+						!afterMemberName && this.tokenizer.prevKind === T_for;
 				} else if (kind === T_NOT) {
 					const previous = this.tokenizer.prevKind;
 
