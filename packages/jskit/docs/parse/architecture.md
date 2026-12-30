@@ -471,9 +471,22 @@ token: in `a<b>>>c` and `a<b>=c` it is only the first character of an operator,
 which closing the list has split, so those are a shift and a comparison. For the
 same reason nothing beginning with `>` may follow the list, even after a space.
 Otherwise it rewinds to the comparisons, so
-`"ts"` still accepts everything `"js"` does. Unambiguous TypeScript syntax parses under either setting;
+`"ts"` still accepts everything `"js"` does here. Unambiguous TypeScript syntax parses under either setting;
 reporting it in a `.js` file is `validate()`'s `dialect` option, which is
 independent of this one.
+
+**`:` after a parenthesized consequent.** In `a ? (b) : c => d` the `:`
+separates the branches, and in `a ? (b) : c => d : e` it begins the return type
+of an arrow. The parser follows TypeScript: with `allowReturnType` off, which
+`parseConditionalExpression()` arranges for its consequent, an arrow that has a
+return type counts only when a `:` follows its body. The restriction reaches
+through assignments, `yield`, and arrow bodies, and ends at any bracket. Under
+`dialect: "js"` such an arrow is never read, because no valid JavaScript has the
+second `:` to spare: `a ? b ? (c) : d => e : f` is two conditionals there and a
+syntax error to TypeScript. That is the one program `"js"` accepts and `"ts"`
+does not. `speculateArrowFunction()` remembers each attempt that fails, since an
+abandoned body is read again and nested arrows would otherwise double the work
+at every level.
 
 **A mismatched JSX closing tag.** `<div>{x}</span>` yields a perfectly
 well-shaped tree, so under the phase rule it is not a parse error. It is

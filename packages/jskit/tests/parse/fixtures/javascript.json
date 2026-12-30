@@ -226,5 +226,21 @@
  "{ using using = a; }",
  "{ using of = a, async = b; }",
 
- "class A { 1() {} 'constructor'() {} }"
+ "class A { 1() {} 'constructor'() {} }",
+
+ "a ? (b) : c => d;",
+ "a ? (b = c / 2) : d => e;",
+ "a ? (b, c) : d => e;",
+ "a ? ({ b }) : c => d;",
+ "a ? (b) : c => { d; };",
+ "a ? async (b) : c => d;",
+ "a ? (b) => (c) : d => e;",
+ "a ? (b) : (c) ? (d) : e => f;",
+ "a ? b => { c ? (d) : e => f; } : g;",
+ "a ? b = (c) : d => e;",
+ "a ? (b) : c => d ? e : f;",
+ "a ? (b) : c => d ? (e) : f => g;",
+ "function* f() { a ? yield (b) : c => d; }",
+ "a ? f(b) + async (c) : d => e;",
+ "a ? [b ? (c) : d => e] : f;"
 ]

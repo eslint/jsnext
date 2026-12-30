@@ -15,6 +15,8 @@ mod jsx;
 mod statements;
 mod types;
 
+use std::collections::HashSet;
+
 use super::errors::ParseError;
 use super::node_writer::NodeWriter;
 use super::tokenizer::Tokenizer;
@@ -50,6 +52,16 @@ pub struct Parser<'a> {
 
     /// Whether the `in` operator may appear in the current expression.
     pub allow_in: bool,
+
+    /// Whether an arrow with a return type may be read without a `:` after
+    /// it. It may not in the middle of a conditional, where the first `:` in
+    /// `a ? (b) : c => d` separates the branches unless a second one is there
+    /// to do it.
+    pub(crate) allow_return_type: bool,
+
+    /// The arrow function attempts that failed, by where they began and the
+    /// context they were made in.
+    pub(crate) failed_arrows: HashSet<u64>,
 
     /// Whether `super.x` is currently legal.
     pub allow_super_property: bool,
@@ -110,6 +122,8 @@ impl<'a> Parser<'a> {
             in_async: is_module,
             in_generator: false,
             allow_in: true,
+            allow_return_type: true,
+            failed_arrows: HashSet::new(),
             allow_super_property: false,
             allow_super_call: false,
             jsx,
@@ -131,12 +145,22 @@ impl<'a> Parser<'a> {
     ) -> PRes {
         let state = self.tokenizer.save();
         let snapshot = self.writer.mark();
+        let (in_async, in_generator) = (self.in_async, self.in_generator);
+        let (allow_in, allow_return_type) = (self.allow_in, self.allow_return_type);
 
         match attempt(self) {
             Ok(node) => Ok(node),
             Err(_) => {
                 self.writer.rewind(snapshot);
                 self.tokenizer.restore(&state);
+
+                // The attempt may have failed inside a nested context.
+                self.in_async = in_async;
+                self.in_generator = in_generator;
+                self.tokenizer.in_async = in_async;
+                self.tokenizer.in_generator = in_generator;
+                self.allow_in = allow_in;
+                self.allow_return_type = allow_return_type;
 
                 Ok(0)
             }

@@ -186,6 +186,12 @@ import {
  * Adds the expression, pattern, function, and class grammar to the parser.
  */
 export abstract class ExpressionParser extends TypeParser {
+	/**
+	 * The arrow function attempts that failed, by where they began and the
+	 * context they were made in; see `speculateArrowFunction()`.
+	 */
+	private readonly failedArrows = new Set<number>();
+
 	//-------------------------------------------------------------------------
 	// Expressions
 	//-------------------------------------------------------------------------
@@ -219,9 +225,27 @@ export abstract class ExpressionParser extends TypeParser {
 	/**
 	 * Parses an assignment-level expression, which also covers arrow
 	 * functions, `yield`, and conditional expressions.
+	 * @param allowReturnType Whether an arrow here may have a return type
+	 *      without a `:` after it; see the field of the same name.
 	 * @returns The index of the expression node.
 	 */
-	parseAssignmentExpression(): number {
+	parseAssignmentExpression(allowReturnType = true): number {
+		const previous = this.allowReturnType;
+
+		this.allowReturnType = allowReturnType;
+
+		const expression = this.parseAssignmentOperand();
+
+		this.allowReturnType = previous;
+
+		return expression;
+	}
+
+	/**
+	 * Does the work of `parseAssignmentExpression()` once the context is set.
+	 * @returns The index of the expression node.
+	 */
+	private parseAssignmentOperand(): number {
 		if (this.at(T_yield) && this.inGenerator) {
 			return this.parseYieldExpression();
 		}
@@ -249,7 +273,11 @@ export abstract class ExpressionParser extends TypeParser {
 		}
 
 		this.writer.set(node, NODE_A, left);
-		this.writer.set(node, NODE_B, this.parseAssignmentExpression());
+		this.writer.set(
+			node,
+			NODE_B,
+			this.parseAssignmentExpression(this.allowReturnType),
+		);
 		this.writer.set(node, NODE_C, operator);
 
 		return this.writer.finish(node, this.lastEnd);
@@ -271,13 +299,21 @@ export abstract class ExpressionParser extends TypeParser {
 		 */
 		if (!this.newlineBefore && this.eat(T_STAR)) {
 			this.writer.addFlags(node, NF_DELEGATE);
-			this.writer.set(node, NODE_A, this.parseAssignmentExpression());
+			this.writer.set(
+				node,
+				NODE_A,
+				this.parseAssignmentExpression(this.allowReturnType),
+			);
 		} else if (
 			!this.canInsertSemicolon() &&
 			this.atExpressionStart() &&
 			KIND_CONTINUES_EXPR[this.kind] === 0
 		) {
-			this.writer.set(node, NODE_A, this.parseAssignmentExpression());
+			this.writer.set(
+				node,
+				NODE_A,
+				this.parseAssignmentExpression(this.allowReturnType),
+			);
 		}
 
 		return this.writer.finish(node, this.lastEnd);
@@ -303,10 +339,14 @@ export abstract class ExpressionParser extends TypeParser {
 		const previousAllowIn = this.allowIn;
 
 		this.allowIn = true;
-		this.writer.set(node, NODE_B, this.parseAssignmentExpression());
+		this.writer.set(node, NODE_B, this.parseAssignmentExpression(false));
 		this.allowIn = previousAllowIn;
 		this.expect(T_COLON);
-		this.writer.set(node, NODE_C, this.parseAssignmentExpression());
+		this.writer.set(
+			node,
+			NODE_C,
+			this.parseAssignmentExpression(this.allowReturnType),
+		);
 
 		return this.writer.finish(node, this.lastEnd);
 	}
@@ -1839,12 +1879,37 @@ export abstract class ExpressionParser extends TypeParser {
 
 	/**
 	 * Attempts a full arrow function parse, undoing it on failure.
+	 *
+	 * A failure is remembered. An abandoned arrow's body is usually read again
+	 * as part of something else, and without the memory each arrow nested in
+	 * it would be tried twice per level: exponential in
+	 * `a ? (b) : c => d ? (e) : f => ...`.
 	 * @param start The offset at which the arrow function would begin.
 	 * @param isAsync Whether the arrow was preceded by `async`.
 	 * @returns The node index, or `0` when the attempt failed.
 	 */
 	private speculateArrowFunction(start: number, isAsync: boolean): number {
-		return this.speculate(() => this.parseArrowFunction(start, isAsync));
+		// Everything besides the text that the attempt's outcome depends on.
+		const key =
+			start * 16 +
+			(this.allowReturnType ? 8 : 0) +
+			(this.allowIn ? 4 : 0) +
+			(this.inAsync ? 2 : 0) +
+			(this.inGenerator ? 1 : 0);
+
+		if (this.failedArrows.has(key)) {
+			return 0;
+		}
+
+		const arrow = this.speculate(() =>
+			this.parseArrowFunction(start, isAsync),
+		);
+
+		if (arrow === 0) {
+			this.failedArrows.add(key);
+		}
+
+		return arrow;
 	}
 
 	/**
@@ -1858,9 +1923,26 @@ export abstract class ExpressionParser extends TypeParser {
 
 		this.writer.set(node, NODE_D, this.tryParseTypeParameters());
 		this.writer.set(node, NODE_B, this.parseParameterList());
-		this.writer.set(node, NODE_E, this.tryParseTypeAnnotation());
+
+		const returnType = this.tryParseTypeAnnotation();
+		const needsColon = returnType !== 0 && !this.allowReturnType;
+
+		/*
+		 * In JavaScript the `:` can only be the conditional's, and committing
+		 * to it is what reads `a ? b ? (c) : d => e : f` correctly: there a
+		 * `:` does follow the arrow, and it belongs to the outer conditional.
+		 */
+		if (needsColon && this.dialect === "js") {
+			throw this.unexpected();
+		}
+
+		this.writer.set(node, NODE_E, returnType);
 		this.expect(T_ARROW);
 		this.finishArrowBody(node, isAsync);
+
+		if (needsColon && !this.at(T_COLON)) {
+			throw this.unexpected();
+		}
 
 		return this.writer.finish(node, this.lastEnd);
 	}
@@ -1916,7 +1998,11 @@ export abstract class ExpressionParser extends TypeParser {
 			this.writer.set(node, NODE_C, this.parseBlock(true));
 		} else {
 			this.writer.addFlags(node, NF_EXPRESSION_BODY);
-			this.writer.set(node, NODE_C, this.parseAssignmentExpression());
+			this.writer.set(
+				node,
+				NODE_C,
+				this.parseAssignmentExpression(this.allowReturnType),
+			);
 		}
 
 		this.inAsync = previousAsync;

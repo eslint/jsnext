@@ -142,7 +142,13 @@ has to be followed by something that can only continue a call, so every
 program `"js"` accepts at that spot, `"ts"` accepts the same way. `f < A, B >
 c` is two comparisons under both. Naming `"js"` narrows rather than widens.
 
-It settles that ambiguity and nothing else. TypeScript syntax that is not
+It settles one more: whether a `:` in the middle of a conditional can begin an
+arrow's return type. `a ? (b) : c => d : e` has one under `"ts"`, and is a
+syntax error under `"js"`, where a `:` there always separates the branches.
+That is also what lets `"js"` read `a ? b ? (c) : d => e : f`, which is valid
+JavaScript that TypeScript rejects.
+
+Beyond those two it changes nothing. TypeScript syntax that is not
 ambiguous still parses under `dialect: "js"` — the option does not turn phase
 1 into a JavaScript-only parser:
 
