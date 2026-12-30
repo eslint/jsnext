@@ -105,6 +105,7 @@ import {
 	T_PIPE,
 	T_PLUS,
 	T_QUESTION,
+	T_QUESTION_DOT,
 	T_SEMICOLON,
 	T_STRING,
 	T_TEMPLATE_FULL,
@@ -1444,6 +1445,9 @@ export abstract class TypeParser extends ParserBase {
 			let forAwait = false;
 			let postfixNot = false;
 
+			// Whether the previous token names a member, as `for` does in `a.for`.
+			let afterMemberName = false;
+
 			for (;;) {
 				const kind = this.kind;
 
@@ -1462,11 +1466,12 @@ export abstract class TypeParser extends ParserBase {
 						const previous = this.tokenizer.prevKind;
 
 						if (
-							previous === T_if ||
-							previous === T_for ||
-							previous === T_while ||
-							previous === T_with ||
-							(previous === T_await && forAwait)
+							!afterMemberName &&
+							(previous === T_if ||
+								previous === T_for ||
+								previous === T_while ||
+								previous === T_with ||
+								(previous === T_await && forAwait))
 						) {
 							heads.push(depth);
 						}
@@ -1496,6 +1501,8 @@ export abstract class TypeParser extends ParserBase {
 
 					if (this.newlineBefore) {
 						postfixNot = false;
+					} else if (afterMemberName) {
+						postfixNot = true;
 					} else if (previous === T_PAREN_CLOSE) {
 						postfixNot = !closedHead;
 					} else if (previous !== T_NOT) {
@@ -1509,6 +1516,13 @@ export abstract class TypeParser extends ParserBase {
 						this.tokenizer.markPostfixNot();
 					}
 				}
+
+				const beforeName = this.tokenizer.prevKind;
+
+				afterMemberName =
+					(beforeName === T_DOT || beforeName === T_QUESTION_DOT) &&
+					kind !== T_PAREN_OPEN &&
+					kind !== T_BRACKET_OPEN;
 
 				this.next();
 			}

@@ -1122,6 +1122,10 @@ impl<'a> Parser<'a> {
             let mut for_await = false;
             let mut postfix_not = false;
 
+            // Whether the previous token names a member, as `for` does in
+            // `a.for`.
+            let mut after_member_name = false;
+
             loop {
                 let kind = self.kind();
 
@@ -1135,11 +1139,12 @@ impl<'a> Parser<'a> {
                     if kind == T_PAREN_OPEN {
                         let previous = self.tokenizer.prev_kind;
 
-                        if previous == T_IF
-                            || previous == T_FOR
-                            || previous == T_WHILE
-                            || previous == T_WITH
-                            || (previous == T_AWAIT && for_await)
+                        if !after_member_name
+                            && (previous == T_IF
+                                || previous == T_FOR
+                                || previous == T_WHILE
+                                || previous == T_WITH
+                                || (previous == T_AWAIT && for_await))
                         {
                             heads.push(depth);
                         }
@@ -1167,6 +1172,8 @@ impl<'a> Parser<'a> {
 
                     if self.newline_before() {
                         postfix_not = false;
+                    } else if after_member_name {
+                        postfix_not = true;
                     } else if previous == T_PAREN_CLOSE {
                         postfix_not = !closed_head;
                     } else if previous != T_NOT {
@@ -1179,6 +1186,12 @@ impl<'a> Parser<'a> {
                         self.tokenizer.mark_postfix_not();
                     }
                 }
+
+                let before_name = self.tokenizer.prev_kind;
+
+                after_member_name = (before_name == T_DOT || before_name == T_QUESTION_DOT)
+                    && kind != T_PAREN_OPEN
+                    && kind != T_BRACKET_OPEN;
 
                 self.next()?;
             }
