@@ -43,6 +43,26 @@ impl<'a> Parser<'a> {
     /// Parses an assignment-level expression, which also covers arrow
     /// functions, `yield`, and conditional expressions.
     pub fn parse_assignment_expression(&mut self) -> PRes {
+        self.parse_assignment_expression_in(true)
+    }
+
+    /// Parses an assignment-level expression, saying whether an arrow here may
+    /// have a return type without a `:` after it.
+    fn parse_assignment_expression_in(&mut self, allow_return_type: bool) -> PRes {
+        let previous = self.allow_return_type;
+
+        self.allow_return_type = allow_return_type;
+
+        let expression = self.parse_assignment_operand();
+
+        self.allow_return_type = previous;
+
+        expression
+    }
+
+    /// Does the work of `parse_assignment_expression()` once the context is
+    /// set.
+    fn parse_assignment_operand(&mut self) -> PRes {
         if self.at(T_YIELD) && self.in_generator {
             return self.parse_yield_expression();
         }
@@ -71,7 +91,7 @@ impl<'a> Parser<'a> {
 
         self.writer.set(node, NODE_A, left);
 
-        let right = self.parse_assignment_expression()?;
+        let right = self.parse_assignment_expression_in(self.allow_return_type)?;
 
         self.writer.set(node, NODE_B, right);
         self.writer.set(node, NODE_C, operator);
@@ -89,14 +109,14 @@ impl<'a> Parser<'a> {
         if !self.newline_before() && self.eat(T_STAR)? {
             self.writer.add_flags(node, NF_DELEGATE);
 
-            let argument = self.parse_assignment_expression()?;
+            let argument = self.parse_assignment_expression_in(self.allow_return_type)?;
 
             self.writer.set(node, NODE_A, argument);
         } else if !self.can_insert_semicolon()
             && self.at_expression_start()
             && KIND_CONTINUES_EXPR[self.kind() as usize] == 0
         {
-            let argument = self.parse_assignment_expression()?;
+            let argument = self.parse_assignment_expression_in(self.allow_return_type)?;
 
             self.writer.set(node, NODE_A, argument);
         }
@@ -122,13 +142,13 @@ impl<'a> Parser<'a> {
 
         self.allow_in = true;
 
-        let consequent = self.parse_assignment_expression();
+        let consequent = self.parse_assignment_expression_in(false);
 
         self.allow_in = previous_allow_in;
         self.writer.set(node, NODE_B, consequent?);
         self.expect(T_COLON)?;
 
-        let alternate = self.parse_assignment_expression()?;
+        let alternate = self.parse_assignment_expression_in(self.allow_return_type)?;
 
         self.writer.set(node, NODE_C, alternate);
 
@@ -499,6 +519,7 @@ impl<'a> Parser<'a> {
                 let node = self.writer.alloc(N_TS_NON_NULL_EXPRESSION, start);
                 let end = self.end();
 
+                self.tokenizer.mark_postfix_not();
                 self.next()?;
                 self.writer.set(node, NODE_A, expression);
                 expression = self.writer.finish(node, end);
@@ -1516,8 +1537,30 @@ impl<'a> Parser<'a> {
     }
 
     /// Attempts a full arrow function parse, undoing it on failure.
+    ///
+    /// A failure is remembered. An abandoned arrow's body is usually read
+    /// again as part of something else, and without the memory each arrow
+    /// nested in it would be tried twice per level: exponential in
+    /// `a ? (b) : c => d ? (e) : f => ...`.
     fn speculate_arrow_function(&mut self, start: u32, is_async: bool) -> PRes {
-        self.speculate(move |parser| parser.parse_arrow_function(start, is_async))
+        // Everything besides the text that the attempt's outcome depends on.
+        let key = u64::from(start) * 16
+            + u64::from(self.allow_return_type) * 8
+            + u64::from(self.allow_in) * 4
+            + u64::from(self.in_async) * 2
+            + u64::from(self.in_generator);
+
+        if self.failed_arrows.contains(&key) {
+            return Ok(0);
+        }
+
+        let arrow = self.speculate(move |parser| parser.parse_arrow_function(start, is_async))?;
+
+        if arrow == 0 {
+            self.failed_arrows.insert(key);
+        }
+
+        Ok(arrow)
     }
 
     /// Parses an arrow function whose parameters are parenthesized.
@@ -1532,10 +1575,22 @@ impl<'a> Parser<'a> {
         self.writer.set(node, NODE_B, parameters);
 
         let return_type = self.try_parse_type_annotation()?;
+        let needs_colon = return_type != 0 && !self.allow_return_type;
+
+        // In JavaScript the `:` can only be the conditional's, and committing
+        // to it is what reads `a ? b ? (c) : d => e : f` correctly: there a
+        // `:` does follow the arrow, and it belongs to the outer conditional.
+        if needs_colon && self.dialect == Dialect::Js {
+            return Err(self.unexpected());
+        }
 
         self.writer.set(node, NODE_E, return_type);
         self.expect(T_ARROW)?;
         self.finish_arrow_body(node, is_async)?;
+
+        if needs_colon && !self.at(T_COLON) {
+            return Err(self.unexpected());
+        }
 
         Ok(self.writer.finish(node, self.last_end()))
     }
@@ -1576,7 +1631,7 @@ impl<'a> Parser<'a> {
             } else {
                 self.writer.add_flags(node, NF_EXPRESSION_BODY);
 
-                let body = self.parse_assignment_expression()?;
+                let body = self.parse_assignment_expression_in(self.allow_return_type)?;
 
                 self.writer.set(node, NODE_C, body);
             }

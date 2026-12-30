@@ -106,6 +106,16 @@ export abstract class ParserBase {
 	/** Whether the `in` operator may appear in the current expression. */
 	allowIn = true;
 
+	/**
+	 * Whether an arrow with a return type may be read without a `:` after it.
+	 *
+	 * It may not in the middle of a conditional, where the first `:` in
+	 * `a ? (b) : c => d` separates the branches unless a second one is there
+	 * to do it. `parseAssignmentExpression()` sets this for the expression it
+	 * reads, so anything nested in brackets of any kind starts over.
+	 */
+	allowReturnType = true;
+
 	/** Whether `super.x` is currently legal. */
 	allowSuperProperty = false;
 
@@ -602,7 +612,7 @@ export abstract class ParserBase {
 	 * Parses a single assignment-level expression.
 	 * @returns The index of the expression node.
 	 */
-	abstract parseAssignmentExpression(): number;
+	abstract parseAssignmentExpression(allowReturnType?: boolean): number;
 
 	/**
 	 * Parses a comma-separated expression.
@@ -663,6 +673,7 @@ export abstract class ParserBase {
 	protected speculate(attempt: () => number): number {
 		const state = this.tokenizer.save();
 		const snapshot = this.writer.mark();
+		const { inAsync, inGenerator, allowIn, allowReturnType } = this;
 
 		this.tokenizer.backtracking++;
 
@@ -671,6 +682,14 @@ export abstract class ParserBase {
 		} catch {
 			this.writer.rewind(snapshot);
 			this.tokenizer.restore(state);
+
+			// The attempt may have thrown from inside a nested context.
+			this.inAsync = inAsync;
+			this.inGenerator = inGenerator;
+			this.tokenizer.inAsync = inAsync;
+			this.tokenizer.inGenerator = inGenerator;
+			this.allowIn = allowIn;
+			this.allowReturnType = allowReturnType;
 
 			return 0;
 		} finally {

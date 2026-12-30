@@ -81,6 +81,7 @@ import {
 } from "./node-kinds.js";
 import { TF_INVALID_ESCAPE } from "./binary.js";
 import {
+	KIND_BEFORE_EXPR,
 	T_AMP,
 	T_ARROW,
 	T_ASSIGN,
@@ -97,12 +98,14 @@ import {
 	T_GT,
 	T_LT,
 	T_MINUS,
+	T_NOT,
 	T_NUMBER,
 	T_PAREN_CLOSE,
 	T_PAREN_OPEN,
 	T_PIPE,
 	T_PLUS,
 	T_QUESTION,
+	T_QUESTION_DOT,
 	T_SEMICOLON,
 	T_STRING,
 	T_TEMPLATE_FULL,
@@ -113,12 +116,15 @@ import {
 	T_any,
 	T_as,
 	T_asserts,
+	T_await,
 	T_bigint,
 	T_boolean,
 	T_const,
 	T_extends,
 	T_false,
+	T_for,
 	T_get,
+	T_if,
 	T_import,
 	T_in,
 	T_infer,
@@ -130,6 +136,7 @@ import {
 	T_null,
 	T_number,
 	T_object,
+	T_of,
 	T_out,
 	T_readonly,
 	T_set,
@@ -142,6 +149,8 @@ import {
 	T_unique,
 	T_unknown,
 	T_void,
+	T_while,
+	T_with,
 	isIdentifierNameKind,
 } from "./token-kinds.js";
 
@@ -1413,6 +1422,12 @@ export abstract class TypeParser extends ParserBase {
 	/**
 	 * Scans forward from the current `(`, `[`, or `{` to its match and reports
 	 * the kind of the token that follows it.
+	 *
+	 * Nothing is parsed on the way, so whether a `!` is a non-null assertion
+	 * has to be read off the token before it: it is one when that token ends
+	 * an operand. A `)` ends one unless it closed a statement head, as in
+	 * `if (a) !/b/.test(c)`. The cases the tokens cannot settle — a `}`, which
+	 * may have closed a block, and `of` — count as the prefix operator.
 	 * @returns The kind of the token after the matching closer.
 	 */
 	protected kindAfterMatchingParen(): number {
@@ -1423,6 +1438,15 @@ export abstract class TypeParser extends ParserBase {
 
 		try {
 			let depth = 0;
+
+			// The depths of the open statement heads, innermost last.
+			const heads: number[] = [];
+			let closedHead = false;
+			let forAwait = false;
+			let postfixNot = false;
+
+			// Whether the previous token names a member, as `for` does in `a.for`.
+			let afterMemberName = false;
 
 			for (;;) {
 				const kind = this.kind;
@@ -1437,18 +1461,69 @@ export abstract class TypeParser extends ParserBase {
 					kind === T_BRACE_OPEN
 				) {
 					depth++;
+
+					if (kind === T_PAREN_OPEN) {
+						const previous = this.tokenizer.prevKind;
+
+						if (
+							!afterMemberName &&
+							(previous === T_if ||
+								previous === T_for ||
+								previous === T_while ||
+								previous === T_with ||
+								(previous === T_await && forAwait))
+						) {
+							heads.push(depth);
+						}
+					}
 				} else if (
 					kind === T_PAREN_CLOSE ||
 					kind === T_BRACKET_CLOSE ||
 					kind === T_BRACE_CLOSE
 				) {
+					closedHead =
+						heads.length > 0 && heads[heads.length - 1] === depth;
+
+					if (closedHead) {
+						heads.pop();
+					}
+
 					depth--;
 
 					if (depth === 0) {
 						this.next();
 						break;
 					}
+				} else if (kind === T_await) {
+					forAwait =
+						!afterMemberName && this.tokenizer.prevKind === T_for;
+				} else if (kind === T_NOT) {
+					const previous = this.tokenizer.prevKind;
+
+					if (this.newlineBefore) {
+						postfixNot = false;
+					} else if (afterMemberName) {
+						postfixNot = true;
+					} else if (previous === T_PAREN_CLOSE) {
+						postfixNot = !closedHead;
+					} else if (previous !== T_NOT) {
+						postfixNot =
+							previous !== T_BRACE_CLOSE &&
+							previous !== T_of &&
+							KIND_BEFORE_EXPR[previous] === 0;
+					}
+
+					if (postfixNot) {
+						this.tokenizer.markPostfixNot();
+					}
 				}
+
+				const beforeName = this.tokenizer.prevKind;
+
+				afterMemberName =
+					(beforeName === T_DOT || beforeName === T_QUESTION_DOT) &&
+					kind !== T_PAREN_OPEN &&
+					kind !== T_BRACKET_OPEN;
 
 				this.next();
 			}

@@ -7,6 +7,7 @@
  * stands for both, so phase one has to be told which language it is reading.
  */
 
+import * as espree from "espree";
 import { describe, expect, it } from "vitest";
 import { parse, toAST, validate } from "../../src/index.js";
 import type { ExpressionStatement, Node } from "../../src/index.js";
@@ -64,6 +65,57 @@ function shape(code: string, dialect: "js" | "ts"): string {
 
 	return describeNode(statement.expression);
 }
+
+describe("a `:` in the middle of a conditional", () => {
+	it("begins a return type in TypeScript when another follows", () => {
+		const code = "a ? (b) : c => d : e;";
+
+		expect(() => parse(code, { dialect: "ts" })).not.toThrow();
+		expect(() => parse(code, { dialect: "js" })).toThrow();
+	});
+
+	/*
+	 * Valid JavaScript that TypeScript rejects, so these cannot be fixtures:
+	 * the fixture files are read with the default dialect.
+	 */
+	for (const code of [
+		"a ? b ? (c) : d => e : f;",
+		"a ? (b) ? (c) : d => e : f => g;",
+	]) {
+		it(`matches espree in JavaScript only for "${code}"`, () => {
+			const ast = toAST(parse(code, { dialect: "js" }), {
+				dialect: "js",
+			});
+			const expected = espree.parse(code, {
+				ecmaVersion: "latest",
+				sourceType: "module",
+			});
+
+			expect(JSON.parse(JSON.stringify(ast.body))).toEqual(
+				JSON.parse(JSON.stringify(expected.body)),
+			);
+			expect(() => parse(code, { dialect: "ts" })).toThrow();
+		});
+	}
+
+	it("leaves no `await` context behind an abandoned async arrow", () => {
+		const code = "a ? async (b) : c => await; await = 1;";
+
+		for (const dialect of ["js", "ts"] as const) {
+			expect(() =>
+				parse(code, { dialect, sourceType: "script" }),
+			).not.toThrow();
+		}
+	});
+
+	it("does not take exponential time on nested arrows", () => {
+		const code = `${"a ? (b) : c => ".repeat(60)}d`;
+
+		for (const dialect of ["js", "ts"] as const) {
+			expect(() => parse(code, { dialect })).not.toThrow();
+		}
+	});
+});
 
 describe("the dialect option", () => {
 	describe("reads an ambiguous `<` as the named language does", () => {

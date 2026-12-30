@@ -436,8 +436,10 @@ on the tree. That is the test for whether something belongs in `ParseOptions`:
 **not** "does it need outside context" — everything here does — but "would two
 answers both be valid?"
 
-`dialect` is the narrowest of the three: it decides one ambiguity and nothing
-else. Unambiguous TypeScript syntax — a type annotation, an `as` expression,
+`dialect` is the narrowest of the three: it decides that ambiguity and one
+corner of another — under `"js"` a `:` in the middle of a conditional never
+begins an arrow's return type, so that `a ? b ? (c) : d => e : f`, which
+TypeScript rejects, reads as the JavaScript it is. Unambiguous TypeScript syntax — a type annotation, an `as` expression,
 an interface — still parses under `dialect: "js"`, and `validate()` is still
 the one to report it, so phase 1 goes on accepting the union everywhere the
 text does not force a choice. It is `<` after an expression that forces one,
