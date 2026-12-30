@@ -1234,6 +1234,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         for mut merge in interfaces {
             if merge.merged {
                 self.merge_overloads(&mut merge.entries, Some(&merge.bounds));
+                self.pair_accessors(&mut merge.entries);
 
                 let (first, count) = self.write_members(&merge.entries);
 
@@ -7181,6 +7182,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         self.this_open = open;
 
         self.merge_overloads(&mut entries, None);
+        self.pair_accessors(&mut entries);
 
         let (first, count) = self.write_members(&entries);
 
@@ -7415,6 +7417,130 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let units = self.ast.name(key);
 
         self.builder.intern(&units)
+    }
+
+    /// Whether an accessor pair has the type its setter takes: the getter
+    /// states no type and the setter's parameter does, which the checker
+    /// prefers to what the getter's body returns. Both are the handles of
+    /// the nodes that declare them.
+    fn reads_as_setter(&self, getter: u32, setter: u32) -> bool {
+        let ast = self.ast;
+        let getter_node = ast.node_at_handle(getter);
+        let setter_node = ast.node_at_handle(setter);
+
+        // A signature holds its own parts; a definition holds a function.
+        let returns = if ast.kind(getter_node) == N_TS_METHOD_SIGNATURE {
+            ast.field(getter_node, NODE_C)
+        } else {
+            ast.field(ast.field(getter_node, NODE_B), NODE_E)
+        };
+
+        if returns != 0 {
+            return false;
+        }
+
+        let signature = if ast.kind(setter_node) == N_TS_METHOD_SIGNATURE {
+            setter_node
+        } else {
+            ast.field(setter_node, NODE_B)
+        };
+        let params = ast.field(signature, NODE_B);
+
+        if ast.raw_list_size(params) == 0 {
+            return false;
+        }
+
+        let mut parameter = ast.raw_list_item(params, 0);
+
+        if ast.kind(parameter) == N_ASSIGNMENT_PATTERN {
+            parameter = ast.field(parameter, NODE_A);
+        }
+
+        ast.field(parameter, NODE_B) != 0
+    }
+
+    /// What the two halves of an accessor pair have in common: the name, and
+    /// whether it is a private one, since `#a` and `"#a"` are two
+    /// properties whose names are spelled alike.
+    fn pair_key(&self, entry: &MemberEntry) -> (u32, bool) {
+        let ast = self.ast;
+        let key = ast.field(ast.node_at_handle(entry.node), NODE_A);
+
+        (entry.name, ast.kind(key) == N_PRIVATE_IDENTIFIER)
+    }
+
+    /// Puts the getter of every accessor pair before its setter, and gives
+    /// it the type the pair has. A getter and a setter of one name are two
+    /// members and one property, and everything that reads a member takes
+    /// the first of its name.
+    fn pair_accessors(&self, entries: &mut [MemberEntry]) {
+        // Where the first setter of each name is.
+        let mut setters: HashMap<(u32, bool), usize> = HashMap::new();
+
+        for (i, entry) in entries.iter().enumerate() {
+            if (entry.flags & TMF_SETTER) != 0 {
+                setters.entry(self.pair_key(entry)).or_insert(i);
+            }
+        }
+
+        if setters.is_empty() {
+            return;
+        }
+
+        // The getters written after their setter, which move before it.
+        let mut late: HashMap<usize, Vec<MemberEntry>> = HashMap::new();
+        let mut kept: Vec<usize> = Vec::with_capacity(entries.len());
+
+        for i in 0..entries.len() {
+            if (entries[i].flags & TMF_GETTER) != 0 {
+                if let Some(&at) = setters.get(&self.pair_key(&entries[i])) {
+                    if self.reads_as_setter(entries[i].node, entries[at].node) {
+                        entries[i].type_id = entries[at].type_id;
+                    }
+
+                    if at < i {
+                        late.entry(at).or_default().push(entries[i]);
+                        continue;
+                    }
+                }
+            }
+
+            kept.push(i);
+        }
+
+        if late.is_empty() {
+            return;
+        }
+
+        let mut ordered: Vec<MemberEntry> = Vec::with_capacity(entries.len());
+
+        for i in kept {
+            if let Some(getters) = late.get(&i) {
+                ordered.extend_from_slice(getters);
+            }
+
+            ordered.push(entries[i]);
+        }
+
+        entries.copy_from_slice(&ordered);
+    }
+
+    /// Whether the member at a position of a run is the setter of an
+    /// accessor pair, which reads as the getter `pair_accessors()` put
+    /// before it.
+    fn is_paired_setter(&self, first: u32, at: u32) -> bool {
+        let builder = &self.builder;
+
+        if (builder.member_field(first + at, TM_FLAGS) & TMF_SETTER) == 0 {
+            return false;
+        }
+
+        let name = builder.member_field(first + at, TM_NAME);
+
+        (0..at).any(|i| {
+            builder.member_field(first + i, TM_NAME) == name
+                && (builder.member_field(first + i, TM_FLAGS) & TMF_GETTER) != 0
+        })
     }
 
     /// Writes a collected member run contiguously.
@@ -9232,6 +9358,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
 
         self.merge_overloads(&mut instance_entries, None);
         self.merge_overloads(&mut static_entries, None);
+        self.pair_accessors(&mut instance_entries);
+        self.pair_accessors(&mut static_entries);
         self.note_iterators(instance, &iterators);
 
         let (first, count) = self.write_members(&instance_entries);
@@ -9480,6 +9608,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         let mut written = entries.clone();
 
         self.merge_overloads(&mut written, None);
+        self.pair_accessors(&mut written);
 
         let (first, count) = self.write_members(&written);
         let handle = self.handle(node);
@@ -11182,7 +11311,8 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// Gives a getter that states no type the type its body returns, which
     /// is known once the expression pass has typed the body. It is found by
     /// where it is declared, since another getter of its name may have
-    /// replaced it.
+    /// replaced it. One whose setter states a type already has it, from
+    /// `pair_accessors()`.
     fn patch_getter(&mut self, owner: u32, handle: u32, type_id: u32) {
         if owner == TYPE_NONE || type_id == TYPE_NONE {
             return;
@@ -16712,12 +16842,26 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         // How many of the entries were written before the last spread.
         let mut spread_over = 0;
 
+        // Whether an accessor was written since the pairs were last put right.
+        let mut unpaired = false;
+
+        // The names written as an accessor so far, and whether a getter was.
+        let mut accessors: HashMap<u32, bool> = HashMap::new();
+
+        // Of those, the ones written along with something they cannot be.
+        let mut clashing: HashSet<u32> = HashSet::new();
+
         for i in 0..size {
             let property = ast.raw_list_item(list, i);
 
             if ast.kind(property) != N_PROPERTY {
                 // A spread: whatever it adds is not in the member list.
                 let spread = self.express(ast.field(property, NODE_A));
+
+                if unpaired {
+                    self.pair_accessors(&mut entries);
+                    unpaired = false;
+                }
 
                 self.spread_over(&mut entries, spread);
                 spread_over = entries.len();
@@ -16757,34 +16901,82 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                 MKIND_SET => TMF_GETTER,
                 _ => 0,
             };
-            let mut pair_at = None;
+            let mut completes = false;
+            let mut clashes = paired_with != 0 && clashing.contains(&name);
 
-            // What was written before a spread gives way to this one.
-            for j in (0..spread_over).rev() {
+            // What was written before a spread gives way to this one, and so
+            // does an accessor before a value, wherever it was written. An
+            // accessor makes one property with its other half; with anything
+            // else of its name the program is an error.
+            let written = if paired_with != 0 || accessors.contains_key(&name) {
+                entries.len()
+            } else {
+                spread_over
+            };
+
+            for j in (0..written).rev() {
                 if entries[j].name != name {
                     continue;
                 }
 
                 if (entries[j].flags & paired_with) != 0 {
-                    pair_at = Some(j);
-                } else {
-                    entries.remove(j);
+                    completes = completes || j < spread_over;
+                    continue;
+                }
+
+                clashes = paired_with != 0;
+                entries.remove(j);
+
+                if j < spread_over {
                     spread_over -= 1;
-                    pair_at = pair_at.map(|at| at - 1);
                 }
             }
 
-            if method_kind == MKIND_GET || method_kind == MKIND_SET {
+            if paired_with != 0 {
+                let repeated = accessors.get(&name) == Some(&true);
+
+                accessors.insert(name, repeated || method_kind == MKIND_GET);
+
+                if clashes {
+                    clashing.insert(name);
+                    completes = false;
+
+                    for j in (0..entries.len()).rev() {
+                        if entries[j].name == name {
+                            entries.remove(j);
+
+                            if j < spread_over {
+                                spread_over -= 1;
+                            }
+                        }
+                    }
+
+                    // A getter written again is a property of its own. What
+                    // the checker reads otherwise depends on all that was
+                    // written: the property is there, and nothing is claimed
+                    // of its type.
+                    if method_kind == MKIND_SET || !repeated {
+                        entries.push(MemberEntry {
+                            name,
+                            type_id: TYPE_NONE,
+                            flags: 0,
+                            node: self.handle(property),
+                        });
+                        continue;
+                    }
+                }
+
                 // The value is a function expression, so it always typed.
                 let entry = self.accessor_entry(name, value_type, method_kind, 0, property);
 
-                // A pair reads as its getter, which therefore comes first.
-                match pair_at {
-                    Some(at) if method_kind == MKIND_GET => {
-                        entries.insert(at, entry);
-                        spread_over += 1;
-                    }
-                    _ => entries.push(entry),
+                unpaired = true;
+
+                // The halves of a pair give way to a later property together.
+                if completes {
+                    entries.insert(spread_over, entry);
+                    spread_over += 1;
+                } else {
+                    entries.push(entry);
                 }
 
                 continue;
@@ -16803,6 +16995,10 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
                     | (if const_context { TMF_READONLY } else { 0 }),
                 node: self.handle(property),
             });
+        }
+
+        if unpaired {
+            self.pair_accessors(&mut entries);
         }
 
         let (first, count) = self.write_members(&entries);
@@ -16976,7 +17172,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
     /// Whether spreading a value carries over a member its type has. A
     /// class's methods and accessors are its prototype's and are left
     /// behind. `MEMBER_REQUIRED` when it does, `MEMBER_ABSENT` when it does
-    /// not, or `MEMBER_UNKNOWN` — for a member with a setter, one that is
+    /// not, or `MEMBER_UNKNOWN` — for a setter with no getter, one that is
     /// not public, and one no record of this file holds.
     fn carries(&self, type_id: u32, name: &[u16], depth: u32) -> u32 {
         let builder = &self.builder;
@@ -19340,7 +19536,7 @@ impl<'a, 'b> TypesWalker<'a, 'b> {
         for i in 0..count {
             let member = self.builder.member_field(first + i, TM_TYPE);
 
-            if !self.mentions(member, state) {
+            if !self.mentions(member, state) || self.is_paired_setter(first, i) {
                 continue;
             }
 

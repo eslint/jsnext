@@ -300,6 +300,10 @@ The rules are fixed and conservative. The ones worth knowing:
   type and replaces an earlier one of its name, except that a getter and a
   setter the spread left alone still make a pair. What a spread adds is
   still in no member list, so the literal is `TYS_INEXACT`.
+  An accessor written along with anything but its other half is an error
+  that the checker answers by the order of all that was written: a value or
+  a repeated getter that comes last is read as itself, and otherwise the
+  property is recorded with no type.
 - **A hole in an array literal is `undefined`**: `[1, , 2]` is
   `(number | undefined)[]`.
 - **`as const`** names no type: the assertion takes the type of the
@@ -1209,6 +1213,15 @@ type arguments, for an object rest — keeps the handle, and a member read
 from another file's buffer or the standard library's has `0`: its node is in
 a parse buffer this one does not travel with.
 
+A getter and a setter of one name are two members and one property, and the
+member run always has the getter first, wherever the two were written: a
+setter written first has the getter moved in front of it. A reader that takes
+the first member of a name therefore reads the pair as its getter. What the
+getter's member holds is the property's type by the checker's rule: what the
+getter states, or else what its setter's parameter states, or else what the
+getter's body returns. A setter with no getter in its own declaration stands
+alone, even where a base has one.
+
 A class member carries the access it is written with, `TMF_PRIVATE` or
 `TMF_PROTECTED`, and `TMF_STATIC` when it is static — on a field, a method,
 an accessor, an index signature, and a constructor's parameter property.
@@ -1657,9 +1670,10 @@ working as designed.
    before the body was — written above the function it calls — is typed
    after the pass, but only the call itself: what was worked out from
    its value in passing stays untyped, and so does a call a function
-   makes to itself. A getter that states no type is what its body
-   returns, in a class and in an object literal, and is read as that
-   once the body has been typed. Generator types and assignments to
+   makes to itself. A getter that states no type is what its setter's
+   parameter states, or with no such setter what its body returns, in a
+   class and in an object literal, and is read as the latter once the
+   body has been typed. Generator types and assignments to
    unannotated uninitialized variables record nothing.
 3. **Generics are instantiated only where a member is read.**
    `Foo<string>` keeps its written arguments and stays a reference to the
