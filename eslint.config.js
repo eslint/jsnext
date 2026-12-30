@@ -19,12 +19,14 @@ export default defineConfig([
 	/*
 	 * `test262` is where AGENTS.md says to clone the suite, and it is 52,000
 	 * files of deliberately invalid JavaScript. Linting it is neither wanted nor
-	 * survivable. `.claude/worktrees` holds other checkouts of this repository,
+	 * survivable. `.benchmark-projects` holds whole codebases that the end-to-end
+	 * benchmark lints with configurations of its own. `.claude/worktrees` holds other checkouts of this repository,
 	 * each with its own config and its own (possibly unbuilt) `dist/`.
 	 */
 	globalIgnores([
 		"**/dist/",
 		"test262/**",
+		".benchmark-projects/",
 		".claude/worktrees/",
 		"packages/jskit-inspect/.astro/",
 	]),
