@@ -303,13 +303,21 @@ async function buildConfig(project, directory, configName, parserId) {
 	];
 
 	if (project.sourceType) {
-		const options = { sourceType: project.sourceType };
+		config.push({
+			files: ["**/*.js"],
+			languageOptions: { sourceType: project.sourceType },
+		});
+	}
 
-		if (project.sourceType === "commonjs" && commonjsOptions) {
-			options.parserOptions = commonjsOptions;
-		}
-
-		config.push({ files: ["**/*.js"], languageOptions: options });
+	if (commonjsOptions) {
+		config.push({
+			// ESLint reads `.cjs` files as CommonJS whatever the project says.
+			files:
+				project.sourceType === "commonjs"
+					? ["**/*.cjs", "**/*.js"]
+					: ["**/*.cjs"],
+			languageOptions: { parserOptions: commonjsOptions },
+		});
 	}
 
 	return config;
