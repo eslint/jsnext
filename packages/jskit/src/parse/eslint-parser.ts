@@ -15,6 +15,12 @@ import { LineIndex } from "./locations.js";
 import { VISITOR_KEYS } from "./visitor-keys.js";
 import type { Program } from "./ast-types.js";
 
+/**
+ * This package's version, which `scripts/build.js` and `vitest.config.ts`
+ * substitute from `package.json` so that a release has one number to bump.
+ */
+declare const __JSKIT_VERSION__: string;
+
 /** File extensions that are JavaScript rather than TypeScript. */
 const JAVASCRIPT_FILE = /\.[cm]?jsx?$/iu;
 
@@ -283,6 +289,16 @@ export interface EslintParseResult {
  * `eslint-scope` over the result, which understands no TypeScript.
  */
 export const eslintParser = {
+	/**
+	 * What ESLint records in place of the parser when it serializes a
+	 * configuration, which `--cache` and `--print-config` both do. The version
+	 * is part of the cache key, so upgrading invalidates cached results.
+	 */
+	meta: {
+		name: "@eslint/jskit",
+		version: __JSKIT_VERSION__,
+	},
+
 	/**
 	 * Parses source text into an AST ESLint can lint.
 	 * @param code The JavaScript or TypeScript source to parse.

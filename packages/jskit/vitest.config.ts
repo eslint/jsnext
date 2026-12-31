@@ -1,6 +1,14 @@
+import { readFileSync } from "node:fs";
 import { defineConfig } from "vitest/config";
 
+const { version } = JSON.parse(
+	readFileSync(new URL("./package.json", import.meta.url), "utf8"),
+);
+
 export default defineConfig({
+	// The same substitution `scripts/build.js` makes.
+	define: { __JSKIT_VERSION__: JSON.stringify(version) },
+
 	test: {
 		/*
 		 * Unit tests sit next to the module they exercise and end in

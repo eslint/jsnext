@@ -180,10 +180,13 @@ currently reports itself as skipped with the reason.
 
 ## Running it
 
+[`benchmarks/README.md`](../../benchmarks/README.md) covers every benchmark and
+its options.
+
 Benchmark a file of your own with:
 
 ```bash
-npm run test:performance -- path/to/file.ts
+node benchmarks/parse/benchmark.js path/to/file.ts
 ```
 
 Or run one suite on its own, which is the most reliable way to compare two

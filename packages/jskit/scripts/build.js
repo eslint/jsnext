@@ -15,7 +15,9 @@
  */
 
 import { build } from "esbuild";
-import { rm } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
+
+const { version } = JSON.parse(await readFile("package.json", "utf8"));
 
 await rm("dist", { recursive: true, force: true });
 
@@ -26,6 +28,7 @@ const shared = {
 	target: "es2022",
 	format: "esm",
 	sourcemap: true,
+	define: { __JSKIT_VERSION__: JSON.stringify(version) },
 	logLevel: "info",
 };
 

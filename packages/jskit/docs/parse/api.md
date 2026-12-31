@@ -309,6 +309,8 @@ Recording it costs `toAST()` about a tenth of its time.
 
 `eslintParser` is a ready-made parser object. Drop it into `languageOptions`
 and you are done — there are no low-level calls to make.
+[Configuring `eslintParser`](../eslint-parser.md) is the guide to its options
+and common setups; this section covers what it returns.
 
 ```js
 // eslint.config.js
@@ -402,8 +404,8 @@ same way.
 Note that ESLint's built-in `no-undef` and `no-unused-vars` still misread
 TypeScript, though less than they would with `eslint-scope` underneath them:
 the scope graph resolves type references and counts a type-only import as used,
-but `no-undef` reports every name from TypeScript's standard library, which is
-not loaded (see
+but `no-undef` reports a type from any TypeScript standard library that
+`parserOptions.lib` does not name, which by default includes the DOM (see
 [Deviations](../../../../docs/deviations.md#the-typescript-standard-library)),
 and `no-unused-vars` reports the parameters of a declaration-only signature,
 which have nowhere to be used. Turn them off for `**/*.ts`, exactly as
