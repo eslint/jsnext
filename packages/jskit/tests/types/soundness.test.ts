@@ -123,6 +123,72 @@ let t: Top; t;`;
 
 		expect(fixture.queries.isTypeOf(use, "object")).toBe(true);
 	});
+
+	it.each([
+		["a call signature", "type M = { a: 1 } & ((x: string) => void);"],
+		["a construct signature", "type M = { a: 1 } & (new () => Date);"],
+		[
+			"a callable interface",
+			"interface Fn { (): void } type M = { a: 1 } & Fn;",
+		],
+		[
+			"an interface extending such an alias itself",
+			"interface Fn { (): void } interface In extends N {} type N = { a: 1 } & Fn; type M = { b: 1 } & In;",
+		],
+	])(
+		"inherits callability from an alias of an intersection with %s",
+		(_, alias) => {
+			const code = `${alias} interface I extends M { b: 1 } let i: I; i;`;
+			const fixture = typesOf(code);
+			const use = identAt(code, "i;");
+
+			expect(fixture.queries.isTypeOf(use, "function")).toBe(true);
+			expect(fixture.queries.isTypeOf(use, "object")).toBe(false);
+		},
+	);
+
+	it("keeps an interface extending an intersection of plain objects an object", () => {
+		const code = `type M<T> = { a: T } & { b: 1 };
+interface I extends M<string> { c: 1 } let i: I; i;`;
+		const fixture = typesOf(code);
+		const use = identAt(code, "i;");
+
+		expect(fixture.queries.isTypeOf(use, "object")).toBe(true);
+		expect(fixture.queries.isTypeOf(use, "function")).toBe(false);
+	});
+
+	it.each([
+		[
+			"an intersection with a constituent that commits to nothing",
+			"type M<T> = { [K in keyof T]: T[K] } & (() => void);",
+			"M<{ a: 1 }>",
+		],
+		["an alias of its own type parameter", "type M<T> = T;", "M<Fn>"],
+		[
+			"an intersection with a constrained type parameter",
+			"type M<T extends { a: 1 }> = T & { b: 1 };",
+			"M<Fn>",
+		],
+		[
+			"such an intersection inside another",
+			"type N<T extends { a: 1 }> = T & { b: 1 }; type M<T extends { a: 1 }> = { d: 1 } & N<T>;",
+			"M<Fn>",
+		],
+		["an alias of any", "type M = any;", "M"],
+		["an alias of a union", "type M = { a: 1 } | (() => void);", "M"],
+		[
+			"an intersection that leads back to the interface",
+			"type M = { a: 1 } & I;",
+			"M",
+		],
+	])("claims nothing for an interface extending %s", (_, alias, base) => {
+		const code = `interface Fn { (): void; a: 1 } ${alias} interface I extends ${base} { c: 1 } let i: I; i;`;
+		const fixture = typesOf(code);
+		const use = identAt(code, "i;");
+
+		expect(fixture.queries.isTypeOf(use, "object")).toBe(false);
+		expect(fixture.queries.isTypeOf(use, "function")).toBe(false);
+	});
 });
 
 describe("intersections", () => {

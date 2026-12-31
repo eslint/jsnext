@@ -242,7 +242,10 @@ other way — `extends React.FC<P>` — becomes a deferred record rather than
 being dropped, so an inherited member or call signature the analysis cannot
 see reads as _unknown_ rather than _absent_. That is what lets `Types`
 refuse to call such an interface an object: a base out of reach might make
-its values functions.
+its values functions. A base that is an alias of an intersection is judged by
+its constituents. An `extends` clause's reference records its type arguments
+and not the type they make of the alias, so a constituent that is one of the
+alias's own type parameters is out of reach too.
 
 ### Origins
 

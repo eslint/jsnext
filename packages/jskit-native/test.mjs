@@ -158,6 +158,23 @@ if (binding === null) {
 		assertParity(() => jskit.analyze(parsed, { globals: ["const"] }));
 	});
 
+	test("inferTypes parity: an interface that extends an alias", () => {
+		const parsed = jskit.parse(
+			[
+				"interface Fn { (x: string): void; a: 1 }",
+				"type M<T extends { a: 1 }> = T & { b: 1 };",
+				"type N<A, R> = { [K in keyof A]: R } & ((x: string) => I<R>);",
+				"interface I<R> extends N<{ k: 1 }, R> { b: 1 }",
+				"interface J extends M<Fn> {}",
+				"declare const i: I<string>, j: J;",
+				'if (typeof i === "function") i;',
+				'if (typeof j === "object") j;',
+			].join("\n"),
+		);
+
+		assertParity(() => jskit.inferTypes(parsed, jskit.analyze(parsed)));
+	});
+
 	test("inferTypes parity: a name imported from another file", () => {
 		const exporting = jskit.parse(
 			[
