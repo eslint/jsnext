@@ -149,6 +149,10 @@ parsed it) needs `inferTypes(parsed, scope, { text })`. See
       the constituent that pins the runtime value — a primitive first
       (`string & Brand` is a string), then a callable one, then a plain
       object, and nothing at all when a constituent commits to nothing.
+      An interface answers through its `extends` bases, an alias of an
+      intersection among them: one that inherits a call signature is a
+      function, and one with a base that commits to nothing claims
+      nothing.
     - `isAwaitable(node)` — a `Promise` or `PromiseLike` from the standard
       library, or a type carrying a `then` member.
     - `isArray(node)`, `isTuple(node)`, `isEnumLike(node)`
