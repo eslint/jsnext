@@ -2,7 +2,8 @@
  * @fileoverview Tests for the ESLint-compatible parser object.
  */
 
-import { Linter } from "eslint";
+import { readFileSync } from "node:fs";
+import { ESLint, Linter } from "eslint";
 import * as espree from "espree";
 import { describe, expect, it } from "vitest";
 import {
@@ -39,6 +40,33 @@ function lint(
 		filename,
 	) as Linter.LintMessage[];
 }
+
+describe("eslintParser.meta", () => {
+	const { name, version } = JSON.parse(
+		readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
+	);
+
+	it("names the package and its version", () => {
+		expect(eslintParser.meta).toEqual({ name, version });
+	});
+
+	// `--cache` and `--print-config` fail outright on a config that cannot be.
+	it("lets ESLint serialize a configuration that uses the parser", async () => {
+		const eslint = new ESLint({
+			overrideConfigFile: true,
+			overrideConfig: [
+				{
+					files: ["**/*.ts"],
+					languageOptions: { parser: eslintParser },
+				},
+			],
+		});
+		const config = await eslint.calculateConfigForFile("file.ts");
+		const { languageOptions } = JSON.parse(JSON.stringify(config));
+
+		expect(languageOptions.parser).toBe(`${name}@${version}`);
+	});
+});
 
 describe("eslintParser.parse()", () => {
 	it("returns the Program node directly", () => {

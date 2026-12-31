@@ -3,6 +3,11 @@
 A fast, ESLint-compatible toolchain for the latest JavaScript, TypeScript, and
 JSX syntax.
 
+> [!WARNING]
+> **This project is experimental.** Its APIs, options, and binary formats may change
+> in any release, without a deprecation period. If you try it out, pin an exact
+> version and expect to update your code when you upgrade.
+
 This repository is an npm workspace holding two packages:
 
 | Package                                                                        | What it does                                                                                                            |
@@ -43,12 +48,20 @@ const tree = espree.parse(code, { ecmaVersion: "latest", range: true });
 const scopes = analyzeTree(tree, { dialect: "js" });
 ```
 
+To lint with it, set `eslintParser` as the parser in your ESLint configuration.
+[Configuring `eslintParser`](./packages/jskit/docs/eslint-parser.md) explains
+how.
+
 The package is `sideEffects: false` and the three analyses reference each other
 only through the functions that need them, so a consumer who imports one does
 not ship the others.
 
 - [`packages/jskit/README.md`](./packages/jskit/README.md) — the toolkit, all
   three analyses
+- [`packages/jskit/docs/eslint-parser.md`](./packages/jskit/docs/eslint-parser.md)
+  — how to configure `eslintParser` in ESLint
+- [`packages/jskit/benchmarks/README.md`](./packages/jskit/benchmarks/README.md)
+  — what the benchmarks measure and how to run them
 - [`packages/jskit/docs/`](./packages/jskit/docs) — the detailed documentation,
   split into `parse/`, `scope/`, and `flow/`
 - [`docs/deviations.md`](./docs/deviations.md) — every deliberate difference

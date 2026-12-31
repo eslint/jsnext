@@ -284,6 +284,16 @@ export interface EslintParseResult {
  */
 export const eslintParser = {
 	/**
+	 * What ESLint records in place of the parser when it serializes a
+	 * configuration, which `--cache` and `--print-config` both do. The version
+	 * is part of the cache key, so upgrading invalidates cached results.
+	 */
+	meta: {
+		name: "@eslint/jskit",
+		version: "0.0.0", // x-release-please-version
+	},
+
+	/**
 	 * Parses source text into an AST ESLint can lint.
 	 * @param code The JavaScript or TypeScript source to parse.
 	 * @param options The options ESLint passed to the parser.

@@ -4,6 +4,11 @@ A fast, ESLint-compatible toolkit for the latest JavaScript, TypeScript, and
 JSX syntax: a parser, a scope analyzer, and a control flow analyzer that all
 speak the same binary representation of a program.
 
+> [!WARNING]
+> **This package is experimental.** Its APIs, options, and binary formats may change
+> in any release, without a deprecation period. If you try it out, pin an exact
+> version and expect to update your code when you upgrade.
+
 ```bash
 npm install @eslint/jskit
 ```
@@ -47,6 +52,8 @@ ESLint gets the scope graph from it too, through `parseForESLint()`, so scope
 analysis understands TypeScript rather than walking past every type annotation
 the way `eslint-scope` does.
 
+**More:** [`docs/eslint-parser.md`](./docs/eslint-parser.md) covers every
+option, common setups, using it with `typescript-eslint`, and its limitations.
 See [`docs/parse/api.md`](./docs/parse/api.md#using-it-with-eslint) for what it
 returns and for the five ways the tree differs from calling `toAST()` yourself,
 each because ESLint requires it.
@@ -187,6 +194,7 @@ quietly break.
 
 | Document                                                           | Covers                                                                                                                          |
 | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| [`docs/eslint-parser.md`](./docs/eslint-parser.md)                 | Configuring `eslintParser` in ESLint: options, common setups, and limitations.                                                  |
 | [`docs/parse/api.md`](./docs/parse/api.md)                         | The three parse phases, their options, errors, JSX, ESLint integration, and reading the buffer.                                 |
 | [`docs/parse/performance.md`](./docs/parse/performance.md)         | How the parser compares to `espree`, `acorn`, `meriyah`, Babel, and `@typescript-eslint/parser`, and how to read the benchmark. |
 | [`docs/parse/architecture.md`](./docs/parse/architecture.md)       | The tokenizer, the parser, and both binary formats field by field.                                                              |
@@ -220,7 +228,9 @@ npm run build             # esbuild bundle + .d.ts files
 differential corpus: every JavaScript and TypeScript file in `node_modules` is
 run through the analyses with a reference implementation and compared against
 the one each replaces. [`scripts/README.md`](./scripts/README.md) explains what each script
-covers and how to point one at a corpus of your own.
+covers and how to point one at a corpus of your own, and
+[`benchmarks/README.md`](./benchmarks/README.md) does the same for the
+benchmarks.
 
 ## License
 
