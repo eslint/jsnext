@@ -25,7 +25,8 @@
     "packages/jskit": {
       "release-as": "0.1.0",
       "release-type": "node",
-      "component": "jskit"
+      "component": "jskit",
+      "extra-files": ["src/parse/eslint-parser.ts"]
     },
     "packages/jskit-native": {
       "release-as": "0.1.0",

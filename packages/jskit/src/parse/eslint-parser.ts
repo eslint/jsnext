@@ -15,12 +15,6 @@ import { LineIndex } from "./locations.js";
 import { VISITOR_KEYS } from "./visitor-keys.js";
 import type { Program } from "./ast-types.js";
 
-/**
- * This package's version, which `scripts/build.js` and `vitest.config.ts`
- * substitute from `package.json` so that a release has one number to bump.
- */
-declare const __JSKIT_VERSION__: string;
-
 /** File extensions that are JavaScript rather than TypeScript. */
 const JAVASCRIPT_FILE = /\.[cm]?jsx?$/iu;
 
@@ -296,7 +290,7 @@ export const eslintParser = {
 	 */
 	meta: {
 		name: "@eslint/jskit",
-		version: __JSKIT_VERSION__,
+		version: "0.0.0", // x-release-please-version
 	},
 
 	/**
