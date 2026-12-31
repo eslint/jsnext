@@ -174,8 +174,18 @@ interface I extends M<string> { c: 1 } let i: I; i;`;
 			"type N<T extends { a: 1 }> = T & { b: 1 }; type M<T extends { a: 1 }> = { d: 1 } & N<T>;",
 			"M<Fn>",
 		],
+		[
+			"an intersection with a type parameter constrained to a function",
+			"type M<T extends () => void> = T & { b: 1 };",
+			"M<any>",
+		],
 		["an alias of any", "type M = any;", "M"],
 		["an alias of a union", "type M = { a: 1 } | (() => void);", "M"],
+		[
+			"an alias of a union with an intersection in it",
+			"type M = ({ a: 1 } & { b: 1 }) | (() => void);",
+			"M",
+		],
 		[
 			"an intersection that leads back to the interface",
 			"type M = { a: 1 } & I;",
@@ -187,6 +197,33 @@ interface I extends M<string> { c: 1 } let i: I; i;`;
 		const use = identAt(code, "i;");
 
 		expect(fixture.queries.isTypeOf(use, "object")).toBe(false);
+		expect(fixture.queries.isTypeOf(use, "function")).toBe(false);
+	});
+
+	// Walked once per path, these layers outlast the test's time limit.
+	it("walks a base that many interfaces share once", () => {
+		const width = 60;
+		let code = "interface M0 { a: 1 }\n";
+
+		for (let layer = 1; layer < 5; layer++) {
+			const names: string[] = [];
+
+			for (let i = 0; i < width; i++) {
+				const name = `I${layer}x${i}`;
+
+				names.push(name);
+				code += `interface ${name} extends M${layer - 1} { ${name}: 1 }\n`;
+			}
+
+			code += `type M${layer} = ${names.join(" & ")};\n`;
+		}
+
+		code += "interface I extends M4 { c: 1 } let i: I; i;";
+
+		const fixture = typesOf(code);
+		const use = identAt(code, "i;");
+
+		expect(fixture.queries.isTypeOf(use, "object")).toBe(true);
 		expect(fixture.queries.isTypeOf(use, "function")).toBe(false);
 	});
 });

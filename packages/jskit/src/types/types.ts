@@ -224,6 +224,15 @@ export class Types<TNode extends number = number> {
 	#sourceMissing = false;
 
 	/**
+	 * What each intersection an interface extends makes of its values, by
+	 * type ID and remaining budget, built on the first such base. Interfaces
+	 * can share these bases in layers, and walking one again for every path
+	 * that reaches it multiplies by the width of each layer.
+	 */
+	#intersectionBases: Map<number, "callable" | "plain" | "unknown"> | null =
+		null;
+
+	/**
 	 * Creates the query interface over a program's buffers.
 	 * @param types The type buffer returned by `inferTypes()`.
 	 * @param parsed The parse buffer the analysis ran over.
@@ -914,32 +923,32 @@ export class Types<TNode extends number = number> {
 			const flags = this.#buffer.typeField(base, TY_FLAGS);
 			const shape = this.#buffer.typeField(base, TY_SHAPE);
 
-			if ((flags & TYF_INTERSECTION) !== 0) {
-				const answer = this.#intersectionTypeOf(base, entries - 1);
-
-				if (answer === "function") {
-					return "callable";
-				}
-
-				if (
-					answer !== "object" ||
-					this.#leadsToParameter(base, entries - 1)
-				) {
-					return "unknown";
-				}
-
-				continue;
-			}
-
 			/*
-			 * Whatever else is no object type — `any`, or the type
+			 * Whatever is no object type — a union, `any`, or the type
 			 * parameter of `type Id<T> = T` — says nothing of its values.
+			 * A union carries its constituents' flags, so it is ruled out
+			 * before the intersection bit is read.
 			 */
 			if (
 				(flags & TYF_UNION) !== 0 ||
-				(flags & (TYF_OBJECT | TYF_NON_PRIMITIVE)) === 0
+				(flags &
+					(TYF_INTERSECTION | TYF_OBJECT | TYF_NON_PRIMITIVE)) ===
+					0
 			) {
 				return "unknown";
+			}
+
+			if ((flags & TYF_INTERSECTION) !== 0) {
+				const inherited = this.#intersectionCallability(
+					base,
+					entries - 1,
+				);
+
+				if (inherited !== "plain") {
+					return inherited;
+				}
+
+				continue;
 			}
 
 			if (
@@ -974,6 +983,40 @@ export class Types<TNode extends number = number> {
 		}
 
 		return "plain";
+	}
+
+	/**
+	 * Whether an intersection an interface extends describes callable
+	 * values. A type parameter among the constituents rules out both
+	 * answers, since `any` may have been written for it, which makes the
+	 * whole intersection `any`.
+	 * @param type The intersection type's ID.
+	 * @param entries How many unions and intersections remain to enter.
+	 * @returns `"callable"`, `"plain"`, or `"unknown"`.
+	 */
+	#intersectionCallability(
+		type: number,
+		entries: number,
+	): "callable" | "plain" | "unknown" {
+		const known = (this.#intersectionBases ??= new Map());
+		const key = type * TYPE_OF_DEPTH + entries;
+		let result = known.get(key);
+
+		if (result === undefined) {
+			const answer = this.#leadsToParameter(type, entries)
+				? null
+				: this.#intersectionTypeOf(type, entries);
+
+			if (answer === "function") {
+				result = "callable";
+			} else {
+				result = answer === "object" ? "plain" : "unknown";
+			}
+
+			known.set(key, result);
+		}
+
+		return result;
 	}
 
 	/**
