@@ -842,11 +842,12 @@ one process.
 ### ESLint, end to end
 
 `npm run test:performance:eslint --workspace=@eslint/jskit` lints whole
-codebases with `eslintParser` and with the parser each would use today —
-`espree` for a JavaScript project, `@typescript-eslint/parser` for a TypeScript
-one — under no rules, `js/recommended`, and either `js/all` or the
-`typescript-eslint` recommended rules, none of which is type-aware. It is the
-benchmark that says what a faster parser is worth to somebody running ESLint.
+codebases with `eslintParser` and with the parsers each could use today —
+`espree` and `@typescript-eslint/parser` for a JavaScript project,
+`@typescript-eslint/parser` alone for a TypeScript one — under no rules,
+`js/recommended`, and either `js/all` or the `typescript-eslint` recommended
+rules, none of which is type-aware. It is the benchmark that says what a faster
+parser is worth to somebody running ESLint.
 
 ```bash
 npm run test:performance:eslint --workspace=@eslint/jskit               # every project
@@ -860,9 +861,10 @@ npm run test:performance:eslint --workspace=@eslint/jskit -- eslint --configs=no
   more for it; `--configs` and `--runs` are how to ask for less.
 - **Adding a project is one entry in `benchmarks/eslint/projects.js`,** which
   documents the fields. `language` decides everything else.
-- **A line beginning `DIFFERENT` means the two parsers did not do the same
-  job** — a file only one of them parsed, or a problem only one led to. Read it
-  before the speedup above it: it is a compatibility bug, or a deviation.
+- **A line beginning `DIFFERENT` means a parser did not do the same job as
+  the project's current one** — a file only one of them parsed, or a problem
+  only one led to. Read it before the speedup above it: when it names `jskit`,
+  it is a compatibility bug, or a deviation.
 - **Every combination is profiled once more after the timed runs,** and the
   shares are printed by section: parsing, scope analysis, control flow
   analysis, traversal, rules, garbage collection, and so on. The profiler slows

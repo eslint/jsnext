@@ -10,7 +10,7 @@
  * - `ref` — the tag to clone. Always a tag and never a branch, because two
  *   runs are only comparable when they lint the same source.
  * - `language` — `"javascript"` or `"typescript"`. This decides which files
- *   are linted, which rule sets are run, and which parser is the baseline. A
+ *   are linted, which rule sets are run, and which parsers are compared. A
  *   project is treated as purely one or the other: the few files of the other
  *   language in it are not linted.
  * - `sourceType` — optional. How to read the project's `.js` files. ESLint

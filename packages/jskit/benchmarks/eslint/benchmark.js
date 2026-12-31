@@ -1,6 +1,6 @@
 /**
  * @fileoverview Measures ESLint end to end, linting whole codebases, with
- * this package's `eslintParser` against the parser each would use today.
+ * this package's `eslintParser` against the parsers each could use today.
  *
  * The parser benchmark says how much faster the parsing is. This one says how
  * much of that a person running ESLint would notice, which depends on how
@@ -13,8 +13,14 @@
  * | `js/recommended`        | `js/recommended`, less `no-unused-vars`       |
  * | `js/all`                | `typescript-eslint` recommended, not type-aware |
  *
- * and each rule set is run twice: with the current parser (`espree`, which is
- * ESLint's default, or `@typescript-eslint/parser`) and with `eslintParser`.
+ * and each rule set is run once with every parser that applies:
+ *
+ * - **A TypeScript project** is linted with `@typescript-eslint/parser` and
+ *   with `eslintParser`.
+ * - **A JavaScript project** is linted with `espree`, which is ESLint's
+ *   default, with `@typescript-eslint/parser`, and with `eslintParser`.
+ *   `espree` reads only JavaScript, so this also compares the two parsers
+ *   that read both languages on the same source.
  *
  * What is measured, and what is not:
  *
@@ -32,16 +38,17 @@
  *   uses the native implementation when it is built. The header says which
  *   one ran, and `JSKIT_NATIVE=0` selects the TypeScript one.
  *
- * The two parsers have to be doing the same job for the comparison to mean
+ * The parsers have to be doing the same job for the comparison to mean
  * anything, so the number of files linted, problems reported, and files that
- * failed to parse are compared as well, and any difference is printed. A file
- * that fails to parse is one no rule ran on, which makes the run look faster.
+ * failed to parse are compared with what the project's current parser gives,
+ * and any difference is printed. A file that fails to parse is one no rule ran
+ * on, which makes the run look faster.
  *
  * Samples are taken one at a time, never in parallel, and interleaved: each
- * pass runs every combination once, and passes alternate which parser goes
- * first. Before any of it counts, each project's files are read once to bring
- * them into the disk cache, which would otherwise be charged to whichever
- * combination ran first.
+ * pass runs every combination once, and passes take turns at which parser
+ * goes first. Before any of it counts, each project's files are read once to
+ * bring them into the disk cache, which would otherwise be charged to
+ * whichever combination ran first.
  *
  * Every combination is then run once more under V8's CPU profiler, to show
  * where the time goes. That run is never counted as a sample, because the
@@ -93,10 +100,13 @@ const PROFILES = join(CHECKOUTS, "profiles");
 /** How many samples are taken of each combination unless `--runs` says. */
 const DEFAULT_RUNS = 3;
 
-/** The parser being replaced, whichever one that is for the language. */
+/**
+ * The parser a project of the language uses today, whichever one that is.
+ * It comes first in the language's `parsers`.
+ */
 const CURRENT = "current";
 
-/** This package's parser. */
+/** This package's parser, which comes last. */
 const JSKIT = "jskit";
 
 //-----------------------------------------------------------------------------
@@ -131,11 +141,31 @@ async function loadTypeScriptRules() {
 	return [{ plugins: { "@typescript-eslint": plugin } }, ...rules];
 }
 
+/**
+ * Loads `@typescript-eslint/parser`.
+ * @returns The parser.
+ */
+async function loadTypeScriptParser() {
+	return (await import("@typescript-eslint/parser")).default;
+}
+
+/** This package's parser, as every language lists it. */
+const JSKIT_PARSER = {
+	id: JSKIT,
+	name: "jskit",
+	label: "jskit",
+	load: async () => (await import("../../dist/jskit-node.js")).eslintParser,
+};
+
 /** The rule set that shows what ESLint costs before any rule runs. */
 const NO_RULES = { name: "none", title: "no rules", load: async () => [] };
 
 /**
  * What a project's `language` decides.
+ *
+ * Each of its `parsers` has an `id`, which is its key in the data file, a
+ * `name`, and a `label` short enough to head a column. One that has to be told
+ * that a file is CommonJS has the `parserOptions` for it in `commonjsOptions`.
  *
  * ESLint lints `.js`, `.mjs`, and `.cjs` files whatever `files` says, so a
  * TypeScript project has to ignore them to leave them out.
@@ -143,12 +173,32 @@ const NO_RULES = { name: "none", title: "no rules", load: async () => [] };
 const LANGUAGES = {
 	javascript: {
 		title: "JavaScript",
-		parserName: "espree",
 		files: ["**/*.js", "**/*.mjs", "**/*.cjs"],
 		ignores: [],
+		parsers: [
+			{
+				id: CURRENT,
+				name: "espree",
+				label: "espree",
 
-		// `undefined` leaves the parser at ESLint's default.
-		loadParser: async () => undefined,
+				// `undefined` leaves the parser at ESLint's default.
+				load: async () => undefined,
+			},
+			{
+				id: "typescript-eslint",
+				name: "@typescript-eslint/parser",
+				label: "ts-eslint",
+				load: loadTypeScriptParser,
+
+				/*
+				 * Without this, what a CommonJS file declares at its top level
+				 * is taken for global, and rules report hundreds of problems
+				 * that the other parsers do not lead to.
+				 */
+				commonjsOptions: { ecmaFeatures: { globalReturn: true } },
+			},
+			JSKIT_PARSER,
+		],
 		configs: [
 			NO_RULES,
 			{
@@ -161,11 +211,17 @@ const LANGUAGES = {
 	},
 	typescript: {
 		title: "TypeScript",
-		parserName: "@typescript-eslint/parser",
 		files: ["**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts"],
 		ignores: ["**/*.js", "**/*.mjs", "**/*.cjs"],
-		loadParser: async () =>
-			(await import("@typescript-eslint/parser")).default,
+		parsers: [
+			{
+				id: CURRENT,
+				name: "@typescript-eslint/parser",
+				label: "ts-eslint",
+				load: loadTypeScriptParser,
+			},
+			JSKIT_PARSER,
+		],
 		configs: [
 			NO_RULES,
 			{
@@ -200,7 +256,7 @@ const LANGUAGES = {
  * @param project The project being linted.
  * @param directory Where the project is checked out.
  * @param configName The name of the rule set.
- * @param parserId Which parser to use, `CURRENT` or `JSKIT`.
+ * @param parserId The `id` of the parser to use.
  * @returns The configuration array.
  */
 async function buildConfig(project, directory, configName, parserId) {
@@ -217,10 +273,10 @@ async function buildConfig(project, directory, configName, parserId) {
 	}
 
 	const languageOptions = {};
-	const parser =
-		parserId === JSKIT
-			? (await import("../../dist/jskit-node.js")).eslintParser
-			: await language.loadParser();
+	const { load, commonjsOptions } = language.parsers.find(
+		({ id }) => id === parserId,
+	);
+	const parser = await load();
 
 	if (parser) {
 		languageOptions.parser = parser;
@@ -247,10 +303,13 @@ async function buildConfig(project, directory, configName, parserId) {
 	];
 
 	if (project.sourceType) {
-		config.push({
-			files: ["**/*.js"],
-			languageOptions: { sourceType: project.sourceType },
-		});
+		const options = { sourceType: project.sourceType };
+
+		if (project.sourceType === "commonjs" && commonjsOptions) {
+			options.parserOptions = commonjsOptions;
+		}
+
+		config.push({ files: ["**/*.js"], languageOptions: options });
 	}
 
 	return config;
@@ -265,7 +324,7 @@ async function buildConfig(project, directory, configName, parserId) {
  * @param project The project to lint.
  * @param directory Where the project is checked out.
  * @param configName The name of the rule set.
- * @param parserId Which parser to use, `CURRENT` or `JSKIT`.
+ * @param parserId The `id` of the parser to use.
  * @returns Nothing.
  */
 async function measureOne(project, directory, configName, parserId) {
@@ -305,7 +364,7 @@ async function measureOne(project, directory, configName, parserId) {
  * Takes one sample in a process of its own.
  * @param project The project to lint.
  * @param configName The name of the rule set.
- * @param parserId Which parser to use, `CURRENT` or `JSKIT`.
+ * @param parserId The `id` of the parser to use.
  * @param nodeOptions Options for the Node.js process itself.
  * @returns What `measureOne()` wrote.
  * @throws {Error} When the process fails, since a comparison missing one of
@@ -343,7 +402,7 @@ async function sample(project, configName, parserId, nodeOptions = []) {
  * Runs one combination under the CPU profiler.
  * @param project The project to lint.
  * @param configName The name of the rule set.
- * @param parserId Which parser to use, `CURRENT` or `JSKIT`.
+ * @param parserId The `id` of the parser to use.
  * @returns The milliseconds spent in each section, keyed by name.
  * @throws {Error} When the process fails, or leaves no profile behind.
  */
@@ -508,36 +567,36 @@ function formatTime({ milliseconds, samples }) {
 /**
  * Prints what share of each profiled run every section took.
  * @param results The measurements, each with its profiles.
- * @param parserName The name of the current parser.
+ * @param parsers The parsers that were run.
  * @returns Nothing.
  */
-function printProfiles(results, parserName) {
+function printProfiles(results, parsers) {
+	const width = 11;
 	const columns = results.flatMap(({ profiles }) =>
-		[profiles.current, profiles.jskit].map((milliseconds, index) => ({
-			parser: index === 0 ? "current" : "jskit",
-			milliseconds,
-			total: Object.values(milliseconds).reduce((a, b) => a + b),
+		parsers.map(({ id, label }) => ({
+			label,
+			milliseconds: profiles[id],
+			total: Object.values(profiles[id]).reduce((a, b) => a + b),
 		})),
 	);
 	const row = (label, cells) =>
 		console.log(
-			`  ${label.padEnd(26)}${cells.map(cell => cell.padStart(9)).join("")}`,
+			`  ${label.padEnd(26)}${cells
+				.map(cell => cell.padStart(width))
+				.join("")}`,
 		);
 
-	console.log(`\n  Where the time went ("current" is ${parserName})\n`);
+	console.log("\n  Where the time went\n");
 
-	/*
-	 * A rule set's name is wider than one column and spans two, so it is
-	 * printed over the pair.
-	 */
+	// A rule set's name is printed over the columns of all its parsers.
 	console.log(
 		`  ${"".padEnd(26)}${results
-			.map(({ config }) => config.padStart(18))
+			.map(({ config }) => config.padStart(width * parsers.length))
 			.join("")}`,
 	);
 	row(
 		"",
-		columns.map(({ parser }) => parser),
+		columns.map(({ label }) => label),
 	);
 
 	for (const { name, title } of SECTIONS) {
@@ -560,24 +619,28 @@ function printProfiles(results, parserName) {
  * @returns The measurements, for a caller collecting them into a data file.
  */
 async function runProject(project, configs, runs, profiling) {
-	const { title, parserName } = LANGUAGES[project.language];
+	const { title, parsers } = LANGUAGES[project.language];
+	const [currentParser, ...otherParsers] = parsers;
 	const samples = new Map(
-		configs.map(({ name }) => [name, { [CURRENT]: [], [JSKIT]: [] }]),
+		configs.map(({ name }) => [
+			name,
+			Object.fromEntries(parsers.map(({ id }) => [id, []])),
+		]),
 	);
 
 	console.log(`\n${project.title} ${project.ref} (${title})`);
 	readAll(checkoutOf(project));
 
 	for (let run = 0; run < runs; run++) {
-		const parsers = run % 2 === 0 ? [CURRENT, JSKIT] : [JSKIT, CURRENT];
+		// Each pass starts one parser further along than the last.
+		const first = run % parsers.length;
+		const order = [...parsers.slice(first), ...parsers.slice(0, first)];
 
 		process.stdout.write(`  pass ${run + 1} of ${runs}: `);
 
 		for (const { name } of configs) {
-			for (const parserId of parsers) {
-				const taken = samples.get(name)[parserId];
-
-				taken.push(await sample(project, name, parserId));
+			for (const { id } of order) {
+				samples.get(name)[id].push(await sample(project, name, id));
 
 				// A dot per sample, so a run that takes minutes looks alive.
 				process.stdout.write(".");
@@ -590,8 +653,12 @@ async function runProject(project, configs, runs, profiling) {
 	const results = configs.map(config => ({
 		config: config.name,
 		title: config.title,
-		current: summarize(samples.get(config.name)[CURRENT]),
-		jskit: summarize(samples.get(config.name)[JSKIT]),
+		...Object.fromEntries(
+			parsers.map(({ id }) => [
+				id,
+				summarize(samples.get(config.name)[id]),
+			]),
+		),
 	}));
 
 	if (profiling) {
@@ -600,12 +667,8 @@ async function runProject(project, configs, runs, profiling) {
 		for (const result of results) {
 			result.profiles = {};
 
-			for (const parserId of [CURRENT, JSKIT]) {
-				result.profiles[parserId] = await profile(
-					project,
-					result.config,
-					parserId,
-				);
+			for (const { id } of parsers) {
+				result.profiles[id] = await profile(project, result.config, id);
 				process.stdout.write(".");
 			}
 		}
@@ -614,46 +677,58 @@ async function runProject(project, configs, runs, profiling) {
 	}
 
 	console.log(
-		`\n  ${"rules".padEnd(30)} ${parserName.padStart(25)} ` +
-			`${"jskit".padStart(14)} ${"speedup".padStart(8)}`,
+		`\n  ${"rules".padEnd(30)} ${"parser".padEnd(25)} ` +
+			`${"time".padStart(14)} ${"jskit speedup".padStart(14)}`,
 	);
 
-	for (const { title: rules, current, jskit } of results) {
-		const speedup = current.milliseconds / jskit.milliseconds;
+	for (const result of results) {
+		for (const { id, name } of parsers) {
+			const speedup =
+				result[id].milliseconds / result[JSKIT].milliseconds;
+			const cells = [
+				(id === CURRENT ? result.title : "").padEnd(30),
+				name.padEnd(25),
+				formatTime(result[id]).padStart(14),
+				(id === JSKIT ? "" : `${speedup.toFixed(2)}x`).padStart(14),
+			];
 
-		console.log(
-			`  ${rules.padEnd(30)} ${formatTime(current).padStart(25)} ` +
-				`${formatTime(jskit).padStart(14)} ` +
-				`${`${speedup.toFixed(2)}x`.padStart(8)}`,
-		);
+			console.log(`  ${cells.join(" ")}`.trimEnd());
+		}
 	}
 
-	console.log(`\n  ${results[0].jskit.files} files linted`);
+	console.log(`\n  ${results[0][JSKIT].files} files linted`);
 
-	for (const { title: rules, current, jskit } of results) {
-		for (const [key, label] of [
-			["files", "files linted"],
-			["problems", "problems reported"],
-			["unparsed", "files that failed to parse"],
-		]) {
-			if (current[key] !== jskit[key]) {
-				console.log(
-					`  DIFFERENT with ${rules}: ${label} — ` +
-						`${parserName} ${current[key]}, jskit ${jskit[key]}`,
-				);
+	for (const result of results) {
+		for (const { id, name } of otherParsers) {
+			for (const [key, label] of [
+				["files", "files linted"],
+				["problems", "problems reported"],
+				["unparsed", "files that failed to parse"],
+			]) {
+				const expected = result[CURRENT][key];
+				const actual = result[id][key];
+
+				if (actual !== expected) {
+					console.log(
+						`  DIFFERENT with ${result.title}: ${label} — ` +
+							`${currentParser.name} ${expected}, ` +
+							`${name} ${actual}`,
+					);
+				}
 			}
 		}
 	}
 
 	if (profiling) {
-		printProfiles(results, parserName);
+		printProfiles(results, parsers);
 	}
 
 	return {
 		name: project.name,
 		ref: project.ref,
 		language: project.language,
-		parser: parserName,
+		parser: currentParser.name,
+		parsers: parsers.map(({ id, name }) => ({ id, name })),
 		results,
 	};
 }
