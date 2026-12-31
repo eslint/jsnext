@@ -152,6 +152,14 @@ export default defineConfig([
 			parser: eslintParser,
 		},
 	},
+
+	// The shared config reads every file as a module, so set this back.
+	{
+		files: ["**/*.cjs"],
+		languageOptions: {
+			sourceType: "commonjs",
+		},
+	},
 ]);
 ```
 
