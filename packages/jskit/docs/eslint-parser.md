@@ -128,7 +128,13 @@ still come from `languageOptions.globals`.
 
 The `typescript-eslint` rules that do not need type information work with
 `eslintParser`. Its shared configs also set `@typescript-eslint/parser`, so put
-`eslintParser` **after** them, where it takes precedence:
+`eslintParser` **after** them, where it takes precedence.
+
+The example below needs two more packages:
+
+```bash
+npm install --save-dev @eslint/js @typescript-eslint/eslint-plugin
+```
 
 ```js
 // eslint.config.js

@@ -54,6 +54,10 @@ are `espree`, `acorn`, `meriyah`, `oxc-parser`, `@babel/parser`,
 `@babel/eslint-parser`, and `@typescript-eslint/parser`, each in the suites
 whose syntax it supports.
 
+A file of your own can be JavaScript, JSX, or TypeScript, but not `.tsx`. The
+benchmark reads `.tsx` files as TypeScript without JSX, so contenders fail on any
+element in them.
+
 Results come in two tiers. **Compare numbers only within a tier**, because the
 tiers do different amounts of work:
 
